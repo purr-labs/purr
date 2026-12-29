@@ -16,7 +16,7 @@ import {
   permissionAnswer,
   routingAnswer,
 } from "./helpers/multiAccountServer.ts";
-import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { createInMemorySettingsStore, setActive } from "../src/account/settings.ts";
 import { createInMemoryIdentityChoices, type IdentityChoices } from "../src/identityChoices.ts";
 import type { IdentityContext, IdentityContexts } from "../src/identityContexts.ts";
 import {
@@ -1259,4 +1259,318 @@ void test("a read through the default after the active identity changed mid-rout
   );
   // hubot's own generation never moved: its refusal is recorded.
   assert.ok(s.reach.hasFreshNotVisibleRepo(hubot.userId, REPO, NOW, CRED[hubot.userId]));
+});
+
+/** Only octocat, the default, can see the pull request; hubot and mona, stored too, can't. */
+const seenByOctocatAlone = async (t: TestContext) => {
+  const s = await setup(t, { others: [hubot, mona] });
+  for (const { login } of [hubot, mona]) answerRoutingAs(s.gh, login, "not-visible");
+  const { settings } = s.gh.account;
+  return { ...s, switchElsewhere: () => settings.set(setActive(settings.get(), hubot.userId)) };
+};
+
+void test("what the account reads once it has followed another purr's switch is not said of the user before", async (t) => {
+  const s = await seenByOctocatAlone(t);
+  s.switchElsewhere();
+  const result = await s.router().route(ref, {});
+  assert.deepEqual([...(result?.input.reach.notVisible ?? [])], [hubot.userId]);
+  assert.notEqual(outcomeOf(result).userId, hubot.userId);
+});
+
+void test("a read that finds the account at another user says nothing of the one it was for", async (t) => {
+  const s = await seenByOctocatAlone(t);
+  const reach = createInMemoryIdentityReach();
+  const surprised: SurpriseEvent[] = [];
+  const router = createRouter({
+    contexts: s.gh.identities,
+    choices: () => s.choices,
+    // Asked for between the accounts being paired with their users and the first read.
+    reach: () => {
+      s.switchElsewhere();
+      return reach;
+    },
+    onSurprise: (_ctx, event) => surprised.push(event),
+  });
+  const result = await router.route(ref, {});
+  assert.deepEqual(routingReads(s.gh), [hubot.login], "the read's own lease followed");
+  assert.deepEqual([...(result?.input.reach.notVisible ?? [])], []);
+  assert.deepEqual(surprised, []);
+});
+
+void test("a read as another user counts for no one, also once the account is back at the first", async (t) => {
+  const s = await seenByOctocatAlone(t);
+  const { settings } = s.gh.account;
+  const slow = s.gh.respondWhenGated(
+    "query PurrPullRequestRouting(",
+    routingAnswer("not-visible"),
+    { as: hubot.login },
+  );
+  const router = createRouter({
+    contexts: s.gh.identities,
+    choices: () => s.choices,
+    reach: () => {
+      s.switchElsewhere();
+      return createInMemoryIdentityReach();
+    },
+  });
+  const routed = router.route(ref, {});
+  await slow.reached();
+  settings.set(setActive(settings.get(), "U_octocat"));
+  await s.gh.account.lease();
+  slow.release();
+  assert.deepEqual([...((await routed)?.input.reach.notVisible ?? [])], []);
+});
+
+void test("past work and write access read as another user are not said of the user before", async (t) => {
+  const s = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId],
+    // hubot is tried first.
+    seed: (reach) =>
+      reach.setRefreshed(hubot.userId, snapshotOf(hubot.userId, HOUR, { orgs: ["octo"] }), NOW),
+  });
+  const { settings } = s.gh.account;
+  const found = routingAnswer({ author: "someone", permission: "READ" });
+  s.gh.respondAlways(
+    "query PurrPullRequestRouting(",
+    () => {
+      settings.set(setActive(settings.get(), mona.userId));
+      return found;
+    },
+    { as: hubot.login },
+  );
+  s.gh.respondAlways("/search/issues", searchAnswer(0), { as: hubot.login });
+  s.gh.respondAlways("/search/issues", searchAnswer(3), { as: mona.login });
+  answerPermissionAs(s.gh, mona.login, "WRITE");
+  const result = await s.router().route(ref, {});
+  assert.deepEqual(searches(s.gh).toSorted(), [hubot.login, mona.login]);
+  assert.deepEqual(permissionReads(s.gh), [mona.login]);
+  assert.deepEqual(Object.fromEntries(result?.input.pastInvolvement ?? []), { U_hubot: false });
+  assert.equal(result?.input.permissions.get("U_octocat"), "unknown");
+});
+
+void test("what a read says counts for a user whom GitHub names only as it is sent", async (t) => {
+  let isReachable = false;
+  const gh = fakeGitHub(t, {
+    others: [hubot],
+    fingerprintKnown: false,
+    fetchViewer: async () => {
+      if (!isReachable) throw new Error("network down");
+      return { id: "U_octocat", login: "octocat" };
+    },
+  });
+  const s = await setup(t, { gh });
+  assert.equal(gh.account.state().kind, "unverified");
+  isReachable = true;
+  gh.account.advance(5_001);
+  const result = await s.router().route(ref, {});
+  assert.equal(gh.account.state().kind, "signed-in");
+  assert.deepEqual([...(result?.input.reach.visible ?? [])], ["U_octocat"]);
+});
+
+/**
+ * octocat active and mona live, both through gh; another purr then made hubot active, whose
+ * credential is in a keychain that does not answer. `answer()` lets the prompt through; `forget()`
+ * takes hubot's credential away.
+ */
+const withDefaultPrompting = async (t: TestContext, live: readonly (typeof mona)[] = [mona]) => {
+  const secrets = createInMemorySecretStore();
+  const prompt = Promise.withResolvers<void>();
+  const keychain = {
+    ...secrets,
+    get: async (name: string): Promise<string | null> => {
+      if (name.endsWith(hubot.userId)) await prompt.promise;
+      return await secrets.get(name);
+    },
+  };
+  const gh = fakeGitHub(t, { others: [{ ...hubot, source: "app" }, ...live], secrets: keychain });
+  await gh.account.ready;
+  const s = await setup(t, { gh, live: live.map(({ userId }) => userId) });
+  const { settings } = gh.account;
+  settings.set(setActive(settings.get(), hubot.userId));
+  t.after(() => prompt.resolve());
+  return { ...s, answer: prompt.resolve, forget: () => secrets.data.clear() };
+};
+
+void test("a PR whose account is known does not wait for the default to follow another purr", async (t) => {
+  for (const [by, userId] of [
+    ["row", mona.userId],
+    ["choice", mona.userId],
+    // Who was active before is no longer served by the default, and still has their own token.
+    ["row", "U_octocat"],
+  ] as const) {
+    const s = await withDefaultPrompting(t);
+    if (by === "choice") s.choices.remember("octo", "smoke", "repo", userId);
+    const routed = s.router().route(ref, by === "row" ? { via: [userId] } : {});
+    const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 200));
+    const result = await Promise.race([routed, late]);
+    assert.ok(result, `${by} ${userId}: it is decided at once`);
+    assert.equal(result.outcome.userId, userId);
+    const winner = result.input.candidates.find((one) => one.userId === userId);
+    assert.equal(winner?.live, userId === mona.userId);
+    assert.equal(await Promise.race([s.gh.identities.usable({ userId }), late]), true);
+    assert.deepEqual(s.gh.requests(), []);
+  }
+  const { identities } = (await withDefaultPrompting(t)).gh;
+  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 200));
+  const before = identities.usable({ userId: "U_octocat" });
+  assert.equal(await Promise.race([before, late]), true, "also with nothing followed yet");
+});
+
+void test("routing waits for the default to follow no longer than for a read, and then goes on without it", async (t) => {
+  const s = await withDefaultPrompting(t);
+  answerRoutingAs(s.gh, mona.login, { author: "author", requestedReviewers: [mona.login] });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const routed = s.router().route(ref, {});
+  for (let i = 0; i < 20; i++) await turn();
+  assert.deepEqual(routingReads(s.gh), [], "the default is asked first, once it has followed");
+  t.mock.timers.tick(ROUTING_READ_TIMEOUT_MS - 1);
+  assert.equal(await Promise.race([routed.then(() => "settled"), turn()]), undefined);
+  t.mock.timers.tick(1);
+  const turns = async (): Promise<null> => {
+    for (let i = 0; i < 50; i++) await turn();
+    return null;
+  };
+  const result = await Promise.race([routed, turns()]);
+  assert.deepEqual(routingReads(s.gh), [mona.login]);
+  assert.equal(outcomeOf(result).userId, mona.userId);
+  assert.deepEqual(
+    result?.input.candidates.map(({ userId, live }) => [userId, live]),
+    [
+      ["U_octocat", false],
+      [hubot.userId, false],
+      [mona.userId, true],
+    ],
+  );
+});
+
+void test("a default that follows in time is read as the user it follows to", async (t) => {
+  const s = await withDefaultPrompting(t);
+  answerRoutingAs(s.gh, hubot.login, { author: "author", requestedReviewers: [hubot.login] });
+  const routed = s.router().route(ref, {});
+  await turn();
+  s.answer();
+  assert.equal(outcomeOf(await routed).userId, hubot.userId);
+  assert.deepEqual(routingReads(s.gh), [hubot.login]);
+});
+
+/** Routes until the default's following was waited for as long as for a read, and what then ran. */
+const routePastFollowing = async (
+  t: TestContext,
+  s: Awaited<ReturnType<typeof withDefaultPrompting>>,
+) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let isSettled = false;
+  const routed = s
+    .router()
+    .route(ref, {})
+    .finally(() => (isSettled = true));
+  for (let i = 0; i < 20; i++) await turn();
+  t.mock.timers.tick(ROUTING_READ_TIMEOUT_MS);
+  for (let i = 0; i < 50; i++) await turn();
+  t.mock.timers.reset();
+  return { routed, isSettled: () => isSettled };
+};
+
+void test("no PR is guessed to be the followed user's while they load: it is routed again once they have", async (t) => {
+  for (const live of [[], [mona]]) {
+    for (const sees of ["octocat", hubot.login]) {
+      const s = await withDefaultPrompting(t, live);
+      const names = ["octocat", hubot.login, ...live.map(({ login }) => login)];
+      for (const login of names) if (login !== sees) answerRoutingAs(s.gh, login, "not-visible");
+      answerRoutingAs(s.gh, sees, { author: "someone" });
+      s.gh.respondAlways("/search/issues", searchAnswer(0));
+      const { routed, isSettled } = await routePastFollowing(t, s);
+      assert.equal(isSettled(), false, "the prompt would be waited for either way");
+      s.answer();
+      const outcome = outcomeOf(await routed);
+      const which = `${sees} of ${names.length}`;
+      assert.equal(outcome.userId, `U_${sees}`, which);
+      assert.notEqual(outcome.guess, "unchecked", which);
+      if (sees === hubot.login) assert.equal(outcome.guess, "default", which);
+      assert.ok(routingReads(s.gh).includes(hubot.login), which);
+    }
+  }
+});
+
+void test("a guess that waited for the default ends when it could not follow, or followed to another", async (t) => {
+  for (const live of [[], [mona]]) {
+    for (const ends of ["nothing stored", "still behind", "another switch"] as const) {
+      const s = await withDefaultPrompting(t, live);
+      const which = `${ends}, ${live.length + 2} accounts`;
+      for (const { login } of [hubot, mona]) answerRoutingAs(s.gh, login, "not-visible");
+      if (ends === "nothing stored") s.forget();
+      if (ends === "still behind") {
+        const { account } = s.gh;
+        const lease = account.lease.bind(account);
+        t.mock.method(account, "lease", async () => {
+          // The settings can't be followed, however often it is tried.
+          await lease().catch(() => {});
+          throw new Error("not now");
+        });
+        t.mock.method(account, "behind", () => true);
+      }
+      const { routed, isSettled } = await routePastFollowing(t, s);
+      assert.equal(isSettled(), false, which);
+      const { settings } = s.gh.account;
+      if (ends === "another switch") settings.set(setActive(settings.get(), "U_octocat"));
+      s.answer();
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000));
+      const result = await Promise.race([routed, late]);
+      assert.ok(result, `${which}: it ends`);
+      if (ends === "still behind") {
+        assert.deepEqual(
+          routingReads(s.gh),
+          live.flatMap(({ login }) => [login, login]),
+        );
+      } else {
+        assert.equal(result.outcome.userId, "U_octocat", which);
+      }
+    }
+  }
+});
+
+void test("what another account finds decides while the default follows, also when that is a guess", async (t) => {
+  for (const [requestedReviewers, picks, step, guess] of [
+    [[hubot.login], hubot.userId, 4, null],
+    [[], mona.userId, 6, "write-access"],
+  ] as const) {
+    const s = await withDefaultPrompting(t);
+    const found = { author: "someone", requestedReviewers: [...requestedReviewers] };
+    answerRoutingAs(s.gh, mona.login, { ...found, permission: "WRITE" });
+    s.gh.respondAlways("/search/issues", searchAnswer(0));
+    const { routed, isSettled } = await routePastFollowing(t, s);
+    assert.equal(isSettled(), true, picks);
+    assert.deepEqual(outcomeOf(await routed), { userId: picks, step, guess, notFound: false });
+    assert.deepEqual(routingReads(s.gh), [mona.login]);
+  }
+});
+
+void test("a guess made as the default finished following is made again with it", async (t) => {
+  const s = await withDefaultPrompting(t);
+  for (const { login } of [hubot, mona]) answerRoutingAs(s.gh, login, "not-visible");
+  const slow = s.gh.respondWhenGated(
+    "query PurrPullRequestRouting(",
+    routingAnswer("not-visible"),
+    { as: mona.login },
+  );
+  const { routed } = await routePastFollowing(t, s);
+  await slow.reached();
+  s.answer();
+  await s.gh.account.lease();
+  slow.release();
+  assert.equal(outcomeOf(await routed).userId, "U_octocat");
+});
+
+void test("asking whether the default still has to follow starts nothing: only a wait for it does", async (t) => {
+  const s = await setup(t, { others: [hubot, mona], live: [mona.userId] });
+  const { account } = s.gh;
+  answerRoutingAs(s.gh, mona.login, "not-visible");
+  account.settings.set(setActive(account.settings.get(), hubot.userId));
+  const lease = t.mock.method(account, "lease", async () => {
+    throw new Error("not now");
+  });
+  await s.router().route(ref, {});
+  // Before the reads, and before the guess at hubot is made again.
+  assert.equal(lease.mock.callCount(), 2);
 });

@@ -10,6 +10,7 @@ import {
   type ListsActivityPayload,
   type ListsBrowsePayload,
   type ListsIdentityBody,
+  type ListHost,
   type ListsIdentityPayload,
   type ListsRecentPayload,
   type ListsSearchPayload,
@@ -24,6 +25,7 @@ import {
   type StoragePayload,
   type StoragePolicy,
   type ThemePref,
+  type TypedUnder,
   type UiStateGlobalResult,
   type UiStatePayload,
   type UiStateSessionResult,
@@ -39,7 +41,7 @@ import { normalizeHost } from "./account/hostProfile.ts";
 import { PERMISSIONS_POLICY } from "./artifacts/frame.ts";
 import { BROWSE_FANOUT_GRACE_MS } from "./browseMerged.ts";
 import type { EventBroker } from "./events.ts";
-import { createGrace } from "./grace.ts";
+import { createGrace, LATE_RETRY_MS } from "./grace.ts";
 import {
   askEach,
   askGuarded,
@@ -88,7 +90,7 @@ import {
   requireStringArray,
 } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import { resolveScope } from "./scopes.ts";
+import { requestedScope, resolveScope } from "./scopes.ts";
 import {
   HISTORY_POLICIES,
   isHistoryPolicy,
@@ -182,7 +184,7 @@ const asListsIdentityBody = (body: unknown): ListsIdentityBody => {
   };
 };
 
-interface OpenBody {
+interface OpenBody extends TypedUnder {
   ref: string;
 }
 
@@ -223,14 +225,21 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
 
 const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return { ref: requireString(body.ref, "ref") };
+  return { ref: requireString(body.ref, "ref"), ...asTypedUnder(body) };
 };
 
-/** `POST /api/prs/resolve`'s body: `{ text }`, at most 4096 characters. */
+/** The chip a PR's text was typed under (`TypedUnder`), if the body names one. */
+const asTypedUnder = ({ scope }: Record<string, unknown>): TypedUnder => {
+  if (scope === undefined) return {};
+  if (typeof scope !== "string") throw new BadRequest("scope must be a string");
+  return { scope };
+};
+
+/** `POST /api/prs/resolve`'s body: a text of at most 4096 characters. */
 const asResolveBody = (body: unknown): PrResolveBody => {
   if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
   if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
-  return { text: body.text };
+  return { text: body.text, ...asTypedUnder(body) };
 };
 
 /** `POST /api/scopes/resolve`'s body: a text of at most 1024 characters. */
@@ -458,9 +467,15 @@ export const createInstallRoutes = ({
   /**
    * The host `text`, which holds no locator, is read on: the only one, or, with several, the one
    * whose web origin its URL is on. Undefined when it says none of them. The host is waited for
-   * only by what text its descriptor can't read: a bare number, a branch's name.
+   * only by what text its descriptor can't read: a bare number, a branch's name. Refused when the
+   * chip it was typed under is of a host purr doesn't serve: it would name another host's PR.
    */
-  const hostOfText = (text: string, signal: AbortSignal): PrTextHost | undefined => {
+  const hostOfText = (
+    text: string,
+    { scope }: TypedUnder,
+    signal: AbortSignal,
+  ): PrTextHost | undefined => {
+    if (scope !== undefined) requestedScope(scope, hosts);
     const on = (name: string): PrTextHost => {
       const { host, webOrigin } = hosts.descriptor(name);
       const target = async () => (await hosts.whenReady(name, signal)).openTarget();
@@ -571,44 +586,61 @@ export const createInstallRoutes = ({
       if (active && "id" in active && active.id.kind === "github") activePr = active.id;
     }
     if (activePr !== null) await onlyReady(signal);
-    const parts = await Promise.all(
-      hosts.names().map(async (name) => {
+    const reads = await Promise.all(
+      hosts.names().map((name) => {
         const own = asked.get(name) ?? [];
         const onHost = activePr?.host === name ? activePr.ref : null;
-        const part = await readHostPart(hosts, name, {
+        return readHostPart(hosts, name, {
           failure: "could not say what happened on its tabs",
           signal,
-          ask: (host) => ({
-            readers: host.readAs(own),
-            said: withRefs(prs, host.activity(own, saysActive ? onHost : undefined)),
-          }),
+          ask: async (host) => {
+            const readers = host.readAs(own);
+            const said = withRefs(prs, host.activity(own, saysActive ? onHost : undefined));
+            return () => ({ readers: readers(), said });
+          },
         });
-        return { ...part, isAsked: own.length > 0 };
       }),
     );
+    // A local provider may take a while: what the hosts gave is put together after it.
+    const local = new Map(
+      await Promise.all(
+        prs.map(async ({ key, id }) => {
+          const entry =
+            id.kind === "local" ? await batchPart(key, () => localChanges.activity(id)) : undefined;
+          return [key, entry] as const;
+        }),
+      ),
+    );
+    const parts = reads.map((part) => part());
     const observed: Record<string, PrActivityPayload> = Object.assign(
       {},
       ...parts.map(({ answer }) => answer?.said),
     );
     const readers = parts.flatMap(({ answer }) => answer?.readers ?? []);
-    const activity = await Promise.all(
-      prs.map(async ({ key, id }) => {
-        const entry =
-          id.kind === "github"
-            ? observed[key]
-            : await batchPart(key, () => localChanges.activity(id));
-        if (entry === undefined) return [];
+    return {
+      activity: prs.flatMap(({ key, id }) => {
+        const entry = id.kind === "github" ? observed[key] : local.get(key);
+        if (entry === undefined || hasMoved(key, readers)) return [];
         return id.kind === "github"
           ? [{ ...listed(key, id, readers), activity: entry }]
           : [{ locator: key, activity: entry }];
       }),
-    );
-    return {
-      activity: activity.flat(),
-      hosts: parts.flatMap(({ said, isAsked }) => (isAsked ? [said] : [])),
+      hosts: parts.flatMap(({ said, answer }) =>
+        asked.has(said.host) ? [saidOf(said, answer?.readers)] : [],
+      ),
       stamps: readers.flatMap(({ stamps }) => stamps),
     };
   };
+
+  /** Whether the account of `locator`'s tab changed since it was read: what was read is out. */
+  const hasMoved = (locator: string, readers: readonly HostReaders[]): boolean =>
+    readers.some(({ moved }) => moved.has(locator));
+
+  /** What a host `said`, asked again soon while the account of a tab of it has changed. */
+  const saidOf = (said: ListHost, readers: HostReaders | undefined): ListHost =>
+    readers === undefined || readers.moved.size === 0
+      ? said
+      : { ...said, status: "loading", retryAfterMs: LATE_RETRY_MS };
 
   /** A tab of a host in an answer over several: its server, and the account it was read as. */
   const listed = (
@@ -650,7 +682,7 @@ export const createInstallRoutes = ({
     );
     if (names.length > 0) await onlyReady(signal);
     const grace = createGrace(graceMs);
-    const parts = await Promise.all(
+    const reads = await Promise.all(
       names.map((name) =>
         readHostPart(hosts, name, {
           failure: "answered no tab titles",
@@ -661,11 +693,18 @@ export const createInstallRoutes = ({
             const readers = host.readAs(asked);
             const { identities, remote } = await host.identity(asked);
             if (remote.status === "ok") grace.answered();
-            return { titled: withRefs(prs, identities), known: identities, remote, readers };
+            return () => ({
+              titled: withRefs(prs, identities),
+              known: identities,
+              remote,
+              readers: readers(),
+            });
           },
         }),
       ),
     );
+    const ofLocals = (await locals).flat();
+    const parts = reads.map((part) => part());
     const answers = parts.flatMap(({ answer }) => answer ?? []);
     const readers = answers.map((answer) => answer.readers);
     const titled: Record<string, PrIdentity> = Object.assign(
@@ -676,23 +715,23 @@ export const createInstallRoutes = ({
       identities: [
         ...prs.flatMap(({ key, id }) => {
           const identity = id.kind === "github" ? titled[key] : undefined;
-          return identity === undefined || id.kind !== "github"
+          return identity === undefined || id.kind !== "github" || hasMoved(key, readers)
             ? []
             : [{ ...listed(key, id, readers), identity }];
         }),
-        ...(await locals).flat(),
+        ...ofLocals,
       ],
       refs: parts.flatMap(({ said: { host }, answer }) => {
         // A title purr saved itself names no pull request of a host that can't be asked.
         if (answer?.remote.status !== "ok") return [];
         return (texts.get(host) ?? []).flatMap(({ locator: text }) => {
           const as = answer.readers.as[text];
-          if (answer.known[text] === undefined) return [];
+          if (answer.known[text] === undefined || answer.readers.moved.has(text)) return [];
           return [{ host, text, ...(as === undefined ? {} : { as: [as] }) }];
         });
       }),
       hosts: parts.map(({ said, answer }) =>
-        answer === undefined ? said : { ...said, remote: answer.remote },
+        answer === undefined ? said : { ...saidOf(said, answer.readers), remote: answer.remote },
       ),
       stamps: readers.flatMap(({ stamps }) => stamps),
     };
@@ -785,7 +824,7 @@ export const createInstallRoutes = ({
      */
     "GET /api/ui-state": (): UiStatePayload => {
       const instance = uiStateStore.instanceKey(shell);
-      return uiStateStore.buckets(uiStateStore.load(instance), instance, hosts.only());
+      return uiStateStore.buckets(uiStateStore.load(instance), instance, hosts);
     },
 
     /** What a remembered chip stands for now (`resolveScope`). */
@@ -884,7 +923,7 @@ export const createInstallRoutes = ({
      * GET, which is exactly what the client's session-error escape watches.
      */
     "POST /api/pr/open": async (_url, body, signal): Promise<OpenPrResult> => {
-      const { ref: text } = asOpenBody(body);
+      const { ref: text, ...under } = asOpenBody(body);
       const located = await locatedPrText(text.trim(), (locator) =>
         dispatch.resolveLocator(locator),
       );
@@ -897,7 +936,7 @@ export const createInstallRoutes = ({
       // serves a PR at its issue URL too, and a comment link the reader clicks is one the server
       // confirmed a PR. Of the refusals, only a bare number's is named: "cannot parse: 42" sent
       // users chasing the wrong problem.
-      const on = hostOfText(text, signal);
+      const on = hostOfText(text, under, signal);
       if (on === undefined) throw new BadRequest(`cannot parse PR reference: ${text}`);
       const target = await on.openTarget();
       const issue = parseGithubLink(text.trim(), target.origin);
@@ -921,9 +960,9 @@ export const createInstallRoutes = ({
      * `POST /api/pr/open`: no session is built.
      */
     "POST /api/prs/resolve": async (_url, body, signal): Promise<PrResolveResult> => {
-      const { text } = asResolveBody(body);
+      const { text, ...under } = asResolveBody(body);
       return resolvePrText(text, {
-        hostOf: (named) => hostOfText(named, signal),
+        hostOf: (named) => hostOfText(named, under, signal),
         resolveLocator: (locator) => dispatch.resolveLocator(locator),
         wire: wireOrNull,
       });

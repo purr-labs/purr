@@ -6,7 +6,7 @@
 import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
 import type { LaunchPayload } from "@purr/api-types";
 
-import { api } from "../api.ts";
+import { api, DiscardedResponseError } from "../api.ts";
 import { adoptHosts, askedNow } from "../lib/hostRevisions.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -15,20 +15,25 @@ import { launchKey } from "./keys.ts";
 /** How long the page waits to know what purr was started on, before it opens without it. */
 export const LAUNCH_TIMEOUT_MS = 4000;
 
+/** Held while the page is open, for the app's route reads it throughout (`usePrRoute`). */
 export const launchQuery = (): QueryDef<LaunchPayload, DefaultError, typeof launchKey> =>
   defineQuery({
     class: "on-demand",
     account: "local",
     queryKey: launchKey,
     staleTime: Number.POSITIVE_INFINITY,
-    gcTime: Number.POSITIVE_INFINITY,
     networkMode: "always",
+    // Another process answers the next one, but for a server closing slowly: a few times at most.
+    retry: (failures, error) => error instanceof DiscardedResponseError && failures < 2,
     // The splash is up meanwhile.
-    retryDelay: (failures: number) => 250 * 2 ** failures,
+    retryDelay: (failures, error) =>
+      error instanceof DiscardedResponseError ? 0 : 250 * 2 ** failures,
     queryFn: async ({ signal }) => {
       const asked = askedNow();
       const answer = await api<LaunchPayload>("/api/launch", { signal });
-      await adoptHosts(answer, { asked });
+      if (!(await adoptHosts(answer, { asked }))) {
+        throw new DiscardedResponseError("Launch discarded: the purr that answered is gone");
+      }
       return answer;
     },
   });
@@ -46,6 +51,16 @@ const startedInRepoOf = ({ currentRepo }: LaunchPayload): LaunchPayload["current
 /** Reactive: the repo of the directory purr was started in; null until it is known. */
 export const useStartedInRepo = (): LaunchPayload["currentRepo"] =>
   useLaunch(startedInRepoOf).data ?? null;
+
+/**
+ * Whether the launch is process `bootId`'s (`HostsPayload.bootId`): as held, or, before any is, as
+ * the first read under way will have it, none of whose answers was refused.
+ */
+export const launchIsOf = (bootId: string): boolean => {
+  const state = queryClient.getQueryState<LaunchPayload>(launchKey);
+  if (state?.fetchFailureReason instanceof DiscardedResponseError) return false;
+  return state?.data === undefined || state.data.bootId === bootId;
+};
 
 /**
  * Asks again, the servers with it. A read under way may have been answered before what is told of

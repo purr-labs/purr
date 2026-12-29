@@ -100,6 +100,14 @@ export class UnknownIdentityError extends Error {
   }
 }
 
+/** The default account has yet to follow another purr's change to this user: ask again. */
+export class IdentityLoadingError extends Error {
+  constructor(message = "This identity is still being loaded; try again") {
+    super(message);
+    this.name = "IdentityLoadingError";
+  }
+}
+
 /** A PR bound to a stored identity that is not the active one, whose account is signed out. */
 export class IdentitySignedOutError extends Error {
   /** `login`: the stored login of the PR's identity, named in the message when known. */
@@ -158,6 +166,14 @@ export class RememberedChangedError extends Error {
   }
 }
 
+/** Whom something is read as, taken before it is asked for (`IdentityContexts.readingAs`). */
+export interface AccountReading {
+  readonly ctx: IdentityContext;
+  /** Null while GitHub hasn't said who it is. */
+  readonly userId: string | null;
+  readonly revision: string;
+}
+
 export interface IdentityContexts {
   /** Global routes only; a PR is served by `contextFor` of its binding. */
   readonly default: IdentityContext;
@@ -169,11 +185,41 @@ export interface IdentityContexts {
    */
   contextFor(identity: SessionIdentity): IdentityContext;
   /**
-   * The resolution rule's first two steps, building nothing: the user's live pinned context,
-   * else the default context when the user is the default's stored user, else null.
+   * The context whose revision and caches are the user's now, building nothing: their live pinned
+   * context, else the default context while it serves them (`Account.servedUserId`), else null. So
+   * null for a user another purr just made active, until the default account has loaded them.
    */
   liveFor(identity: SessionIdentity): IdentityContext | null;
-  /** contextFor + ready + not signed out. Reads a credential only when it builds a context. */
+  /**
+   * Whether the default account is about to load `userId`, or is loading them: another purr made
+   * them active, and nothing the account holds is theirs yet. Reads the settings.
+   */
+  isFollowing(userId: string): boolean;
+  /**
+   * Has the default account follow the stored active identity when another purr changed it, which
+   * otherwise waits for its next lease: an answer from memory takes none, and neither does a list
+   * for an account that is signed out. Resolves once it has followed, or could not; null when there
+   * is nothing to follow. Reads the settings, and no credential where nothing changed.
+   */
+  follow(): Promise<void> | null;
+  /** Whether `follow` would have something to follow. Reads the settings, and starts nothing. */
+  hasToFollow(): boolean;
+  /** `follow`, for every live context: a pinned one follows a new sign-in of its own user. */
+  followAll(): void;
+  /** Whom an answer read as `ctx` from now on is of. */
+  readingAs(ctx: IdentityContext): AccountReading;
+  /**
+   * Whether what was read as `reading` may still go out: its account is stored with the sign-in it
+   * was read by, is served by the same context, and that has the same user and revision. Every
+   * answer over accounts asks it last, once for each account and with no wait after it. Reads the
+   * settings, no credential.
+   */
+  stands(reading: AccountReading): boolean;
+  /**
+   * contextFor + ready + not signed out. Waits for the default account to follow another purr's
+   * switch only when that is to `identity`; rejects with `IdentityLoadingError` when it could not
+   * yet. Reads a credential only when it builds a context, or follows.
+   */
   usable(identity: SessionIdentity): Promise<boolean>;
   /** The host's default identity: the default account's stored user, else null. */
   defaultIdentity(): SessionIdentity | null;
@@ -202,7 +248,7 @@ export interface IdentityContexts {
   /**
    * The user `ctx` serves by the settings as stored now (another process may have changed
    * them): a pinned context its own user while still pinned and stored, the default the stored
-   * active user; null when none. A read: retires and builds nothing.
+   * active user once it has loaded them; null when none. A read: retires and builds nothing.
    */
   servedNow(ctx: IdentityContext): string | null;
   /**
@@ -268,16 +314,19 @@ export const createIdentityContexts = (options: {
   const isStored = (userId: string): boolean =>
     defaultContext.account.identities().some((i) => i.userId === userId);
   /** In memory: the user the default account's last settings read named. */
-  const servedByDefault = (userId: string): boolean =>
+  const storedAsDefault = (userId: string): boolean =>
     defaultContext.account.storedUserId() === userId;
+  /** Whether the default account's state, revision and caches are `userId`'s, who is stored. */
+  const servedByDefault = (userId: string): boolean =>
+    defaultContext.account.servedUserId() === userId &&
+    (storedAsDefault(userId) || isStored(userId));
 
   /**
    * Drops a live context whose user is no longer stored; its account is retired and its scope
    * goes after the listeners (which still see the state it had). From then on nothing bound to
    * it (a client, a write's later steps) dispatches another request as the removed user.
-   * Kept when its account, reading the settings again, finds its user stored after all, or
-   * can't read them and may hold the one copy of its credential (`retirable`): the next check
-   * decides.
+   * Kept when its account, reading the settings again, finds its user stored after all, or can't
+   * read them (`retirable`): the next check decides.
    */
   const retire = (userId: string, ctx: IdentityContext): void => {
     if (pinned.get(userId) !== ctx || !ctx.account.retirable()) return;
@@ -315,15 +364,20 @@ export const createIdentityContexts = (options: {
       retire(userId, existing);
       throw new UnknownIdentityError();
     }
-    if (servedByDefault(userId)) return defaultContext;
+    if (storedAsDefault(userId)) return defaultContext;
     if (!isStored(userId)) throw new UnknownIdentityError();
     // The membership check read the settings, so the default's stored user is current now:
     // it may have become this user since the check above (never a pinned context for it).
-    if (servedByDefault(userId)) return defaultContext;
+    if (storedAsDefault(userId)) return defaultContext;
     if (defaultDisposed) throw new DisposedError("identity contexts disposed");
     if (!options.pinned) throw new UnknownIdentityError();
     return build(userId, options.pinned);
   };
+
+  /** A pinned account that follows a new sign-in of its user is loading as it was at first. */
+  const isLoaded = (ctx: IdentityContext): boolean =>
+    ctx.kind === "default" ||
+    (loaded.has(ctx) && !(ctx.account.state().kind === "signed-out" && ctx.account.behind()));
 
   const canActNow = (userId: string, threshold: ActThreshold): boolean => {
     const { account } = defaultContext;
@@ -337,10 +391,47 @@ export const createIdentityContexts = (options: {
     // A pinned context's state counts once its first load settled; before that (a keychain
     // prompt) the stored status below decides, so nothing flickers to held or unlisted.
     const live = pinned.get(userId);
-    if (live && loaded.has(live)) return meets(live.account, threshold);
+    if (live && isLoaded(live)) return meets(live.account, threshold);
     // The default serves this user: signed in as it was answered above.
     if (servedByDefault(userId)) return threshold === "not-signed-out" && meets(account, threshold);
     return account.identityStatus(userId) !== "needs-sign-in";
+  };
+
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: the lease each account follows by
+  const following = new Map<IdentityContext, Promise<void>>();
+  const followAs = (ctx: IdentityContext): Promise<void> | null => {
+    if (!ctx.account.behind()) return null;
+    const running = following.get(ctx);
+    if (running) return running;
+    const settle = (): void => {
+      following.delete(ctx);
+    };
+    const lease = ctx.account.lease().then(settle, settle);
+    following.set(ctx, lease);
+    return lease;
+  };
+  const follow = (): Promise<void> | null => followAs(defaultContext);
+
+  const isFollowing = (userId: string): boolean => {
+    const { account } = defaultContext;
+    return account.behind() && storedAsDefault(userId) && account.servedUserId() !== userId;
+  };
+
+  const readingAs = (ctx: IdentityContext): AccountReading => {
+    const { account } = ctx;
+    const state = account.state();
+    const userId =
+      account.servedUserId() ?? (state.kind === "signed-in" ? state.principal.userId : null);
+    return { ctx, userId, revision: account.revision() };
+  };
+
+  const isLive = (ctx: IdentityContext): boolean => {
+    if (ctx.kind === "default") return ctx === defaultContext;
+    const userId = ctx.kind.pinned;
+    if (pinned.get(userId) !== ctx) return false;
+    if (isStored(userId)) return true;
+    retire(userId, ctx);
+    return false;
   };
 
   const signedIn: SignedInSet = {
@@ -370,7 +461,30 @@ export const createIdentityContexts = (options: {
         throw error;
       }
       await ctx.account.ready;
+      if (ctx === defaultContext && isFollowing(identity.userId)) {
+        await follow();
+        if (isFollowing(identity.userId)) throw new IdentityLoadingError();
+      }
       return ctx.account.state().kind !== "signed-out";
+    },
+    isFollowing,
+    follow,
+    hasToFollow: () => defaultContext.account.behind(),
+    followAll(): void {
+      void follow();
+      for (const ctx of pinned.values()) void followAs(ctx);
+    },
+    readingAs,
+    stands({ ctx, userId, revision }: AccountReading): boolean {
+      if (ctx.kind !== "default" && pinned.get(ctx.kind.pinned) !== ctx) return false;
+      const now = readingAs(ctx);
+      if (now.revision !== revision || now.userId !== userId) return false;
+      if (userId !== null && ctx.account.signInStands(userId)) return true;
+      if (ctx.kind !== "default") return false;
+      // The default may serve a user no entry names: a legacy install, or nobody signed in. Not
+      // one whose entry another purr removed.
+      defaultContext.account.identities();
+      return !defaultContext.account.behind();
     },
     defaultIdentity(): SessionIdentity | null {
       const userId = defaultContext.account.storedUserId();
@@ -394,22 +508,17 @@ export const createIdentityContexts = (options: {
         if (ctx !== defaultContext) return null;
         // `identities()` reads the settings as stored now (one stat while unchanged), and
         // `storedUserId()` answers from that read.
-        defaultContext.account.identities();
-        return defaultContext.account.storedUserId();
+        const { account } = defaultContext;
+        account.identities();
+        const stored = account.storedUserId();
+        return account.servedUserId() === stored ? stored : null;
       }
       const userId = ctx.kind.pinned;
       return pinned.get(userId) === ctx && isStored(userId) ? userId : null;
     },
-    isLive(ctx: IdentityContext): boolean {
-      if (ctx.kind === "default") return ctx === defaultContext;
-      const userId = ctx.kind.pinned;
-      if (pinned.get(userId) !== ctx) return false;
-      if (isStored(userId)) return true;
-      retire(userId, ctx);
-      return false;
-    },
+    isLive,
     loaded(ctx: IdentityContext): boolean {
-      return ctx.kind === "default" || loaded.has(ctx);
+      return isLoaded(ctx);
     },
     onCreated(listener: (ctx: IdentityContext) => void): () => void {
       createdListeners.add(listener);
@@ -1160,6 +1269,7 @@ export const createSessionBindings = (
     named: SessionIdentity | undefined,
     route?: { via?: readonly string[] },
     write?: "content" | "other",
+    followed = false,
   ): Promise<IdentityContext> => {
     const key = legacyKey(ref);
     let prefer = named;
@@ -1285,6 +1395,12 @@ export const createSessionBindings = (
     // Migration: a record that no longer serves the binding (the default changed users, or
     // a pinned context retired) leaves; the context that serves it now is recorded.
     const ctx = contexts.contextFor(binding);
+    // The default still serves the user before the binding's: nothing it holds is this user's.
+    if (ctx === contexts.default && contexts.isFollowing(binding.userId)) {
+      if (followed) throw new IdentityLoadingError();
+      await contexts.follow();
+      return await resolveNow(ref, named, route, write, true);
+    }
     const recorded = records.get(key)?.ctx;
     if (recorded !== undefined && recorded !== ctx) leaveRecord(ref);
     return record(ref, ctx);

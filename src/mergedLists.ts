@@ -17,9 +17,15 @@ import type {
 import { parseAuthorsParam, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import { BROWSE_FANOUT_GRACE_MS, browseSortOf, sortBrowseRows } from "./browseMerged.ts";
 import { ListChangedError } from "./errorAnswers.ts";
-import { createGrace } from "./grace.ts";
+import { createGrace, type ReadPart } from "./grace.ts";
 import { askGuarded, type HostBrowse } from "./hostAnswers.ts";
-import { LOADING_HOST_RETRY_MS, oneReady, readHostPart, type HostPart } from "./hostParts.ts";
+import {
+  LOADING_HOST_RETRY_MS,
+  oneReady,
+  readHostPart,
+  readTogether,
+  type HostPart,
+} from "./hostParts.ts";
 import type { HostSlots } from "./hostSlots.ts";
 import { identityFromKey } from "./providers/github/identityKeys.ts";
 import { isRecord, requireBoolean, requireString, requireStringArray } from "./routeReads.ts";
@@ -117,7 +123,7 @@ const createSearch =
     const asked = scope.kind === "all" ? hosts.names() : [scope.host];
     await oneReady(hosts, asked, signal);
     const grace = createGrace(graceMs);
-    const parts = await Promise.all(
+    const parts = await readTogether(
       asked.map((host) =>
         readHostPart(hosts, host, {
           failure: "could not search its pull requests",
@@ -161,16 +167,16 @@ const createRecents =
   async (signal) => {
     await oneReady(hosts, hosts.names(), signal);
     const grace = createGrace(graceMs);
-    const parts = await Promise.all(
+    const parts = await readTogether(
       hosts.names().map((host) =>
         readHostPart(hosts, host, {
           failure: "could not list its recent pull requests",
           signal,
           grace,
           ask: async (engine) => {
-            const answer = await engine.recents();
+            const read = await engine.recents();
             grace.answered();
-            return answer;
+            return read;
           },
         }),
       ),
@@ -264,22 +270,21 @@ const createBrowse = ({ hosts, graceMs }: Required<ListsDeps>): Lists["browse"] 
       background: body.background,
       signal,
     };
-    const readPart = async (host: string): Promise<PagePart> => {
+    const readPart = async (host: string): Promise<ReadPart<PagePart>> => {
       const after = next?.[host];
       const part = await readHostPart(hosts, host, {
         failure: "could not list its pull requests",
         signal,
         ask: (engine) =>
-          engine
-            .browse({ ...request, identities: identitiesOn(host) }, { grace, after, tagged })
-            .catch((error: unknown) => {
-              if (error instanceof ListChangedError) return error;
-              throw error;
-            }),
+          engine.browse({ ...request, identities: identitiesOn(host) }, { grace, after, tagged }),
       });
+      return () => pagePartOf(part(), after);
+    };
+    const pagePartOf = (part: HostPart<HostBrowse>, after: string | undefined): PagePart => {
       const { said, answer, error } = part;
+      const { host } = said;
       // None of its accounts can go on: nothing of it is left in the position.
-      if (answer instanceof ListChangedError) return { said, error: answer };
+      if (error instanceof ListChangedError) return { said, error };
       if (answer === undefined) return { said, error, cursor: after };
       const { remote, cursor } = answer;
       // Its only account was late, or a later search took its turn: it is asked again.
@@ -291,7 +296,7 @@ const createBrowse = ({ hosts, graceMs }: Required<ListsDeps>): Lists["browse"] 
           }
         : { said: { ...said, remote }, answer, cursor };
     };
-    const parts = await Promise.all(asked.map(readPart));
+    const parts = await readTogether(asked.map(readPart));
 
     const answers = parts.flatMap(({ answer }) => answer ?? []);
     if (parts.every(({ error }) => error !== undefined)) {

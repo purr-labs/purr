@@ -506,9 +506,10 @@ export const createRouter = (deps: {
    * fewer than two, except one left while two or more are stored and the default identity
    * cannot act (binding to the default would open the PR signed out). `trial`: the live
    * ones' contexts in `live()` order (the default first, then pinned contexts in creation
-   * order), the only ones routing reads through.
+   * order), the only ones routing reads through. `isMoving`: the default has yet to follow another
+   * purr's change. It is read through as nobody then, neither the user before nor the next.
    */
-  const gather = (exclude: string | undefined): Gathered | null => {
+  const gather = (exclude: string | undefined, isMoving: boolean): Gathered | null => {
     const census = identityCensus(contexts);
     const stored = census.acting.filter((i) => i.userId !== exclude);
     const defaultUserId = contexts.defaultIdentity()?.userId ?? null;
@@ -522,7 +523,8 @@ export const createRouter = (deps: {
     const trial = new Map<string, IdentityContext>();
     const generations = new Map<string, number>();
     for (const ctx of contexts.live()) {
-      const userId = ctx.kind === "default" ? defaultUserId : ctx.kind.pinned;
+      if (isMoving && ctx.kind === "default") continue;
+      const userId = ctx.kind === "default" ? ctx.account.servedUserId() : ctx.kind.pinned;
       if (userId !== null && stored.some((i) => i.userId === userId)) {
         trial.set(userId, ctx);
         generations.set(userId, ctx.account.generation());
@@ -544,6 +546,7 @@ export const createRouter = (deps: {
     among: readonly string[],
     trial: ReadonlyMap<string, IdentityContext>,
     repo: string,
+    stillServes: (ctx: IdentityContext, userId: string) => boolean,
   ): Promise<RoutingInput> => {
     const asked = await Promise.all(
       among.map(async (userId): Promise<[string, RepoPermission]> => {
@@ -553,7 +556,7 @@ export const createRouter = (deps: {
           (signal) => ctx.github.repoPermission(repo, { signal }),
           (): RepoPermission => "unknown",
         );
-        return [userId, permission];
+        return [userId, stillServes(ctx, userId) ? permission : "unknown"];
       }),
     );
     return { ...input, permissions: new Map([...input.permissions, ...asked]) };
@@ -600,6 +603,15 @@ export const createRouter = (deps: {
     let noSuchPr = false;
     /** A read in this call failed (a timeout, say): no confirming read waits after it. */
     let failed = false;
+
+    /**
+     * Whether what was just read through `ctx` was read as `userId`: a lease can follow another
+     * purr's switch, away and perhaps back, which takes two generations or more. The first check
+     * of a user takes one.
+     */
+    const stillServes = (ctx: IdentityContext, userId: string): boolean =>
+      contexts.readingAs(ctx).userId === userId &&
+      ctx.account.generation() - (generations.get(userId) ?? Number.NaN) <= 1;
 
     /**
      * Records what `read` (through `ctx`, from `generation`, the one `gather` matched to
@@ -666,6 +678,7 @@ export const createRouter = (deps: {
         (signal) => ctx.github.routingRead(repo, ref.number, { signal }),
         timedOut,
       );
+      if (!stillServes(ctx, userId)) return { kind: "skipped" };
       observe(ctx, userId, generation, read);
       return read;
     };
@@ -834,7 +847,7 @@ export const createRouter = (deps: {
             (): RepoInvolvementRead => "failed",
             REPO_INVOLVEMENT_TIMEOUT_MS,
           );
-          if (read === "skipped" || read === "failed") return null;
+          if (read === "skipped" || read === "failed" || !stillServes(ctx, userId)) return null;
           if (store !== null && contexts.isLive(ctx) && ctx.account.generation() === generation) {
             store.setRepoInvolvement(userId, repo, read, new Date(now()).toISOString());
           }
@@ -863,7 +876,7 @@ export const createRouter = (deps: {
       decision = decide(state);
     }
     if (decision.kind === "needs-permissions") {
-      state = await askPermissions(state, decision.among, trial, repo);
+      state = await askPermissions(state, decision.among, trial, repo, stillServes);
     }
     return state;
   };
@@ -872,26 +885,54 @@ export const createRouter = (deps: {
     async route(ref, { via = [], exclude }) {
       let candidates: Candidates | null = null;
       let named: readonly string[] = [];
-      try {
-        const gathered = gather(exclude);
-        if (gathered === null) return null;
-        candidates = gathered.candidates;
+      /** What is decided with no request (and no reach read), or what the reads begin with. */
+      const begin = (isMoving: boolean) => {
+        const gathered = gather(exclude, isMoving);
+        candidates = gathered?.candidates ?? null;
+        if (gathered === null) return { decided: null };
+        const [first, ...others] = gathered.candidates;
         // The only identity that can act opens it, with no read: the last one standing.
-        if (candidates.length === 1) {
-          return {
-            outcome: { userId: candidates[0].userId, step: 7, guess: null, notFound: false },
-            input: unread(candidates, null, []),
-          };
+        if (others.length === 0) {
+          const outcome = { userId: first.userId, step: 7, guess: null, notFound: false } as const;
+          return { decided: { outcome, input: unread(gathered.candidates, null, []) } };
         }
         const isCandidate = (userId: string | null): userId is string =>
           userId !== null && gathered.candidates.some((c) => c.userId === userId);
         named = via.filter(isCandidate);
         const lookedUp = deps.choices().lookup(ref.owner, ref.repo)?.userId ?? null;
         const remembered = isCandidate(lookedUp) ? lookedUp : null;
-        const base = unread(candidates, remembered, named);
-        // Steps 2 and 3 decide with no request (and no reach read).
-        if (remembered !== null || named.length === 1) return resultOf(base);
-        return resultOf(await readAll(base, gathered, ref));
+        const base = unread(gathered.candidates, remembered, named);
+        // Steps 2 and 3.
+        if (remembered !== null || named.length === 1) return { decided: resultOf(base) };
+        return { decided: undefined, base, gathered };
+      };
+      try {
+        const following = contexts.follow();
+        let start = begin(following !== null);
+        if (following !== null && start.decided === undefined) {
+          // The default is read through first of all, as whom it follows to. It may be long in
+          // following (a keychain prompt); the others are then read without it.
+          await withinDeadline(
+            () => following,
+            () => {},
+          );
+          const isMoving = contexts.hasToFollow();
+          start = begin(isMoving);
+          if (isMoving && start.decided === undefined) {
+            const result = resultOf(await readAll(start.base, start.gathered, ref));
+            const { userId, guess } = result.outcome;
+            const isDefault = result.input.candidates.some(
+              (c) => c.userId === userId && c.isDefault,
+            );
+            if (guess === null || !isDefault) return result;
+            // A guess at the user it follows to: binding to them waits for the follow in any case,
+            // and with it they can be read. Once only, whatever it came to.
+            await contexts.follow();
+            start = begin(contexts.hasToFollow());
+          }
+        }
+        if (start.decided !== undefined) return start.decided;
+        return resultOf(await readAll(start.base, start.gathered, ref));
       } catch (error) {
         console.error("purr: routing failed; the PR opens as an unchecked guess:", error);
         return candidates === null ? null : resultOf(unread(candidates, null, named));

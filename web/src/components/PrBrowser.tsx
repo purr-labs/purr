@@ -140,7 +140,13 @@ import {
 } from "../lib/finderInput.ts";
 import { openInBrowser } from "../lib/openInBrowser.ts";
 import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
-import { initialScope, scopeLabel, scopeMenuChoices, widen } from "../lib/finderScope.ts";
+import {
+  bareNumberRepo,
+  initialScope,
+  scopeLabel,
+  scopeMenuChoices,
+  widen,
+} from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { patHintMessage } from "../lib/patHints.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
@@ -3055,7 +3061,7 @@ const PrBrowserInner = (): ReactNode => {
   const classifySearch = (text: string): FinderInput =>
     classifyFinderInput(text, {
       origins: originsOf(accounts),
-      repo: knownScope === null ? null : (scope.repoPath ?? currentRepo?.nameWithOwner),
+      repo: bareNumberRepo(knownScope, currentRepo?.nameWithOwner),
     });
   const classifiedSearch = classifySearch(trimmedSearch);
   const debouncedSearch = useDebouncedValue(trimmedSearch, 300);

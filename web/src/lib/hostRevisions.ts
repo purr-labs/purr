@@ -36,14 +36,14 @@ export interface HeldHost {
 export interface HeldHosts {
   /** Raised by every change, so of two of these the later one is known (`shareHosts`). */
   readonly version: number;
-  /** Which server process the numbers are of: another one counts from the start again. */
-  readonly process: number;
+  /** The server process the numbers are of (`HostsPayload.bootId`): another one's say nothing here. */
+  readonly process: string | null;
   /** The number of the answer the list of servers is from. */
   readonly seq: number;
   readonly hosts: readonly HeldHost[];
 }
 
-const NONE_HELD: HeldHosts = { version: 0, process: 0, seq: -1, hosts: [] };
+const NONE_HELD: HeldHosts = { version: 0, process: null, seq: -1, hosts: [] };
 
 /** `heldHostsKey`'s hash, spelled here because the two modules import each other. */
 const heldHostsHash = hashKey(["global", "hosts"]);
@@ -276,16 +276,41 @@ export const holdHosts = async (next: Omit<HeldHosts, "version">): Promise<void>
   }
 };
 
-/** What was held as a read of the servers was sent (`askedNow`). */
-export interface AskedFrom {
-  readonly process: number;
-  readonly seq: number;
-}
+/**
+ * The server processes the page has met (`HostsPayload.bootId`), each later than those before it:
+ * the last is the live one, and the others are gone.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: a restart is known before any answer of the new process, and an answer names a process, not whether it is gone
+const processes: string[] = [];
 
-/** Taken as a read of the servers is sent, for `adoptHosts` to tell a new server process by. */
-export const askedNow = (): AskedFrom => {
-  const held = heldHosts() ?? NONE_HELD;
-  return { process: held.process, seq: Math.max(held.seq, ...held.hosts.map(({ seq }) => seq)) };
+export const resetProcessesForTests = (): void => {
+  processes.length = 0;
+};
+
+/** The process a read of the servers goes to, as it is sent; null before any was met. */
+export const askedNow = (): string | null => processes.at(-1) ?? null;
+
+/** The event stream opens on `bootId`: whatever answered before, that is the live process. */
+export const processAnnounced = (bootId: string): void => {
+  if (processes.at(-1) === bootId) return;
+  const known = processes.indexOf(bootId);
+  if (known !== -1) processes.splice(known, 1);
+  processes.push(bootId);
+};
+
+/**
+ * Whether an answer of `bootId` to a read that went to `asked` is the live process's. One not met
+ * yet came after the process that was live as it was asked, so it is live now, unless another one
+ * was met meanwhile: then nothing says which is the later. It is taken for gone, as whatever else it
+ * answers on the connection it left open would be, until the event stream says which is live.
+ */
+const isLive = (bootId: string, asked: string | null): boolean => {
+  const live = askedNow();
+  if (bootId === live) return true;
+  if (processes.includes(bootId)) return false;
+  if (asked === live) processes.push(bootId);
+  else processes.unshift(bootId);
+  return asked === live;
 };
 
 /** `entry` as held from now on; what a server that isn't ready doesn't say stays as it was. */
@@ -306,22 +331,32 @@ const heldFrom = (entry: HostEntry, seq: number, prior: HeldHost | undefined): H
 
 /**
  * Takes an answer about the servers, resolving once everything a changed account resets is reset.
- * The only writer of what the page holds of them. Of two answers the one with the higher number
- * is the later, server by server, and an earlier one changes nothing. `only` names the server a
- * `GET /api/hosts/<host>` answer is about, which says nothing of the others. `asked` is
- * `askedNow()` from when the read was sent: a process answers no lower than it had by then, so a
- * lower number is a restarted server's, whose numbers start again.
+ * The only writer of what the page holds of them. Of two answers of one server process the one with
+ * the higher number is the later, server by server, and an earlier one changes nothing; nor does
+ * any of a process that is gone. `only` names the server a `GET /api/hosts/<host>` answer is
+ * about, which says nothing of the others. `asked` is `askedNow()` from when the read was sent.
+ *
+ * Whether the answer is of the live process, still so once all is reset: whatever else one says that
+ * isn't, is not to be taken either.
  */
-export const adoptHosts = (
+export const adoptHosts = async (
   answer: HostsPayload,
-  { only, asked }: { only?: string; asked?: AskedFrom } = {},
-): Promise<void> => {
+  { only, asked = askedNow() }: { only?: string; asked?: string | null } = {},
+): Promise<boolean> => {
+  if (!isLive(answer.bootId, asked)) return false;
+  await holdAnswer(answer, only);
+  return answer.bootId === askedNow();
+};
+
+/** Holds what is later than held of an answer of the live process (`adoptHosts`). */
+const holdAnswer = (answer: HostsPayload, only: string | undefined): Promise<void> => {
   const held = heldHosts() ?? NONE_HELD;
-  const restarted = asked !== undefined && asked.process === held.process && answer.seq < asked.seq;
-  const { hosts, seq } = restarted
-    ? { hosts: held.hosts.map((host) => ({ ...host, seq: -1 })), seq: -1 }
-    : held;
-  const process = restarted ? held.process + 1 : held.process;
+  const process = answer.bootId;
+  // Another process counts from the start again.
+  const { hosts, seq } =
+    process === held.process
+      ? held
+      : { hosts: held.hosts.map((host) => ({ ...host, seq: -1 })), seq: -1 };
   const taken = (entry: HostEntry): HeldHost => {
     const prior = hosts.find((host) => host.entry.host === entry.host);
     return prior !== undefined && answer.seq < prior.seq

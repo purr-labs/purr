@@ -873,7 +873,7 @@ void test("a server nobody is signed in to takes nothing from the others", async
 
 // Whose the answer is ----------------------------------------------------------------------------
 
-void test("an answer whose account changed while it was read says the revision it was asked under", async (t) => {
+void test("what was read as an account that changed meanwhile does not go out", async (t) => {
   for (const hosts of [HOSTS, [GHE]] as const) {
     // oxlint-disable-next-line no-await-in-loop -- one server after the other
     const two = await start(t, { hosts });
@@ -881,7 +881,7 @@ void test("an answer whose account changed while it was read says the revision i
     const { account } = two.gh[GHE];
     const before = account.revision();
     const slow = two.gh[GHE].respondWhenGated(SEARCH, page([{ number: 2, hoursAgo: 2 }]));
-    const answer = list(two);
+    const asked = list(two);
     // oxlint-disable-next-line no-await-in-loop -- as above
     await slow.reached();
     // oxlint-disable-next-line no-await-in-loop -- as above
@@ -889,8 +889,17 @@ void test("an answer whose account changed while it was read says the revision i
     assert.notEqual(account.revision(), before);
     slow.release();
     // oxlint-disable-next-line no-await-in-loop -- as above
-    const stamp = (await answer).stamps.find(({ host }) => host === GHE);
-    assert.equal(stamp?.revision, before);
+    const { rows, stamps, next, hosts: said } = await asked;
+    assert.deepEqual(numbersOf({ rows }), hosts.length > 1 ? [1] : []);
+    assert.deepEqual(
+      stamps.filter(({ host }) => host === GHE),
+      [],
+    );
+    assert.equal(next?.[GHE], undefined);
+    assert.deepEqual(
+      said.find(({ host }) => host === GHE),
+      { host: GHE, status: "loading", retryAfterMs: 1000 },
+    );
   }
 });
 
@@ -1077,7 +1086,7 @@ void test("signed out, the only account's place is refused and its first page sa
   assert.deepEqual([host?.remote?.status, host?.remote?.code], ["error", "signed-out"]);
 });
 
-void test("a list asked for as its account was signed out says whom it was asked as", async (t) => {
+void test("a list asked for as its account was signed out says so, and is of nobody", async (t) => {
   const two = await start(t, { hosts: [DOTCOM] });
   const { account } = two.gh[DOTCOM];
   const revision = account.revision();
@@ -1088,10 +1097,9 @@ void test("a list asked for as its account was signed out says whom it was asked
   });
   const { hosts, stamps } = await list(two);
   assert.equal(hosts[0]?.remote?.code, "signed-out");
-  // The page learns by it that the account it knows has moved.
   assert.notEqual(account.revision(), revision);
-  assert.deepEqual(stamps, [{ host: DOTCOM, identityKey: key(DOTCOM), revision }]);
-  assert.deepEqual((await list(two)).stamps, [], "now nobody is signed in");
+  assert.deepEqual(stamps, []);
+  assert.deepEqual((await list(two)).stamps, [], "as once nobody is signed in");
 });
 
 // The request ------------------------------------------------------------------------------------
@@ -1537,9 +1545,10 @@ void test("recents: this folder's pull requests first, then the saved ones of al
   assert.ok(slots);
   const ghe = slots.phaseOf(GHE);
   assert.ok(ghe.phase === "ready");
-  const own = await ghe.engine.recents();
+  const own = (await ghe.engine.recents())();
+  assert.ok(own);
   const [{ pr } = assert.fail("GHE has a saved session")] = own.saved;
-  t.mock.method(ghe.engine, "recents", async () => ({
+  t.mock.method(ghe.engine, "recents", async () => () => ({
     ...own,
     cwd: [{ ...pr, number: 3, locator: two.locator(GHE, 3), source: "open" as const }],
   }));

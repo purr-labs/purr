@@ -17,7 +17,7 @@
 // on number/title/branch — which is what "then the scoring might make more
 // sense" (feedback #19) asks for.
 
-import { ALL_SCOPE, type PrRefPayload, type ScopePayload } from "@purr/api-types";
+import { ALL_SCOPE, type PrRefPayload, type ScopePayload, type TypedUnder } from "@purr/api-types";
 
 import { persistSession, readSession } from "./uiState.ts";
 
@@ -31,6 +31,21 @@ export const scopeLabel = (scope: ScopePayload): string | null =>
  * the chip reads as one character to the left of the caret.
  */
 export const widen = (scope: ScopePayload): ScopePayload => scope.wider ?? scope;
+
+/**
+ * The repository a bare `#42` typed under `scope` is on: the chip's, else the one purr was started
+ * in. None while the chip isn't known yet (null), nor under one of a server purr doesn't have: its
+ * number would be read on another server.
+ */
+export const bareNumberRepo = (
+  scope: ScopePayload | null,
+  startedIn: string | undefined,
+): string | null =>
+  scope === null || scope.unserved === true ? null : (scope.repoPath ?? startedIn ?? null);
+
+/** What the server is told of the chip that typed text depends on: nothing for everything. */
+export const typedUnder = ({ kind, scope }: ScopePayload): TypedUnder =>
+  kind === "all" ? {} : { scope };
 
 /** What the chip reads of a PR. */
 type Scoped = Pick<PrRefPayload, "scopes">;

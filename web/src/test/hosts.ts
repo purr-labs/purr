@@ -20,6 +20,7 @@ import {
   defaultRevisionOf,
   heldHosts,
   holdHosts,
+  resetProcessesForTests,
   type HeldHost,
 } from "../lib/hostRevisions.ts";
 import { queryClient } from "../queryClient.ts";
@@ -127,8 +128,12 @@ export const loadingHost = (host: string = TEST_HOST): HostEntry => ({
 });
 
 let number = 0;
-/** What `GET /api/hosts` answers: each call's `seq` is higher than the last one's. */
-export const hostsAnswer = (...hosts: HostEntry[]): HostsPayload => ({ seq: ++number, hosts });
+/** What `GET /api/hosts` answers, of one process: each call's `seq` is higher than the last one's. */
+export const hostsAnswer = (...hosts: HostEntry[]): HostsPayload => ({
+  bootId: "boot",
+  seq: ++number,
+  hosts,
+});
 
 /** `hostsAnswer` of the one server, signed in with the default account's revision `revision`. */
 export const hostsAnswerAs = (revision: string): HostsPayload =>
@@ -222,6 +227,7 @@ export const isHostsUrl = (url: string): boolean => /\/api\/hosts(?:\/[^/]+)?$/.
 /** The one server, loading and with no account known, as a page has it at first. */
 export const resetAccountRevisionForTests = (): void => {
   queryClient.removeQueries({ queryKey: heldHostsKey });
+  resetProcessesForTests();
   void adoptHosts(hostsAnswer(loadingHost()));
 };
 

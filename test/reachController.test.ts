@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { answerRoutingByDefault } from "./helpers/multiAccountServer.ts";
-import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { createInMemorySettingsStore, setActive } from "../src/account/settings.ts";
 import { createInMemoryIdentityReach, type ReachSnapshot } from "../src/reach.ts";
 import {
   createReachController,
@@ -889,4 +889,16 @@ void test("a refresh under a rotated credential that withholds the same SAML org
   await settle();
   assert.deepEqual(s.reach.get("U_octocat")?.needsAuthorising, [{ id: "101", login: "acme" }]);
   assert.deepEqual(s.told, [["U_octocat", ["acme"]]]);
+});
+
+void test("what the default account ran into is noted of the user it served, not of one another purr made active", async (t) => {
+  const { controller, gh, reach } = await setup(t);
+  const { settings } = gh.account;
+  settings.set(setActive(settings.get(), hubot.userId));
+  gh.account.identities();
+  controller.surprise(gh.identities.default, { owner: "acme", saml: true });
+  const refusing = (userId: string) =>
+    reach.get(userId)?.needsAuthorising.map(({ login }) => login) ?? [];
+  assert.deepEqual([refusing("U_octocat"), refusing(hubot.userId)], [["acme"], []]);
+  await settle();
 });

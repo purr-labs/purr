@@ -130,7 +130,7 @@ export const createReachController = (deps: {
   const severalActing = (): boolean => identityCensus(contexts).severalActing;
 
   const userIdOf = (ctx: IdentityContext): string | null =>
-    ctx.kind === "default" ? (contexts.defaultIdentity()?.userId ?? null) : ctx.kind.pinned;
+    ctx.kind === "default" ? ctx.account.servedUserId() : ctx.kind.pinned;
 
   const storedOf = (userId: string): StoredIdentity | null =>
     contexts.default.account.identities().find((i) => i.userId === userId) ?? null;

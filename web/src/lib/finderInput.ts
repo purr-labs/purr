@@ -5,7 +5,7 @@
 // query. The URL rules are the shared ones (`urlInput`, `parsePrRef`), never a
 // second copy.
 
-import { parsePrRef, urlInput, type PrRef } from "@purr/github-refs";
+import { isBareNumber, parsePrRef, urlInput, type PrRef } from "@purr/github-refs";
 
 export type FinderInput =
   /**
@@ -14,9 +14,10 @@ export type FinderInput =
    * a bare number already given its repo): what the server is asked to open (`openPrFromText`)
    * and what the row shows. The client never builds the PR's locator from it. With several
    * servers the reference doesn't say which one a URL is on, so `text` is the URL itself and
-   * `label` what the row shows.
+   * `label` what the row shows. A `bare` number is on whatever repository the scope chip says:
+   * the server is told that chip too (`TypedUnder`).
    */
-  | { kind: "pr"; text: string; fromUrl: boolean; label?: string }
+  | { kind: "pr"; text: string; fromUrl: boolean; label?: string; bare?: true }
   /**
    * A well-formed http(s) link that is not a PR on any origin (another host, or a page that
    * is not a PR): offered as Open in browser.
@@ -41,8 +42,8 @@ const HELD: FinderInput = { kind: "held" };
 
 /**
  * Classifies finder text. `origins` are the servers' web origins, one each (unknown:
- * `undefined`); `repo` is the repository a bare `#N` or `N` resolves against (the scope chip's, else the
- * one purr was started in). Qualified refs classify as `pr` even before an origin is known.
+ * `undefined`); `repo` is the repository a bare `#N` or `N` resolves against (`bareNumberRepo`).
+ * Qualified refs classify as `pr` even before an origin is known.
  */
 export const classifyFinderInput = (
   text: string,
@@ -52,7 +53,8 @@ export const classifyFinderInput = (
   const link = urlInput(trimmed);
   if (link.kind === "text") {
     const ref = parsePrRef(trimmed, { currentRepo: repo });
-    return ref ? prInput(ref, false) : SEARCH;
+    if (!ref) return SEARCH;
+    return isBareNumber(trimmed) ? { ...prInput(ref, false), bare: true } : prInput(ref, false);
   }
   // A URL: never search text.
   if (link.kind === "unusable") return HELD;

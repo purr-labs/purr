@@ -47,6 +47,7 @@ import {
   type RemoteSearchState,
   type ScopePayload,
   type SearchResultPr,
+  type TypedUnder,
 } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Box, Button, Chip, Kbd, Menu } from "@/ui";
@@ -55,7 +56,14 @@ import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { useResolvedPr } from "../queries/resolve.ts";
 import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
 import { hasDetails, refOf } from "../lib/prRef.ts";
-import { initialScope, scopeLabel, scopeMenuChoices, widen } from "../lib/finderScope.ts";
+import {
+  bareNumberRepo,
+  initialScope,
+  scopeLabel,
+  scopeMenuChoices,
+  typedUnder,
+  widen,
+} from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { classifyFinderInput, searchable, type FinderInput } from "../lib/finderInput.ts";
@@ -702,15 +710,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // never reaches GitHub's search; typed text (a typed PR reference too) searches as before. A bare `#42` resolves against the CHIP's repo when there is one
   // (the chip is the more specific statement of intent), falling back to gh's resolved base
   // repo; a full `owner/repo#N` or URL ignores the chip — it is explicit. A pasted URL opens
-  // here only when it is on a server's web origin.
-  const bareNumberRepo =
-    knownScope === null ? null : (scope.repoPath ?? currentRepo?.nameWithOwner ?? null);
+  // here only when it is on a server's web origin. What depends on the chip is sent with it.
+  const numberRepo = bareNumberRepo(knownScope, currentRepo?.nameWithOwner);
   const origins = useMemo(() => originsOf(accounts), [accounts]);
   const classify = (text: string): FinderInput =>
-    classifyFinderInput(text, { origins, repo: bareNumberRepo });
+    classifyFinderInput(text, { origins, repo: numberRepo });
   const classified = useMemo(
-    () => (isCommandMode ? null : classifyFinderInput(query, { origins, repo: bareNumberRepo })),
-    [isCommandMode, query, origins, bareNumberRepo],
+    () => (isCommandMode ? null : classifyFinderInput(query, { origins, repo: numberRepo })),
+    [isCommandMode, query, origins, numberRepo],
   );
   const debouncedQuery = useDebouncedValue(isCommandMode ? "" : trimmedQuery, SEARCH_DEBOUNCE_MS);
   // The debounced value is classified again: what is sent is what was typed AND is search text.
@@ -738,10 +745,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     void client.invalidateQueries({ queryKey: recentPrsKey() });
   }, [client]);
 
-  const openFreeText = (text: string): void => {
+  const openFreeText = (text: string, under?: TypedUnder): void => {
     setOpening(true);
     setFailure(null);
-    openPrFromText(text)
+    openPrFromText(text, { under })
       .catch((error: unknown) => {
         setFailure(`Could not open: ${error instanceof Error ? error.message : String(error)}`);
       })
@@ -751,9 +758,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // A PR reference renders an immediate top row — no search round-trip; the same parse the
   // server's own Enter path uses. A link on another host renders "Open in browser" instead.
   const pasted = classified?.kind === "pr" ? classified.text : null;
+  const pastedUnder = useMemo(
+    () => (classified?.kind === "pr" && classified.bare === true ? typedUnder(scope) : undefined),
+    [classified, scope],
+  );
   const pastedLabel = classified?.kind === "pr" ? (classified.label ?? classified.text) : null;
   // The pasted PR as the server reads it: its locator dedupes the row below against the list.
-  const pastedResolution = useResolvedPr("pasted", pasted);
+  const pastedResolution = useResolvedPr("pasted", pasted, pastedUnder);
   const pastedLocator = pastedResolution.data?.ref?.locator ?? null;
   const externalUrl = classified?.kind === "external" ? classified.url : null;
   const pastedRow = useMemo((): ActionRow | null => {
@@ -769,10 +780,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     return {
       key: `open-ref:${pasted}`,
       label: `Open ${pastedLabel}`,
-      run: () => openFreeText(pasted),
+      run: () => openFreeText(pasted, pastedUnder),
       kind: "ref",
     };
-  }, [pasted, pastedLabel, externalUrl]);
+  }, [pasted, pastedUnder, pastedLabel, externalUrl]);
 
   // Clearing the input drops the remote tier INSTANTLY, without waiting out the
   // debounce: `keepPreviousData` would otherwise keep the last query's hits (and
@@ -1041,7 +1052,9 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       if (knownScope === null) return;
       const selected = results[activeIndex - resultOffset];
       if (selected) open(selected);
-      else if (query.trim() && classified?.kind !== "external") openFreeText(query.trim());
+      // Under a chip of a server purr doesn't have, words name nothing: the status line says why.
+      else if (query.trim() && classified?.kind !== "external" && !scope.unserved)
+        openFreeText(query.trim(), typedUnder(scope));
     }
   };
 
@@ -1281,7 +1294,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           placeholder={
             isCommandMode
               ? "Type a command or action…"
-              : knownScope === null
+              : knownScope === null || knownScope.unserved === true
                 ? undefined
                 : chipLabel === null
                   ? "Search all of GitHub — repo/title, #number, branch, URL…"

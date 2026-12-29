@@ -27,6 +27,7 @@ import {
   extractBrowseTarget,
   isCovered,
   pickAllBrowseIdentity,
+  type MergedBrowseOutcome,
   type MergedBrowseRequest,
   type SourceRead,
 } from "../src/browseMerged.ts";
@@ -145,7 +146,7 @@ const REQUEST: Asked = {
 
 interface Harness {
   gh: FakeGitHub;
-  merged: (request: Asked) => ReturnType<ReturnType<typeof createMergedBrowser>>;
+  merged: (request: Asked) => Promise<MergedBrowseOutcome>;
   clock: { advance: (ms: number) => void; now: () => number };
   ctxOf: (userId: string) => IdentityContext;
   /** Every user the merged browser looked up a context for. */
@@ -192,13 +193,21 @@ const setup = async (
       return hidden.has(userId) ? null : gh.identities.liveFor({ userId });
     },
     loaded: opts.loaded ?? ((ctx) => gh.identities.loaded(ctx)),
+    isFollowing: (userId) => gh.identities.isFollowing(userId),
+    readingAs: (ctx) => gh.identities.readingAs(ctx),
+    stands: (reading) => gh.identities.stands(reading),
     browserOf,
     identityKeyOf: key,
     now,
   });
   return {
     gh,
-    merged: (request) => merged({ ...request, grace: createGrace(opts.graceMs ?? 1_000) }),
+    merged: async (request) => {
+      const grace = createGrace(opts.graceMs ?? 1_000);
+      const outcome = (await merged({ ...request, grace }))();
+      assert.ok(outcome, "none of its accounts is left");
+      return outcome;
+    },
     clock: { advance: (ms) => (time += ms), now },
     lookedUp,
     hidden,

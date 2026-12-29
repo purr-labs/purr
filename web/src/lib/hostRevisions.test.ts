@@ -49,7 +49,14 @@ import {
   useRefreshIdentityReach,
 } from "../queries/auth.ts";
 import { makeAuth, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
-import { hostsAnswer, launchAnswer, loadingHost, readyHost, withRevision } from "../test/hosts.ts";
+import {
+  hostsAnswer,
+  launchAnswer,
+  loadingHost,
+  readyHost,
+  resetAccountRevisionForTests,
+  withRevision,
+} from "../test/hosts.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { accountsOf, accountsOn, originOn } from "./accounts.ts";
 import {
@@ -60,6 +67,7 @@ import {
   heldHosts,
   hostNamed,
   onAccountRevisionChange,
+  resetProcessesForTests,
   revisionOf,
   shareHosts,
 } from "./hostRevisions.ts";
@@ -68,6 +76,7 @@ import {
   handleEventsHello,
   handleEventsOpen,
   handleHostsChanged,
+  resetBootIdForTests,
 } from "./events.ts";
 
 const A = "github.com";
@@ -183,6 +192,7 @@ const STAMPS = [stamp(A, ALICE, "alice.1"), stamp(A, WORK, "work.1"), stamp(B, B
 let harness: ProductionHarness;
 beforeEach(() => {
   resetUi();
+  resetBootIdForTests();
   harness = createProductionHarness();
 });
 afterEach(() => {
@@ -399,20 +409,153 @@ describe("which answer about the servers is taken", () => {
     expect(heldHosts()?.hosts.map((host) => host.entry.host)).toEqual([B]);
   });
 
+  /** The answer numbered `seq` of the server process `bootId`, whose accounts are `accounts`. */
+  const answerOf = (
+    bootId: string,
+    seq: number,
+    { alice = "alice.1", bob = "bob.1" }: { alice?: string; bob?: string } = {},
+  ): HostsPayload => ({ bootId, seq, hosts: [hostA({ alice }), hostB(bob)] });
+  /** What `answer` says of A alone, as `GET /api/hosts/<A>` answers it. */
+  const ofA = ({ hosts, ...said }: HostsPayload): HostsPayload => ({
+    ...said,
+    hosts: hosts.filter(({ host }) => host === A),
+  });
+  const hello = (bootId: string): void => handleEventsHello(JSON.stringify({ bootId }));
+
   it("a restarted server's lower numbers are taken, and the old order holds among them", async () => {
-    const answer = (seq: number, alice: string): HostsPayload => ({
-      seq,
-      hosts: [hostA({ alice })],
-    });
-    await adoptHosts(answer(90, "alice.1"));
+    await adoptHosts(answerOf("old", 90));
     // Two reads go out to the restarted server, and the earlier answer arrives last.
     const [first, second] = [askedNow(), askedNow()];
-    await adoptHosts(answer(4, "alice.9"), { asked: second });
+    await adoptHosts(answerOf("new", 4, { alice: "alice.9" }), { asked: second });
     expect(defaultRevisionOf(A)).toBe("alice.9");
-    await adoptHosts(answer(3, "alice.8"), { asked: first });
+    await adoptHosts(answerOf("new", 3, { alice: "alice.8" }), { asked: first });
     expect(defaultRevisionOf(A)).toBe("alice.9");
-    await adoptHosts(answer(5, "alice.10"), { asked: askedNow() });
+    await adoptHosts(answerOf("new", 5, { alice: "alice.10" }), { asked: askedNow() });
     expect(defaultRevisionOf(A)).toBe("alice.10");
+  });
+
+  it.each([
+    ["the list, then the list", false, false],
+    ["the list, then one server", false, true],
+    ["one server, then the list", true, false],
+    ["one server, then one server", true, true],
+  ])(
+    "an answer of a process that is gone changes nothing, whatever its number: %s",
+    async (_reads, newIsOne, oldIsOne) => {
+      const before = { alice: "alice.1", bob: "bob.1" };
+      const now = { alice: "alice.9", bob: "bob.9" };
+      const adopt = async (
+        answer: HostsPayload,
+        one: boolean,
+        asked: ReturnType<typeof askedNow>,
+      ): Promise<boolean> =>
+        await adoptHosts(one ? ofA(answer) : answer, one ? { only: A, asked } : { asked });
+
+      await adoptHosts(answerOf("old", 90, before));
+      const [first, second] = [askedNow(), askedNow()];
+      await adopt(answerOf("new", 4, now), newIsOne, second);
+      const taken = heldHosts();
+      expect(defaultRevisionOf(A)).toBe("alice.9");
+      await adopt(answerOf("old", 91, before), oldIsOne, first);
+      expect(heldHosts()).toBe(taken);
+      // Nor one that was asked for once the restart was known, over a connection left open.
+      await adopt(answerOf("old", 92, before), oldIsOne, askedNow());
+      expect(heldHosts()).toBe(taken);
+      await adopt(answerOf("new", 5, { ...now, alice: "alice.10" }), oldIsOne, askedNow());
+      expect(defaultRevisionOf(A)).toBe("alice.10");
+      await adoptHosts(answerOf("new", 6, { ...now, alice: "alice.10" }), { asked: askedNow() });
+      expect(defaultRevisionOf(B)).toBe("bob.9");
+    },
+  );
+
+  it("the event stream's word of a restart is enough: the last answer of the one before is late", async () => {
+    await adoptHosts(answerOf("old", 90));
+    hello("old");
+    const asked = askedNow();
+    hello("new");
+    await adoptHosts(answerOf("old", 91, { alice: "alice.2" }), { asked });
+    await adoptHosts(ofA(answerOf("old", 92, { alice: "alice.2" })), { only: A, asked });
+    expect(defaultRevisionOf(A)).toBe("alice.1");
+    // The read that was under way as the server restarted may be the new one's to answer.
+    await adoptHosts(answerOf("new", 1, { alice: "alice.9" }), { asked });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+  });
+
+  it("says whether the answer is of the running one, also when that is told as it is taken", async () => {
+    expect(await adoptHosts(answerOf("old", 90))).toBe(true);
+    // An earlier one of the same process is its own still.
+    expect(await adoptHosts(answerOf("old", 89), { asked: askedNow() })).toBe(true);
+    const off = onAccountRevisionChange(() => hello("new"));
+    const taken = adoptHosts(answerOf("old", 91, { alice: "alice.2" }), { asked: askedNow() });
+    expect(await taken).toBe(false);
+    off();
+    expect(await adoptHosts(answerOf("old", 92), { asked: askedNow() })).toBe(false);
+    expect(await adoptHosts(answerOf("new", 1), { asked: askedNow() })).toBe(true);
+  });
+
+  it("the process before may answer first: the restart is told by the next answer", async () => {
+    await adoptHosts(answerOf("old", 90));
+    const [first, second] = [askedNow(), askedNow()];
+    await adoptHosts(answerOf("old", 91, { alice: "alice.2" }), { asked: first });
+    expect(defaultRevisionOf(A)).toBe("alice.2");
+    await adoptHosts(answerOf("new", 4, { alice: "alice.9" }), { asked: second });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+  });
+
+  it("a new process with the higher number is another one too", async () => {
+    await adoptHosts(answerOf("old", 2));
+    const asked = askedNow();
+    await adoptHosts(answerOf("new", 5, { alice: "alice.9" }), { asked });
+    await adoptHosts(answerOf("old", 6), { asked });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+    // Its own lower number is no restart.
+    await adoptHosts(answerOf("new", 4, { alice: "alice.8" }), { asked });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+  });
+
+  it("a page whose first answers are of two processes rests on the one its event stream is on", async () => {
+    for (const [first, second] of [
+      ["old", "new"],
+      ["new", "old"],
+    ] as const) {
+      resetAccountRevisionForTests();
+      harness.client.removeQueries({ queryKey: heldHostsKey });
+      resetProcessesForTests();
+      const asked = askedNow();
+      const said = { old: "alice.1", new: "alice.9" };
+      await adoptHosts(answerOf(first, 7, { alice: said[first] }), { asked });
+      await adoptHosts(answerOf(second, 7, { alice: said[second] }), { asked });
+      expect(defaultRevisionOf(A)).toBe(said[first]);
+      hello("new");
+      await adoptHosts(answerOf("new", 8, { alice: "alice.9" }), { asked: askedNow() });
+      expect(defaultRevisionOf(A)).toBe("alice.9");
+      await adoptHosts(answerOf("old", 99), { asked });
+      expect(defaultRevisionOf(A)).toBe("alice.9");
+    }
+  });
+
+  it("the event stream has the last word, also on a process taken for gone", async () => {
+    await adoptHosts(answerOf("new", 4, { alice: "alice.9" }));
+    // One closing, never met before, answers over a connection left open: nothing tells it apart.
+    await adoptHosts(answerOf("old", 91), { asked: askedNow() });
+    expect(defaultRevisionOf(A)).toBe("alice.1");
+    hello("new");
+    await adoptHosts(answerOf("new", 4, { alice: "alice.9" }), { asked: askedNow() });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+    await adoptHosts(answerOf("old", 92), { asked: askedNow() });
+    expect(defaultRevisionOf(A)).toBe("alice.9");
+  });
+
+  it("each restart is known: the ones before it are all gone", async () => {
+    await adoptHosts(answerOf("one", 90));
+    const old = askedNow();
+    await adoptHosts(answerOf("two", 50, { alice: "alice.2" }), { asked: askedNow() });
+    await adoptHosts(answerOf("three", 1, { alice: "alice.3" }), { asked: askedNow() });
+    for (const gone of ["one", "two"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one answer after the other
+      await adoptHosts(answerOf(gone, 99), { asked: old });
+      expect(defaultRevisionOf(A)).toBe("alice.3");
+    }
   });
 
   it("a later answer stored while a read lands is not put back by it", async () => {
@@ -473,7 +616,7 @@ describe("which answer about the servers is taken", () => {
       .resolve(launchAnswer(hostsAnswer(hostA(), hostB("bob.3"))));
     await harness.advance(0);
     expect(defaultRevisionOf(B)).toBe("bob.3");
-    handleEventsHello(JSON.stringify({ bootId: "one" }));
+    handleEventsHello(JSON.stringify({ bootId: "boot" }));
     await harness.advance(0);
     expect(asked()).toEqual([]);
     handleEventsHello(JSON.stringify({ bootId: "two" }));
@@ -652,7 +795,7 @@ describe("rows read as several accounts", () => {
   });
 
   it("the dashboard goes by an account once that has loaded, not as its revision is learned", async () => {
-    const say = (revision: string | null, loading?: true): Promise<void> =>
+    const say = (revision: string | null, loading?: true): Promise<boolean> =>
       adoptHosts(hostsAnswer(withRevision(hostA(), WORK, { revision, loading })));
     await say(null);
     const unknown = browsePrefix();

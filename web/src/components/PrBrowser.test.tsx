@@ -1939,26 +1939,40 @@ describe("PrBrowser author filter and remote typed search", () => {
     expect(document.activeElement).toBe(container.querySelector("[data-pr-browser]"));
   });
 
-  it("the chip of a server purr no longer has stays, and says so", async () => {
+  it("the chip of a server purr no longer has stays, says so, and opens nothing typed under it", async () => {
+    const asked: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(
-        listsFetch(async (path: string) =>
-          path.startsWith("/api/lists/browse")
+        listsFetch(async (path: string) => {
+          asked.push(path);
+          return path.startsWith("/api/lists/browse")
             ? Response.json(
                 { error: "purr serves no server gone.example.com", code: "unserved-host" },
                 { status: 404 },
               )
-            : Response.json({ prs: [] }),
-        ),
+            : Response.json({ prs: [] });
+        }),
       ),
     );
-    setLandingScope(repoScope("octo/purr", { host: "gone.example.com", several: true }));
+    setLandingScope(
+      repoScope("octo/purr", { host: "gone.example.com", several: true, unserved: true }),
+    );
     renderBrowser();
     expect(await screen.findByText(/purr serves no server gone\.example\.com/)).toBeDefined();
     expect(
       screen.getByLabelText("Scope: octo/purr · gone.example.com. Change scope"),
     ).toBeDefined();
+    asked.length = 0;
+    const filter = screen.getByPlaceholderText("Filter…");
+    for (const text of ["#42", "42", "octo", "gone"]) {
+      fireEvent.change(filter, { target: { value: text } });
+      fireEvent.keyDown(filter, { key: "Enter" });
+    }
+    // oxlint-disable-next-line no-promise-executor-return -- past the debounce
+    await act(async () => await new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(asked).toEqual([]);
+    expect(useUi.getState().pr).toBeNull();
   });
 
   it("disables the Author control under 'Created' with a tooltip, omits authors from the request, and restores them when switching back", async () => {

@@ -346,9 +346,9 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
     return state;
   };
 
-  /** The stored identity this controller writes as. */
+  /** The identity this controller writes as. */
   const ownUserId = (): string | null =>
-    account?.storedUserId() ?? currentOrLastKnownPrincipal()?.userId ?? null;
+    account?.servedUserId() ?? currentOrLastKnownPrincipal()?.userId ?? null;
 
   /** False once `state` was forgotten or replaced (an account change): it writes nothing more. */
   const isCurrent = (state: PrSyncState): boolean =>

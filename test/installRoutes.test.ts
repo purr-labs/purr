@@ -109,21 +109,22 @@ const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): 
   },
   readAs: (asked) => {
     const [identityKey] = readerOn(host);
-    return {
+    return () => ({
       as: Object.fromEntries(asked.map(({ locator }) => [locator, identityKey])),
+      moved: new Set(),
       stamps: asked.length === 0 ? [] : [{ host, identityKey, revision: `${host} now` }],
-    };
+    });
   },
   search: async (query, scope) => {
     told.push([`${host} search`, query, scope]);
-    return { prs: [], remote: OK, stamps: [] };
+    return () => ({ prs: [], remote: OK, stamps: [] });
   },
-  recents: async () => ({ cwd: [], saved: [], stamps: [] }),
+  recents: async () => () => ({ cwd: [], saved: [], stamps: [] }),
   presence: (window, hints) => told.push([`${host} presence`, window, hints]),
   whitespaceModeChanged: (before, after) => told.push([`${host} whitespace`, before, after]),
   browse: async (request, { after, tagged }) => {
     told.push([`${host} browse`, request.scope, request.identities, after, tagged]);
-    return { rows: [], sources: [], stamps: [], total: 0, remote: OK };
+    return () => ({ rows: [], sources: [], stamps: [], total: 0, remote: OK });
   },
   accountCount: () => 1,
   canAct: () => false,
@@ -139,6 +140,17 @@ const describing = (host: string): HostDescriptor => ({
   webOrigin: `https://${host}`,
   capabilities: { ...providerCapabilities(host), merge: host === DOTCOM },
 });
+
+/** The one local change there is. */
+const LOCAL_CHANGES: InstallDeps["localChanges"] = {
+  describe: () => ({
+    needsAccount: false,
+    capabilities: LOCAL_TEST_COLUMN,
+    providerName: TEST_PROVIDER,
+  }),
+  activity: async () => withHead("local head"),
+  identity: async () => titled("local"),
+};
 
 interface Setup {
   /** What each host answers in place of `handMade`'s, by its name, in the order it is served. */
@@ -174,15 +186,7 @@ const install = (
   const routes = createInstallRoutes({
     hosts: slots,
     dispatch: createChangeDispatch({ providers: PROVIDERS, hosts: new Set(Object.keys(hosts)) }),
-    localChanges: {
-      describe: () => ({
-        needsAccount: false,
-        capabilities: LOCAL_TEST_COLUMN,
-        providerName: TEST_PROVIDER,
-      }),
-      activity: async () => withHead("local head"),
-      identity: async () => titled("local"),
-    },
+    localChanges: LOCAL_CHANGES,
     owners: {
       connect: () => () => {},
       lease: (...update) => {
@@ -469,12 +473,16 @@ void test("tab titles and activity say whom they were read as, taken before they
   let reads = 0;
   const revision = (): string => `after ${reads} reads`;
   const moving: Partial<HostAnswers> = {
-    readAs: (asked) => ({
-      as: Object.fromEntries(asked.map(({ locator }) => [locator, readerOn(GHE)[0]])),
-      stamps: asked
-        .map(() => ({ host: GHE, identityKey: readerOn(GHE)[0], revision: revision() }))
-        .slice(0, 1),
-    }),
+    readAs: (asked) => {
+      const readers = {
+        as: Object.fromEntries(asked.map(({ locator }) => [locator, readerOn(GHE)[0]])),
+        moved: new Set<string>(),
+        stamps: asked
+          .map(() => ({ host: GHE, identityKey: readerOn(GHE)[0], revision: revision() }))
+          .slice(0, 1),
+      };
+      return () => readers;
+    },
     identity: async (asked) => {
       reads += 1;
       return {
@@ -510,6 +518,37 @@ void test("tab titles and activity say whom they were read as, taken before they
       hosts: [{ host: DOTCOM, status: "ok" }],
       stamps: [{ host: DOTCOM, identityKey: readerOn(DOTCOM)[0], revision: `${DOTCOM} now` }],
     },
+  );
+});
+
+void test("activity: a tab whose account changed while a local provider was asked is left out", async (t) => {
+  let moved = false;
+  const other = `${ON_DOTCOM.slice(0, -1)}2`;
+  const readAs: HostAnswers["readAs"] = () => () => ({
+    as: { [ON_DOTCOM]: "octocat", ...(moved ? {} : { [other]: "hubot" }) },
+    moved: new Set(moved ? [other] : []),
+    stamps: [{ host: DOTCOM, identityKey: "octocat", revision: "now" }],
+  });
+  const { ask } = install(t, {
+    hosts: { [DOTCOM]: { readAs } },
+    deps: {
+      localChanges: {
+        ...LOCAL_CHANGES,
+        activity: async () => {
+          moved = true;
+          return withHead("local head");
+        },
+      },
+    },
+  });
+  const { activity, hosts, stamps } = activityOf(
+    await ask("GET /api/lists/activity", { query: { prs: [ON_DOTCOM, other, LOCAL].join(",") } }),
+  );
+  assert.deepEqual(listedIn(activity), [ON_DOTCOM, LOCAL]);
+  assert.deepEqual(hosts, [{ host: DOTCOM, status: "loading", retryAfterMs: 1000 }]);
+  assert.deepEqual(
+    stamps.map(({ identityKey }) => identityKey),
+    ["octocat"],
   );
 });
 

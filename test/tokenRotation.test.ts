@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AccountChangedError,
@@ -1454,6 +1454,7 @@ void test("credential shares a failed rotation and keeps the rotated pair unsave
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: () => 1_000_000,
     clientId: "client",
     fetch: async () => {
@@ -1623,6 +1624,7 @@ void test("a hung refresh times out and keeps the pair", async () => {
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: () => 1_000_000,
     clientId: "client_purr",
     timeoutMs: 50,
@@ -3292,6 +3294,7 @@ void test("a forced Try again never joins a save attempt that started under the 
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: timer.now,
     clientId: "client_purr",
     fetch: async () =>
@@ -3352,6 +3355,7 @@ void test("a forced save that cannot get the lock leaves the refusal latched", a
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: timer.now,
     clientId: "client_purr",
     fetch: async () =>
@@ -3402,6 +3406,7 @@ void test("a save retry that cannot get the lock never rejects", async () => {
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: timer.now,
     clientId: "client_purr",
     fetch: async () =>
@@ -3851,13 +3856,8 @@ const signedInRoot = async (t: TestContext, users: string[] = ["1"]) => {
   return { root, ...files, account };
 };
 
-/** Starts `refreshChild.ts` on `root`; resolves once it is stopped inside its refresh request. */
-const refreshingChild = async (
-  t: TestContext,
-  root: string,
-  answer: Record<string, unknown>,
-): Promise<{ finish: () => Promise<RefreshChildReport> }> => {
-  const options: RefreshChildOptions = { root, now: 2_000_000, answer };
+/** Starts `refreshChild.ts`; `report` is what it prints as it ends. */
+const startChild = (t: TestContext, options: RefreshChildOptions) => {
   const child = spawn(
     process.execPath,
     [join(import.meta.dirname, "helpers", "refreshChild.ts"), JSON.stringify(options)],
@@ -3865,10 +3865,23 @@ const refreshingChild = async (
   );
   let out = "";
   child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
-  const closed = once(child, "close");
   t.after(() => {
     if (child.exitCode === null) child.kill("SIGKILL");
   });
+  const report = once(child, "close").then(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- refreshChild.ts prints it
+    () => JSON.parse(out) as RefreshChildReport,
+  );
+  return { child, report };
+};
+
+/** Starts `refreshChild.ts` on `root`; resolves once it is stopped inside its refresh request. */
+const refreshingChild = async (
+  t: TestContext,
+  root: string,
+  answer: Record<string, unknown>,
+): Promise<{ finish: () => Promise<RefreshChildReport> }> => {
+  const { child, report } = startChild(t, { root, now: 2_000_000, answer });
   const { posted, release } = refreshRoot(root);
   while (!existsSync(posted)) {
     assert.equal(child.exitCode, null, "the child ended before it sent its refresh");
@@ -3877,15 +3890,16 @@ const refreshingChild = async (
   return {
     finish: async () => {
       writeFileSync(release, "");
-      await closed;
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- refreshChild.ts prints it
-      return JSON.parse(out) as RefreshChildReport;
+      return await report;
     },
   };
 };
 
 /** One credential over an in-memory store, with what a test decides about each step. */
-const rotating = (answers: (sent: string | null) => Promise<Response> | Response) => {
+const rotating = (
+  answers: (sent: string | null) => Promise<Response> | Response,
+  signIn: { credentialAt?: string } = { credentialAt: "signed-in-1" },
+) => {
   const store = createInMemorySecretStore();
   store.data.set(U1_KEY, serializeCredential(pairOf("p0", 1_000_000)));
   const world: {
@@ -3923,6 +3937,7 @@ const rotating = (answers: (sent: string | null) => Promise<Response> | Response
     now: () => world.now,
     clientId: "client_purr",
     entryNow: () => world.entry,
+    credentialAt: signIn.credentialAt,
     fetch: async (_input, init) => {
       const sent = sentRefreshToken(init);
       world.sent.push(sent);
@@ -3996,6 +4011,7 @@ void test("two processes: one refreshes while the other waits, and adopts the pa
     now: () => 2_000_000,
     clientId: "client_purr",
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     fetch: async () => {
       posts++;
       return new Response(JSON.stringify(REFUSED));
@@ -4240,14 +4256,22 @@ void test("settings that can't be read right after a refresh don't end the sessi
 
 /**
  * An in-memory purr whose settings can stop being readable, and whose refreshes wait for the
- * test: `posted` resolves when the first is sent, `answer()` lets it end. Refreshes after the
- * first are answered as GitHub answers a used-up token when `ref_p0` is sent again.
+ * test: `posted` resolves when the first is sent, `answer()` lets it end, refused when
+ * `world.refuse` is set. A refresh token sent again is answered as GitHub answers a used-up one.
  */
 const interruptible = (data: Parameters<typeof createInMemorySettingsStore>[0]) => {
   const saved = createInMemorySettingsStore(data);
   const secrets = createInMemorySecretStore();
   secrets.data.set(U1_KEY, serializeCredential(pairOf("p0", 1_000_000)));
-  const world = { readable: true, now: 0, sent: [] as (string | null)[] };
+  const world = {
+    readable: true,
+    now: 0,
+    refuse: false,
+    unreachable: false,
+    sent: [] as (string | null)[],
+    /** Every token GitHub was asked the user of. */
+    viewed: [] as string[],
+  };
   const settings: SettingsStore = {
     get: () => (world.readable ? saved.get() : { mode: "auto" }),
     read: () => (world.readable ? saved.read() : { kind: "unreadable", data: { mode: "auto" } }),
@@ -4255,18 +4279,26 @@ const interruptible = (data: Parameters<typeof createInMemorySettingsStore>[0]) 
   };
   const posted = Promise.withResolvers<void>();
   const answered = Promise.withResolvers<void>();
-  const account = (opts?: { serve?: AccountServe; beforeViewer?: () => Promise<void> }) =>
+  const account = (opts?: {
+    serve?: AccountServe;
+    beforeViewer?: () => Promise<void>;
+    /** No token's user is remembered: GitHub is asked each time. */
+    forgetful?: boolean;
+  }) =>
     createAccount({
       host: "github.com",
       readGhToken: async () => null,
       fetchViewer: async (lease) => {
-        await opts?.beforeViewer?.();
         const token = lease.authorize("https://api.github.com/graphql") ?? "";
+        world.viewed.push(token);
+        await opts?.beforeViewer?.();
         return token.startsWith("tok_u2")
           ? { id: "U_2", login: "user2" }
           : { id: "U_1", login: "user1" };
       },
-      fingerprints: createInMemoryFingerprintStore(),
+      fingerprints: opts?.forgetful
+        ? { get: () => null, set: () => {} }
+        : createInMemoryFingerprintStore(),
       now: () => world.now,
       serve: opts?.serve,
       settings,
@@ -4276,10 +4308,11 @@ const interruptible = (data: Parameters<typeof createInMemorySettingsStore>[0]) 
         const token = sentRefreshToken(init);
         const again = world.sent.includes(token);
         world.sent.push(token);
+        if (world.unreachable) throw new TypeError("fetch failed");
         if (again) return new Response(JSON.stringify(REFUSED));
         posted.resolve();
         await answered.promise;
-        return rotates(token);
+        return world.refuse ? new Response(JSON.stringify(REFUSED)) : rotates(token);
       },
     });
   /** GitHub answers; resolves once what waited for it has run. */
@@ -4741,6 +4774,7 @@ void test("a pair received whole is kept even if the time limit passes as it arr
     now: () => 1_000_000,
     clientId: "client_purr",
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     timeoutMs: 20,
     fetch: async (_input, init) => {
       const response = new Response();
@@ -4781,4 +4815,993 @@ void test("settings from before identities: a sign-out during the refresh wins, 
     assert.equal(account.state().kind, signedOut ? "signed-out" : "signed-in");
     assert.equal(await heldIn(secrets), signedOut ? "ref_p0" : "ref_p1");
   }
+});
+
+// ---- A user made active again while a refresh of theirs is not settled ----
+
+const GRAPHQL = "https://api.github.com/graphql";
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+type Interruptible = ReturnType<typeof interruptible>;
+type MadeAccount = ReturnType<Interruptible["account"]>;
+
+/**
+ * Makes user1 active: chosen in this purr, which asks for no lease, or in another one, whose
+ * change this one follows at its next lease.
+ */
+const BACK = {
+  here: async (_purr: Interruptible, account: MadeAccount): Promise<void> => {
+    await account.activateIdentity("U_1");
+  },
+  elsewhere: async ({ saved }: Interruptible, account: MadeAccount): Promise<void> => {
+    saved.set({ ...saved.get(), activeUserId: "U_1" });
+    const lease = await account.lease();
+    assert.equal(lease.principal?.userId, "U_1");
+    assert.equal(lease.authorize(GRAPHQL), "tok_p0", "served while it is valid");
+  },
+};
+const WAYS_BACK = ["here", "elsewhere"] as const;
+
+/**
+ * user1's refresh is under way, close to expiry, and user2 was made active meanwhile.
+ * `holdCheck()` stops the next question who a token's user is; with `slowRelease`, a refresh's
+ * lock is released only at `release()`, as releasing its file takes a moment.
+ */
+const leftDuringRefresh = async (opts?: { forgetful?: boolean; slowRelease?: boolean }) => {
+  const purr = interruptible(TWO_USERS);
+  const { secrets } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const released = Promise.withResolvers<void>();
+  if (opts?.slowRelease) releaseSlowly(secrets, released.promise);
+  let hold: (() => Promise<void>) | null = null;
+  const account = purr.account({ forgetful: opts?.forgetful, beforeViewer: async () => hold?.() });
+  const holdCheck = () => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    hold = async () => {
+      reached.resolve();
+      await release.promise;
+    };
+    return { reached: reached.promise, release: release.resolve };
+  };
+  await account.ready;
+  purr.world.now = 900_000;
+  await account.lease();
+  await purr.posted;
+  await account.activateIdentity("U_2");
+  return { purr, account, holdCheck, release: released.resolve };
+};
+const releaseSlowly = (secrets: Interruptible["secrets"], released: Promise<void>): void => {
+  const refreshing = secrets.refreshing.bind(secrets);
+  secrets.refreshing = async (key, run) => {
+    try {
+      return await refreshing(key, run);
+    } finally {
+      await released;
+    }
+  };
+};
+
+const assertAsksForSignIn = async (account: MadeAccount, how: string): Promise<void> => {
+  const state = account.state();
+  assert.equal(state.kind, "signed-out", how);
+  assert.equal(state.reason, "rejected", how);
+  assert.equal(state.error, "Your GitHub sign-in expired. Sign in again.", how);
+  await assert.rejects(account.lease(), SignedOutError, how);
+};
+
+void test("a refresh refused after its user is active again asks for a new sign-in", async () => {
+  for (const way of WAYS_BACK) {
+    const { purr, account } = await leftDuringRefresh();
+    const { world, secrets, answer } = purr;
+    await BACK[way](purr, account);
+    world.refuse = true;
+    await answer();
+    await assertAsksForSignIn(account, way);
+    world.now = 1_000_000;
+    await assert.rejects(account.lease(), SignedOutError, way);
+    assert.deepEqual(world.sent, ["ref_p0"], way);
+    assert.equal(secrets.data.has(U1_KEY), false, way);
+  }
+});
+
+void test("a refresh answered after its user is active again is served at once, asking GitHub nothing more", async () => {
+  for (const way of WAYS_BACK) {
+    const { purr, account } = await leftDuringRefresh();
+    const { world, secrets, answer } = purr;
+    await BACK[way](purr, account);
+    world.viewed = [];
+    await answer();
+    assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1", way);
+    assert.deepEqual(world.viewed, [], way);
+    assert.deepEqual(world.sent, ["ref_p0"], way);
+    assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p1"/, way);
+  }
+});
+
+void test("a lease past the expiry waits for the refresh under way when its user is active again", async () => {
+  for (const way of WAYS_BACK) {
+    for (const refuse of [false, true]) {
+      const { purr, account } = await leftDuringRefresh();
+      const { world, answer } = purr;
+      await BACK[way](purr, account);
+      world.now = 1_000_000;
+      world.refuse = refuse;
+      let served: string | null | undefined;
+      const lease = account.lease().then(
+        (l) => (served = l.authorize(GRAPHQL)),
+        () => (served = null),
+      );
+      await settle();
+      assert.equal(served, undefined, `${way}: it waits`);
+      await answer();
+      await lease;
+      assert.equal(served, refuse ? null : "tok_p1", way);
+      assert.deepEqual(world.sent, ["ref_p0"], way);
+    }
+  }
+});
+
+void test("following another purr to a user whose refresh hangs holds up no other switch", async () => {
+  const { purr, account } = await leftDuringRefresh();
+  const { world, saved, secrets, answer } = purr;
+  world.now = 1_000_000;
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  const lease = account.lease();
+  await settle();
+  assert.equal(account.state().kind, "signed-in");
+
+  let vaultFree = false;
+  void secrets.exclusive(async () => {
+    vaultFree = true;
+  });
+  let switched = false;
+  const switching = account.activateIdentity("U_2").then(() => (switched = true));
+  await settle();
+  assert.equal(vaultFree, true, "the vault is not held");
+  assert.equal(switched, true, "the switch does not wait for GitHub");
+  await switching;
+  await answer();
+  assert.equal((await lease).principal?.userId, "U_2");
+  assert.equal(saved.get().activeUserId, "U_2");
+  assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p1"/);
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a user made active elsewhere before their new pair is saved is served that pair", async () => {
+  const { purr, account } = await leftDuringRefresh();
+  const { world, secrets, saved, answer } = purr;
+  world.readable = false;
+  await answer();
+  world.readable = true;
+  assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p0"/, "the save waits");
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_u2_p0");
+
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  // What is in memory needs no vault.
+  const get = secrets.get.bind(secrets);
+  secrets.get = async () => {
+    throw new SecretStoreError("read refused");
+  };
+  const lease = await account.lease();
+  secrets.get = get;
+  assert.equal(lease.principal?.userId, "U_1");
+  assert.equal(lease.authorize(GRAPHQL), "tok_p1");
+  assert.ok("warning" in account.state(), "the pair is shown as unsaved");
+
+  world.now += SAVE_RETRY_MS;
+  await account.lease();
+  await settle();
+  assert.equal("warning" in account.state(), false);
+  assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p1"/);
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a user made active elsewhere after their new pair was saved is served that pair", async () => {
+  const { purr, account } = await leftDuringRefresh();
+  const { world, secrets, saved, answer } = purr;
+  world.readable = false;
+  await answer();
+  world.readable = true;
+  world.now += SAVE_RETRY_MS;
+  await account.lease();
+  await settle();
+  assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p1"/);
+
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  const lease = await account.lease();
+  assert.equal(lease.authorize(GRAPHQL), "tok_p1");
+  assert.equal("warning" in account.state(), false);
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("two processes: one follows the other to a user whose new pair only it has", async (t) => {
+  const r = await signedInRoot(t, ["1", "2"]);
+  await r.secrets.exclusive(() =>
+    r.secrets.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER))),
+  );
+  let now = 0;
+  const sent: (string | null)[] = [];
+  const posted = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const account = r.account({
+    now: () => now,
+    fetch: async (init) => {
+      sent.push(sentRefreshToken(init));
+      posted.resolve();
+      await answered.promise;
+      return rotates(sentRefreshToken(init));
+    },
+  });
+  await account.ready;
+  now = 900_000;
+  await account.lease();
+  await posted.promise;
+  await account.activateIdentity("U_2");
+
+  // The settings can't be read when GitHub answers, so the new pair can't be saved.
+  const path = join(r.root, "settings.json");
+  const settings = readFileSync(path, "utf8");
+  writeFileSync(path, "{");
+  answered.resolve();
+  // Its own lock is free again once the refresh is over.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await r.secrets.refreshing(U1_KEY, async () => {});
+  writeFileSync(path, settings);
+  assert.equal(await heldIn(r.secrets), "ref_p0");
+
+  const { report } = startChild(t, { root: r.root, now: 0, answer: REFUSED, activate: "U_1" });
+  assert.deepEqual(await report, { served: "tok_p0", state: "signed-in", posts: 0 });
+  assert.equal(r.settings.get().activeUserId, "U_1");
+  const lease = await account.lease();
+  assert.equal(lease.principal?.userId, "U_1");
+  assert.equal(lease.authorize(GRAPHQL), "tok_p1");
+
+  now += SAVE_RETRY_MS;
+  await account.lease();
+  while ((await heldIn(r.secrets)) !== "ref_p1") {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(sent, ["ref_p0"]);
+});
+
+void test("a refused refresh token left in the vault is not used again", async () => {
+  for (const way of WAYS_BACK) {
+    const { purr, account } = await leftDuringRefresh();
+    const { world, secrets, saved, answer } = purr;
+    world.refuse = true;
+    world.readable = false;
+    await answer();
+    world.readable = true;
+    assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p0"/, "nothing is deleted");
+    await account.lease();
+
+    if (way === "here") {
+      await assert.rejects(account.activateIdentity("U_1"), CredentialNeedsSignIn);
+      assert.equal((await account.lease()).principal?.userId, "U_2", "the switch did not happen");
+    } else {
+      saved.set({ ...saved.get(), activeUserId: "U_1" });
+      await assert.rejects(account.lease(), SignedOutError);
+      await assertAsksForSignIn(account, way);
+    }
+    assert.deepEqual(world.sent, ["ref_p0"], way);
+
+    // A pair stored since is another one, and is used.
+    secrets.data.set(U1_KEY, serializeCredential(pairOf("fresh", NEVER)));
+    if (way === "here") {
+      await account.activateIdentity("U_1");
+      assert.equal((await account.lease()).authorize(GRAPHQL), "tok_fresh");
+    }
+  }
+});
+
+void test("a user made active again just as their refresh was refused is told why", async () => {
+  for (const way of WAYS_BACK) {
+    const { purr, account, release } = await leftDuringRefresh({ slowRelease: true });
+    const { world, secrets, saved, answer } = purr;
+    world.refuse = true;
+    await answer();
+    assert.equal(secrets.data.has(U1_KEY), false, "the refusal was acted on");
+    if (way === "here") {
+      await assert.rejects(
+        account.activateIdentity("U_1"),
+        (err: unknown) => err instanceof CredentialNeedsSignIn && err.reason === "expired",
+      );
+      assert.equal(saved.get().activeUserId, "U_2");
+    } else {
+      saved.set({ ...saved.get(), activeUserId: "U_1" });
+      await assert.rejects(account.lease(), SignedOutError);
+      await assertAsksForSignIn(account, way);
+    }
+    release();
+  }
+});
+
+void test("a sign-in replaced elsewhere while a switch back checks the user is what that switch serves", async () => {
+  const { purr, account, holdCheck } = await leftDuringRefresh({ forgetful: true });
+  const { world, secrets, saved, answer } = purr;
+  const check = holdCheck();
+  const switching = account.activateIdentity("U_1");
+  await check.reached;
+  saved.set({
+    ...saved.get(),
+    identities: saved
+      .get()
+      .identities?.map((i) => (i.userId === "U_1" ? { ...i, credentialAt: "signed-in-again" } : i)),
+  });
+  secrets.data.set(U1_KEY, serializeCredential(pairOf("fresh", NEVER)));
+  await answer();
+  check.release();
+  assert.equal((await switching).userId, "U_1");
+  const lease = await account.lease();
+  assert.equal(lease.principal?.userId, "U_1");
+  assert.equal(lease.authorize(GRAPHQL), "tok_fresh");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a refresh refused while a switch back checks the user ends that switch", async () => {
+  const { purr, account, holdCheck } = await leftDuringRefresh({ forgetful: true });
+  const { world, saved, answer } = purr;
+  const check = holdCheck();
+  const switching = account.activateIdentity("U_1");
+  await check.reached;
+  world.refuse = true;
+  await answer();
+  check.release();
+  await assert.rejects(switching, CredentialNeedsSignIn);
+  assert.equal(saved.get().activeUserId, "U_2");
+  assert.equal((await account.lease()).principal?.userId, "U_2");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("removing an account moves on to a user whose refresh is refused meanwhile: signed out, not signed in", async () => {
+  for (const refusedBefore of [true, false]) {
+    const { purr, account, holdCheck } = await leftDuringRefresh({ forgetful: true });
+    const { world, saved, answer } = purr;
+    const check = holdCheck();
+    const kinds: (string | undefined)[] = [];
+    account.onChange(({ next }) => kinds.push(next?.userId));
+    const removing = account.removeIdentity("U_2");
+    await check.reached;
+    world.refuse = true;
+    if (refusedBefore) await answer();
+    check.release();
+    await removing;
+    if (refusedBefore) assert.deepEqual(kinds, [undefined], "never published as signed in");
+    else await answer();
+    assert.equal(saved.get().activeUserId, "U_1");
+    await assertAsksForSignIn(account, String(refusedBefore));
+    assert.deepEqual(world.sent, ["ref_p0"]);
+  }
+});
+
+void test("a refresh refused while the user's first check ends asks for a new sign-in", async () => {
+  // One user, who never switches: the check moves the generation while the refresh is under way.
+  const purr = interruptible({ ...TWO_USERS, identities: [appIdentity("1")] });
+  const { world, posted, answer } = purr;
+  world.now = 900_000;
+  const account = purr.account({ beforeViewer: () => posted });
+  await account.ready;
+  assert.equal(account.state().kind, "signed-in");
+  world.refuse = true;
+  await answer();
+  await assertAsksForSignIn(account, "one user");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a lease asked for as a refused refresh ends does not carry the refused pair's token", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets, posted, answer } = purr;
+  const release = Promise.withResolvers<void>();
+  releaseSlowly(secrets, release.promise);
+  const account = purr.account();
+  await account.ready;
+  world.now = 900_000;
+  await account.lease();
+  await posted;
+  world.refuse = true;
+  await answer();
+  assert.equal(secrets.data.has(U1_KEY), false, "the refusal was acted on");
+  const lease = account.lease();
+  await settle();
+  release.resolve();
+  await assert.rejects(lease, SignedOutError);
+  await assertAsksForSignIn(account, "after the lock");
+});
+
+void test("a pair given up while it was being saved is not leased", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets, saved, answer } = purr;
+  const account = purr.account();
+  await account.ready;
+  const set = secrets.set.bind(secrets);
+  secrets.set = async () => {
+    throw new SecretStoreError("write refused");
+  };
+  world.now = 1_000_000;
+  void answer();
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  assert.ok("warning" in account.state(), "the new pair is unsaved");
+
+  // Try again finds the user removed; they are listed again before the next request.
+  secrets.set = set;
+  const listed = saved.get();
+  saved.set({ ...listed, identities: listed.identities?.slice(1), activeUserId: "U_2" });
+  await account.retryKeychain();
+  saved.set(listed);
+  await assert.rejects(account.lease(), SignedOutError);
+  assert.equal(account.state().kind, "signed-out");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("following another purr uses a refresh that began while the vault was being read", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, saved, posted, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  world.now = 1_000_000;
+
+  // The first read of user1's pair, by the lease that follows, is slow.
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const get = secrets.get.bind(secrets);
+  secrets.get = async (key) => {
+    secrets.get = get;
+    const read = await get(key);
+    reached.resolve();
+    await release.promise;
+    return read;
+  };
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  const lease = account.lease();
+  await reached.promise;
+  const switching = assert.rejects(account.activateIdentity("U_1"), AccountChangedError);
+  await posted;
+  world.readable = false;
+  await answer();
+  world.readable = true;
+  release.resolve();
+  assert.equal((await lease).authorize(GRAPHQL), "tok_p1");
+  await switching;
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a switch and back with no refresh under way asks GitHub nothing", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  await account.activateIdentity("U_2");
+  world.viewed = [];
+  for (const way of WAYS_BACK) {
+    await BACK[way](purr, account);
+    assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p0", way);
+    await account.activateIdentity("U_2");
+    assert.equal((await account.lease()).authorize(GRAPHQL), "tok_u2_p0", way);
+  }
+  assert.deepEqual([world.viewed, world.sent], [[], []]);
+});
+
+void test("a refresh GitHub can't be reached for is reported once when it began as purr started", async () => {
+  const purr = interruptible(TWO_USERS);
+  purr.world.now = 900_000;
+  const fingerprints = createInMemoryFingerprintStore();
+  const principal = { host: "github.com", userId: "U_1", login: "user1" };
+  fingerprints.set(fingerprint("tok_p0"), principal);
+  let reported = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints,
+    now: () => purr.world.now,
+    settings: purr.saved,
+    secrets: purr.secrets,
+    clientId: "client_purr",
+    onRefreshNetworkError: () => reported++,
+    fetch: async () => {
+      throw new TypeError("fetch failed");
+    },
+  });
+  await account.ready;
+  await settle();
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(reported, 1);
+});
+
+void test("following another purr to a user whose expired token can't be refreshed now leases nothing", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, saved, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  world.now = 1_000_000;
+  world.unreachable = true;
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  await assert.rejects(account.lease(), RefreshTransientError);
+  assert.deepEqual(world.sent, ["ref_p0"], "asked once");
+  assert.notEqual(account.state().kind, "signed-out");
+
+  world.unreachable = false;
+  world.sent = [];
+  world.now += RETRY_MS;
+  void answer();
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+});
+
+void test("a lease whose token expires while it queues waits for the new pair to be saved", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets, posted, answer } = purr;
+  const account = purr.account();
+  await account.ready;
+  world.now = 900_000;
+  await account.lease();
+  await posted;
+
+  // Another step is ahead of the lease's.
+  const ahead = Promise.withResolvers<void>();
+  const exclusive = secrets.exclusive.bind(secrets);
+  secrets.exclusive = async (run) => {
+    secrets.exclusive = exclusive;
+    await ahead.promise;
+    return await exclusive(run);
+  };
+  const confirming = account.confirm("U_1");
+  await settle();
+  let served: string | null | undefined;
+  const lease = account.lease().then((l) => (served = l.authorize(GRAPHQL)));
+  await settle();
+  // The save doesn't wait for the lock the step ahead asked for.
+  const saving = Promise.withResolvers<void>();
+  const saveEnds = Promise.withResolvers<void>();
+  const set = secrets.set.bind(secrets);
+  secrets.set = async (key, value) => {
+    saving.resolve();
+    await saveEnds.promise;
+    await set(key, value);
+  };
+  secrets.exclusive = async (run) => await run();
+  world.now = 1_000_000;
+  await answer();
+  await saving.promise;
+  secrets.exclusive = exclusive;
+  ahead.resolve();
+  await confirming;
+  await settle();
+  assert.equal(served, undefined, "the expired token is not leased");
+  saveEnds.resolve();
+  await lease;
+  assert.equal(served, "tok_p1");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a token refreshed during its user's first check is checked in its place", async () => {
+  for (const old of ["accepted", "refused"] as const) {
+    const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+    const { world, secrets, saved, posted, answer } = purr;
+    secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+    const reached = Promise.withResolvers<void>();
+    const check = Promise.withResolvers<void>();
+    const account = purr.account({
+      forgetful: true,
+      beforeViewer: async () => {
+        if (world.viewed.at(-1) !== "tok_p0") return;
+        reached.resolve();
+        await check.promise;
+        if (old === "refused") throw Object.assign(new Error("Bad credentials"), { status: 401 });
+      },
+    });
+    await account.ready;
+    world.now = 900_000;
+    world.viewed = [];
+    saved.set({ ...saved.get(), activeUserId: "U_1" });
+    const following = account.lease();
+    await Promise.all([reached.promise, posted]);
+    await answer();
+    const during = account.lease();
+    await settle();
+    check.resolve();
+    for (const lease of await Promise.all([following, during])) {
+      assert.equal(lease.principal?.userId, "U_1", old);
+      assert.equal(lease.authorize(GRAPHQL), "tok_p1", old);
+    }
+    assert.equal(account.state().kind, "signed-in", old);
+    assert.deepEqual(world.viewed, ["tok_p0", "tok_p1"], old);
+    assert.deepEqual(world.sent, ["ref_p0"], old);
+  }
+});
+
+void test("a new token refused at its user's first check is refreshed once more", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, saved, posted, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const check = Promise.withResolvers<void>();
+  const account = purr.account({
+    forgetful: true,
+    beforeViewer: async () => {
+      const token = world.viewed.at(-1);
+      if (token === "tok_p0") await check.promise;
+      if (token === "tok_p1") throw Object.assign(new Error("Bad credentials"), { status: 401 });
+    },
+  });
+  await account.ready;
+  world.now = 900_000;
+  world.viewed = [];
+  saved.set({ ...saved.get(), activeUserId: "U_1" });
+  const following = account.lease();
+  await posted;
+  await answer();
+  check.resolve();
+  assert.equal((await following).authorize(GRAPHQL), "tok_p2");
+  assert.equal(account.state().kind, "signed-in");
+  assert.deepEqual(world.viewed, ["tok_p0", "tok_p1", "tok_p2"]);
+  assert.deepEqual(world.sent, ["ref_p0", "ref_p1"]);
+});
+
+void test("an old token refused while its new pair is being saved does not sign its user out", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets, posted, answer } = purr;
+  world.now = 900_000;
+  const saving = Promise.withResolvers<void>();
+  const saveEnds = Promise.withResolvers<void>();
+  const set = secrets.set.bind(secrets);
+  secrets.set = async (key, value) => {
+    saving.resolve();
+    await saveEnds.promise;
+    await set(key, value);
+  };
+  const account = purr.account({
+    beforeViewer: async () => {
+      if (world.viewed.at(-1) !== "tok_p0") return;
+      await posted;
+      void answer();
+      await saving.promise;
+      setImmediate(saveEnds.resolve);
+      throw Object.assign(new Error("Bad credentials"), { status: 401 });
+    },
+  });
+  await account.ready;
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+/** A purr with both users, and `activeUserId` active, in which no save succeeds from now on. */
+const unsavable = async (
+  activeUserId = "U_2",
+  optsFor?: (purr: Interruptible) => Parameters<Interruptible["account"]>[0],
+) => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId });
+  purr.secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account(optsFor?.(purr));
+  await account.ready;
+  await account.lease();
+  purr.secrets.set = async () => {
+    throw new SecretStoreError("write refused");
+  };
+  return { purr, account };
+};
+
+void test("two switches to one user that both read the vault first send its refresh token once", async () => {
+  const { purr, account } = await unsavable();
+  const { world, secrets, answer } = purr;
+  world.now = 1_000_000;
+  let reads = 0;
+  const both = Promise.withResolvers<void>();
+  const get = secrets.get.bind(secrets);
+  secrets.get = async (key) => {
+    const read = await get(key);
+    if (++reads === 2) both.resolve();
+    if (reads <= 2) await both.promise;
+    return read;
+  };
+  const switches = [account.activateIdentity("U_1"), account.activateIdentity("U_1")];
+  const settled = Promise.allSettled(switches);
+  await purr.posted;
+  await answer();
+  await settled;
+  assert.deepEqual(world.sent, ["ref_p0"]);
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  assert.equal(account.state().kind, "signed-in");
+});
+
+void test("a switch that is still checking its user shares its credential with the next one", async () => {
+  const check = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  const { purr, account } = await unsavable("U_2", ({ world: { viewed } }) => ({
+    forgetful: true,
+    beforeViewer: async () => {
+      if (viewed.at(-1) !== "tok_p0") return;
+      reached.resolve();
+      await check.promise;
+    },
+  }));
+  const { world, answer } = purr;
+  const first = account.activateIdentity("U_1");
+  await reached.promise;
+  await account.lease();
+  world.now = 1_000_000;
+  const second = assert.rejects(account.activateIdentity("U_1"), AccountChangedError);
+  await purr.posted;
+  check.resolve();
+  await first;
+  await answer();
+  await second;
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a switch back to the user still served here uses the credential that serves them", async () => {
+  const { purr, account } = await unsavable("U_1");
+  const { world, saved, answer } = purr;
+  world.now = 1_000_000;
+  saved.set({ ...saved.get(), activeUserId: "U_2" });
+  const switching = account.activateIdentity("U_1");
+  await purr.posted;
+  const lease = account.lease();
+  await answer();
+  await Promise.allSettled([switching, lease]);
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a switch reads a pair another purr stored since for a user it still holds", async () => {
+  const { purr, account } = await unsavable("U_1");
+  const { secrets, saved } = purr;
+  secrets.data.set(U1_KEY, serializeCredential(pairOf("other", NEVER)));
+  saved.set({ ...saved.get(), activeUserId: "U_2" });
+  await account.activateIdentity("U_1");
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_other");
+});
+
+void test("a switch that could not reach GitHub asks it again when tried again", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  world.now = 1_000_000;
+  world.unreachable = true;
+  await assert.rejects(account.activateIdentity("U_1"), RefreshTransientError);
+  world.unreachable = false;
+  world.sent = [];
+  void answer();
+  assert.equal((await account.activateIdentity("U_1")).userId, "U_1");
+});
+
+void test("a credential that ended is kept only while the vault may have a pair it used up", async () => {
+  const refused = (): Response => new Response(JSON.stringify(REFUSED));
+  const needsSignIn = CredentialNeedsSignIn;
+
+  const deleted = rotating(refused);
+  await assert.rejects(deleted.credential.refresh(), needsSignIn);
+  assert.equal(deleted.credential.outdatesVault(), false, "deleted from the vault");
+
+  const left = rotating(refused);
+  left.store.delete = async () => {
+    throw new SecretStoreError("delete refused");
+  };
+  await assert.rejects(left.credential.refresh(), needsSignIn);
+  assert.equal(left.credential.outdatesVault(), true, "still in the vault");
+  left.world.entry = "replaced";
+  assert.equal(left.credential.outdatesVault(), false, "the user signed in again");
+
+  const gone = rotating((sent) => {
+    gone.world.entry = "gone";
+    return rotates(sent);
+  });
+  await assert.rejects(gone.credential.refresh(), gone.isElsewhere);
+  assert.equal(gone.credential.outdatesVault(), false, "it doesn't come back");
+
+  const undated = rotating((sent) => {
+    undated.world.entry = "gone";
+    return rotates(sent);
+  }, {});
+  await assert.rejects(undated.credential.refresh(), undated.isElsewhere);
+  assert.equal(undated.credential.outdatesVault(), true, "the next can look the same");
+});
+
+/** The next read of the vault answers with what it reads now, but only at `release()`. */
+const slowRead = (secrets: Interruptible["secrets"]) => {
+  const read = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const get = secrets.get.bind(secrets);
+  secrets.get = async (key) => {
+    secrets.get = get;
+    const raw = await get(key);
+    read.resolve();
+    await release.promise;
+    return raw;
+  };
+  return { read: read.promise, release: release.resolve };
+};
+
+void test("a slow vault read does not bring an older pair back to the user served meanwhile", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  const { read, release } = slowRead(secrets);
+  const slow = assert.rejects(account.activateIdentity("U_1"), AccountChangedError);
+  await read;
+  await account.activateIdentity("U_1");
+  void answer();
+  const refused = await account.lease();
+  assert.equal(await account.reportUnauthorized(refused, fingerprint("tok_p0")), true);
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  release();
+  await slow;
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a slow vault read does not bring back a pair refused and deleted meanwhile", async () => {
+  const purr = interruptible({ ...TWO_USERS, activeUserId: "U_2" });
+  const { world, secrets, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  world.now = 1_000_000;
+  world.refuse = true;
+  const { read, release } = slowRead(secrets);
+  const slow = assert.rejects(account.activateIdentity("U_1"), CredentialNeedsSignIn);
+  await read;
+  void answer();
+  await assert.rejects(account.activateIdentity("U_1"), CredentialNeedsSignIn);
+  assert.equal(secrets.data.has(U1_KEY), false);
+  release();
+  await slow;
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a refresh refused in a switch back to the user still served here signs them out here", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets, saved, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  world.now = 1_000_000;
+  world.refuse = true;
+  saved.set({ ...saved.get(), activeUserId: "U_2" });
+  void answer();
+  await assert.rejects(account.activateIdentity("U_1"), CredentialNeedsSignIn);
+  assert.equal(account.state().kind, "signed-out");
+  assert.equal((await account.lease()).principal?.userId, "U_2");
+  assert.deepEqual(world.sent, ["ref_p0"]);
+});
+
+void test("a lease waits for each account that becomes active while it waits", async () => {
+  const users = ["1", "2", "3", "4"];
+  const expiryOf = (user: string): number => 1_000_000 * Number(user);
+  const settings = createInMemorySettingsStore({
+    ...TWO_USERS,
+    identities: users.map(appIdentity),
+  });
+  const secrets = createInMemorySecretStore();
+  for (const user of users) {
+    const pair = pairOf(`u${user}_p0`, expiryOf(user));
+    secrets.data.set(`github.com:U_${user}`, serializeCredential(pair));
+  }
+  let now = 0;
+  const answers = new Map(users.map((user) => [user, Promise.withResolvers<void>()]));
+  let check: Promise<void> | null = null;
+  const userOf = (token: string | null): string => /_u(\d)_/.exec(token ?? "")?.[1] ?? "";
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async (lease) => {
+      const user = userOf(lease.authorize(GRAPHQL));
+      await check;
+      return { id: `U_${user}`, login: `user${user}` };
+    },
+    fingerprints: { get: () => null, set: () => {} },
+    now: () => now,
+    settings,
+    secrets,
+    clientId: "client_purr",
+    fetch: async (_input, init) => {
+      const user = userOf(sentRefreshToken(init));
+      await answers.get(user)?.promise;
+      return new Response(JSON.stringify(answerOf(`u${user}_p1`)));
+    },
+  });
+  await account.ready;
+
+  /** Makes `user` active with a pair that expires while they are checked. */
+  const switchTo = async (user: string): Promise<void> => {
+    const checked = Promise.withResolvers<void>();
+    check = checked.promise;
+    const switching = account.activateIdentity(`U_${user}`);
+    await settle();
+    now = expiryOf(user);
+    check = null;
+    checked.resolve();
+    await switching;
+  };
+  let served: string | null | undefined;
+  now = expiryOf("1");
+  const lease = account.lease().then((l) => (served = l.authorize(GRAPHQL)));
+  await settle();
+  for (const user of ["2", "3", "4"]) {
+    await switchTo(user);
+    answers.get(String(Number(user) - 1))?.resolve();
+    await settle();
+    assert.equal(served, undefined, `the token of user${user} has expired too`);
+  }
+  answers.get("4")?.resolve();
+  await lease;
+  assert.equal(served, "tok_u4_p1");
+});
+
+void test("a sign-out that fails leaves a pair not saved yet to be saved after a switch", async () => {
+  // Signed in before identities were stored, and GitHub can't say as whom.
+  const purr = interruptible({ ...TWO_USERS, identities: [appIdentity("2")] });
+  const { world, secrets, saved, answer } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  let isOffline = true;
+  const account = purr.account({
+    beforeViewer: async () => {
+      if (isOffline) throw new Error("network down");
+    },
+  });
+  await account.ready;
+  assert.equal(account.state().kind, "unverified");
+
+  const reached = Promise.withResolvers<void>();
+  const write = Promise.withResolvers<void>();
+  const exclusive = secrets.exclusive.bind(secrets);
+  const set = secrets.set.bind(secrets);
+  secrets.exclusive = async () => {
+    reached.resolve();
+    await write.promise;
+    throw new Error("settings failed");
+  };
+  const signingOut = assert.rejects(account.signOut(), /settings failed/);
+  await reached.promise;
+  const during = account.lease();
+  await settle();
+  secrets.exclusive = exclusive;
+  write.resolve();
+  await signingOut;
+  await during;
+
+  isOffline = false;
+  world.now += RETRY_MS;
+  await account.lease();
+  await settle();
+  assert.equal(account.state().kind, "signed-in");
+  assert.ok(saved.get().identities?.some(({ userId }) => userId === "U_1"));
+  secrets.set = async () => {
+    throw new SecretStoreError("write refused");
+  };
+  world.now = 1_000_000;
+  void answer();
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p1");
+  await account.activateIdentity("U_2");
+  secrets.set = set;
+  world.now += SAVE_RETRY_MS;
+  await account.lease();
+  await settle();
+  assert.match(secrets.data.get(U1_KEY) ?? "", /"ref_p1"/);
+});
+
+void test("a pair another purr refreshed is adopted while a switch made here loads", async () => {
+  const purr = interruptible(TWO_USERS);
+  const { world, secrets } = purr;
+  secrets.data.set("github.com:U_2", serializeCredential(pairOf("u2_p0", NEVER)));
+  const account = purr.account();
+  await account.ready;
+  const prior = await account.lease();
+  const { read, release } = slowRead(secrets);
+  const switching = account.activateIdentity("U_2");
+  await read;
+  secrets.data.set(U1_KEY, serializeCredential(pairOf("other", NEVER)));
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_p0");
+  world.now = 1_000_000;
+  assert.equal((await account.lease()).authorize(GRAPHQL), "tok_other");
+  assert.equal(account.isCurrent(prior), true);
+  assert.deepEqual(world.sent, []);
+  release();
+  assert.equal((await switching).userId, "U_2");
 });

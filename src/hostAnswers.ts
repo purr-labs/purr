@@ -18,7 +18,7 @@ import type { PrRef } from "@purr/github-refs";
 import type { UsageIdentity } from "@purr/usage-wire";
 import { isSameServer, normalizeHost } from "./account/hostProfile.ts";
 import type { PrBrowseRequest } from "./browse.ts";
-import type { Grace } from "./grace.ts";
+import type { Grace, ReadPart } from "./grace.ts";
 import type { HostSlots } from "./hostSlots.ts";
 import type { PrIdentities } from "./prIdentity.ts";
 import type { PrTextHost } from "./prResolve.ts";
@@ -78,7 +78,9 @@ export interface HostRecents {
 export interface HostReaders {
   /** By the locator each was asked by; without one whose account's key isn't known. */
   readonly as: Readonly<Record<string, string>>;
-  /** Each of those accounts once. */
+  /** Those whose account changed since: what was read of them is out, and asked for again. */
+  readonly moved: ReadonlySet<string>;
+  /** Each account they are read as once. */
   readonly stamps: readonly AnswerStamp[];
 }
 
@@ -108,7 +110,7 @@ export interface HostAnswers extends PrTextHost {
    * Whom the PRs `asked` are read as now, each by the account its tab is served by. Asked before
    * `activity` or `identity`, whose answer is stamped with it.
    */
-  readAs(asked: readonly AskedPr[]): HostReaders;
+  readAs(asked: readonly AskedPr[]): ReadPart<HostReaders>;
   /**
    * What the default account finds for `query` in `scope`, or, where nothing is typed, what is
    * offered before. Ends with the request's `grace` at the latest, as `loading`, or as signed out
@@ -118,9 +120,9 @@ export interface HostAnswers extends PrTextHost {
     query: string,
     scope: FinderScope,
     opts: { readonly grace: Grace; readonly signal: AbortSignal },
-  ): Promise<HostSearch>;
+  ): Promise<ReadPart<HostSearch | null>>;
   /** The host's pull requests opened before. */
-  recents(): Promise<HostRecents>;
+  recents(): Promise<ReadPart<HostRecents | null>>;
   /**
    * After a presence update of `window`: its tabs' identities on this host become `hints` (one
    * that names no identity here counts for nothing), or stay as they are when `hints` is null.
@@ -132,13 +134,13 @@ export interface HostAnswers extends PrTextHost {
   /**
    * One page of the host's pull requests: its first, which ends with the request's `grace` at the
    * latest, or the one `after` a cursor it gave, which waits for every account that has more.
-   * Rejects with `ListChangedError` for a cursor none of its accounts can go on from. `tagged`
-   * names the account also when the host has only one.
+   * Fails with `ListChangedError`, as it is asked or as it is put together, for a cursor none of
+   * its accounts can go on from. `tagged` names the account also when the host has only one.
    */
   browse(
     request: HostBrowseRequest,
     opts: { readonly grace: Grace; readonly after?: string; readonly tagged: boolean },
-  ): Promise<HostBrowse>;
+  ): Promise<ReadPart<HostBrowse | null>>;
   /** How many accounts the host has, whether they can act or not. */
   accountCount(): number;
   /** Whether the account of this key is one of the host's that can act now. */

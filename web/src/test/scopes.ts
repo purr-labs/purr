@@ -10,14 +10,16 @@ interface On {
   host?: string;
   /** Whether purr has several servers, which the labels then say. */
   several?: boolean;
+  /** Whether purr has no such server now. */
+  unserved?: boolean;
 }
 
 /** The scope of the repository `nameWithOwner`. */
 export const repoScope = (
   nameWithOwner: string,
-  { host = TEST_HOST, several = false }: On = {},
+  { host = TEST_HOST, several = false, unserved = false }: On = {},
 ): ScopePayload => {
-  const scope = namedRepoScope(host, nameWithOwner, { several });
+  const scope = namedRepoScope(host, nameWithOwner, { several, unserved });
   if (scope === null) throw new Error(`no scope can have ${nameWithOwner}`);
   return scope;
 };

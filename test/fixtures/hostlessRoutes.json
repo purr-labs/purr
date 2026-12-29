@@ -53,6 +53,7 @@
           "status": 200,
           "accountRevision": "absent",
           "body": {
+            "bootId": "string",
             "currentRepo.host": "string",
             "currentRepo.nameWithOwner": "string",
             "currentRepo.scope.kind": "string",
@@ -153,6 +154,7 @@
           "status": 200,
           "accountRevision": "absent",
           "body": {
+            "bootId": "string",
             "currentRepo.host": "string",
             "currentRepo.nameWithOwner": "string",
             "currentRepo.scope.kind": "string",
@@ -244,6 +246,7 @@
           "status": 200,
           "accountRevision": "absent",
           "body": {
+            "bootId": "string",
             "hosts[].capabilities.artifacts": "boolean",
             "hosts[].capabilities.assignees": "boolean",
             "hosts[].capabilities.attachments": "boolean",
@@ -328,6 +331,7 @@
           "status": 200,
           "accountRevision": "absent",
           "body": {
+            "bootId": "string",
             "hosts[].capabilities.artifacts": "boolean",
             "hosts[].capabilities.assignees": "boolean",
             "hosts[].capabilities.attachments": "boolean",
@@ -401,6 +405,7 @@
           "status": 200,
           "accountRevision": "absent",
           "body": {
+            "bootId": "string",
             "hosts[].capabilities.artifacts": "boolean",
             "hosts[].capabilities.assignees": "boolean",
             "hosts[].capabilities.attachments": "boolean",

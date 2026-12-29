@@ -1,12 +1,14 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useContext,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -149,13 +151,12 @@ import {
   closeActiveModal,
   closePanelById,
   closeRabbitHole,
-  closeTab,
+  dialogOpen,
+  dropTab,
   effectiveRabbitHolePlacement,
   onTabClose,
   openCommandPalette,
   openExclusiveModal,
-  restoredActiveTab,
-  unresolvedLinkedPr,
   setActivePanelLocation,
   setActivePanelPath,
   setInspectorTab,
@@ -171,6 +172,7 @@ import {
   toggleSessionsMenu,
   toggleSidebar,
   useUi,
+  type LaunchTarget,
   type UiState,
   closeSearch,
   dockOccupant,
@@ -439,7 +441,7 @@ export const useSessionErrorEscape = (): void => {
     closedInPass.current = true;
     toast(`Could not open ${prMention(pr)}: ${message}`);
     history.replaceState(null, "", " ");
-    closeTab(pr);
+    dropTab(pr);
   }, [failed, transient, pr, message]);
 };
 
@@ -459,11 +461,38 @@ const routeOf = (answer: LaunchPayload) => ({
 
 const historyPolicyOf = ({ historyPolicy }: LaunchPayload): HistoryPolicy => historyPolicy;
 
+/** Whether the keyboard is in a field with text in it. There is nothing to lose in an empty one. */
+const isTyping = (): boolean => {
+  const field = document.activeElement;
+  return (
+    (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+    isTypingTarget(field) &&
+    field.value !== ""
+  );
+};
+
+/**
+ * Leaving a field, or emptying it, is told by the click, the key or the edit that did it, after the
+ * page has answered that: `focusout` comes as a row is pressed, before the click that opens it.
+ */
+const onFieldLeft = (tell: () => void): (() => void) => {
+  const events = ["click", "keyup", "input"] as const;
+  for (const event of events) document.addEventListener(event, tell);
+  return () => {
+    for (const event of events) document.removeEventListener(event, tell);
+  };
+};
+const neverTold = (): (() => void) => () => {};
+
 /**
  * Resolves the top-level route when the URL carries no `pr`: the server says what purr was started
- * on (`LaunchPayload.launch`), at once or as it learns it. Applied once, so navigating back to the
- * landing later never re-opens it. Returns true once the route is settled (a PR is open, or the
- * landing should show).
+ * on (`LaunchPayload.launch`), at once or as it learns it, and `launchTarget` what has become of
+ * that, so that navigating back to the landing later never re-opens it. Returns true once the route
+ * is settled (a PR is open, or the landing should show).
+ *
+ * Settled is not done with the launch: while a sign-in is waited for, or a server that could not
+ * start, the window is shown and the launch still opens once it can, unless the reader has gone
+ * somewhere else by then. It waits for a dialog they have open, and for a field they are typing in.
  *
  * A RESTORED active tab (see `restoredActiveTab`) does not settle this: `purr
  * <pr>` naming a PR on the command line is a fresh, explicit instruction and
@@ -473,67 +502,79 @@ const historyPolicyOf = ({ historyPolicy }: LaunchPayload): HistoryPolicy => his
  */
 const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
-  // A boot link the server is reading (`routeToHash`) is the route's one owner while it is:
-  // nothing here applies the launch, a restored tab or the landing until it is answered.
+  const target = useUi((state) => state.launchTarget);
+  // A boot link the server is reading (`routeToHash`) is the route's one owner while it is: the
+  // hash keeps naming the link (its `commit=` included) until the PR it names opens.
   const linkPending = useUi((state) => state.pendingLink !== null);
-  // Every answer goes on saying what purr was started on, so what came of it is applied once. A
-  // boot link is an explicit destination, like any `#pr=`: the launch is never applied.
-  const applied = useRef(unresolvedLinkedPr !== null);
-  // The launch is only for the initial route. Once a PR is (or has been)
-  // open — a deep link, or any tab — the question is answered: closing the
-  // last tab must land on the landing, not reopen the PR purr was started on.
-  // A tab restored from the saved session is the one exception, until it is
-  // known below what purr was started on.
-  if (pr !== null && !restoredActiveTab) applied.current = true;
-  const { data, isError } = useLaunch(routeOf);
+  const { data, error } = useLaunch(routeOf);
   const launch = data?.launch;
-  const [timedOut, setTimedOut] = useState(false);
-  const waiting = data === undefined ? !isError : data.undecided;
-  // Nobody will say it in time: there was no answer, or the server it is on could not start.
-  const unanswered = waiting ? timedOut : launch === undefined || launch.kind === "host-failed";
+  // An answer refused, of a purr that is gone, is none yet: the event stream has it asked again.
+  const failed = error !== null && !(error instanceof DiscardedResponseError);
+  const waiting = data === undefined ? !failed : data.undecided;
 
-  // The splash waits no longer than this, however far the server is.
-  useEffect(() => {
-    if (!waiting || linkPending || applied.current) return undefined;
-    const timer = setTimeout(() => setTimedOut(true), LAUNCH_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [waiting, linkPending]);
+  // Once settled, the route stays settled: a later link, or a launch looked up again, is waited for
+  // with the view in place. A launch on another PR waits for that PR to be the one shown, keeping
+  // the splash until then: settling sooner would mount the landing or the sign-in screen (no PR
+  // yet) for a commit, and a launch can open a local change, which needs no account.
+  const [wasSettled, setWasSettled] = useState(false);
+  const settled =
+    wasSettled ||
+    (!linkPending &&
+      (target !== "wanted" ||
+        (!waiting && (launch?.kind !== "open" || launch.ref.locator === pr?.locator))));
+  if (settled !== wasSettled) setWasSettled(settled);
 
-  // A boot link still being read is not settled, whatever the launch says: the hash
-  // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
-  // the route stays settled: a later link is read with the view in place. A launch on
-  // the PR already active settles it at once: applying it (the effect below) can leave every
-  // value this hook reads unchanged, so no later render need come to see `applied`. One on
-  // another PR, signed in or out, waits for the render `openPr` brings by changing `pr`,
-  // keeping the splash until then: settling sooner would mount the landing or the sign-in screen
-  // (no PR yet) for a commit, and a launch can open a local change, which needs no
-  // account.
-  const everSettled = useRef(false);
-  if (
-    !linkPending &&
-    (applied.current ||
-      unanswered ||
-      (!waiting && (launch?.kind !== "open" || launch.ref.locator === pr?.locator)))
-  ) {
-    everSettled.current = true;
-  }
-  const settled = everSettled.current;
-  useEffect(() => {
-    if (applied.current || linkPending || (waiting && !unanswered)) return;
-    // Not applied yet: once an account can act, the same launch goes on to open its PR.
-    if (launch?.kind === "sign-in") return;
-    applied.current = true;
-    if (unanswered) {
-      // Said out loud, because silently ignoring the launch argument would otherwise look
-      // like purr had forgotten it. Whatever was restored stands.
+  const dialog = useUi((state) => state.launchTarget !== "done" && dialogOpen(state));
+  const typing = useSyncExternalStore(target === "done" ? neverTold : onFieldLeft, isTyping);
+  // Behind the splash there is no dialog on screen, whatever the keyboard asked for.
+  const busy = (settled || pr !== null) && (dialog || typing);
+
+  const noAnswerSaid = useRef(false);
+  const sayNoAnswer = useCallback((): void => {
+    // Said out loud, because silently ignoring the launch argument would otherwise look
+    // like purr had forgotten it. Whatever was restored stands.
+    if (!noAnswerSaid.current) {
       toast("Could not ask purr which PR it opened — showing your saved tabs.");
-    } else if (launch?.kind === "open") {
-      openPr(launch.ref);
-    } else if (launch?.kind === "failed") {
-      toast(`Could not open ${launch.target}: ${launch.message}`);
     }
-    // `none`, and `add-server`, which no launch comes to yet: there is nothing to open.
-  }, [launch, waiting, unanswered, linkPending]);
+    noAnswerSaid.current = true;
+  }, []);
+
+  // The splash waits no longer than this, however far the server is. Once the window is shown
+  // there is no hurry.
+  useEffect(() => {
+    if (!waiting || settled || target !== "wanted") return undefined;
+    const timer = setTimeout(() => {
+      useUi.setState({ launchTarget: "late" });
+      sayNoAnswer();
+    }, LAUNCH_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, settled, target, sayNoAnswer]);
+
+  useEffect(() => {
+    // As it is now: Strict Mode runs this twice for one render.
+    const { launchTarget: current } = useUi.getState();
+    if (current === "done" || waiting) return;
+    const become = (launchTarget: LaunchTarget): void => useUi.setState({ launchTarget });
+    if (launch === undefined) {
+      become("late");
+      sayNoAnswer();
+    } else if (launch.kind === "sign-in") {
+      // Once an account can act, the same launch goes on to open its PR.
+      become("wanted");
+    } else if (launch.kind === "host-failed") {
+      // Tried again, the server may still open it.
+      become("wanted");
+      sayNoAnswer();
+    } else if (current === "late") {
+      become("done");
+    } else if (launch.kind === "open") {
+      if (!busy) openPr(launch.ref);
+    } else {
+      become("done");
+      if (launch.kind === "failed") toast(`Could not open ${launch.target}: ${launch.message}`);
+      // `none`, and `add-server`, which no launch comes to yet: there is nothing to open.
+    }
+  }, [launch, waiting, busy, sayNoAnswer]);
   // Publishing it to the store is what actually gates the PR-scoped queries
   // (`useRoutedPr` in queries.ts). A restored tab is provisional until it is
   // known what purr was started on, and until then its session — a synchronous

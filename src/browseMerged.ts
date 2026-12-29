@@ -40,8 +40,8 @@ import {
 import { createCache, createWeakOwnerMemo, type Cache } from "./cache.ts";
 import { ListChangedError } from "./errorAnswers.ts";
 import type { IdentityChoices } from "./identityChoices.ts";
-import type { IdentityContext } from "./identityContexts.ts";
-import { LATE_RETRY_MS, type Grace } from "./grace.ts";
+import type { AccountReading, IdentityContext } from "./identityContexts.ts";
+import { LATE_RETRY_MS, type Grace, type ReadPart } from "./grace.ts";
 import type { IdentityReachStore } from "./reach.ts";
 
 /**
@@ -80,6 +80,12 @@ export interface MergedBrowseDeps {
   liveFor: (userId: string) => IdentityContext | null;
   /** Whether a context's first load settled (`IdentityContexts.loaded`). */
   loaded: (ctx: IdentityContext) => boolean;
+  /** Whether the user's account is about to be loaded (`IdentityContexts.isFollowing`). */
+  isFollowing: (userId: string) => boolean;
+  /** Whom a read as the context is of, taken before it (`IdentityContexts.readingAs`). */
+  readingAs: (ctx: IdentityContext) => AccountReading;
+  /** Whether what was read so may still go out (`IdentityContexts.stands`). */
+  stands: (reading: AccountReading) => boolean;
   /** The context's own browser: memoized per context, built in its scope. */
   browserOf: (ctx: IdentityContext) => PrBrowser;
   /**
@@ -386,7 +392,7 @@ type Settled = { outcome: PrBrowseOutcome } | { error: unknown };
 /** One candidate's plan: an answer fixed without a read, or its read in flight. */
 type Plan =
   | { userId: string; fixed: TrackedSource }
-  | { userId: string; ctx: IdentityContext; revision: string; read: Promise<Settled> };
+  | { userId: string; reading: AccountReading; read: Promise<Settled> };
 
 /**
  * An erring source's details, copied from its browser's `remote`: the browser already
@@ -465,22 +471,45 @@ const selectionOf = (
   return selected.size === 0 ? null : selected;
 };
 
+/** A part without rows, for what `source` says. */
+const emptyPart = (source: TrackedSource): SourcePart => ({
+  source,
+  read: { status: source.status, rows: [], readAt: null, watermark: null },
+});
+
+/** What a source says that has nothing to go on with: its place in the list is dropped. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: statuses that keep no place
+const DROPS_PLACE: ReadonlySet<BrowseSource["status"]> = new Set([
+  "signed-out",
+  "unselected",
+  "not-live",
+]);
+
 /**
  * The merged browser: one answer over every live identity's own list (see the module doc).
  * - Sources run in parallel without the request's signal, so a late first page finishes into
  *   its identity's cache.
  * - A first page waits for every source, or until the request's `grace` is over, which the first
  *   that answers ok starts; a Load more waits for all of its sources (their pages are not cached).
+ * - The answer is put together only by the function it resolves with, called as the whole answer
+ *   goes out. An identity whose account has changed or gone since it was read gives nothing: not
+ *   its rows, nor what they say of another's, nor its place. With none left it is null, and
+ *   throws `ListChangedError` for a Load more none of whose identities is left to go on.
  */
 export const createMergedBrowser = ({
   stored,
   candidates,
   liveFor,
   loaded,
+  isFollowing,
+  readingAs,
+  stands,
   browserOf,
   identityKeyOf,
   now = Date.now,
-}: MergedBrowseDeps): ((request: MergedBrowseRequest) => Promise<MergedBrowseOutcome>) => {
+}: MergedBrowseDeps): ((
+  request: MergedBrowseRequest,
+) => Promise<ReadPart<MergedBrowseOutcome | null>>) => {
   /** Each identity's last ok first pages, by request key; reset with its account's generation. */
   const lastGoodOf = createWeakOwnerMemo<IdentityContext, Cache<string, LastGood>>((ctx) =>
     createCache<string, LastGood>(
@@ -527,7 +556,11 @@ export const createMergedBrowser = ({
         return fixed("unselected");
       }
       const ctx = liveFor(userId);
-      if (ctx === null) return fixed("not-live");
+      if (ctx === null) {
+        return isFollowing(userId)
+          ? fixed("loading", { retryAfterMs: LATE_RETRY_MS })
+          : fixed("not-live");
+      }
       // Built moments ago (its first load, perhaps a keychain prompt, is still running): it has
       // no last good page yet.
       if (!loaded(ctx)) return fixed("loading", { retryAfterMs: RETRY_AFTER_UNSETTLED_MS });
@@ -537,7 +570,7 @@ export const createMergedBrowser = ({
       }
       const generation = ctx.account.generation();
       // Before the request is sent: an answer that crosses a change is never marked as the new one.
-      const revision = ctx.account.revision();
+      const reading = readingAs(ctx);
       const read: Promise<Settled> = browserOf(ctx)({
         ...base,
         ...(incoming === null ? {} : { after: incoming[userId] }),
@@ -561,7 +594,7 @@ export const createMergedBrowser = ({
           }
         });
       }
-      return { userId, ctx, revision, read };
+      return { userId, reading, read };
     });
 
     // Each read records what it settled with before the wait below sees it settle.
@@ -575,14 +608,11 @@ export const createMergedBrowser = ({
     const lastGood = (ctx: IdentityContext): LastGood | undefined =>
       firstPage ? lastGoodOf(ctx).peekStale(key)?.value : undefined;
 
-    const parts: SourcePart[] = plans.map((plan): SourcePart => {
-      if ("fixed" in plan) {
-        return {
-          source: plan.fixed,
-          read: { status: plan.fixed.status, rows: [], readAt: null, watermark: null },
-        };
-      }
-      const { userId, ctx, read } = plan;
+    const partOf = (
+      userId: string,
+      { ctx }: AccountReading,
+      read: Promise<Settled>,
+    ): SourcePart => {
       const budget = ctx.github.budget.snapshot("graphql");
       const settled = settledReads.get(read);
       const degraded = (
@@ -650,80 +680,112 @@ export const createMergedBrowser = ({
         remote: outcome.remote,
         total: outcome.total,
       };
-    });
+    };
 
-    // The answer names identities by key: sources, and each row's `as` (so `via`).
-    const keyed = parts.flatMap((part) => {
-      const sourceKey = identityKeyOf(part.source.userId);
-      return sourceKey === undefined ? [] : [{ part, sourceKey }];
-    });
-    const sources: BrowseSource[] = keyed.map(({ part, sourceKey }) => {
-      const { userId: _userId, ...source } = part.source;
-      return { ...source, identityKey: sourceKey };
-    });
-    const pages: BrowsePage<PrRef, PrStackSummaryRead>[] = keyed.map(({ part, sourceKey }) => ({
-      rows: part.read.rows.map((row) => ({ ...row, as: [sourceKey] })),
-      sources,
-    }));
-    const merged = mergeBrowsePages(pages, legacyKeyAsGiven);
-    const rows = sortBrowseRows(merged, sort, ranked);
-
-    // Completeness (first pages only): every other acting identity read now and reaches past
-    // the row. A `not-live` (unloaded) identity has NOT been read yet, so it withholds `via`
-    // (letting clicking the row run routing without extra credential reads); only `signed-out`
-    // identities cannot act. A row also needs each identity that brought it to have answered now:
-    // a last good page says where a row was, not where it is.
-    const withVia = firstPage
-      ? rows.map((row) => {
-          const as = row.as ?? [];
-          const complete = parts.every(({ source, read }) => {
-            const sourceKey = identityKeyOf(source.userId);
-            if (sourceKey !== undefined && as.includes(sourceKey)) return read.status === "ok";
-            if (read.status === "signed-out") return true;
-            return isCovered(row, read, sort, ranked);
-          });
-          return complete ? { ...row, via: [...as] } : row;
-        })
-      : rows;
-
-    // The cursor: each ok source's next page; on a Load more, a source that failed keeps the
-    // cursor it came with, so its next click continues where it was (R3). One that is
-    // unselected, not live or signed out drops it: a filter change or Load starts over.
-    // `total` counts each ok source's matches, and at least one more for a kept cursor, so
-    // `rows.length < total` holds exactly while more exists.
-    const cursors: Record<string, string> = {};
-    let counted = 0;
-    for (const part of parts) {
-      const { userId } = part.source;
-      const incomingCursor = incoming?.[userId];
-      if (part.read.status === "ok" && part.read.cursor !== undefined) {
-        cursors[userId] = part.read.cursor;
-        counted += part.total ?? 0;
-      } else if (
-        incomingCursor !== undefined &&
-        part.read.status !== "ok" &&
-        part.read.status !== "signed-out" &&
-        part.read.status !== "unselected" &&
-        part.read.status !== "not-live"
+    return () => {
+      const held = new Set(stored().map(({ userId }) => userId));
+      const readings: AccountReading[] = [];
+      // Of an account that is gone nothing is said, as of one that never was. One that has changed
+      // is asked again.
+      const parts = plans.flatMap((plan): SourcePart[] => {
+        const { userId } = plan;
+        if (!held.has(userId)) return [];
+        if ("fixed" in plan) return [emptyPart(plan.fixed)];
+        if (stands(plan.reading)) {
+          readings.push(plan.reading);
+          return [partOf(userId, plan.reading, plan.read)];
+        }
+        const canActNow = candidates().some((candidate) => candidate.userId === userId);
+        return [
+          emptyPart(
+            canActNow
+              ? { userId, status: "loading", retryAfterMs: LATE_RETRY_MS }
+              : { userId, status: "signed-out" },
+          ),
+        ];
+      });
+      if (
+        incoming !== null &&
+        !parts.some(
+          ({ source }) => incoming[source.userId] !== undefined && !DROPS_PLACE.has(source.status),
+        )
       ) {
-        cursors[userId] = incomingCursor;
-        counted += 1;
+        throw new ListChangedError();
       }
-    }
-    const more = Object.keys(cursors).length > 0;
+      if (parts.length === 0 && plans.length > 0) return null;
 
-    return {
-      rows: withVia,
-      total: more ? counted + withVia.length : withVia.length,
-      ...(more ? { totalExact: false as const, cursor: encodeBrowseCursor(cursors) } : {}),
-      remote: mergedRemote(parts),
-      sources,
-      stamps: plans.flatMap((plan) => {
-        const identityKey = "read" in plan ? identityKeyOf(plan.userId) : undefined;
-        return "read" in plan && identityKey !== undefined
-          ? [{ identityKey, revision: plan.revision }]
-          : [];
-      }),
+      // The answer names identities by key: sources, and each row's `as` (so `via`).
+      const keyed = parts.flatMap((part) => {
+        const sourceKey = identityKeyOf(part.source.userId);
+        return sourceKey === undefined ? [] : [{ part, sourceKey }];
+      });
+      const sources: BrowseSource[] = keyed.map(({ part, sourceKey }) => {
+        const { userId: _userId, ...source } = part.source;
+        return { ...source, identityKey: sourceKey };
+      });
+      const pages: BrowsePage<PrRef, PrStackSummaryRead>[] = keyed.map(({ part, sourceKey }) => ({
+        rows: part.read.rows.map((row) => ({ ...row, as: [sourceKey] })),
+        sources,
+      }));
+      const merged = mergeBrowsePages(pages, legacyKeyAsGiven);
+      const rows = sortBrowseRows(merged, sort, ranked);
+
+      // Completeness (first pages only): every other acting identity read now and reaches past
+      // the row. A `not-live` (unloaded) identity has NOT been read yet, so it withholds `via`
+      // (letting clicking the row run routing without extra credential reads); only `signed-out`
+      // identities cannot act. A row also needs each identity that brought it to have answered now:
+      // a last good page says where a row was, not where it is. Nothing is known of an identity
+      // stored since the page was asked for.
+      const knowsAll = [...held].every((userId) => plans.some((plan) => plan.userId === userId));
+      const withVia =
+        firstPage && knowsAll
+          ? rows.map((row) => {
+              const as = row.as ?? [];
+              const complete = parts.every(({ source, read }) => {
+                const sourceKey = identityKeyOf(source.userId);
+                if (sourceKey !== undefined && as.includes(sourceKey)) return read.status === "ok";
+                if (read.status === "signed-out") return true;
+                return isCovered(row, read, sort, ranked);
+              });
+              return complete ? { ...row, via: [...as] } : row;
+            })
+          : rows;
+
+      // The cursor: each ok source's next page; on a Load more, a source that failed keeps the
+      // cursor it came with, so its next click continues where it was (R3). One that is
+      // unselected, not live or signed out drops it: a filter change or Load starts over.
+      // `total` counts each ok source's matches, and at least one more for a kept cursor, so
+      // `rows.length < total` holds exactly while more exists.
+      const cursors: Record<string, string> = {};
+      let counted = 0;
+      for (const part of parts) {
+        const { userId } = part.source;
+        const incomingCursor = incoming?.[userId];
+        if (part.read.status === "ok" && part.read.cursor !== undefined) {
+          cursors[userId] = part.read.cursor;
+          counted += part.total ?? 0;
+        } else if (
+          incomingCursor !== undefined &&
+          part.read.status !== "ok" &&
+          !DROPS_PLACE.has(part.read.status)
+        ) {
+          cursors[userId] = incomingCursor;
+          counted += 1;
+        }
+      }
+      const more = Object.keys(cursors).length > 0;
+
+      return {
+        rows: withVia,
+        total: more ? counted + withVia.length : withVia.length,
+        ...(more ? { totalExact: false as const, cursor: encodeBrowseCursor(cursors) } : {}),
+        remote: mergedRemote(parts),
+        sources,
+        stamps: readings.flatMap(({ userId, revision }) => {
+          const identityKey = userId === null ? undefined : identityKeyOf(userId);
+          return identityKey === undefined ? [] : [{ identityKey, revision }];
+        }),
+      };
     };
   };
 };
