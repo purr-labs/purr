@@ -337,7 +337,7 @@ export const placeRowIn = (
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
-const parseRangeAttr = (el: Element, attr: string): [number, number] | null => {
+export const parseRangeAttr = (el: Element, attr: string): [number, number] | null => {
   const raw = el.getAttribute(attr);
   if (!raw) return null;
   const dash = raw.indexOf("-");

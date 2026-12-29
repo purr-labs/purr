@@ -1,0 +1,453 @@
+import type { BlockKind, CodeBlock, Side } from "@purr/api-types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { blockTable } from "./blockTable.ts";
+import { createScopeLine, spotAt, type ScopeLineController, type ScopeSpot } from "./scopeLine.ts";
+
+const PATH = 'src/"odd".ts';
+
+const block = (
+  kind: BlockKind,
+  start: number,
+  close: number,
+  parent: number | null,
+  marks?: [number, number],
+): CodeBlock => ({
+  kind,
+  start: { line: start, column: 0 },
+  openerEnd: { line: start, column: 1 },
+  close,
+  parent,
+  ...(marks && {
+    marks: [
+      { line: start, column: marks[0], length: 1 },
+      { line: close, column: marks[1], length: 1 },
+    ],
+  }),
+});
+
+const SOURCE = [
+  "function a() {",
+  "\tif (x) {",
+  "\t\tb();",
+  "\t\tc();",
+  "\t}",
+  "\td();",
+  "}",
+  "after();",
+];
+const BLOCKS = [block("function", 1, 7, null, [13, 0]), block("if", 2, 5, 0, [8, 1])];
+
+type Row = { old?: number; neu?: number; text?: string } | "head" | "comment" | "gap";
+
+const code = (text: string): string =>
+  `<div class="code-body"><span class="marker"> </span><span>${text}</span></div>`;
+
+const unifiedRow = (row: Row): string => {
+  if (row === "head") return `<tr data-hunk-head=""><td>@@</td></tr>`;
+  if (row === "comment") return `<tr><td>a comment</td></tr>`;
+  if (row === "gap") return `<tr data-place-placeholder=""><td></td></tr>`;
+  const { old, neu, text = SOURCE[(neu ?? old)! - 1]! } = row;
+  const keys = `${old ? ` data-left-key="LEFT:${old}"` : ""}${neu ? ` data-right-key="RIGHT:${neu}"` : ""}`;
+  return `<tr${keys}><td data-side="LEFT"></td><td data-side="RIGHT"></td><td data-code-cell>${code(text)}</td></tr>`;
+};
+
+const splitRow = ({ old, neu }: { old?: number; neu?: number }): string => {
+  const cell = (side: Side, line?: number): string =>
+    `<td data-side="${side}"></td><td data-side="${side}"${line ? " data-code-cell" : ""}>${line ? code(SOURCE[line - 1]!) : ""}</td>`;
+  return `<tr${old ? ` data-left-key="LEFT:${old}"` : ""}${neu ? ` data-right-key="RIGHT:${neu}"` : ""}>${cell("LEFT", old)}<td data-move-lane></td>${cell("RIGHT", neu)}</tr>`;
+};
+
+const both = (from: number, to: number): { old: number; neu: number }[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => ({ old: from + i, neu: from + i }));
+
+/** A chunk of rows, with the line ranges the real ones carry. */
+const chunk = (rows: Row[], html = rows.map(unifiedRow).join("")): string => {
+  const attr = (name: string, lines: number[]): string =>
+    lines.length > 0 ? ` data-${name}-range="${Math.min(...lines)}-${Math.max(...lines)}"` : "";
+  const lines = (key: "old" | "neu"): number[] =>
+    rows.flatMap((row) => (typeof row === "object" && row[key] ? [row[key]] : []));
+  return `<tbody${attr("left", lines("old"))}${attr("right", lines("neu"))}>${html}</tbody>`;
+};
+
+let root: HTMLElement;
+let line: ScopeLineController;
+let blocks: Partial<Record<Side, CodeBlock[]>>;
+let highlights: Map<string, Set<AbstractRange>>;
+const ranges = (): AbstractRange[] => [...(highlights.get("purr-scope") ?? [])];
+
+const show = (...chunks: string[]): void => {
+  const table = document.createElement("table");
+  table.dataset.path = PATH;
+  table.innerHTML = chunks.join("");
+  root.replaceChildren(table);
+};
+
+const at = (n: number, side: Side = "RIGHT", path = PATH): ScopeSpot => ({ path, side, line: n });
+
+/** The marked rows, as "old|new", and with `:LEFT` or `:RIGHT` for a cell of a split row. */
+const marked = (): string[] =>
+  [...root.querySelectorAll<HTMLElement>("[data-scope-line]")].map((cell) => {
+    const row = cell.closest("tr")!;
+    const side = cell.dataset.side;
+    return `${row.dataset.leftKey?.slice(5) ?? ""}|${row.dataset.rightKey?.slice(6) ?? ""}${side ? `:${side}` : ""}`;
+  });
+const columns = (): string[] => [
+  ...new Set(
+    [...root.querySelectorAll<HTMLElement>("[data-scope-line]")].map((cell) =>
+      cell.style.getPropertyValue("--scope-col"),
+    ),
+  ),
+];
+const brackets = (): string[] =>
+  ranges().map((range) => {
+    const live = document.createRange();
+    live.setStart(range.startContainer, range.startOffset);
+    live.setEnd(range.endContainer, range.endOffset);
+    const row = live.startContainer.parentElement!.closest("tr")!;
+    return `${row.dataset.rightKey ?? row.dataset.leftKey} ${live.toString()}`;
+  });
+const rows = (from: number, to: number): string[] =>
+  both(from, to).map(({ old, neu }) => `${old}|${neu}`);
+
+beforeEach(() => {
+  highlights = new Map();
+  vi.stubGlobal("Highlight", Set);
+  vi.stubGlobal("CSS", { highlights });
+  root = document.createElement("div");
+  document.body.append(root);
+  blocks = { RIGHT: BLOCKS, LEFT: BLOCKS };
+  line = createScopeLine(
+    root,
+    (path, side) => {
+      const found = path === PATH ? blocks[side] : undefined;
+      return found ? blockTable(found) : null;
+    },
+    (_path, _side, n) => SOURCE[n - 1] ?? null,
+  );
+});
+afterEach(() => {
+  line.dispose();
+  root.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("the scope line's rows", () => {
+  // In unified the +/- marker comes first: it moves unindented code by a column, but a tab ends at
+  // the same stop as without it.
+  it("run from the opening line to the closing line, at the opening line's indentation", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(2, 5));
+    expect(columns()).toEqual(["2"]);
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+    line.pointAt(at(6));
+    expect(marked()).toEqual(rows(1, 7));
+    expect(columns()).toEqual(["1"]);
+    expect(brackets()).toEqual(["RIGHT:1 {", "RIGHT:7 }"]);
+    line.pointAt(at(8));
+    expect(marked()).toEqual([]);
+    expect(brackets()).toEqual([]);
+  });
+
+  it("write nothing while the pointer moves within one block", async () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    const writes: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => writes.push(...records));
+    observer.observe(root, {
+      attributes: true,
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    line.pointAt(at(4));
+    line.pointAt(at(5));
+    line.pointAt(at(2));
+    line.repaint();
+    await Promise.resolve();
+    expect(writes).toEqual([]);
+    line.pointAt(at(6));
+    await Promise.resolve();
+    expect(writes.length).toBeGreaterThan(0);
+    observer.disconnect();
+  });
+
+  it("never include comments, gaps and hunk headers", () => {
+    show(chunk(["head", ...both(1, 3), "comment", "gap", ...both(4, 8)]));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(2, 5));
+    expect(root.querySelectorAll("tr:not([data-right-key]) [data-scope-line]")).toHaveLength(0);
+  });
+
+  it("run to the edge of the hunk when an end is outside it", () => {
+    show(chunk(["head", ...both(3, 4)]), chunk(["head", { old: 90, neu: 90, text: "far();" }]));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(3, 4));
+    // The opening line isn't in the diff; its indentation still is what the line stands at.
+    expect(columns()).toEqual(["2"]);
+    expect(brackets()).toEqual([]);
+  });
+
+  it("include, in unified, the other side's rows between two of the block's", () => {
+    const gone = (old: number): Row => ({ old, text: "gone();" });
+    show(
+      chunk([
+        "head",
+        { old: 1, neu: 1 },
+        gone(2),
+        { old: 3, neu: 2 },
+        gone(4),
+        { old: 5, neu: 3 },
+        { old: 6, neu: 4 },
+        { old: 7, neu: 5 },
+        gone(8),
+        { old: 9, neu: 6 },
+      ]),
+    );
+    line.pointAt(at(3));
+    expect(marked()).toEqual(["3|2", "4|", "5|3", "6|4", "7|5"]);
+  });
+
+  it("include the other side's rows at a hunk's edges only when the block goes on past them", () => {
+    const gone = (old: number): Row => ({ old, text: "gone();" });
+    show(
+      chunk(["head", gone(2), gone(3), { old: 4, neu: 3 }, gone(5)]),
+      chunk(["head", gone(40), { old: 41, neu: 40, text: "far();" }]),
+    );
+    line.pointAt(at(3));
+    expect(marked()).toEqual(["2|", "3|", "4|3", "5|"]);
+    show(chunk(["head", gone(2), { old: 3, neu: 2 }, { old: 4, neu: 3 }]));
+    line.repaint();
+    expect(marked()).toEqual(["3|2", "4|3"]);
+  });
+
+  it("know where a chunk of only the other side's rows is, past chunks that aren't mounted", () => {
+    const gone = (old: number): Row => ({ old, text: "gone();" });
+    show(
+      chunk(["head", ...both(1, 3)], unifiedRow("head") + unifiedRow("gap")),
+      chunk([gone(4), gone(5)]),
+      chunk([{ old: 6, neu: 4 }], unifiedRow("gap")),
+      chunk([{ old: 7, neu: 5 }, gone(8)]),
+    );
+    line.pointAt(at(4));
+    expect(marked()).toEqual(["4|", "5|", "7|5"]);
+    // With no line of the new side after it in the hunk, only the chunk above tells.
+    show(
+      chunk(["head", ...both(1, 3)], unifiedRow("head") + unifiedRow("gap")),
+      chunk([gone(4), gone(5)]),
+    );
+    line.repaint();
+    expect(marked()).toEqual(["4|", "5|"]);
+  });
+
+  it("are the pointed side's alone in split", () => {
+    show(chunk(both(1, 8), both(1, 8).map(splitRow).join("")));
+    line.pointAt(at(3, "LEFT"));
+    expect(marked()).toEqual(rows(2, 5).map((row) => `${row}:LEFT`));
+    expect(columns()).toEqual(["2"]);
+    line.pointAt(at(1, "LEFT"));
+    expect(columns()).toEqual(["0"]);
+    line.pointAt(at(3, "RIGHT"));
+    expect(marked()).toEqual(rows(2, 5).map((row) => `${row}:RIGHT`));
+  });
+
+  it("are the pointed file's alone", () => {
+    show(chunk(both(1, 8)));
+    const other = document.createElement("table");
+    other.dataset.path = "other.ts";
+    other.innerHTML = chunk(both(1, 8));
+    root.prepend(other);
+    line.pointAt(at(3));
+    expect(other.querySelectorAll("[data-scope-line]")).toHaveLength(0);
+    line.pointAt(at(3, "RIGHT", "other.ts"));
+    expect(marked()).toEqual([]);
+  });
+});
+
+describe("which line the scope line follows", () => {
+  beforeEach(() => show(chunk(both(1, 8))));
+
+  it("is the pointer's or the focused one, whichever moved last", () => {
+    line.pointAt(at(3));
+    line.focusOn(at(6));
+    expect(marked()).toEqual(rows(1, 7));
+    line.pointAt(at(4));
+    expect(marked()).toEqual(rows(2, 5));
+    line.focusOn(at(7));
+    expect(marked()).toEqual(rows(1, 7));
+  });
+
+  it("is the focused one again when the pointer leaves, else none", () => {
+    line.focusOn(at(6));
+    line.pointAt(at(3));
+    line.pointAt(null);
+    expect(marked()).toEqual(rows(1, 7));
+    line.focusOn(null);
+    expect(marked()).toEqual([]);
+    line.pointAt(at(3));
+    line.pointAt(null);
+    expect(marked()).toEqual([]);
+  });
+
+  it("is the pointer's again when the focus goes", () => {
+    line.pointAt(at(3));
+    line.focusOn(at(6));
+    line.focusOn(null);
+    expect(marked()).toEqual(rows(2, 5));
+  });
+
+  it("is, in unified, the new side's for a focused old line that is still there", () => {
+    blocks = { RIGHT: BLOCKS };
+    line.focusOn(at(3, "LEFT"));
+    expect(marked()).toEqual(rows(2, 5));
+  });
+
+  it("doesn't change while scrolling, then is the one under the pointer", () => {
+    line.pointAt(at(3));
+    line.scrollStarted();
+    line.pointAt(at(6));
+    line.pointAt(null);
+    expect(marked()).toEqual(rows(2, 5));
+    // The block's ends are recycled, and come back.
+    show(chunk(both(1, 8), unifiedRow("gap")));
+    line.repaint();
+    expect(marked()).toEqual([]);
+    show(chunk(both(1, 8)));
+    line.repaint();
+    expect(marked()).toEqual(rows(2, 5));
+    line.scrollSettled(at(6));
+    expect(marked()).toEqual(rows(1, 7));
+  });
+
+  it("stays the focused one when a scroll settles, if that was in charge", () => {
+    line.pointAt(at(3));
+    line.focusOn(at(6));
+    line.scrollStarted();
+    line.scrollSettled(at(3));
+    expect(marked()).toEqual(rows(1, 7));
+  });
+
+  it("is none when a scroll settles with the pointer gone", () => {
+    line.pointAt(at(3));
+    line.scrollStarted();
+    line.scrollSettled(null);
+    expect(marked()).toEqual([]);
+  });
+
+  it("follows the keyboard during a scroll", () => {
+    line.focusOn(at(3));
+    line.scrollStarted();
+    line.focusOn(at(6));
+    expect(marked()).toEqual(rows(1, 7));
+  });
+});
+
+describe("repainting the scope line", () => {
+  it("draws the current block when its blocks arrive late", () => {
+    blocks = {};
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    expect(marked()).toEqual([]);
+    blocks = { RIGHT: BLOCKS };
+    line.repaint();
+    expect(marked()).toEqual(rows(2, 5));
+  });
+
+  it("paints rows mounted later", () => {
+    show(chunk(both(1, 3)), chunk(both(4, 8), unifiedRow("gap")));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(2, 3));
+    show(chunk(both(1, 3)), chunk(both(4, 8)));
+    line.repaint();
+    expect(marked()).toEqual(rows(2, 5));
+  });
+
+  it("clears a row that now shows another line", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    const row = root.querySelector<HTMLElement>('[data-right-key="RIGHT:3"]')!;
+    row.dataset.rightKey = "RIGHT:80";
+    line.repaint();
+    expect(row.querySelector("[data-scope-line]")).toBeNull();
+  });
+
+  it("finds the brackets again in replaced HTML, and keeps none of a row that left", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    const before = ranges();
+    const text = root.querySelector('[data-right-key="RIGHT:2"] .code-body > span:last-child')!;
+    text.innerHTML = '\t<b>if</b> (x) <i class="p">{</i>';
+    line.repaint();
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+    expect(ranges().some((range) => before.includes(range))).toBe(false);
+    root.querySelector('[data-right-key="RIGHT:5"]')!.remove();
+    line.repaint();
+    expect(brackets()).toEqual(["RIGHT:2 {"]);
+  });
+
+  it("leaves nothing behind when disposed", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    line.dispose();
+    expect(marked()).toEqual([]);
+    expect(ranges()).toEqual([]);
+  });
+});
+
+describe("the scope line's brackets", () => {
+  const withOpener = (html: string): void => {
+    show(chunk(both(1, 8)));
+    root.querySelector('[data-right-key="RIGHT:2"] .code-body > span:last-child')!.innerHTML = html;
+    line.pointAt(at(3));
+  };
+
+  it("are left to a find match or a matching word that covers them", () => {
+    withOpener('\tif (x) <mark class="find-match"><b>{</b></mark>');
+    expect(brackets()).toEqual(["RIGHT:5 }"]);
+  });
+
+  it("are marked inside a changed word", () => {
+    withOpener('\tif (x) <mark class="intraline">{</mark>');
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+  });
+
+  it("are not guessed in a row showing other text than the block's side has", () => {
+    withOpener("    if (x) {");
+    expect(brackets()).toEqual(["RIGHT:5 }"]);
+    expect(marked()).toEqual(rows(2, 5));
+  });
+
+  it("may be missing, as in Python, or unsupported by the browser", () => {
+    blocks = { RIGHT: [block("function", 1, 7, null)] };
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(1, 7));
+    expect(brackets()).toEqual([]);
+    vi.stubGlobal("CSS", {});
+    blocks = { RIGHT: BLOCKS };
+    line.repaint();
+    expect(marked()).toEqual(rows(2, 5));
+  });
+});
+
+describe("spotAt", () => {
+  const under = (selector: string): ScopeSpot | null => spotAt(root.querySelector(selector)!);
+
+  it("is the new side in unified, and the old one for a deleted line", () => {
+    show(chunk(["head", { old: 1, neu: 2 }, { old: 3 }, { neu: 4 }, "comment"]));
+    expect(under('[data-left-key="LEFT:1"] [data-side="LEFT"]')).toEqual(at(2));
+    expect(under('[data-left-key="LEFT:3"] .code-body')).toEqual(at(3, "LEFT"));
+    expect(under('[data-right-key="RIGHT:4"] [data-code-cell]')).toEqual(at(4));
+    expect(under("[data-hunk-head] td")).toBeNull();
+    expect(under("tr:last-child td")).toBeNull();
+  });
+
+  it("is the side pointed at in split", () => {
+    show(chunk(both(1, 2), splitRow({ old: 1, neu: 2 }) + splitRow({ old: 3 })));
+    expect(under('[data-left-key="LEFT:1"] [data-side="LEFT"]')).toEqual(at(1, "LEFT"));
+    expect(under('[data-left-key="LEFT:1"] [data-side="RIGHT"] span')).toEqual(at(2));
+    expect(under('[data-left-key="LEFT:3"] [data-side="RIGHT"]')).toBeNull();
+    expect(under("[data-move-lane]")).toBeNull();
+  });
+});

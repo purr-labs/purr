@@ -25,6 +25,7 @@ import {
   setAutoGroupByTitle,
   setRabbitHolePlacement,
   setShowCiAnnotations,
+  setShowCurrentBlock,
   setShowDependencyInsights,
   setShowDiscoveryHints,
   setShowKeybar,
@@ -261,6 +262,7 @@ export const SettingsModal = (): ReactNode => {
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const showCurrentBlock = useUi((state) => state.showCurrentBlock);
   const rabbitHolePlacement = useUi((state) => state.rabbitHolePlacement);
   const showKeybar = useUi((state) => state.showKeybar);
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
@@ -426,6 +428,26 @@ export const SettingsModal = (): ReactNode => {
           <Text as="div" size="caption" tone="muted">
             Show health, security and end-of-life facts for the dependencies a PR changes, directly
             in the diff.
+          </Text>
+          <Flex>
+            <button
+              type="button"
+              className={checkClasses.toggle}
+              aria-pressed={showCurrentBlock}
+              onClick={() => setShowCurrentBlock(!showCurrentBlock)}
+            >
+              <span
+                className={checkClasses.box}
+                data-checked={showCurrentBlock ? "" : undefined}
+                aria-hidden="true"
+              >
+                {showCurrentBlock && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+              </span>
+              Show the current block
+            </button>
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            Draw a line down the block you point at
           </Text>
         </Stack>
         <Stack gap="4">

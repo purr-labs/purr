@@ -864,6 +864,7 @@ const initialUi = (): Partial<UiState> => ({
   showCiAnnotations: true,
   artifactPreviewByDefault: false,
   showDependencyInsights: true,
+  showCurrentBlock: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   mermaidDiffMode: "rendered",

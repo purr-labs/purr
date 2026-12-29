@@ -547,13 +547,14 @@ tr.thread-range td.code {
 
 /* ---------- Line notes flash ---------- */
 
+/* The colour alone: a background image (the scope line) stays through the flash. */
 @keyframes note-flash {
   0%,
   100% {
-    background: transparent;
+    background-color: transparent;
   }
   30% {
-    background: color-mix(in srgb, var(--yellow) 35%, transparent);
+    background-color: color-mix(in srgb, var(--yellow) 35%, transparent);
   }
 }
 
@@ -1379,11 +1380,12 @@ td.code.symbol-fold-cell .code-body {
 tr.draft-range td.code,
 td.code.draft-range,
 :where(table.diff-table:not(.split)) tr.draft-range td[data-move-lane] {
-  background-image: linear-gradient(
+  --row-wash: linear-gradient(
     to right,
     color-mix(in srgb, var(--yellow) 10%, transparent),
     color-mix(in srgb, var(--yellow) 10%, transparent)
   );
+  background-image: var(--row-wash);
 }
 
 /* The band marks the code's left edge, so the lane does not carry it. */
@@ -1391,6 +1393,36 @@ tr.draft-range td.code,
 td.code.draft-range {
   --row-band: inset 1px 0 0 var(--yellow);
   box-shadow: var(--row-band);
+}
+
+/* ---------- Scope line ----------
+   A line down the block of the line pointed at or focused, where its opening line's text starts
+   (lib/scopeLine.ts sets the attribute and --scope-col). A background: behind the text, under every
+   mark and frame, with no layout of its own. It keeps the draft wash, the one other background
+   image a code cell has, and outranks the row tints' `background` shorthands. */
+
+table.diff-table td.code[data-code-cell][data-scope-line] {
+  background-image: linear-gradient(var(--text-muted), var(--text-muted)), var(--row-wash, none);
+  background-size:
+    1px 100%,
+    auto;
+  background-repeat: no-repeat, repeat;
+  background-position:
+    calc(12px + var(--scope-col) * 1ch - var(--scope-scroll, 0px)) 0,
+    0 0;
+}
+
+/* Split's code scrolls sideways inside its cell, side by side. */
+table.diff-table.split.nowrap td.code[data-scope-line][data-side="LEFT"] {
+  --scope-scroll: var(--split-scroll-left, 0px);
+}
+
+table.diff-table.split.nowrap td.code[data-scope-line][data-side="RIGHT"] {
+  --scope-scroll: var(--split-scroll-right, 0px);
+}
+
+::highlight(purr-scope) {
+  background-color: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
 /* ------------------------------------------------ rendered markdown diff */

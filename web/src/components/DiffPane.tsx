@@ -906,6 +906,7 @@ import {
   progressLabel,
 } from "../lib/reviewProgress.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
+import { FileBlocksSource, PaneBlocksContext, useScopeLine } from "../lib/useScopeLine.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
 import { DependencyChip } from "./DependencyChip.tsx";
@@ -7007,14 +7008,10 @@ const UnifiedRows = memo(function UnifiedRows({
     ],
   );
   const path = file.displayPath ?? "";
+  const tablePath = useContext(FilePathContext) ?? path;
   // The revs of the diff these rows came from (see `RowRevsContext`).
-  const highlighted = useFileHighlight(
-    file,
-    useContext(RowRevsContext),
-    placeholder,
-    undefined,
-    highlightRepo,
-  );
+  const rowRevs = useContext(RowRevsContext);
+  const highlighted = useFileHighlight(file, rowRevs, placeholder, undefined, highlightRepo);
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
@@ -7096,6 +7093,14 @@ const UnifiedRows = memo(function UnifiedRows({
       narrow={narrow ?? isNarrowHunkWidth(paneWidth.current)}
       highlightedRightLines={highlighted.right}
     >
+      <FileBlocksSource
+        path={tablePath}
+        file={file}
+        revs={rowRevs}
+        highlighted={highlighted}
+        placeholder={placeholder}
+        repo={highlightRepo}
+      />
       <BlobHighlightContext.Provider value={highlighted}>
         <MoveLanesProvider hunks={linesByHunk} toLaneRow={unifiedLaneRow} enabled={moveLane}>
           {chunks.map((chunk) => (
@@ -7544,14 +7549,10 @@ const SplitRows = memo(function SplitRows({
     ],
   );
   const path = file.displayPath ?? "";
+  const tablePath = useContext(FilePathContext) ?? path;
   // The revs of the diff these rows came from (see `RowRevsContext`).
-  const highlighted = useFileHighlight(
-    file,
-    useContext(RowRevsContext),
-    placeholder,
-    undefined,
-    highlightRepo,
-  );
+  const rowRevs = useContext(RowRevsContext);
+  const highlighted = useFileHighlight(file, rowRevs, placeholder, undefined, highlightRepo);
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
@@ -7636,6 +7637,14 @@ const SplitRows = memo(function SplitRows({
       narrow={narrow ?? isNarrowHunkWidth(paneWidth.current)}
       highlightedRightLines={highlighted.right}
     >
+      <FileBlocksSource
+        path={tablePath}
+        file={file}
+        revs={rowRevs}
+        highlighted={highlighted}
+        placeholder={placeholder}
+        repo={highlightRepo}
+      />
       <BlobHighlightContext.Provider value={highlighted}>
         <MoveLanesProvider hunks={pairsByHunk} toLaneRow={splitLaneRow} enabled={moveLane}>
           {chunks.map((chunk) => (
@@ -10738,6 +10747,7 @@ const DiffViewport = ({
   const prefs = useDisplayPrefs();
   const container = useRef<HTMLDivElement>(null);
   MoveUI.useMoveHoverPairing(container);
+  const paneBlocks = useScopeLine(container, { active, path, dir });
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -11151,7 +11161,9 @@ const DiffViewport = ({
                                 opening === documentSlot && !isPlaceholderData ? openAtChange : null
                               }
                             >
-                              <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                              <PaneBlocksContext.Provider value={paneBlocks}>
+                                <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                              </PaneBlocksContext.Provider>
                             </OpenAtChangeContext.Provider>
                           </ReviewContext.Provider>
                         </SessionContext.Provider>

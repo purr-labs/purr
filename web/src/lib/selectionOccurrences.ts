@@ -274,7 +274,8 @@ const codeTextWalkerFilter: NodeFilter = {
 const codeTextRoot = (cell: Element): Element =>
   cell.firstElementChild?.classList.contains("code-body") ? cell.firstElementChild : cell;
 
-const collectCodeTextNodes = (
+/** A code cell's text nodes and where each starts in the line, its marker and chips left out. */
+export const collectCodeTextNodes = (
   cell: Element,
 ): { textNodes: Text[]; nodeStarts: number[]; fullText: string } => {
   const root = codeTextRoot(cell);
