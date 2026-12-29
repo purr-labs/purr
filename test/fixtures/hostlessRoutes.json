@@ -3,6 +3,7 @@
     "DELETE /api/ai/key",
     "DELETE /api/auth/device",
     "GET /api/activity",
+    "GET /api/ai/provider",
     "GET /api/ai/settings",
     "GET /api/auth",
     "GET /api/auth/gh-accounts",
@@ -3515,11 +3516,11 @@
         }
       }
     },
-    "GET /api/ai/settings": {
+    "GET /api/ai/provider": {
       "signed in": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3532,7 +3533,35 @@
       "signed out": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "GET /api/ai/settings": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "absent",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3547,7 +3576,7 @@
       "signed in": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3560,7 +3589,7 @@
       "signed out": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3575,7 +3604,7 @@
       "signed in": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3588,7 +3617,7 @@
       "signed out": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3603,7 +3632,7 @@
       "signed in": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3616,7 +3645,7 @@
       "signed out": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3631,7 +3660,7 @@
       "signed in": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"
@@ -3644,7 +3673,7 @@
       "signed out": {
         "from no page of purr's": {
           "status": 403,
-          "accountRevision": "the account's",
+          "accountRevision": "absent",
           "body": {
             "code": "string",
             "error": "string"

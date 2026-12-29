@@ -32,6 +32,7 @@ import {
 } from "../store.ts";
 import { CachedAuthContext } from "../queries/auth.ts";
 import { SettingsAbout } from "./SettingsAbout.tsx";
+import { SettingsAi } from "./SettingsAi.tsx";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { SettingsPrivacy } from "./SettingsPrivacy.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -493,6 +494,7 @@ export const SettingsModal = (): ReactNode => {
             carry-over, or have a queue of unresolved review threads.
           </Text>
         </Stack>
+        <SettingsAi />
         <SettingsStorage />
         <SettingsPrivacy />
         <SettingsAbout />

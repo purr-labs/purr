@@ -15,6 +15,7 @@ import {
   AI_VENDORS,
   type AiAgentChange,
   type AiAgentId,
+  type AiChosenPayload,
   type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
@@ -49,6 +50,8 @@ import { AiRefusedError } from "./refusal.ts";
 import { traceOf } from "./trace.ts";
 
 export interface AiSettings {
+  /** The provider chosen, by name; null when AI is not set up. It starts and looks for nothing. */
+  chosen(): AiChosenPayload["provider"];
   payload(): Promise<AiSettingsPayload>;
   update(change: AiSettingsBody): Promise<void>;
   setKey(vendor: AiVendor, key: string): Promise<void>;
@@ -56,7 +59,7 @@ export interface AiSettings {
   /** The chosen provider; null when AI is not set up. */
   provider(): Promise<AiProvider | null>;
   /** Asks a provider one short question, chosen or not. */
-  test(provider: AiProviderId): Promise<AiTestResult>;
+  test(provider: AiProviderId, expected?: string): Promise<AiTestResult>;
 }
 
 /** What the user reads of each vendor, and the models to suggest: the first is purr's choice. */
@@ -151,6 +154,9 @@ const keyProblem = (vendor: AiVendor, key: string): string | null => {
 
 const MAX_COMMAND_CHARS = 4000;
 
+const ANOTHER_COMMAND = "The command was changed in another window. Look at it again first.";
+const ANOTHER_MODEL = "The model was changed in another window. Look at it again first.";
+
 /** What is saved of an agent once `change` is made to it. */
 const agentAfter = (
   settings: Saved,
@@ -158,6 +164,9 @@ const agentAfter = (
   change: AiAgentChange,
 ): { command?: string; confirmed?: string } => {
   const before = settings.agents[preset.id];
+  if (change.expected !== undefined && change.expected !== commandOf(settings, preset)) {
+    throw new BadRequest(ANOTHER_COMMAND);
+  }
   const typed = change.command?.trim() ?? before?.command ?? "";
   if (typed.length > MAX_COMMAND_CHARS || wordsOf(typed) === null) {
     throw new BadRequest(
@@ -223,6 +232,13 @@ export const createAiSettings = (
     return data === "newer" ? nothingSaved() : data;
   };
 
+  /** The provider chosen, unless it is an agent whose command is still to be confirmed. */
+  const chosenOf = (settings: Saved): AiProviderId | null => {
+    const { provider } = settings;
+    if (provider === null || !isAgent(provider)) return provider;
+    return whyNotStart(settings, presetOf(provider)) === null ? provider : null;
+  };
+
   const modelOf = ({ models }: Saved, vendor: AiVendor): string =>
     models[vendor] ?? API_PROVIDERS[vendor].models[0] ?? "";
 
@@ -277,18 +293,18 @@ export const createAiSettings = (
     });
   };
 
-  /** Who can be asked as the settings are: null without its key, or its command confirmed. */
-  const providerOf = async (id: AiProviderId): Promise<AiProvider | null> => {
-    if (!isAgent(id)) return await vendorOf(id);
+  /**
+   * Who can be asked as `settings` are: null without its key, or its command confirmed. They are
+   * read once, so that what starts is what was checked.
+   */
+  const providerOf = async (id: AiProviderId, settings: Saved): Promise<AiProvider | null> => {
+    if (!isAgent(id)) return await vendorOf(id, settings);
     const preset = presetOf(id);
-    // Read once: the command that starts is the one that was checked.
-    const settings = saved();
     if (whyNotStart(settings, preset) !== null) return null;
     return await agentOf(preset, commandOf(settings, preset));
   };
 
-  const vendorOf = async (vendor: AiVendor): Promise<AiProvider | null> => {
-    const settings = saved();
+  const vendorOf = async (vendor: AiVendor, settings: Saved): Promise<AiProvider | null> => {
     const id = settings.keys[vendor];
     if (id === undefined) return null;
     const key = await withKeys(() => secrets.get(id));
@@ -305,15 +321,30 @@ export const createAiSettings = (
     });
   };
 
+  /** Why `id` cannot be tried as `settings` are, or not as the page shows it (`expected`). */
+  const whyNotTry = (settings: Saved, id: AiProviderId, expected?: string): string | null => {
+    if (isAgent(id)) {
+      const preset = presetOf(id);
+      const other = expected !== undefined && expected !== commandOf(settings, preset);
+      return other ? ANOTHER_COMMAND : whyNotStart(settings, preset);
+    }
+    if (expected !== undefined && expected !== modelOf(settings, id)) return ANOTHER_MODEL;
+    return settings.keys[id] === undefined
+      ? `No API key is saved for ${API_PROVIDERS[id].name}.`
+      : null;
+  };
+
   return {
+    chosen: () => {
+      const id = chosenOf(saved());
+      if (id === null) return null;
+      return { id, name: isAgent(id) ? presetOf(id).name : API_PROVIDERS[id].name };
+    },
     payload: async () => {
       const found = await agentPath();
       const settings = saved();
-      const { provider } = settings;
-      const ready =
-        provider === null || !isAgent(provider) || !whyNotStart(settings, presetOf(provider));
       return {
-        provider: ready ? provider : null,
+        provider: chosenOf(settings),
         providers: [
           ...AGENT_PRESETS.map((preset) => {
             const command = commandOf(settings, preset);
@@ -356,6 +387,11 @@ export const createAiSettings = (
         for (const preset of AGENT_PRESETS) {
           const change = agents[preset.id];
           if (change !== undefined) next.agents[preset.id] = agentAfter(settings, preset, change);
+        }
+        // Nobody answers once the command that did is removed.
+        const before = settings.provider;
+        if (provider === undefined && before !== null && isAgent(before) && agents[before]) {
+          if (commandOf(next, presetOf(before)) === "") next.provider = null;
         }
         // One chosen before stays as it is, unless this is about it.
         const chosen = next.provider;
@@ -404,16 +440,16 @@ export const createAiSettings = (
         await clean();
       }),
     provider: async () => {
-      const { provider } = saved();
-      return provider === null ? null : await providerOf(provider);
+      const settings = saved();
+      return settings.provider === null ? null : await providerOf(settings.provider, settings);
     },
-    test: async (id) => {
-      const provider = await providerOf(id);
+    test: async (id, expected) => {
+      const settings = saved();
+      const problem = whyNotTry(settings, id, expected);
+      if (problem !== null) return { ok: false, message: problem };
+      const provider = await providerOf(id, settings);
       if (provider !== null) return await tryProvider(provider);
-      const message = isAgent(id)
-        ? whyNotStart(saved(), presetOf(id))
-        : `No API key is saved for ${API_PROVIDERS[id].name}.`;
-      return { ok: false, message: message ?? "The settings changed meanwhile. Try again." };
+      return { ok: false, message: "The settings changed meanwhile. Try again." };
     },
   };
 };

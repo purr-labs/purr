@@ -71,6 +71,24 @@ export const fileInScope = (
   path: string,
 ): FileView | null => fileMapInScope(session, scope).get(path) ?? null;
 
+const oldPathMaps = new WeakMap<readonly FileView[], Map<string, FileView>>();
+
+/** `fileInScope` by the name a file has before the change. */
+export const fileInScopeBefore = (
+  session: SessionWithRanges,
+  scope: string,
+  oldPath: string,
+): FileView | null => {
+  const files = filesInScope(session, scope);
+  let map = oldPathMaps.get(files);
+  if (map === undefined) {
+    // The first of several: a file can be copied to more than one place.
+    map = new Map(files.toReversed().map((file) => [file.oldPath, file]));
+    oldPathMaps.set(files, map);
+  }
+  return map.get(oldPath) ?? null;
+};
+
 export interface FileFilter {
   readonly query: string;
   readonly regex: boolean;

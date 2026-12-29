@@ -90,7 +90,8 @@ const world = (
     start: newStart(),
     feature: "ask",
     subject: { path: "src/a.ts", line: 2 },
-    view: { snapshotId: "snapshot", resolution: "resolution", scope: null },
+    // Its own: the same question of the same view would join the one being answered.
+    view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
     prepare: async () => ({ repo, title: "Two is 2" }),
     ...changes,
   });
@@ -218,6 +219,72 @@ void test("a start repeated with its id is the same turn, however it comes, and 
     conversations.start({ ...asked, subject: { path: "src/a.ts", line: 1 } }),
     refusal("ai-start-reused"),
   );
+});
+
+void test("the same question asked again while it is answered joins it, whatever its id", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello, hello, hello]);
+  const { view } = request();
+  const ask = (changes: Partial<StartRequest> = {}) =>
+    conversations.start(request({ view, ...changes }));
+  // At once, and once it runs.
+  const [first, second] = await Promise.all([ask(), ask()]);
+  assert.deepEqual(second, first);
+  const late = newStart();
+  assert.deepEqual(await ask({ start: late }), first);
+  // In whatever order its fields come.
+  assert.deepEqual(await ask({ start: late, subject: { line: 2, path: "src/a.ts" } }), first);
+  assert.equal(ai.prompts.length, 1);
+  // Another view, other lines or another owner is another question.
+  const others = await Promise.all([
+    ask({ view: { ...view, resolution: "other" } }),
+    ask({ subject: { path: "src/a.ts", line: 1 } }),
+    ask({ owner: ownerOf("octo/smoke#2") }),
+  ]);
+  assert.equal(new Set([first, ...others].map(({ conversation }) => conversation)).size, 4);
+
+  // Once it was stopped or answered, asking again is meant.
+  const { ended } = watch(conversations, owner, first);
+  conversations.stop(owner, first.conversation, first.turn);
+  await ended;
+  const again = await ask();
+  assert.notEqual(again.conversation, first.conversation);
+  // The id that joined is remembered as any other.
+  assert.deepEqual(await ask({ start: late }), first);
+});
+
+void test("what is asked for again while it is answered is the last used, whatever came between", async (t) => {
+  const { conversations, owner, request } = world(t, [talksUntilStopped, talksUntilStopped]);
+  const { view } = request();
+  const other = { path: "src/a.ts", line: 1 };
+  const first = await conversations.start(request({ view }));
+  const between = await conversations.start(request({ view, subject: other }));
+  const listed = (): string[] => conversations.list(owner).map(({ id }) => id);
+  assert.deepEqual(listed(), [first.conversation, between.conversation]);
+  const start = newStart();
+  assert.deepEqual(await conversations.start(request({ view, start })), first);
+  assert.deepEqual(listed(), [between.conversation, first.conversation]);
+  // As is one whose answer was lost, sent again with its id.
+  await conversations.start(request({ view, subject: other }));
+  await conversations.start(request({ view, start }));
+  assert.deepEqual(listed(), [between.conversation, first.conversation]);
+});
+
+void test("the ids that only joined a conversation are remembered up to a limit", async (t) => {
+  const { conversations, request } = world(t, [talksUntilStopped, hello], {
+    ceilings: { starts: 2 },
+  });
+  const { view } = request();
+  const paid = request({ view });
+  const first = await conversations.start(paid);
+  const joins = [request({ view }), request({ view }), request({ view })];
+  for (const again of joins) await conversations.start(again);
+  conversations.stop(paid.owner, first.conversation, first.turn);
+  // The latest, and the one that was paid for, still name it.
+  for (const known of [joins[2]!, joins[1]!, paid]) {
+    assert.deepEqual(await conversations.start(known), first);
+  }
+  const forgotten = await conversations.start(joins[0]!);
+  assert.notEqual(forgotten.conversation, first.conversation);
 });
 
 void test("a start whose conversation is gone is refused, never paid for again", async (t) => {
@@ -380,7 +447,8 @@ void test("a reload reads the whole conversation at once, and following from the
       yield says("d");
     },
   ]);
-  const started = await conversations.start(request());
+  const view = { snapshotId: "snapshot", resolution: "resolution", scope: null };
+  const started = await conversations.start(request({ view }));
   await until(() => conversations.read(owner, started.conversation).turns[0]?.lastSeq === 4, "c");
   const read = conversations.read(owner, started.conversation);
   assert.deepEqual(read, {
@@ -1307,4 +1375,111 @@ void test("a provider that no longer stands takes its conversations with it", as
   });
   await assert.rejects(conversations.start(late), refusal("ai-conversation-gone"));
   assert.equal(ai.prompts.length, asked);
+});
+
+void test("an answer that ran to its end says which code it names", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [
+    async function* () {
+      yield says("It is in `src/a");
+      yield says(".ts:3`.");
+    },
+    async function* ({ signal }) {
+      yield says("`src/a.ts:1`");
+      await aborted(signal);
+    },
+    async function* () {
+      yield says("Nowhere: `src/b.ts:1`.");
+    },
+  ]);
+  const started = await conversations.start(request());
+  const first = watch(conversations, owner, started);
+  await first.ended;
+  assert.deepEqual(first.records.slice(2), [
+    {
+      seq: 3,
+      kind: "places",
+      places: [{ text: "src/a.ts:3", path: "src/a.ts", line: 3, side: "RIGHT", rev: repo.after }],
+    },
+    { seq: 4, kind: "end", outcome: "done" },
+  ]);
+
+  const second = conversations.reply(owner, started.conversation, { start: newStart(), text: "?" });
+  const stopped = watch(conversations, owner, second);
+  await until(() => stopped.records.length > 0, "the answer began");
+  conversations.stop(owner, started.conversation, second.turn);
+  await stopped.ended;
+  assert.deepEqual(kinds(stopped.records), ["text", "end"]);
+
+  const third = conversations.reply(owner, started.conversation, { start: newStart(), text: "?" });
+  const none = watch(conversations, owner, third);
+  await none.ended;
+  assert.deepEqual(kinds(none.records), ["text", "end"]);
+});
+
+void test("an answer stays whole when the code it names cannot be looked up", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [
+    async function* () {
+      yield says("`src/a.ts:1`");
+    },
+  ]);
+  const lost = { ...repo, after: "1".repeat(40) };
+  const logged = t.mock.method(console, "error", () => {});
+  const started = await conversations.start(
+    request({ prepare: async () => ({ repo: lost, title: "" }) }),
+  );
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.deepEqual(kinds(records), ["text", "end"]);
+  assert.equal(outcomeOf(records), "done");
+  assert.equal(logged.mock.callCount(), 1);
+});
+
+void test("looking up the code an answer names neither cuts the answer nor holds it up", async (t) => {
+  const answer = "`src/a.ts:1` ".repeat(3);
+  const script: Script = async function* () {
+    yield says(answer);
+  };
+  // Room for the answer and its end, and not for the places.
+  const small = world(t, [script], { ceilings: { chars: 150 } });
+  const first = await small.conversations.start(small.request());
+  const cramped = watch(small.conversations, small.owner, first);
+  await cramped.ended;
+  assert.deepEqual(kinds(cramped.records), ["text", "end"]);
+  assert.equal(outcomeOf(cramped.records), "done");
+
+  const hurried = world(t, [script], { ceilings: { placesMs: 0 } });
+  const second = await hurried.conversations.start(hurried.request());
+  const cut = watch(hurried.conversations, hurried.owner, second);
+  await cut.ended;
+  assert.equal(outcomeOf(cut.records), "done");
+});
+
+void test("a whole answer is not cut by its time limit while the code it names is looked for", async (t) => {
+  const { conversations, owner, repo, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("`src/a.ts:1`");
+      },
+    ],
+    { ceilings: { ms: 40 } },
+  );
+  // Slow to be read, as in a large repository.
+  let reads = 0;
+  const slow = {
+    ...repo,
+    get dir() {
+      reads += 1;
+      for (const end = Date.now() + 60; Date.now() < end;);
+      return repo.dir;
+    },
+  };
+  const started = await conversations.start(
+    request({ prepare: async () => ({ repo: slow, title: "" }) }),
+  );
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.ok(reads > 0);
+  assert.deepEqual(kinds(records), ["text", "places", "end"]);
+  assert.equal(outcomeOf(records), "done");
 });

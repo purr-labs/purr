@@ -7,17 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { DiffResponse, MarksPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
-import { cleanupGutterDrag, DiffPane } from "./DiffPane.tsx";
+import { cleanupGutterDrag, DiffPane, DiffRowsSlice } from "./DiffPane.tsx";
 import { FilePane } from "./FilePane.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { useUi } from "../store.ts";
 import { diffKey, marksKey, marksPrefix, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { AiReadyContext } from "../queries/ai.ts";
 import { queryClient } from "../queryClient.ts";
+import { fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
 import {
   emptyChurn,
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeCommit,
   makeFile,
   makeRangeView,
   makeSession,
@@ -109,6 +112,7 @@ const renderWithMarks = (
   marks: Partial<MarksPayload> = emptyMarks,
   _view: "unified" | "split" = "unified",
   customSession?: SessionPayload,
+  aiReady = false,
 ) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -132,7 +136,9 @@ const renderWithMarks = (
   queryClient.setQueryData(diffKey(fixtureRef, sid, "head", "src/widget.ts", 3, true), diffData);
 
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <AiReadyContext value={aiReady}>{children}</AiReadyContext>
+    </QueryClientProvider>
   );
   return render(<DiffPane />, { wrapper });
 };
@@ -552,6 +558,72 @@ describe("DiffPane marks shading & interactions", () => {
     expect(done.disabled).toBe(true);
     expect(done.getAttribute("aria-hidden")).toBe("true");
     expect(done.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("explains the lines a hunk changes, or removes, once AI is set up", async () => {
+    const [file] = SAMPLE_DIFF.files;
+    const [hunk] = file!.hunks;
+    const removing: DiffResponse = {
+      ...SAMPLE_DIFF,
+      files: [
+        { ...file!, hunks: [{ ...hunk!, lines: hunk!.lines.filter((l) => l.type !== "add") }] },
+      ],
+    };
+    const button = () => screen.queryByRole("button", { name: "Explain this hunk" });
+    renderWithMarks(SAMPLE_DIFF);
+    expect(screen.getByRole("checkbox", { name: "Mark hunk reviewed" })).toBeTruthy();
+    expect(button()).toBeNull();
+    cleanup();
+    openedByPurr();
+    const server = fakeAiServer();
+    for (const [diff, subject] of [
+      [SAMPLE_DIFF, { side: "RIGHT", from: 2, to: 4 }],
+      [removing, { side: "LEFT", from: 2, to: 2 }],
+    ] as const) {
+      renderWithMarks(diff, emptyMarks, "unified", makeSession(), true);
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
+      fireEvent.click(button()!);
+      await waitFor(() =>
+        expect(server.of("POST", "conversations").at(-1)?.body).toMatchObject({
+          subject: { path: "src/widget.ts", ...subject },
+        }),
+      );
+      cleanup();
+    }
+    localStorage.clear();
+  });
+
+  it("explains an excerpt's hunk in the scope the excerpt is of, not the one on screen", async () => {
+    openedByPurr();
+    const server = fakeAiServer();
+    const commit = makeCommit({ oid: "c".repeat(40), resolution: "commit-1" });
+    const session = makeSession({ snapshotId: "snap-1", commits: [commit] });
+    resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AiReadyContext value>
+          <DiffRowsSlice
+            file={SAMPLE_DIFF.files[0]!}
+            revs={{ left: "base-sha", right: "head-sha" }}
+            scope={commit.oid}
+            focusSide="RIGHT"
+            focusLine={2}
+            fromLine={1}
+            toLine={8}
+            view="unified"
+          />
+        </AiReadyContext>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Explain this hunk" }));
+    await waitFor(() =>
+      expect(server.of("POST", "conversations")[0]?.body).toMatchObject({
+        scope: commit.oid,
+        resolution: "commit-1",
+      }),
+    );
+    localStorage.clear();
   });
 
   it("moves focus to the hunk checkbox, without scrolling, when the focused slot's hunk is done", async () => {

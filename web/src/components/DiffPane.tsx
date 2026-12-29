@@ -742,6 +742,7 @@ const THREAD_COLLAPSE_ICON = (
 );
 const NOTE_ICON = <FileText size={12} className={inlineIconClass} aria-hidden="true" />;
 import type {
+  AiExplainSubject,
   BlameLine,
   BlamePayload,
   AnnotationEvidencePayload,
@@ -821,6 +822,8 @@ import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import { explainLines } from "../explain.ts";
+import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { commitContent, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
@@ -5844,6 +5847,21 @@ const GutterCell = ({
   );
 };
 
+/** The lines a hunk changes, as they are after it; as they were when it only removes some. */
+const changedLinesOf = (hunk: DiffFile["hunks"][number]): Omit<AiExplainSubject, "path"> | null => {
+  const numbersOf = (type: "add" | "del"): number[] =>
+    hunk.lines.flatMap((line) => {
+      const number = type === "add" ? line.newNumber : line.oldNumber;
+      return line.type === type && number !== null ? [number] : [];
+    });
+  const added = numbersOf("add");
+  const lines = added.length > 0 ? added : numbersOf("del");
+  const [from] = lines;
+  const to = lines.at(-1);
+  if (from === undefined || to === undefined) return null;
+  return { side: added.length > 0 ? "RIGHT" : "LEFT", from, to };
+};
+
 const HunkHead = ({
   hunk,
   columns,
@@ -5861,6 +5879,8 @@ const HunkHead = ({
   const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const sliceScope = useContext(SliceScopeContext);
+  const aiReady = useAiReady();
 
   const { changed: totalChanged, left } = isCommitSurface
     ? { changed: 0, left: 0 }
@@ -5929,6 +5949,20 @@ const HunkHead = ({
             >
               {progressLabel(left)}
             </button>
+            {aiReady && (
+              <button
+                type="button"
+                className="hunk-explain"
+                aria-label="Explain this hunk"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const lines = changedLinesOf(hunk);
+                  if (lines !== null) explainLines({ path, ...lines }, sliceScope);
+                }}
+              >
+                Explain
+              </button>
+            )}
           </span>
         )}
         {/* Comment-expanded rows (lib/threadPlacement.ts `spliceContext`) are rendered by

@@ -6,6 +6,7 @@ import type { ServerResponse } from "node:http";
 import {
   AI_AGENTS,
   AI_VENDORS,
+  MAX_AI_QUESTION_CHARS,
   type AiKeyBody,
   type AiProviderBody,
   type AiReplyBody,
@@ -19,9 +20,6 @@ import { z } from "zod";
 import { BadRequest } from "../scope.ts";
 import type { AiConversations, ConversationOwner } from "./conversations.ts";
 
-/** The longest question a reader may send. */
-const MAX_QUESTION_CHARS = 20_000;
-
 const startId = z.string().regex(/^[\w-]{8,100}$/);
 
 const startBody: z.ZodType<AiStartBody> = z.strictObject({
@@ -34,7 +32,7 @@ const startBody: z.ZodType<AiStartBody> = z.strictObject({
 
 const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   start: startId,
-  text: z.string().trim().min(1).max(MAX_QUESTION_CHARS),
+  text: z.string().trim().min(1).max(MAX_AI_QUESTION_CHARS),
 });
 
 const vendor = z.enum(AI_VENDORS);
@@ -49,7 +47,11 @@ const settingsBody = z.strictObject({
   agents: z
     .partialRecord(
       agent,
-      z.strictObject({ command: z.string().optional(), confirmed: z.string().optional() }),
+      z.strictObject({
+        command: z.string().optional(),
+        confirmed: z.string().optional(),
+        expected: z.string().optional(),
+      }),
     )
     .optional(),
 });
@@ -58,7 +60,10 @@ const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.
 
 const vendorBody: z.ZodType<AiVendorBody> = z.strictObject({ provider: vendor });
 
-const providerBody: z.ZodType<AiProviderBody> = z.strictObject({ provider });
+const providerBody: z.ZodType<AiProviderBody> = z.strictObject({
+  provider,
+  expected: z.string().optional(),
+});
 
 const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
   const parsed = schema.safeParse(body);

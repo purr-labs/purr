@@ -3,14 +3,8 @@
 // providers, routes and streams know no feature by name.
 import { z } from "zod";
 
-import {
-  BlobRangeTooLargeError,
-  GitError,
-  readBlobRange,
-  requireObject,
-  treeEntryAt,
-} from "../../git.ts";
 import { BadRequest } from "../../scope.ts";
+import { placeProblem, type CodePlace } from "../places.ts";
 import { repoTools, type RepoSides } from "../tools/repo.ts";
 import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
 
@@ -43,14 +37,6 @@ export interface ConversationLimits {
    */
   tokens: number;
   turns: number;
-}
-
-/** Lines of a file on one side of the change, as a result points at them. */
-export interface CodePlace {
-  side: "before" | "after";
-  path: string;
-  from: number;
-  to: number;
 }
 
 /** A type of data a feature's model answers with, by calling a tool named after it. */
@@ -96,32 +82,6 @@ export const defineFeature = <Subject>(definition: {
     };
   },
 });
-
-/** What is wrong with `place` in `repo`, for the model; null when its lines are there. */
-const placeProblem = async (
-  repo: RepoSides,
-  { side, path, from, to }: CodePlace,
-  signal: AbortSignal,
-): Promise<string | null> => {
-  const options = { dir: repo.dir, signal };
-  // As git prints a path: any other spelling would name a file the page cannot find.
-  const canonical =
-    !path.includes("\0") &&
-    path.split("/").every((name) => name !== "" && name !== "." && name !== "..");
-  const entry = canonical ? await treeEntryAt(repo[side], path, options) : null;
-  if (entry === null) return `No file ${path} on the ${side} side.`;
-  if (entry.kind !== "file") return `${path} is not a file.`;
-  if (from < 1 || to < from) return "The first line is at least 1, and the last not before it.";
-  try {
-    const { lines } = await readBlobRange(entry.oid, to, to, { ...options, noFetch: true });
-    return lines.length > 0 ? null : `${path} has no line ${String(to)} on the ${side} side.`;
-  } catch (error) {
-    // Too long to read, so there.
-    if (error instanceof BlobRangeTooLargeError) return null;
-    if (error instanceof GitError) await requireObject(entry.oid, options);
-    throw error;
-  }
-};
 
 export const defineResult = <Data>(definition: {
   type: string;

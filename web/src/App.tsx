@@ -114,6 +114,8 @@ import {
   runLineComment,
   runLineNote,
 } from "./lib/commandPalette.ts";
+import { runExplain } from "./explain.ts";
+import { AiReadyContext, isAiReady, useAiProvider } from "./queries/ai.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
@@ -779,11 +781,16 @@ const DIFF_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   ["pr.toggleHunkSymbol", toggleFocusedHunkSymbol],
 ];
 
-const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<
+  readonly [ShortcutId, (event: KeyboardEvent) => void | Promise<void>]
+> = [
   ["pr.toggleReviewed", toggleReviewed],
   ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
   ["pr.commentLine", runLineComment],
   ["pr.noteLine", runLineNote],
+  // Without AI set up the key does nothing: the palette and Settings lead to it. Held down, it
+  // asks once.
+  ["pr.explainLines", ({ repeat }) => (!repeat && isAiReady() ? runExplain() : undefined)],
 ];
 
 /**
@@ -1037,7 +1044,7 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       for (const [id, action] of DIFF_SHORTCUT_ACTIONS) {
         if (matchesShortcut(event, id)) {
           event.preventDefault();
-          void action();
+          void action(event);
           return;
         }
       }
@@ -1489,14 +1496,22 @@ const DefaultSignInNotice = ({ auth }: { auth: AuthPayload }): ReactNode => {
   );
 };
 
+const AiReadyProvider = ({ children }: { children: ReactNode }): ReactNode => {
+  const { data } = useAiProvider();
+  return <AiReadyContext value={data?.provider != null}>{children}</AiReadyContext>;
+};
+
 /**
  * The app, below the one observer of the active PR's revision its PR hooks
- * read and the one observation of every open tab's revision.
+ * read, the one observation of every open tab's revision and that of whether
+ * AI is set up.
  */
 export const App = (): ReactNode => (
   <PrRevisionProvider>
     <OpenTabRevisionsProvider>
-      <AppView />
+      <AiReadyProvider>
+        <AppView />
+      </AiReadyProvider>
     </OpenTabRevisionsProvider>
   </PrRevisionProvider>
 );

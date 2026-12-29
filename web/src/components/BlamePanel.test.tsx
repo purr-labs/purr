@@ -381,7 +381,7 @@ describe("BlamePanel", () => {
       );
       renderWithData(<BlamePanel />, { session });
       await waitFor(() =>
-        expect(screen.getByText(/Couldn't load more history — the history stopped/)).toBeTruthy(),
+        expect(screen.getByText(/Couldn't load more history — the connection closed/)).toBeTruthy(),
       );
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
       expect(screen.getByText("add widget core"), "what arrived stays shown").toBeTruthy();

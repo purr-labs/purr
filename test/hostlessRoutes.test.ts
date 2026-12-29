@@ -172,6 +172,7 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "GET /api/usage": get,
     "PUT /api/usage": write({ optOut: true }),
     "POST /api/usage/notice": write(),
+    "GET /api/ai/provider": unopened,
     "GET /api/ai/settings": unopened,
     "PUT /api/ai/settings": unopened,
     "PUT /api/ai/key": unopened,

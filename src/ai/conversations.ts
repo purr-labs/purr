@@ -31,9 +31,17 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "./providers/provider.ts";
+import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
+import type { RepoSides } from "./tools/repo.ts";
 import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
+
+/** For `JSON.stringify`: an object's fields by name. */
+const inOrder = (_: string, value: unknown): unknown =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1)))
+    : value;
 
 /** Who a conversation belongs to: a change, as served to one account in one binding of it. */
 export interface ConversationOwner {
@@ -106,9 +114,12 @@ export interface ConversationCeilings extends ConversationLimits {
   totalChars: number;
   /**
    * Starts remembered once their conversation is gone, the latest ones, so that repeating one
-   * doesn't pay again. One whose conversation is there, or being prepared, always is.
+   * doesn't pay again. One whose conversation is there, or being prepared, always is, unless it
+   * only joined it.
    */
   starts: number;
+  /** How long the code an answer names is looked for, once it is whole. */
+  placesMs: number;
   /** How long closing waits for the models to let go. */
   closeMs: number;
 }
@@ -123,6 +134,7 @@ const CEILINGS: ConversationCeilings = {
   running: 4,
   totalChars: 10_000_000,
   starts: 1000,
+  placesMs: 3000,
   // Below `SHUTDOWN_GRACE_MS`, when purr exits whatever still runs.
   closeMs: 1500,
 };
@@ -159,13 +171,20 @@ interface Turn {
   unwatched: NodeJS.Timeout | undefined;
 }
 
+/** What a start id began, or, `joined`, what already ran when it asked the same. */
+interface Start {
+  asked: string;
+  started: Promise<AiStarted> | AiStarted;
+  joined: boolean;
+}
+
 interface ConversationState {
   id: string;
   owner: ConversationOwner;
   feature: Feature;
   subject: unknown;
   view: AiView;
-  dir: string;
+  repo: RepoSides;
   limits: ConversationLimits;
   provider: AiProvider;
   turns: Turn[];
@@ -233,7 +252,7 @@ export const createAiConversations = (options: {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once dropped
   const busy = new Set<ConversationState>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; those whose conversation is gone bounded by `starts`
-  const starts = new Map<string, { asked: string; started: Promise<AiStarted> | AiStarted }>();
+  const starts = new Map<string, Start>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
   const work = new Set<Promise<void>>();
   let closed = false;
@@ -362,6 +381,27 @@ export const createAiConversations = (options: {
     turn.unwatched = setTimeout(() => stopTurn(turn, "unwatched"), unwatched.stopAfterMs);
   };
 
+  /**
+   * Adds the code the answer points at, so that the page can lead there: for as long as that takes
+   * `placesMs` at most, and only if there is room. A whole answer is never cut or held up for it.
+   */
+  const findPlaces = async (conversation: ConversationState, turn: Turn): Promise<void> => {
+    const said = turn.records.map((record) => (record.kind === "text" ? record.text : "")).join("");
+    const signal = AbortSignal.any([turn.stopping.signal, AbortSignal.timeout(ceilings.placesMs)]);
+    try {
+      const places = await placesIn(said, conversation.repo, signal);
+      if (places.length === 0 || !standing(conversation) || turn.state !== "running") return;
+      const part: AiPart = { kind: "places", places };
+      const { size } = nextRecord(turn, part);
+      if (turn.chars + size > conversation.limits.chars) return;
+      if (held(conversation, size) <= ceilings.totalChars) push(turn, part);
+    } catch (error) {
+      // The answer is whole without them.
+      if (turn.state !== "running") return;
+      console.error("purr: finding the code an AI answer names failed:", traceOf(error));
+    }
+  };
+
   /** Runs a turn already in its conversation's place until its provider let go of it. */
   const run = async (conversation: Conversation, turn: Turn, prompt: string): Promise<void> => {
     const release = conversation.owner.hold();
@@ -377,6 +417,9 @@ export const createAiConversations = (options: {
       });
       // Read to its end even once stopped: only that says nothing of the turn runs any more.
       for await (const event of events) emit(conversation, turn, event);
+      // The answer is whole: from here on it can no longer take too much time.
+      clearTimeout(deadline);
+      if (turn.state === "running") await findPlaces(conversation, turn);
     } catch (error) {
       fail(conversation, turn, error);
     }
@@ -512,7 +555,7 @@ export const createAiConversations = (options: {
       feature,
       subject,
       view: request.view,
-      dir: repo.dir,
+      repo,
       limits: {
         steps: least("steps"),
         ms: least("ms"),
@@ -543,19 +586,47 @@ export const createAiConversations = (options: {
     return known.started;
   };
 
-  /** Remembers a start that was paid for, or is about to be. */
-  const remember = (key: string, asked: string, started: Promise<AiStarted> | AiStarted): void => {
-    starts.set(key, { asked, started });
-    const gone = [...starts].filter((entry) => isGone(entry[1].started));
+  /** Remembers a start that was paid for, or is about to be, or joined one that was. */
+  const remember = (key: string, start: Start): void => {
+    starts.set(key, start);
+    const gone = [...starts].filter(([, one]) => one.joined || isGone(one.started));
     for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
     }
   };
 
+  /** What was asked, in whatever order its fields came. */
   const digest = (asked: readonly unknown[]): string =>
-    createHash("sha256").update(JSON.stringify(asked)).digest("base64");
+    createHash("sha256").update(JSON.stringify(asked, inOrder)).digest("base64");
 
   const startKey = (owner: ConversationOwner, start: string): string => `${owner.key}\0${start}`;
+
+  /**
+   * The same question of the same owner while it is still being answered for the first time: a key
+   * held down, a second click or another window asks nothing new, whatever start id it sends.
+   */
+  const underWay = (
+    owner: ConversationOwner,
+    asked: string,
+  ): Promise<AiStarted> | AiStarted | null => {
+    for (const [key, one] of starts) {
+      if (one.asked !== asked || !key.startsWith(startKey(owner, ""))) continue;
+      if (!("conversation" in one.started)) return one.started;
+      const conversation = conversations.get(one.started.conversation);
+      if (conversation === undefined || !standing(conversation)) continue;
+      const [first, ...more] = conversation.turns;
+      if (first?.state === "running" && more.length === 0) return one.started;
+    }
+    return null;
+  };
+
+  /** Makes the conversation the last used, which is the one a page shows. */
+  const use = ({ conversation: id }: AiStarted): void => {
+    const conversation = conversations.get(id);
+    if (conversation === undefined) return;
+    conversations.delete(id);
+    conversations.set(id, conversation);
+  };
 
   const find = (owner: ConversationOwner, id: string): Conversation => {
     const conversation = conversations.get(id);
@@ -581,12 +652,15 @@ export const createAiConversations = (options: {
       const key = startKey(request.owner, request.start);
       const asked = digest([request.feature, request.subject, request.view]);
       const known = begun(key, asked);
-      if (known !== null) return known;
-      const started = begin(request);
-      remember(key, asked, started);
+      const running = known === null ? underWay(request.owner, asked) : null;
+      const joins = running !== null;
+      const started = known ?? running ?? begin(request);
+      if (known === null) remember(key, { asked, started, joined: joins });
       try {
         const answer = await started;
-        remember(key, asked, answer);
+        if (known === null) remember(key, { asked, started: answer, joined: joins });
+        // Asked for again, it is what the reader wants to see, whatever was asked in between.
+        use(answer);
         return answer;
       } catch (error) {
         // Nothing was sent, so the page may ask again with the same id.
@@ -608,7 +682,7 @@ export const createAiConversations = (options: {
       }
       makeRoom(text, conversation.limits.chars, conversation);
       const started = beginTurn(conversation, text, text);
-      remember(key, asked, started);
+      remember(key, { asked, started, joined: false });
       return started;
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
@@ -649,7 +723,7 @@ export const createAiConversations = (options: {
         if (followers.delete(follower)) watch(conversation, turn);
       };
     },
-    dirs: () => new Set([...all()].map(({ dir }) => dir)),
+    dirs: () => new Set([...all()].map(({ repo }) => repo.dir)),
     sweep,
     close: async () => {
       closed = true;

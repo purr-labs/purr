@@ -1,5 +1,6 @@
 import {
   BINDING_INCARNATION_HEADER,
+  GLOBAL_AI_ROUTES,
   GLOBAL_ASSET_URLS_ROUTE,
   parsePrApiPath,
   type PrLocated,
@@ -667,7 +668,10 @@ const executeFetch = async (
     headers["X-Purr-Identity"] = identity;
   }
   // A route that takes no account is never told one.
-  if (isNonGet && accountHeader !== null && pathnameOf(path) !== GLOBAL_ASSET_URLS_ROUTE) {
+  const pathname = pathnameOf(path);
+  const takesAccount =
+    pathname !== GLOBAL_ASSET_URLS_ROUTE && !pathname.startsWith(GLOBAL_AI_ROUTES);
+  if (isNonGet && accountHeader !== null && takesAccount) {
     headers["X-Purr-Account"] = accountHeader;
     if (requestIncarnation !== null) headers[BINDING_INCARNATION_HEADER] = requestIncarnation;
   }
@@ -1122,7 +1126,7 @@ const failureOf = (status: number, payload: Record<string, unknown>, path?: stri
   return new ApiError(msg ?? "request failed", actualStatus, code, committed, epoch, payload);
 };
 
-/** A stream that ended before its closing record: the server or the connection gave out. */
+/** A stream that ended, or broke, before its closing record: the server or the connection gave out. */
 export class StreamEndedError extends Error {}
 
 /**
@@ -1159,7 +1163,10 @@ export async function* apiNdjson<T extends { kind: string }>(
   let drained = false;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch((error: unknown) => {
+        signal.throwIfAborted();
+        throw new StreamEndedError("the connection was lost", { cause: error });
+      });
       if (done) {
         drained = true;
         break;
@@ -1189,7 +1196,7 @@ export async function* apiNdjson<T extends { kind: string }>(
     if (!drained) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  if (!ended) throw new StreamEndedError("the history stopped before it finished");
+  if (!ended) throw new StreamEndedError("the connection closed before the end");
 }
 
 /** A JSON-bodied request with an explicit method (POST, PATCH, DELETE…). */

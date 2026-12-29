@@ -1,0 +1,316 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AiSettingsChange } from "../queries/ai.ts";
+import { queryClient } from "../queryClient.ts";
+import {
+  fakeAiServer,
+  makeAiSettings,
+  makeConversation,
+  openedByPurr,
+  type FakeAiServer,
+} from "../test/aiFixtures.ts";
+import { fixtureRef, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { ExplainPanel } from "./ai/ExplainPanel.tsx";
+import { SettingsAi } from "./SettingsAi.tsx";
+
+let server: FakeAiServer;
+
+beforeEach(() => {
+  queryClient.clear();
+  resetUi();
+  openedByPurr();
+  server = fakeAiServer();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+/** The settings with one provider changed. */
+const having = (id: string, over: object, provider: "claude-code" | "anthropic" | null = null) => {
+  const settings = makeAiSettings({ provider });
+  return {
+    ...settings,
+    providers: settings.providers.map((one) => (one.id === id ? { ...one, ...over } : one)),
+  };
+};
+
+const open = async (name: string): Promise<HTMLElement> => {
+  renderWithData(<SettingsAi />, { client: queryClient });
+  const row = await screen.findByRole("button", { name: new RegExp(`^${name}`) });
+  fireEvent.click(row);
+  return row.closest<HTMLElement>("[role=listitem]")!;
+};
+
+/** What the page's mutations could still say of the keys they were given. */
+const keysKept = (): string[] =>
+  queryClient
+    .getMutationCache()
+    .getAll()
+    .flatMap(({ state }) => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the only mutations here
+      const change = state.variables as AiSettingsChange;
+      return change.kind === "key" ? [change.take()] : [];
+    });
+
+const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
+
+describe("Settings → AI", () => {
+  it("asks for nothing on a page purr did not open, and says how to open one", () => {
+    localStorage.clear();
+    renderWithData(<SettingsAi />);
+    expect(screen.getByText(/open purr from the app, or at the link/)).toBeTruthy();
+    expect(server.asked).toEqual([]);
+  });
+
+  it("comes into view when Settings was opened for it, and only then", () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    renderWithData(<SettingsAi />).unmount();
+    expect(scrolled).not.toHaveBeenCalled();
+    resetUi({ settingsSection: "ai" });
+    renderWithData(<SettingsAi />);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    scrolled.mockRestore();
+  });
+
+  it("says of each whether it can be used", async () => {
+    server.settings = having("anthropic", { keySet: true }, "claude-code");
+    renderWithData(<SettingsAi />, { client: queryClient });
+    const list = await screen.findByRole("list", { name: "Who answers" });
+    const rows = within(list).getAllByRole("listitem");
+    const said = Object.fromEntries(
+      rows.map((row) => [...row.querySelectorAll("[data-size]")].map((part) => part.textContent)),
+    );
+    expect(said).toMatchObject({
+      "claude-code": "In use",
+      codex: "Not found",
+      antigravity: "Installed",
+      custom: "",
+      anthropic: "Key saved",
+      openai: "Needs an API key",
+    });
+  });
+
+  it("chooses an agent purr can hold with one press", async () => {
+    const row = await open("claude-code");
+    expect(row.textContent).toContain("only its own tools");
+    server.settings = makeAiSettings({ provider: "claude-code" });
+    fireEvent.click(button("Use claude-code"));
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off" }));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings").map(({ body }) => body)).toEqual([
+        { provider: "claude-code", agents: { "claude-code": { expected: "claude-code acp" } } },
+        { provider: null },
+      ]),
+    );
+  });
+
+  it("an edited command is shown whole, with what it could do, before it is allowed", async () => {
+    const row = await open("claude-code");
+    fireEvent.change(screen.getByLabelText("Command that starts it"), {
+      target: { value: " my-claude --all " },
+    });
+    expect(row.textContent).toContain("purr cannot limit what this command does");
+    expect(row.querySelector("[data-ai-command]")?.textContent).toBe("my-claude --all");
+    // What is tested is what is saved.
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+    fireEvent.click(button("Allow this command and use it"));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings")[0]?.body).toEqual({
+        provider: "claude-code",
+        agents: { "claude-code": { command: " my-claude --all ", confirmed: "my-claude --all" } },
+      }),
+    );
+  });
+
+  it("one purr cannot hold is not used, or tested, before its command is allowed", async () => {
+    await open("antigravity");
+    expect(screen.queryByRole("button", { name: "Use antigravity" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+    expect(button("Allow this command and use it").disabled).toBe(false);
+  });
+
+  it("one's own command can be put back to purr's", async () => {
+    server.settings = having("claude-code", { command: "mine", restricted: false });
+    await open("claude-code");
+    server.settings = makeAiSettings();
+    fireEvent.click(button("Back to purr's own command"));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("Command that starts it").value).toBe(
+        "claude-code acp",
+      ),
+    );
+    expect(server.of("PUT", "settings")[0]?.body).toEqual({
+      agents: { "claude-code": { command: "" } },
+    });
+  });
+
+  it("a custom agent needs a command first", async () => {
+    await open("custom");
+    expect(button("Allow this command and use it").disabled).toBe(true);
+  });
+
+  it("sends a key once, and keeps it nowhere on the page", async () => {
+    const row = await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    expect(field.type).toBe("password");
+    expect(row.textContent).toContain("keychain");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    server.settings = having("anthropic", { keySet: true }, "anthropic");
+    fireEvent.click(button("Save key"));
+    await screen.findByLabelText("Replace the API key");
+    expect(server.of("PUT", "key").map(({ body }) => body)).toEqual([
+      { provider: "anthropic", key: "sk-secret" },
+    ]);
+    await waitFor(() => expect(field.value).toBe(""));
+    const kept = (): string =>
+      [queryClient.getQueryCache().getAll(), queryClient.getMutationCache().getAll()]
+        .flatMap((all) => all.map(({ state }) => JSON.stringify(state)))
+        .join("");
+    await waitFor(() => expect(kept().includes("sk-secret")).toBe(false));
+  });
+
+  it("does not keep a key for as long as an answer is being written", async () => {
+    server.conversation = makeConversation({
+      turns: [{ id: "t1", question: null, state: "running", records: [], lastSeq: 0 }],
+    });
+    resetUi({ pr: fixtureRef });
+    renderWithData(<ExplainPanel pr={fixtureRef} />, { client: queryClient });
+    await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
+    await act(async () => server.send({ kind: "text", text: "One.\n\nTw" }));
+    await screen.findByText("One.");
+    // Nor for as long as a conversation takes to be read again.
+    server.next("conversations/c1", () => new Promise(() => {}));
+    await open("openai");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    fireEvent.click(button("Save key"));
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(button("Save key").disabled).toBe(false);
+    expect(keysKept()).toEqual([""]);
+    // Nor is the answer followed anew for it.
+    expect(server.of("GET", "/stream")).toHaveLength(1);
+  });
+
+  it("shows what is set once a change is refused: another window may have made one", async () => {
+    await open("claude-code");
+    server.settings = having("claude-code", { command: "theirs" });
+    server.next("settings", () => Response.json({ error: "Changed." }, { status: 400 }));
+    fireEvent.click(button("Use claude-code"));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("Command that starts it").value).toBe(
+        "theirs",
+      ),
+    );
+  });
+
+  it.each([
+    ["the connection was lost", () => Promise.reject(new TypeError("gone"))],
+    ["purr failed after it", () => Response.json({ error: "Oops." }, { status: 500 })],
+  ])("a key that may have been saved does not stay on the page: %s", async (_, answer) => {
+    await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    server.settings = having("anthropic", { keySet: true }, "anthropic");
+    server.next("key", answer);
+    fireEvent.click(button("Save key"));
+    await screen.findByRole("alert");
+    expect(field.value).toBe("");
+    expect(keysKept()).toEqual([""]);
+    // And what is saved is shown.
+    await screen.findByLabelText("Replace the API key");
+  });
+
+  it("a key on its way is kept nowhere, though its form is gone before the answer", async () => {
+    const row = await open("anthropic");
+    const answer = Promise.withResolvers<Response>();
+    server.next("key", () => answer.promise);
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-secret" } });
+    fireEvent.click(button("Save key"));
+    await waitFor(() => expect(server.of("PUT", "key")).toHaveLength(1));
+    fireEvent.click(within(row).getByRole("button", { name: /^anthropic/ }));
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(keysKept()).toEqual([""]);
+    await act(async () => answer.resolve(Response.json(having("anthropic", { keySet: true }))));
+    await waitFor(() => expect(row.textContent).toContain("Key saved"));
+  });
+
+  it("the key saved is the one that was submitted, however long it waits its turn", async () => {
+    server.settings = having("openai", { keySet: true });
+    const row = await open("openai");
+    const first = Promise.withResolvers<Response>();
+    server.next("key", () => first.promise);
+    fireEvent.click(within(row).getByRole("button", { name: "Remove key" }));
+    fireEvent.click(screen.getByRole("button", { name: /^anthropic/ }));
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-first" } });
+    fireEvent.click(within(field.form!).getByRole("button", { name: "Save key" }));
+    await waitFor(() => expect(field.readOnly).toBe(true));
+    fireEvent.change(field, { target: { value: "sk-second" } });
+    expect(server.of("PUT", "key")).toEqual([]);
+    await act(async () => first.resolve(Response.json(server.settings)));
+    await waitFor(() => expect(server.of("PUT", "key")).toHaveLength(1));
+    expect(server.of("PUT", "key")[0]?.body).toEqual({ provider: "anthropic", key: "sk-first" });
+  });
+
+  it.each([
+    ["Not a key.", { status: 400 }],
+    ["The keychain is locked.", { status: 503, code: "ai-keychain" }],
+  ])("a key that was refused can be tried again, and says why: %s", async (error, refusal) => {
+    await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "nope" } });
+    const { status, ...code } = refusal;
+    server.next("key", () => Response.json({ error, ...code }, { status }));
+    fireEvent.click(button("Save key"));
+    expect((await screen.findByRole("alert")).textContent).toBe(error);
+    expect(field.value).toBe("nope");
+  });
+
+  it("says where a key is kept when there is no keychain", async () => {
+    server.settings = makeAiSettings({ keyStorage: "file" });
+    const row = await open("openai");
+    expect(row.textContent).toContain("a file only your account can read");
+  });
+
+  it("removes a key, and saves another model", async () => {
+    server.settings = having("anthropic", { keySet: true });
+    await open("anthropic");
+    fireEvent.click(button("Test"));
+    await waitFor(() =>
+      expect(server.of("POST", "test")[0]?.body).toEqual({
+        provider: "anthropic",
+        expected: "anthropic-1",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "anthropic-2" } });
+    // What is tested is what is saved.
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+    fireEvent.click(button("Save model"));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings")[0]?.body).toEqual({
+        models: { anthropic: "anthropic-2" },
+      }),
+    );
+    await waitFor(() => expect(button("Remove key").disabled).toBe(false));
+    fireEvent.click(button("Remove key"));
+    await waitFor(() =>
+      expect(server.of("DELETE", "key")[0]?.body).toEqual({ provider: "anthropic" }),
+    );
+  });
+
+  it("tests the one asked about, and says what went wrong", async () => {
+    await open("claude-code");
+    fireEvent.click(button("Test"));
+    await screen.findByText("It answered.");
+    server.next("test", () => Response.json({ ok: false, message: "Run `claude` first." }));
+    fireEvent.click(button("Test"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Run `claude` first.");
+    expect(server.of("POST", "test")[0]?.body).toEqual({
+      provider: "claude-code",
+      expected: "claude-code acp",
+    });
+  });
+});

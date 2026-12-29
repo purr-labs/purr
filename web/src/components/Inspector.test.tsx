@@ -22,6 +22,7 @@ import {
   seedSession,
   testRef,
 } from "../test/fixtures.tsx";
+import { AiReadyContext } from "../queries/ai.ts";
 import { artifactsKey, authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { bootKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
@@ -71,6 +72,24 @@ describe("Inspector", () => {
     expect(convoTab.textContent).toContain("2");
     expect(inboxTab.textContent).toContain("1");
     expect(notesTab.textContent).toContain("3");
+  });
+
+  it("has an Explain tab once AI is set up, or while it is the one shown", () => {
+    const tab = () => screen.queryByRole("tab", { name: "Explain" });
+    const { unmount } = renderWithData(<Inspector width={320} />);
+    expect(tab()).toBeNull();
+    act(() => setInspectorTab("explain"));
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    act(() => setInspectorTab("convo"));
+    expect(tab()).toBeNull();
+    unmount();
+    renderWithData(
+      <AiReadyContext value={true}>
+        <Inspector width={320} />
+      </AiReadyContext>,
+    );
+    fireEvent.click(tab()!);
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "explain" });
   });
 
   it("shows no merge box for a change whose session does not offer merging", () => {

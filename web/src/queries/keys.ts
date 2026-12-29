@@ -159,7 +159,8 @@ export type KeyArea =
   | "comment-anchor"
   | "raw"
   | "patch"
-  | "asset-urls";
+  | "asset-urls"
+  | "ai";
 
 const TAG_TO_AREA: Record<string, KeyArea> = {
   acting: "acting",
@@ -228,6 +229,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   raw: "raw",
   patch: "patch",
   "asset-urls": "asset-urls",
+  ai: "ai",
 };
 
 /** Extracts the canonical KeyArea from a query key array. */
@@ -1714,6 +1716,26 @@ export const browseKey = (params: BrowseParams) =>
     ...(params.q !== undefined && params.q !== "" ? [`q:${params.q}`] : []),
   ] as const);
 export const browsePrefix = ["global", "browse"] as const;
+
+/** Who answers AI questions, and the settings that say so: this machine's, whatever the account. */
+export const aiProviderKey = () => ["global", "ai", "provider"] as const;
+export const aiSettingsKey = () => ["global", "ai", "settings"] as const;
+/** The mutations that change those settings, which no account's reset ends. */
+export const aiSettingsWriteKey = () => [...aiSettingsKey(), "write"] as const;
+export const isAiSettingsWriteKey = (key: readonly unknown[] | undefined): boolean =>
+  key !== undefined && isArea(key, "ai") && key[2] === "settings";
+
+/** Everything of a PR's AI conversations in one binding of it, which they never outlive. */
+const aiPrefix = (ref: PrLocated, incarnation: string | null) =>
+  ["pr", prKey(ref), "ai", incarnation ?? "none"] as const;
+export const aiConversationsKey = (ref: PrLocated, incarnation: string | null) =>
+  accountKey([...aiPrefix(ref, incarnation), "list"] as const);
+export const aiConversationKey = (ref: PrLocated, incarnation: string | null, id: string) =>
+  accountKey([...aiPrefix(ref, incarnation), "conversation", id] as const);
+export const aiTurnKey = (ref: PrLocated, incarnation: string | null, id: string, turn: string) =>
+  accountKey([...aiPrefix(ref, incarnation), "conversation", id, "turn", turn] as const);
+export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
+  accountKey([...aiPrefix(ref, incarnation), "start"] as const);
 
 export const storageKey = ["global", "storage"] as const;
 /** Per account: the prospective payload carries the signed-in username. */

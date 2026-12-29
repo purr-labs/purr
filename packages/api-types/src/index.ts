@@ -1600,6 +1600,9 @@ export interface GlobalAssetUrlsBody {
 /** `GlobalAssetUrlsBody`'s route. It takes no account: the client names none on it. */
 export const GLOBAL_ASSET_URLS_ROUTE = "/api/asset-urls";
 
+/** Who answers AI questions, and the keys: this computer's, so asked and answered for no account. */
+export const GLOBAL_AI_ROUTES = "/api/ai/";
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
@@ -5687,9 +5690,23 @@ export type AiPart =
     }
   /** Data the feature declared a type for, checked by the server; `id` is the conversation's. */
   | { kind: "result"; id: string; type: string; version: number; data: unknown }
+  /** The code the turn's text points at, once it is whole: what isn't there is not in it. */
+  | { kind: "places"; places: AiPlace[] }
   /** The turn's tokens so far; `cachedTokens` are those of the input read again for less. */
   | { kind: "usage"; inputTokens: number; cachedTokens: number; outputTokens: number }
   | { kind: "error"; message: string };
+
+/** Code named in a turn's text, found in the change's versions. */
+export interface AiPlace {
+  /** As the text has it, in backticks: `path:line` or `path:line-line`. */
+  text: string;
+  /** Its path in the version it was found in. */
+  path: string;
+  line: number;
+  side: Side;
+  /** The revision it was found in. */
+  rev: string;
+}
 
 /**
  * How a turn ended: the model finished, the reader stopped it, nobody was watching, it reached
@@ -5752,7 +5769,9 @@ export interface AiStartBody {
   /**
    * The page's id for this start: repeating it answers the same turn, never a second one. Once
    * the conversation is gone it is refused (`ai-conversation-gone`), for as long as the server
-   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start.
+   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start. An id
+   * that began nothing, since the same question was being answered already, counts among those
+   * 1000 even while that conversation is there.
    */
   start: string;
   feature: string;
@@ -5761,6 +5780,18 @@ export interface AiStartBody {
   resolution: string;
   scope?: string;
 }
+
+/** What `explain` is asked about: some lines of a file, on one side of the change. */
+export interface AiExplainSubject {
+  /** The file's path as the change lists it; one it does not list is the same on both sides. */
+  path: string;
+  side: Side;
+  from: number;
+  to: number;
+}
+
+/** The longest question a reader may ask. */
+export const MAX_AI_QUESTION_CHARS = 20_000;
 
 /** `POST ai/conversations/:id/turns`. */
 export interface AiReplyBody {
@@ -5838,6 +5869,12 @@ export interface AiSettingsPayload {
   keyStorage: "keychain" | "file";
 }
 
+/** `GET /api/ai/provider`: who answers, without looking for what is installed. */
+export interface AiChosenPayload {
+  /** Null when AI is not set up. */
+  provider: { id: AiProviderId; name: string } | null;
+}
+
 /** `PUT /api/ai/settings`: what it leaves out stays. */
 export interface AiSettingsBody {
   /** One that can be asked, with its key saved or its command confirmed, or nobody. */
@@ -5852,6 +5889,8 @@ export interface AiAgentChange {
   command?: string;
   /** The command the user confirms, as they were shown it. */
   confirmed?: string;
+  /** The command the page shows: the change is refused when another is set by now. */
+  expected?: string;
 }
 
 /** `PUT /api/ai/key`. The first one saved also chooses its provider, when nobody is. */
@@ -5868,6 +5907,8 @@ export interface AiVendorBody {
 /** `POST /api/ai/test`. */
 export interface AiProviderBody {
   provider: AiProviderId;
+  /** The agent's command, or the model, as the page shows it: no other is tested in its place. */
+  expected?: string;
 }
 
 /** `POST /api/ai/test`: whether the provider answered a short question. */

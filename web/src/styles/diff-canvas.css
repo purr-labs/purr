@@ -228,6 +228,21 @@ table.diff-table td {
   cursor: pointer;
 }
 
+.hunk-explain {
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: var(--w-medium) var(--fs-small) / 18px var(--font);
+  cursor: pointer;
+}
+
+.hunk-explain:hover {
+  color: var(--text);
+  background: var(--control-hover);
+}
+
 .hunk-progress:hover {
   color: var(--text);
   border-color: var(--text-muted);

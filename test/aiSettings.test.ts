@@ -325,6 +325,7 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
   const { settings, open } = setUp(t);
   await settings.update({ provider: "claude-code" });
   assert.equal((await settings.payload()).provider, "claude-code");
+  assert.deepEqual(settings.chosen(), { id: "claude-code", name: "Claude Code" });
   assert.equal((await settings.provider())?.name, "Claude Code");
 
   const { command, restricted, confirmed, checkedWith } = await agentOf(settings, "antigravity");
@@ -368,6 +369,82 @@ void test("another command needs its own confirmation, whoever is chosen", async
   );
 });
 
+void test("a page that shows another command than the one set neither uses nor tests it", async (t) => {
+  const { settings } = setUp(t);
+  const command = `${process.execPath} -e 0`;
+  await settings.update({ agents: { custom: { command, confirmed: command } } });
+  const use = (expected: string) =>
+    settings.update({ provider: "custom", agents: { custom: { expected } } });
+  await assert.rejects(use("another"), /changed in another window/);
+  assert.equal(settings.chosen(), null);
+  assert.deepEqual(await settings.test("custom", "another"), {
+    ok: false,
+    message: "The command was changed in another window. Look at it again first.",
+  });
+  await use(command);
+  assert.equal(settings.chosen()?.id, "custom");
+});
+
+void test("a command another purr sets while the one shown is being tested is not run", async (t) => {
+  const { dir, settings, keychain } = setUp(t);
+  const ran = join(dir, "ran");
+  const theirs = `/bin/sh -c "touch ${ran}"`;
+  const shown = "/bin/true";
+  await settings.update({ agents: { custom: { command: shown, confirmed: shown } } });
+  const file = join(dir, "ai.json");
+  const before = readFileSync(file, "utf8");
+  await settings.update({ agents: { custom: { command: theirs, confirmed: theirs } } });
+  const after = readFileSync(file, "utf8");
+  writeFileSync(file, before);
+  // The other purr's change lands once the settings were looked at for this test.
+  let looks = 0;
+  const reading = createAiSettings({
+    dir,
+    keychain,
+    fs: {
+      ...nodeFs,
+      statSync: (path, options) => {
+        looks += 1;
+        if (looks === 2) writeFileSync(file, after);
+        return nodeFs.statSync(path, options);
+      },
+    },
+  });
+  reading.chosen();
+  looks = 0;
+  await reading.test("custom", shown);
+  assert.equal(existsSync(ran), false);
+});
+
+void test("another model than the one shown is not tested in its place", async (t) => {
+  const { settings, requests } = setUp(t, { rounds: [{ text: "OK" }] });
+  await settings.setKey("anthropic", KEY);
+  await settings.update({ models: { anthropic: "theirs" } });
+  assert.deepEqual(await settings.test("anthropic", "shown"), {
+    ok: false,
+    message: "The model was changed in another window. Look at it again first.",
+  });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await settings.test("anthropic", "theirs"), { ok: true });
+});
+
+void test("removing the command that answers leaves nobody chosen", async (t) => {
+  const { settings } = setUp(t);
+  await settings.update({
+    provider: "custom",
+    agents: { custom: { command: "mine", confirmed: "mine" } },
+  });
+  await settings.update({ agents: { custom: { command: "" } } });
+  assert.equal((await settings.payload()).provider, null);
+  // One of purr's goes back to its own command, and stays.
+  await settings.update({
+    provider: "codex",
+    agents: { codex: { command: "mine", confirmed: "mine" } },
+  });
+  await settings.update({ agents: { codex: { command: "" } } });
+  assert.equal((await settings.payload()).provider, "codex");
+});
+
 void test("an agent that is not confirmed is never started, chosen or not", async (t) => {
   const { dir, settings } = setUp(t);
   const ran = join(dir, "ran");
@@ -389,6 +466,7 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
   );
   assert.equal(await settings.provider(), null);
   assert.equal((await settings.payload()).provider, null);
+  assert.equal(settings.chosen(), null);
   assert.equal(existsSync(ran), false);
   // Changing something else is no reason to refuse.
   await settings.update({ models: { openai: "gpt-7" } });
@@ -437,4 +515,20 @@ void test("trying an agent starts it and asks it", async (t) => {
     ok: false,
     message: "Custom agent is not signed in. Sign in to it in a terminal.",
   });
+});
+
+void test("who answers is told without looking for programs", async (t) => {
+  let looked = 0;
+  const settings = createAiSettings({
+    dir: tmpDir(t, "purr-ai-chosen-"),
+    keychain: null,
+    path: async () => {
+      looked += 1;
+      return "";
+    },
+  });
+  assert.equal(settings.chosen(), null);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  assert.deepEqual(settings.chosen(), { id: "openai", name: "OpenAI" });
+  assert.equal(looked, 0);
 });

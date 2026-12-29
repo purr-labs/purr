@@ -76,6 +76,8 @@ export interface HelpEntrySpec {
   readonly order: number;
   /** A capability this shortcut exists for: Help lists it only where the provider offers it. */
   readonly requires?: ProviderCapability;
+  /** It asks AI: Help lists it once that is set up. */
+  readonly ai?: true;
   /** What the shortcut does instead where the provider does not offer `capability`. */
   readonly without?: { readonly capability: ProviderCapability; readonly description: string };
 }
@@ -790,6 +792,16 @@ export const SHORTCUTS = {
       order: 10,
     },
   },
+  "pr.explainLines": {
+    scope: "diff",
+    chords: [{ key: "a" }],
+    help: {
+      section: "Comments",
+      description: "ask AI to explain the focused line or selected range",
+      order: 25,
+      ai: true,
+    },
+  },
   "editor.bold": {
     scope: "editor",
     chords: [{ mod: true, key: "b" }],
@@ -1134,6 +1146,7 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "pr.toggleHunkReviewed", label: "Mark range" },
     { id: "pr.commentLine", label: "Comment" },
     { id: "pr.noteLine", label: "Note" },
+    { id: "pr.explainLines", label: "Explain" },
   ],
   commit: [
     { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next file" },
@@ -1352,11 +1365,11 @@ const isShortcutId = (key: string): key is ShortcutId => Object.hasOwn(SHORTCUTS
 /**
  * Help's sections, for a provider offering `capabilities` (none known: every capability
  * declared false). A shortcut for a feature the provider lacks is left out, and one that does
- * something else without it says what.
+ * something else without it says what. Those that ask AI are there only when `aiReady`.
  */
 export const buildHelpSections = (
   capabilities: ProviderCapabilities | undefined,
-  platform?: string,
+  { platform, aiReady = false }: { platform?: string; aiReady?: boolean } = {},
 ): HelpSection[] => {
   const offered = (capability: ProviderCapability): boolean => capabilities?.[capability] === true;
   const byId = new Map<string, HelpEntrySpec & { id: ShortcutId; def: ShortcutDefinition }>();
@@ -1370,6 +1383,7 @@ export const buildHelpSections = (
     const def: ShortcutDefinition = SHORTCUTS[id];
     if ("aliasOf" in def.help) continue;
     const spec = def.help;
+    if (spec.ai && !aiReady) continue;
     if (spec.pairAfter) {
       const list = pairedInto.get(spec.pairAfter) ?? [];
       list.push({ id, def, spec });

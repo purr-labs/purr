@@ -13,6 +13,7 @@ import {
 import { offerClientUndoToast } from "../lib/undoStack.ts";
 import { bumpUndoIntentToken } from "../lib/undoToken.ts";
 import { useAuth } from "../queries.ts";
+import { useAiReady } from "../queries/ai.ts";
 import {
   openCommandPalette,
   openExclusiveModal,
@@ -198,6 +199,7 @@ export const Keybar = (): ReactNode => {
   const inspector = useUi((state) => state.inspector);
   const lineSelection = useUi((state) => state.lineSelection);
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
+  const aiReady = useAiReady();
   const authQuery = useAuth();
   const signedOut = authQuery.data?.state === "signed-out";
 
@@ -253,7 +255,8 @@ export const Keybar = (): ReactNode => {
                 ? "diffSelection"
                 : "diff";
 
-  const items = keybarItems(context);
+  // What takes AI is offered once it is set up.
+  const items = keybarItems(context).filter(({ id }) => aiReady || id !== "pr.explainLines");
   const helpChord = shortcutText("global.help");
 
   return (
