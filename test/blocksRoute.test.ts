@@ -113,7 +113,6 @@ void test("GET .../blocks and its repo twin answer a file's blocks, in the backg
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -123,7 +122,7 @@ void test("GET .../blocks and its repo twin answer a file's blocks, in the backg
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "blocksmoke", number: 1 }) })}`;
-  const repoUrl = `${base}/api/repos/octo/blocksmoke`;
+  const repoUrl = `${base}/api/hosts/github.com/repos/octo/blocksmoke`;
 
   gh.respond(prJson(headOid));
   const opened = await fetch(`${pr}/session`);

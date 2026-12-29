@@ -109,7 +109,7 @@ describe("useFileBlocks", () => {
     await waitFor(() => expect(hook.result.current.right).toEqual([block]));
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain("/blocks?rev=right-rev&path=a.ts");
-    expect(urls[0]).not.toContain("/api/repos/");
+    expect(urls[0]).not.toContain("/repos/");
     hook.rerender(ready);
     await waitFor(() => expect(hook.result.current.left).toEqual([block]));
     expect(urls).toHaveLength(2);
@@ -147,7 +147,9 @@ describe("useFileBlocks", () => {
       { wrapper },
     );
     await waitFor(() => expect(hook.result.current.right).toEqual([block]));
-    expect(urls.every((url) => url.includes("/api/repos/octo/purr/blocks?"))).toBe(true);
+    expect(
+      urls.every((url) => url.startsWith("/api/hosts/github.com/repos/octo/purr/blocks?")),
+    ).toBe(true);
   });
 
   it("asks once more after a failure, and the blocks arrive", async () => {
