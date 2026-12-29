@@ -4,7 +4,7 @@
 
 import type { ServerResponse } from "node:http";
 import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
-import { parseScope } from "@purr/scope";
+import { formatScope, parseScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
@@ -20,13 +20,18 @@ import {
   type GitHubRequest,
   type LocalHandlers,
 } from "./changeRoutes.ts";
-import { scopeKeyOf } from "./marks.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
 import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
 import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+import {
+  resolutionOf,
+  resolvedHeadScope,
+  toScope,
+  validateScope,
+  type ResolvedScope,
+} from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
 import { walkthroughFor } from "./walkthrough/service.ts";
 
@@ -45,6 +50,19 @@ const hasLeft = (session: Session, raw: string | null): boolean => {
     session.reviewCommitsBefore === null &&
     resolveSince(commits, session.head, scope.oid, session.base, session.reviewCommits) === null
   );
+};
+
+/**
+ * Whether scope `raw`, as a page wrote it, is `scope`: a short commit id, or a range from its last
+ * commit to its first, names the same one. Never when the change no longer has its commits.
+ */
+const isOfScope = (session: Session, raw: string | null, { scope }: ResolvedScope): boolean => {
+  try {
+    return formatScope(validateScope(session, toScope(raw))) === formatScope(scope);
+  } catch (error) {
+    if (error instanceof BadRequest) return false;
+    throw error;
+  }
 };
 
 /** What an AI route is asked of any change. */
@@ -231,18 +249,27 @@ export const createChangeConversations = (
   ): Promise<WalkthroughPayload> => {
     const session = await sessionOf();
     requireSnapshot(snapshot, () => session.snapshotId);
-    const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
-    const scope = scopeFor(session, scopes, "query.scope");
-    const last = conversations
-      .list(owner)
-      .findLast(
-        (one) => one.feature === WALKTHROUGH && scopeKeyOf(one.scope) === scopeKeyOf(scope),
-      );
-    return await walkthroughFor(session, {
-      scope,
-      mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
-      conversation: last ? conversations.read(owner, last.id) : null,
-    });
+    // The snapshot serving the change once its walkthrough is read, or as that failed.
+    const { ledger } = session;
+    const serving = (): string | undefined =>
+      ledger.closing ? undefined : ledger.session.snapshotId;
+    try {
+      const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
+      const scope = scopeFor(session, scopes, "query.scope");
+      const last = conversations
+        .list(owner)
+        .findLast((one) => one.feature === WALKTHROUGH && isOfScope(session, one.scope, scope));
+      const answer = await walkthroughFor(session, {
+        scope,
+        mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
+        conversation: last ? conversations.read(owner, last.id) : null,
+      });
+      requireSnapshot(snapshot, serving);
+      return answer;
+    } catch (error) {
+      requireSnapshot(snapshot, serving);
+      throw error;
+    }
   };
   /** Serves what may be only in the files. */
   const fromFiles = (

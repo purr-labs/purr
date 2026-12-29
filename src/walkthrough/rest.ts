@@ -115,8 +115,8 @@ const isNamed = ({ oldPath, path }: DiffFileInput, patterns: readonly string[]):
 const wordsOf = (text: string): string =>
   text
     .split(/[ \t\r\n]+/)
-    .join(" ")
-    .trim();
+    .filter((word) => word !== "")
+    .join(" ");
 
 /**
  * Whether each line has the same words as before, and nothing else about the file changed. Words,
@@ -150,14 +150,13 @@ const kindOf = (file: DiffFileInput, isGenerated: boolean | undefined): RestKind
   const isSnapshot = [file.oldPath, file.path].some(
     (name) => name !== null && matchesBuiltinPattern(name, SNAPSHOTS),
   );
-  if (!isSnapshot) {
-    if (isGenerated !== false) {
-      if (isNamed(file, LOCKFILES)) return "lockfile";
-      if (isNamed(file, GENERATED_NAMES)) return "generated-name";
-      if (isGenerated) return "generated-attribute";
-    }
-    if (isNamed(file, VENDORED)) return "vendored";
+  if (isSnapshot) return null;
+  if (isGenerated !== false) {
+    if (isNamed(file, LOCKFILES)) return "lockfile";
+    if (isNamed(file, GENERATED_NAMES)) return "generated-name";
+    if (isGenerated) return "generated-attribute";
   }
+  if (isNamed(file, VENDORED)) return "vendored";
   if (isWhitespaceOnly(file)) return "whitespace";
   return isOnlyRenamed(file) ? "renamed" : null;
 };

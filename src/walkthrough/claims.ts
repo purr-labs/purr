@@ -4,7 +4,7 @@ import type { WalkFile, WalkLines, WalkStop } from "@purr/api-types";
 import { changedLinesOf, mergeIntervals, setToIntervals, type DiffFileInput } from "../marks.ts";
 
 /** A file of a claim: lines it may not get, and what is said beside it. */
-export type ClaimedFile = Omit<WalkFile, "isLineless">;
+export type ClaimedFile = Omit<WalkFile, "isLineless" | "open">;
 
 /** A stop as it was saved. The diff decides which of its lines it has. */
 export interface Claim extends Pick<WalkStop, "id" | "title" | "swaps" | "places"> {
@@ -20,14 +20,14 @@ type Owner = string | null;
 interface TakenFile {
   before: Map<number, Owner>;
   after: Map<number, Owner>;
-  /** Who has a file that changed without a line. */
-  whole: Owner;
+  /** The last changed line on each side; 0 for none. */
+  last: { before: number; after: number };
+  /** Who has the change of it that is no line, such as its mode; undefined when there is none. */
+  whole: Owner | undefined;
 }
 
-/** By path, in the order of the diff: each changed line, and each file without one. */
+/** By path, in the order of the diff: each changed line, and each file that changed without one. */
 export type Taken = ReadonlyMap<string, TakenFile>;
-
-const isLineless = ({ before, after }: TakenFile): boolean => before.size + after.size === 0;
 
 /** The changes of `files`, those of `scopeDiffLoad`, with nothing taken yet. */
 export const takenIn = (files: readonly DiffFileInput[]): Taken => {
@@ -36,59 +36,70 @@ export const takenIn = (files: readonly DiffFileInput[]): Taken => {
     // Hidden whitespace is all it changed: there is nothing to go through.
     if (file.suppressed) continue;
     const path = file.displayPath ?? "";
-    // A file that became a link is there twice, removed and added.
-    const one = taken.get(path) ?? { before: new Map(), after: new Map(), whole: null };
+    // A file that became a link is there twice, removed and added, and each can be without lines.
+    const one: TakenFile = taken.get(path) ?? {
+      before: new Map(),
+      after: new Map(),
+      last: { before: 0, after: 0 },
+      whole: undefined,
+    };
     const { add, del } = changedLinesOf(file);
-    for (const line of del) one.before.set(line, null);
-    for (const line of add) one.after.set(line, null);
+    if (add.size + del.size === 0) one.whole = null;
+    for (const [side, lines] of [
+      ["before", del],
+      ["after", add],
+    ] as const) {
+      for (const line of lines) {
+        one[side].set(line, null);
+        one.last[side] = Math.max(one.last[side], line);
+      }
+    }
     taken.set(path, one);
   }
   return taken;
 };
 
-/** Of `lines`, in rising order, those inside `ranges`, which can reach far past the last one. */
-const inside = (lines: Iterable<number>, ranges: WalkLines["before"]): number[] => {
-  const spans = mergeIntervals(ranges.map(({ start, end }) => [start, end]));
-  let next = 0;
-  return [...lines].filter((line) => {
-    while ((spans[next]?.[1] ?? Infinity) < line) next += 1;
-    return (spans[next]?.[0] ?? Infinity) <= line;
-  });
-};
+/** The changed lines of one side of `file` that are in `ranges`, which can reach far past its end. */
+const inside = (file: TakenFile, side: keyof WalkLines, ranges: WalkLines["before"]): number[] =>
+  mergeIntervals(ranges.map(({ start, end }) => [start, Math.min(end, file.last[side])])).flatMap(
+    ([start, end]) => {
+      const lines: number[] = [];
+      for (let line = start; line <= end; line++) if (file[side].has(line)) lines.push(line);
+      return lines;
+    },
+  );
 
 const rangesOf = (lines: Iterable<number>): WalkLines["before"] =>
   setToIntervals(lines).map(([start, end]) => ({ start, end }));
 
 interface Wanted {
   path: string;
-  /** Of a file without a changed line, any will do: it is wanted as a whole. */
+  /** What is no line of it goes with whoever names the file first. */
   lines: WalkLines;
 }
 
+/** What someone gets of a file. */
+type Got = Pick<WalkFile, "lines" | "isLineless">;
+
 /** What of `wanted` nobody has yet; for whoever wants it, why that is nothing. Takes nothing. */
-export const freeLines = (
-  taken: Taken,
-  { path, lines }: Wanted,
-): { lines: WalkLines } | { problem: string } => {
+export const freeLines = (taken: Taken, { path, lines }: Wanted): Got | { problem: string } => {
   const file = taken.get(path);
   if (file === undefined) return { problem: `${path} is not in the diff.` };
-  if (isLineless(file)) {
-    return file.whole === null
-      ? { lines: { before: [], after: [] } }
-      : { problem: `${path} is already in "${file.whole}".` };
-  }
-  const before = inside(file.before.keys(), lines.before);
-  const after = inside(file.after.keys(), lines.after);
-  if (before.length + after.length === 0) {
-    return { problem: `None of these lines of ${path} is changed.` };
-  }
+  const before = inside(file, "before", lines.before);
+  const after = inside(file, "after", lines.after);
   const free = {
     before: rangesOf(before.filter((line) => file.before.get(line) === null)),
     after: rangesOf(after.filter((line) => file.after.get(line) === null)),
   };
+  if (file.whole === null) return { lines: free, isLineless: true };
   if (free.before.length + free.after.length > 0) return { lines: free };
-  const owner = file.before.get(before[0] ?? 0) ?? file.after.get(after[0] ?? 0) ?? "";
-  return { problem: `These lines of ${path} are already in "${owner}".` };
+  const owner =
+    file.before.get(before[0] ?? 0) ??
+    file.after.get(after[0] ?? 0) ??
+    (file.before.size + file.after.size === 0 ? file.whole : undefined);
+  if (owner === undefined) return { problem: `None of these lines of ${path} is changed.` };
+  const what = before.length + after.length > 0 ? `These lines of ${path} are` : `${path} is`;
+  return { problem: `${what} already in "${owner}".` };
 };
 
 /**
@@ -102,7 +113,7 @@ export const claimLines = (
   const free = freeLines(taken, wanted);
   const file = taken.get(wanted.path);
   if ("problem" in free || file === undefined) return free;
-  if (isLineless(file)) file.whole = by;
+  if (free.isLineless) file.whole = by;
   for (const side of ["before", "after"] as const) {
     for (const { start, end } of free.lines[side]) {
       for (let line = start; line <= end; line++) file[side].set(line, by);
@@ -111,20 +122,12 @@ export const claimLines = (
   return free;
 };
 
-/** `path` with `lines` of it, as a stop has it. */
-export const walkFile = (taken: Taken, path: string, lines: WalkLines): WalkFile => {
-  const file = taken.get(path);
-  return { path, lines, ...(file && isLineless(file) ? { isLineless: true } : {}) };
-};
-
 /** What nobody took, in the order of the diff. */
 export const leftIn = (taken: Taken): WalkFile[] =>
   [...taken].flatMap(([path, file]) => {
     const freeOn = (side: "before" | "after"): WalkLines["before"] =>
       rangesOf([...file[side]].flatMap(([line, owner]) => (owner === null ? [line] : [])));
     const lines = { before: freeOn("before"), after: freeOn("after") };
-    const isLeft = isLineless(file)
-      ? file.whole === null
-      : lines.before.length + lines.after.length > 0;
-    return isLeft ? [walkFile(taken, path, lines)] : [];
+    if (file.whole === null) return [{ path, lines, isLineless: true }];
+    return lines.before.length + lines.after.length > 0 ? [{ path, lines }] : [];
   });

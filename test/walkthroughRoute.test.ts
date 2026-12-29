@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import type {
   AiConversation,
   LineRange,
+  MarksPayload,
   Walkthrough,
   WalkthroughPayload,
   WalkFile,
@@ -18,6 +19,7 @@ import type {
 import { z } from "zod";
 
 import { defineFeature, defineResult } from "../src/ai/features/feature.ts";
+import { setGitLauncherForTests } from "../src/git.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { resolvedHeadScope } from "../src/scopeResolver.ts";
 import { startServer } from "../src/server.ts";
@@ -180,6 +182,44 @@ const stopsOf = ({ parts, last }: Walkthrough): WalkStop[] => [
   ...parts.flatMap(({ stops }) => stops),
   ...last,
 ];
+
+const storyOf = (title: string, path: string, before: LineRange[], after: LineRange[]): Saved => ({
+  type: "add_stop",
+  data: {
+    part: 1,
+    stops: [{ kind: "story", title, files: [{ path, lines: lines(before, after) }] }],
+  },
+});
+
+/** Holds the end of the next git diff of `rev` until released; it then ends with `exit`. */
+const heldDiff = (t: TestContext, rev: string, exit: number) => {
+  const [reached, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let isNext = true;
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (args, options) => {
+      const child = base.spawn(args, options);
+      if (!isNext || !args.includes("diff") || !args.some((arg) => arg.includes(rev))) return child;
+      isNext = false;
+      reached.resolve();
+      const on = child.on.bind(child);
+      child.on = (event: string, listener: (...said: unknown[]) => void) =>
+        on(event, (...said: unknown[]) => {
+          if (event !== "close" && event !== "exit") return listener(...said);
+          void released.promise.then(() => listener(exit, null));
+        });
+      return child;
+    },
+  }));
+  t.after(restore);
+  return {
+    reached: reached.promise,
+    release: () => {
+      restore();
+      released.resolve();
+    },
+  };
+};
 
 /** How many lines of each file the stops have in all, once no line is in two of them. */
 const countsIn = (walkthrough: Walkthrough): Map<string, number> => {
@@ -374,7 +414,12 @@ void test("a page reads the walkthrough of a pull request, each changed line in 
    moved, and one that was indented. */
 
 const cleanupBase: Commit = {
-  "src/cleanup.ts": text("export const cleanUp = (folder) => {", "  remove(folder);", "};"),
+  "src/cleanup.ts": text(
+    "export const cleanUp = (folder) => {",
+    "  log();",
+    "  remove(folder);",
+    "};",
+  ),
   "src/list.ts": text("export const list = (folder) => read(folder);"),
   "src/size.ts": text("export const size = (folder) => sum(folder);"),
   "src/show.ts": text("export const show = (folder) => print(folder);"),
@@ -384,6 +429,7 @@ const cleanupBase: Commit = {
 const cleanupHead: Commit = {
   "src/cleanup.ts": text(
     "export const cleanUp = (place) => {",
+    "  log();",
     "  if (!isOurs(place)) return;",
     "  remove(place);",
     "};",
@@ -433,7 +479,7 @@ const renaming: Saved[] = [
           kind: "story",
           title: "Remove only what is ours",
           // More than it can have: a line of it is in the stop before.
-          files: [{ path: "src/cleanup.ts", lines: lines([range(1, 3)], [range(1, 900)]) }],
+          files: [{ path: "src/cleanup.ts", lines: lines([range(1, 4)], [range(1, 900)]) }],
         },
       ],
     },
@@ -476,7 +522,7 @@ void test("an edit in many places is two stops, and hidden whitespace is in none
   // Nobody has said what its first part is about yet.
   assert.deepEqual([ours?.title, ours?.problem], ["Remove only what is ours", ""]);
   assert.deepEqual([second?.title, second?.problem], ["One name", "It had two names."]);
-  assert.deepEqual(ours?.stops[0]?.files[0]?.lines, lines([range(2)], [range(2, 3)]));
+  assert.deepEqual(ours?.stops[0]?.files[0]?.lines, lines([range(3)], [range(3, 4)]));
   assert.deepEqual(
     second?.stops.map((stop) => [stop.swaps, stop.places]),
     [
@@ -580,18 +626,174 @@ void test("each view has its own walkthrough, the one last asked for", async (t)
   assert.deepEqual(one.revs, { left: s.base, right: scope });
 });
 
+void test("a page finds it however the scope was written, also once purr started again", async (t) => {
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+    writes(storyOf("Since the first", "a.ts", [range(1)], [range(1)])),
+    writes(storyOf("Both commits", "a.ts", [range(1)], [range(1)])),
+  );
+  const [first = "", second = ""] = s.oids;
+  const page = await s.page();
+  const views = [
+    { asked: `since:${first.slice(0, 9)}`, shown: `since:${first}`, title: "Since the first" },
+    { asked: `${second}..${first}`, shown: `${first}..${second}`, title: "Both commits" },
+  ];
+  for (const { asked, shown } of views) {
+    const marks = await fetch(`${s.pr()}/marks?scope=${shown}`, { headers: page.headers });
+    const { identity: resolution } = await ok<MarksPayload>(marks);
+    await written(page, { scope: asked, resolution });
+  }
+  const isFound = async (now: Page): Promise<void> => {
+    for (const { asked, shown, title } of views) {
+      for (const scope of [shown, asked]) {
+        const walkthrough = await walkOf(s.pr(), now, `?scope=${scope}`);
+        assert.deepEqual(outline(walkthrough), [["story", title, "a.ts"]], scope);
+      }
+    }
+    assert.equal(await read(s.pr(), now), null);
+  };
+  await isFound(page);
+  await s.restart();
+  await isFound(await s.page());
+});
+
+/** Marks all of the file at `path` reviewed, in all changes. */
+const reviewOf = async (
+  s: Pick<Awaited<ReturnType<typeof change>>, "pr" | "oids">,
+  { headers }: Page,
+  path: string,
+): Promise<void> => {
+  const expectedHead = s.oids.at(-1);
+  const body = { path, commit: "head", reviewed: true, expectedHead, mode: "shown" };
+  const init = { method: "POST", headers, body: JSON.stringify(body) };
+  await ok(await fetch(`${s.pr()}/reviewed`, init));
+};
+
+void test("a push during the read is told, whether the read worked or not", async (t) => {
+  const story = writes(storyOf("One commit", "a.ts", [range(1)], [range(1)]));
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+    story,
+  );
+  const [first = "", second = ""] = s.oids;
+  const page = await s.page();
+  for (const scope of [first, second]) {
+    await written(page, { scope, resolution: page.session.identities?.commits[scope] });
+  }
+  for (const [scope, exit] of [
+    [first, 0],
+    [second, 1],
+  ] as const) {
+    const now = await s.page();
+    const held = heldDiff(t, scope, exit);
+    const reading = ask(s.pr(), now, `${now.at}&scope=${scope}`);
+    await held.reached;
+    await s.push({ "b.ts": text(`Push ${String(s.oids.length)}.`) });
+    held.release();
+    await refusedAs(await reading, 409, "snapshot-changed");
+  }
+});
+
+void test("what is still open is there when its file has left the diff", async (t) => {
+  const NEW = "src/new.ts";
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1"), [NEW]: text("one();", "two();") }],
+    writes(storyOf("All", "a.ts", [range(1)], [range(1)])),
+  );
+  const page = await s.page();
+  await written(page);
+  await reviewOf(s, page, NEW);
+  await reviewOf(s, page, "a.ts");
+  assert.equal((await walkOf(s.pr(), page)).last[0]?.kind, "unplaced");
+  await s.push({ [NEW]: null });
+
+  const now = await s.page();
+  const { last } = await walkOf(s.pr(), now);
+  // What a page marks it by: the review it was in, and its lines there.
+  const { changedSinceReview: entries } = now.session.summary;
+  assert.deepEqual(last, [
+    {
+      id: "outstanding",
+      kind: "outstanding",
+      title: "Still open from your last review",
+      files: [{ path: NEW, lines: lines([], []), open: entries }],
+    },
+  ]);
+  assert.deepEqual(
+    [entries[0]?.headPath, entries[0]?.groups[0]?.since],
+    [null, `since:${s.oids[0]}`],
+  );
+
+  // Seen by the page of before, it is gone from the next answer.
+  const [group] = entries[0]?.groups ?? [];
+  const changes = [{ path: NEW, side: "LEFT", start: 1, end: 2, on: true }];
+  const [expectedBase, expectedHead] = s.oids;
+  const marked = await fetch(`${s.pr()}/marks/batch`, {
+    method: "POST",
+    headers: now.headers,
+    body: JSON.stringify({
+      scope: group?.since,
+      expectedBase,
+      expectedHead,
+      changes,
+      mode: "shown",
+    }),
+  });
+  await ok(marked);
+  assert.deepEqual((await walkOf(s.pr(), now)).last, []);
+});
+
+void test("a line of one file is never taken for one of the file git pairs with it now", async (t) => {
+  const code = (name: string): string[] =>
+    Array.from({ length: 12 }, (_, nth) => `${name}(${String(nth)}, "${name.repeat(3)}");`);
+  const [one, two] = [code("alpha"), code("omega")];
+  const s = await change(
+    t,
+    { "a.ts": text(...one), "b.ts": text(...two) },
+    [{ "a.ts": null, "b.ts": null, "c.ts": text(...one.slice(0, 9), "last();", ...one.slice(10)) }],
+    writes(storyOf("Calls last", "c.ts", [range(10)], [range(10)])),
+  );
+  const page = await s.page();
+  await written(page);
+  const [stop] = (await walkOf(s.pr(), page)).parts[0]?.stops ?? [];
+  assert.deepEqual(stop?.files, [{ path: "c.ts", lines: lines([range(10)], [range(10)]) }]);
+
+  await s.push({ "c.ts": text(...two.slice(0, 9), "last();", ...two.slice(10)) });
+  const after = await walkOf(s.pr(), await s.page());
+  assert.deepEqual(after.parts, []);
+  assert.deepEqual(outline(after), [["unplaced", "Unplaced changes", "a.ts", "c.ts"]]);
+});
+
+void test("a claim on lines a push took back is not one on the file's new mode", async (t) => {
+  const [before, after] = [text("one();"), text("two();")];
+  const s = await change(
+    t,
+    { "run.sh": before },
+    [{ "run.sh": after }, { "run.sh": { chmod: "+x" } }],
+    writes(storyOf("Runs two", "run.sh", [range(1)], [range(1)])),
+  );
+  const page = await s.page();
+  await written(page);
+  assert.equal((await walkOf(s.pr(), page)).parts.length, 1);
+  await s.push({ "run.sh": before });
+  const { parts, last } = await walkOf(s.pr(), await s.page());
+  assert.deepEqual(parts, []);
+  assert.deepEqual(last[0]?.files, [{ path: "run.sh", lines: lines([], []), isLineless: true }]);
+});
+
 void test("after a push, what was said of a file that changed is gone, and the rest stands", async (t) => {
   const saved = [thePart, closing, timeline("Runs"), testing];
   const s = await change(t, terminalBase, [terminalHead], writes(...saved));
   const old = await s.page();
   await written(old);
   const before = await walkOf(s.pr(), old);
-  const review = async ({ headers }: Page): Promise<void> => {
-    const [expectedHead] = s.oids.slice(-1);
-    const body = { path: TERMINAL, commit: "head", reviewed: true, expectedHead, mode: "shown" };
-    const init = { method: "POST", headers, body: JSON.stringify(body) };
-    await ok(await fetch(`${s.pr()}/reviewed`, init));
-  };
+  const review = (page: Page) => reviewOf(s, page, TERMINAL);
   await review(old);
 
   await s.push({
@@ -744,5 +946,6 @@ void test("a local change has a walkthrough too", async (t) => {
   const pr = `http://127.0.0.1:${String(address.port)}/api/pr/${locator}`;
   const page = await pageOf(pr, server);
   await written(page);
-  assert.deepEqual(outline(await walkOf(pr, page)), [["story", "A second line", "file.txt"]]);
+  const walkthrough = await walkOf(pr, page, page.at);
+  assert.deepEqual(outline(walkthrough), [["story", "A second line", "file.txt"]]);
 });

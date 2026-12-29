@@ -58,6 +58,16 @@ void test("scripts in build/, snapshots, and names that only look alike are read
   const others = ["build/release.sh", "db/schema.rb", "gradlew", "lock.ts", "src/vendor"];
   const attributes = { ".gitattributes": "*.snap linguist-generated\n" };
   assert.deepEqual(await edited(t, [...snapshots, ...others], attributes), {});
+  // Nor is one that only has other whitespace, or another name, now or before.
+  assert.deepEqual(await changed(t, "a\nb\n", "  a\nb\n", "b.snap"), {});
+  const saved = "one\ntwo\nthree\nfour\nfive\n";
+  for (const [from, to] of [
+    ["a.snap", "b.snap"],
+    ["a.txt", "a.snap"],
+    ["__snapshots__/a.txt", "a.txt"],
+  ] as const) {
+    assert.deepEqual(await rowsOf(t, { [from]: saved }, { [from]: null, [to]: saved }), {}, to);
+  }
 });
 
 void test("a file moved to a name of these was something else", async (t) => {
@@ -131,6 +141,11 @@ void test("a change of more than whitespace is read, however it looks", async (t
     ["// no\ncall();\n", "// no call();\n"],
     ["a\nb\n", "a\n\nb\n"],
     ["a\u00a0b\n", "a b\n"],
+    // At an end of the line they are no whitespace either, as git has it.
+    ["\u00a0a\n", "a\n"],
+    ["a\u00a0\n", "a\n"],
+    ["\ufeffa\n", "a\n"],
+    ["a\n", "a\ufeff\n"],
     ["x\n", " x\ny\n"],
   ] as const) {
     assert.deepEqual(await changed(t, before, after), {}, before);

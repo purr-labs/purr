@@ -1,6 +1,7 @@
 /** The walkthrough of a view: `GET ai/walkthrough`, what was saved laid over the marks' diff. */
 import type {
   AiConversation,
+  ChangedSinceReviewEntry,
   Walkthrough,
   WalkthroughPayload,
   WhitespaceMode,
@@ -23,8 +24,8 @@ import { standingIn } from "./standing.ts";
 interface LaidOut {
   /** How many results it was made of: a conversation only ever gets more. */
   results: number;
-  /** What was open then: the same map for as long as that is so. */
-  outstanding: ReadonlyMap<string, number>;
+  /** What was open then: the same list for as long as that is so. */
+  outstanding: readonly ChangedSinceReviewEntry[];
   walkthrough: Walkthrough;
 }
 
@@ -63,8 +64,8 @@ const cachesOf = createWeakOwnerMemo(
   }),
 );
 
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: the same map each time, as the entries compare it
-const NOTHING_OPEN: ReadonlyMap<string, number> = new Map();
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the same list each time, as the entries compare it
+const NOTHING_OPEN: readonly ChangedSinceReviewEntry[] = [];
 
 /**
  * `conversation` over the view of `scope`; null when the reader asked for none there. A stop comes
@@ -84,7 +85,7 @@ export const walkthroughFor = async (
     .flatMap(({ records }) => records)
     .filter((record) => record.kind === "result");
   const outstanding =
-    scope.scope.kind === "head" ? (await changedSinceReview(session)).outstanding : NOTHING_OPEN;
+    scope.scope.kind === "head" ? (await changedSinceReview(session)).entries : NOTHING_OPEN;
   const { rest: restCache, walks } = cachesOf(sessionScopeOf(session));
   const view = [session.base, revs.left, revs.right].join("\x1f");
   const key = [conversation.id, view, mode].join("\x1f");
@@ -105,7 +106,13 @@ export const walkthroughFor = async (
     kind: shown.cached ? "ok" : "failure",
     value: await restOf(session, shown.files),
   }));
-  const saved = await standingIn(session, savedIn(results), files, conversation.revs, revs);
+  const { isKnown, ...saved } = await standingIn(
+    session,
+    savedIn(results),
+    files,
+    conversation.revs,
+    revs,
+  );
   const walkthrough: Walkthrough = {
     conversation: conversation.id,
     revs,
@@ -113,7 +120,7 @@ export const walkthroughFor = async (
     overall: null,
     push: null,
   };
-  if (shown.cached) {
+  if (shown.cached && isKnown) {
     walks.put(session, key, {
       kind: "ok",
       value: { results: results.length, outstanding, walkthrough },

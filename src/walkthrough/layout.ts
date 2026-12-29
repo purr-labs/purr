@@ -1,8 +1,17 @@
 // A walkthrough over a diff: every changed line of it, and every file that changed without one, is
 // in one stop, whatever was claimed. What no stop has is unplaced, or in The rest by purr's rules.
-import type { WalkFile, WalkPart, WalkPicture, WalkStop, Walkthrough } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  WalkFile,
+  WalkPart,
+  WalkPicture,
+  WalkPlace,
+  WalkStop,
+  Walkthrough,
+} from "@purr/api-types";
 import type { DiffFileInput } from "../marks.ts";
-import { claimLines, leftIn, takenIn, walkFile, type Claim, type Taken } from "./claims.ts";
+import { claimLines, leftIn, takenIn, type Claim, type Taken } from "./claims.ts";
+import { editsIn, provenGroup, type EditsAt } from "./group.ts";
 import { REST_WORDS, type RestRow } from "./rest.ts";
 
 /** What is said of a part. Its stops and pictures can be there before its words are. */
@@ -21,24 +30,80 @@ export interface LayoutInput {
   claims: readonly Claim[];
   parts: readonly PartSaid[];
   rest: readonly RestRow[];
-  /** `ChangedSinceReview.outstanding`; empty for a view that is not all changes. */
-  outstanding: ReadonlyMap<string, number>;
+  /** `ChangedSinceReview.entries`; empty for a view that is not all changes. */
+  outstanding: readonly ChangedSinceReviewEntry[];
 }
 
-/** `claim` with the lines it gets, without the files it gets nothing of; null when that is all. */
-const stopOf = (taken: Taken, { part: _part, files: wanted, ...claim }: Claim): WalkStop | null => {
-  // One file of a stop is one step for the reader, however often the stop names it.
-  const files = [...Map.groupBy(wanted, ({ path }) => path)].flatMap(([path, all]): WalkFile[] => {
-    const lines = {
-      before: all.flatMap((file) => file.lines.before),
-      after: all.flatMap((file) => file.lines.after),
-    };
-    const got = claimLines(taken, { path, lines, by: claim.title });
+/** The name each file has on both sides, by its path in the walkthrough. */
+type Names = ReadonlyMap<string, { before: ReadonlySet<string>; after: ReadonlySet<string> }>;
+
+const namesIn = (files: readonly DiffFileInput[]): Names => {
+  const byPath = Map.groupBy(files, ({ displayPath }) => displayPath ?? "");
+  const namesOn = (its: readonly DiffFileInput[], side: "oldPath" | "path"): Set<string> =>
+    new Set(its.flatMap((file) => file[side] ?? []));
+  return new Map(
+    [...byPath].map(([path, its]) => [
+      path,
+      { before: namesOn(its, "oldPath"), after: namesOn(its, "path") },
+    ]),
+  );
+};
+
+/** Whether a line of `look` is one of the `lines` a stop has of the file at `path`. */
+const isIn = (
+  { path: at, side, from, to }: WalkPlace,
+  { path, lines }: Pick<WalkFile, "path" | "lines">,
+  names: Names,
+): boolean =>
+  names.get(path)?.[side].has(at) === true &&
+  lines[side].some(({ start, end }) => start <= to && from <= end);
+
+interface Diff {
+  taken: Taken;
+  names: Names;
+  editsAt: EditsAt;
+}
+
+/** `claim` with each of its files once: that is one step for the reader. */
+const withFilesOnce = (claim: Claim): Claim => ({
+  ...claim,
+  files: [...Map.groupBy(claim.files, ({ path }) => path).values()].map((all) => ({
+    ...all.reduceRight((later, earlier) => ({ ...later, ...earlier })),
+    lines: {
+      before: all.flatMap(({ lines }) => lines.before),
+      after: all.flatMap(({ lines }) => lines.after),
+    },
+  })),
+});
+
+/** `saved` with the lines it gets, without the files it gets nothing of; null when that is all. */
+const stopOf = ({ taken, names, editsAt }: Diff, saved: Claim): WalkStop | null => {
+  const claim = withFilesOnce(saved);
+  const { id, title, kind } = claim;
+  const proven = kind === "story" ? { files: claim.files } : provenGroup(taken, editsAt, claim);
+  const files = proven.files.flatMap(({ look, ...file }): WalkFile[] => {
+    const got = claimLines(taken, { path: file.path, lines: file.lines, by: title });
     if ("problem" in got) return [];
-    const said = all.reduceRight((later, earlier) => ({ ...later, ...earlier }));
-    return [{ ...said, ...walkFile(taken, path, got.lines) }];
+    const its = { ...file, ...got };
+    return [look && isIn(look, its, names) ? { ...its, look } : its];
   });
-  return files.length > 0 ? { ...claim, files } : null;
+  return files.length > 0 ? { id, title, kind, ...proven, files } : null;
+};
+
+/** What is open since the last review, with the files that are in the diff no more after the others. */
+const openIn = (taken: Taken, entries: readonly ChangedSinceReviewEntry[]): WalkFile[] => {
+  const listed = Map.groupBy(entries, ({ headPath }) => headPath);
+  const gone = Map.groupBy(listed.get(null) ?? [], ({ path }) => path);
+  // What is open is lines that are gone, or a name: none of these is a line of the diff.
+  const fileOf = (path: string, open: ChangedSinceReviewEntry[]): WalkFile => ({
+    path,
+    lines: { before: [], after: [] },
+    open,
+  });
+  return [...new Set([...taken.keys(), ...gone.keys()])].flatMap((path) => {
+    const open = [...(taken.has(path) ? (listed.get(path) ?? []) : []), ...(gone.get(path) ?? [])];
+    return open.length > 0 ? [fileOf(path, open)] : [];
+  });
 };
 
 const partsOf = (said: readonly PartSaid[], stops: ReadonlyMap<number, WalkStop[]>): WalkPart[] => {
@@ -62,23 +127,20 @@ export const layOut = ({
   outstanding,
 }: LayoutInput): Pick<Walkthrough, "parts" | "last"> => {
   const taken = takenIn(files);
+  const diff = { taken, names: namesIn(files), editsAt: editsIn(files) };
   const stops = new Map<number, WalkStop[]>();
   for (const claim of claims) {
-    const stop = stopOf(taken, claim);
+    const stop = stopOf(diff, claim);
     if (stop !== null) stops.set(claim.part, [...(stops.get(claim.part) ?? []), stop]);
   }
   const kinds = new Map(rest.flatMap(({ kind, paths }) => paths.map((path) => [path, kind])));
   const left = Map.groupBy(leftIn(taken), ({ path }) => kinds.get(path) ?? "unplaced");
-  const open = [...taken.keys()]
-    .filter((path) => (outstanding.get(path) ?? 0) > 0)
-    // What is open is lines that are gone, or a name: none of these is a line of the diff.
-    .map((path) => ({ path, lines: { before: [], after: [] } }));
   const last: WalkStop[] = [
     {
       id: "outstanding",
       kind: "outstanding",
       title: "Still open from your last review",
-      files: open,
+      files: openIn(taken, outstanding),
     },
     {
       id: "unplaced",

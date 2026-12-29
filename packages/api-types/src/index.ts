@@ -6028,8 +6028,16 @@ export interface WalkFile {
   path: string;
   /** The changed lines of it that are this stop's; none for a file without any. */
   lines: WalkLines;
-  /** Renamed, binary or another mode, without a changed line. */
+  /**
+   * Renamed, binary or another mode, without a changed line. With lines beside it the file became
+   * another kind of file, such as a link that is a picture now: both are this stop's.
+   */
   isLineless?: true;
+  /**
+   * Of the `outstanding` stop: what is still open in it, each with the reviews that saw it. The
+   * file can be gone from the diff (`headPath` is null).
+   */
+  open?: ChangedSinceReviewEntry[];
   /** The lines that matter most. */
   look?: WalkPlace;
   sentence?: { say: string; at: WalkPlace; isOld?: true };
