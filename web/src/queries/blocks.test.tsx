@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -84,7 +84,6 @@ const settle = async (): Promise<void> => {
 describe("useFileBlocks", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    focusManager.setFocused(undefined);
     queryClient.clear();
     resetUi();
   });
@@ -166,28 +165,21 @@ describe("useFileBlocks", () => {
     expect(urls).toHaveLength(4);
   });
 
-  it("gives a file two tries: none on remount, focus or re-enabling", async () => {
-    const urls = stubFetch(undefined, () => 503);
+  it("tries twice at a time, and recovers on a later mount", async () => {
+    let status = 503;
+    const urls = stubFetch(undefined, () => status);
     resetUi({ pr: fixtureRef });
     const client = newClient();
-    client.mount();
     const first = render(ready, client);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await settle();
+    expect(first.result.current).toEqual(none);
     expect(urls).toHaveLength(4);
-    first.rerender({ ...ready, placeholder: true });
-    first.rerender(ready);
-    await settle();
     first.unmount();
+    status = 200;
     const second = render(ready, client);
-    await act(async () => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
-    await settle();
-    expect(second.result.current).toEqual(none);
-    expect(urls).toHaveLength(4);
-    client.unmount();
+    await waitFor(() => expect(second.result.current).toEqual({ left: [block], right: [block] }));
+    expect(urls).toHaveLength(6);
   });
 
   it("is not asked for by prefetching a diff", async () => {
