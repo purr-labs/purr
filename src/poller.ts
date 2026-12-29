@@ -136,6 +136,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const activationThrottleMs = deps.activationThrottleMs ?? DEFAULT_ACTIVATION_THROTTLE_MS;
   const identityIntervalMs = deps.identityIntervalMs ?? DEFAULT_IDENTITY_INTERVAL_MS;
   const log = deps.log ?? ((message: string) => console.error(terminalSafe(message)));
+  const prName = deps.prName ?? ((key: string) => key);
 
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 tracked PR poller records
   const tracked = new Map<string, TrackedPr>();
@@ -227,6 +228,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     onDiff: deps.onDiff,
     onHotTick: deps.onHotTick,
     log,
+    prName,
   });
 
   const sweepHeat = (current: number): void => {
@@ -571,7 +573,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
             if (!state.errored && !(error instanceof AccountChangedError)) {
               state.errored = true;
               const detail = error instanceof Error ? error.message : String(error);
-              log(`purr: poll failed for ${key}: ${detail}`);
+              log(`purr: poll failed for ${prName(key)}: ${detail}`);
             }
           }
           throw error;

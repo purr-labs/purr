@@ -101,6 +101,8 @@ export interface PrOwnersOptions {
   onAcquire?: (ledger: Ledger, host: string, change: ChangeRef) => void;
   /** Each ledger's operation registry bounds (defaults: `createOperationRegistry`'s). */
   operations?: OperationRegistryOptions;
+  /** A change as a log line names it (default: `changeName`). */
+  logName?: (change: ChangeKeyRef) => string;
 }
 
 /** How `acquireChange` acquires. */
@@ -354,6 +356,7 @@ export const createPrOwners = ({
   onRelease,
   onAcquire,
   operations,
+  logName = changeName,
 }: PrOwnersOptions = {}): PrOwners => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: held PR locks
   const held = new Map<ChangeKey, Held>();
@@ -383,7 +386,7 @@ export const createPrOwners = ({
       step();
     } catch (error) {
       try {
-        console.error(`purr: ${what} of ${changeName(change)} failed`, error);
+        console.error(`purr: ${what} of ${logName(change)} failed`, error);
       } catch {
         // Not even a log that cannot be written may undo what is held.
       }
@@ -463,7 +466,7 @@ export const createPrOwners = ({
         const steps = [...unlockSteps].map(async (step) => await step(entry.change));
         for (const result of await Promise.allSettled(steps)) {
           if (result.status === "rejected") {
-            console.error(`purr: releasing ${entry.ledger.name} failed`, result.reason);
+            console.error(`purr: releasing ${logName(entry.change)} failed`, result.reason);
           }
         }
         // One that fails keeps none of the others from hearing of it.
@@ -514,7 +517,7 @@ export const createPrOwners = ({
         }
         const [key, { change }] = victim;
         void release(key).catch((error: unknown) => {
-          console.error(`purr: releasing ${changeName(change)} failed`, error);
+          console.error(`purr: releasing ${logName(change)} failed`, error);
         });
         continue;
       }
@@ -585,6 +588,7 @@ export const createPrOwners = ({
         epoch,
         state,
         save: (_r, _p, s) => files.save(s),
+        logName,
         onAdmit: () => {
           const entry = held.get(key);
           if (entry) entry.lastUsed = now();
@@ -789,7 +793,7 @@ export const createPrOwners = ({
         try {
           await release(key);
         } catch (error) {
-          console.error(`purr: releasing ${changeName(change)} failed`, error);
+          console.error(`purr: releasing ${logName(change)} failed`, error);
         }
       });
       await Promise.all([...releasing, ...borrowed.values()]);

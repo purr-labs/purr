@@ -95,7 +95,6 @@ void test("the after-open deepen of a shallow open fetches as the session's iden
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     deepen: recorder.deepen,
     cloneRemoteUrl: () => fixture.originDir,
     github: gh.github,
@@ -340,7 +339,6 @@ void test("a PR's scoped repo read downloads history as its binding, not another
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     deepen: recorder.deepen,
     cloneRemoteUrl: () => fixture.originDir,
     github: gh.github,

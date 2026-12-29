@@ -827,7 +827,6 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     outlineFor: (commit, path) =>
@@ -1016,7 +1015,6 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
   const interimServer: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghInterim.github,
     connectivity: ghInterim.connectivity,
     outlineFor: () => Promise.reject(new OutlineUnavailableError("simulated outage")),
@@ -1155,7 +1153,6 @@ void test("GET .../definition resolves same-file and cross-file candidates throu
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,

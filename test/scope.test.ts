@@ -353,7 +353,6 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

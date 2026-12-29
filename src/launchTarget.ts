@@ -5,7 +5,28 @@ import { notAPullRequestOn, type GitHub } from "./github.ts";
 import type { ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "./sessions.ts";
 import type { Account } from "./account/account.ts";
-import { locatorProvider } from "./providers/localLocator.ts";
+
+/** What the command line asks a launch to open: a target, or else its directory's own PR. */
+export interface LaunchRequest {
+  readonly target: string | undefined;
+}
+
+/** What came of a launch, once its window can open. A launch that fails has none: it rejects. */
+export type LaunchOutcome =
+  /** The PR is open; `ref` spells its repository as GitHub does. */
+  | { kind: "opened"; ref: PrRef; host: string; title: string }
+  /** The local change `name` (`<owner>/<repo>#<number>`, as shown) is open: it is on no host. */
+  | { kind: "local"; name: string; title: string }
+  /** The PR named is not open here (another window has it, say), and why; its tab says so too. */
+  | { kind: "refused"; error: string }
+  /** No PR is open: none was named, or the page is told what came of the locator that was. */
+  | { kind: "none" }
+  /** The target is kept until an account of `host` can act. */
+  | { kind: "sign-in"; host: string }
+  /** The target is kept until `host` is added. */
+  | { kind: "add-server"; host: string }
+  /** `host`, which the launch needs, could not be started: only where purr has several. */
+  | { kind: "host-failed"; host: string; error: string };
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
 export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRef> => {
@@ -75,9 +96,8 @@ export async function resolveLaunchTarget(
 
 /**
  * How the web UI launches on the command line's `target`: the PR to pre-open now (`initial`), or
- * the target the server resolves once it can (`launchTarget`). A locator is always the server's
- * dispatcher's to resolve, with no account read and no GitHub lookup here; anything else is
- * resolved now when signed in, and kept as the launch intent otherwise.
+ * the target the server resolves once it can (`launchTarget`). It is resolved now when signed in,
+ * and kept as the launch intent otherwise. Never a locator: the server's dispatcher resolves one.
  */
 export const launchIntent = async (
   target: string | undefined,
@@ -88,17 +108,14 @@ export const launchIntent = async (
   }: {
     account: Account;
     github: GitHub;
-    capabilities: (host: string) => ProviderCapabilities;
+    capabilities: ProviderCapabilities;
   },
 ): Promise<{ initial: PrRef | null; launchTarget: string | null }> => {
-  if (target !== undefined && locatorProvider(target.trim()) !== null) {
-    return { initial: null, launchTarget: target };
-  }
   if (account.state().kind === "signed-in") {
     // Signed in at startup: a target that does not resolve fails the launch.
     const initial = await resolveLaunchTarget(github, target, {
       origin: account.host().web,
-      capabilities: capabilities(account.host().host),
+      capabilities,
     });
     return { initial, launchTarget: null };
   }

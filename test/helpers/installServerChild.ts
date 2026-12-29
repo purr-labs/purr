@@ -175,19 +175,29 @@ const identities: IdentityContexts | undefined = contexts?.createIdentityContext
 const localProviders = async (local: NonNullable<ChildConfig["local"]>) =>
   (await import("./localProvider.ts")).sandboxProviders(local);
 
-// The production launcher: the storage janitor (and with it the session cache), the
-// deepener and the highlight service, as `purr` and the desktop app start them.
-const { server, stopBackground } = await launchWeb({
-  initial: null,
-  port: 0,
-  open: false,
+const client = {
   github: root.github,
   connectivity,
   account: root.account,
   ...(identities ? { identities } : {}),
+};
+// A build that is given its servers makes their engines itself; an older one is given the client.
+const sources: Pick<typeof import("../../src/hostSource.ts"), "slotOf"> | null =
+  await import("../../src/hostSource.ts").catch(() => null);
+const options = {
+  servers: sources ? [sources.slotOf(client)] : [],
+  asked: null,
+  initial: null,
+  port: 0,
+  open: false,
+  ...client,
   ...(config.shell ? { shell: config.shell } : {}),
   ...(config.local ? { providers: await localProviders(config.local) } : {}),
-});
+};
+// The production launcher: the storage janitor (and with it the session cache), the
+// deepener and the highlight service, as `purr` and the desktop app start them.
+const { server, stopBackground, opened } = await launchWeb(options);
+await opened;
 const address = server.address();
 if (address === null || typeof address === "string") throw new Error("no port");
 process.stdout.write(`PORT=${address.port}\n`);

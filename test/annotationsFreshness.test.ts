@@ -251,7 +251,6 @@ void test("Freshness: event published when head completed-run fingerprint change
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -393,7 +392,6 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -561,7 +559,6 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -643,7 +640,6 @@ void test("Freshness: nothing survives server.close()", async (t) => {
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -756,7 +752,6 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -907,7 +902,6 @@ void test("a stale hook abandoned by a newer flight does not write session.commi
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

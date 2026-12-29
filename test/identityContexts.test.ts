@@ -480,7 +480,6 @@ void test("startServer without identity contexts builds the default one only", a
   const gh = await withHubot(t);
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -500,7 +499,6 @@ void test("startServer serves the identity contexts it is given, and refuses ano
   const gh = await withHubot(t);
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     identities: gh.identities,
@@ -512,7 +510,6 @@ void test("startServer serves the identity contexts it is given, and refuses ano
   await assert.rejects(
     startServer({
       port: 0,
-      open: false,
       github: githubFor(gh, other),
       connectivity: gh.connectivity,
       account: other,

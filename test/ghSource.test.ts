@@ -127,7 +127,6 @@ void test("a signed-out server names the token variables purr ignored for it", a
     const server = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
     });

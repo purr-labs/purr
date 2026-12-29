@@ -4,7 +4,7 @@
 // spec §2.4: a mocked fetch cannot tell you what a real process does when the
 // endpoint is a black hole. Everything else about the module is unit-tested
 // in test/usage.test.ts.
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -12,9 +12,24 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import net from "node:net";
 import { join } from "node:path";
 
+import { withEnv } from "./helpers/env.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { heldAccount, launched, ownDirectories } from "./helpers/launchedWeb.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
 import { processTmpDir } from "./helpers/tmp.ts";
 
-import { DISCLOSURE_VERSION, formatTelemetryStatus, recordDisclosure } from "../src/usage.ts";
+import { githubServer, slotOf } from "../src/hostSource.ts";
+import { slotsOf } from "../src/server.ts";
+import {
+  DISCLOSURE_VERSION,
+  accountIdentities,
+  accountsIdentities,
+  disarmHeartbeat,
+  formatTelemetryStatus,
+  heartbeat,
+  recordDisclosure,
+  updateUsage,
+} from "../src/usage.ts";
 
 const dirs: string[] = [];
 const scratch = (): string => {
@@ -262,6 +277,136 @@ void describe("the long-lived surfaces", () => {
     assert.ok(source.includes("scheduleHeartbeat"));
     // And a sign-in or account switch reports the new identity at once.
     assert.ok(source.includes("reportOnAccountChange(accounts)"));
+  });
+
+  /**
+   * Counts the usage reports sent from now on, each as the identities it names, with someone who
+   * accepted the notice and never sent one.
+   */
+  const reportsOf = (t: TestContext): unknown[] => {
+    const stateDirectory = ownDirectories(t);
+    mkdirSync(stateDirectory, { recursive: true });
+    seedDisclosed(stateDirectory);
+    withEnv(t, {
+      CI: undefined,
+      DO_NOT_TRACK: undefined,
+      PURR_TELEMETRY: undefined,
+      PURR_USAGE_ENDPOINT: "https://usage.example/ping",
+    });
+    t.after(disarmHeartbeat);
+    const sent: unknown[] = [];
+    t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+      assert.equal(url, "https://usage.example/ping");
+      assert.ok(typeof init?.body === "string");
+      const body: unknown = JSON.parse(init.body);
+      assert.ok(typeof body === "object" && body !== null && "identities" in body);
+      sent.push(body.identities);
+      return new Response(null, { status: 204 });
+    });
+    return sent;
+  };
+  const PATIENCE_MS = 20_000;
+  const reported = (sent: unknown[], count: number): Promise<void> =>
+    eventually(() => sent.length >= count, `${count} reports`, PATIENCE_MS);
+
+  void test("a launch reports once its window can open, once, and again on a switch", async (t) => {
+    const sent = reportsOf(t);
+    const gh = fakeGitHub(t);
+    const { opened, reportUsage } = await launched(t, {
+      servers: [githubServer("github.com", () => gh)],
+    });
+    await opened;
+    const first = accountIdentities(gh.account);
+    // The report the command ends with finds that one made.
+    await reportUsage();
+    await reported(sent, 1);
+    assert.deepEqual(sent, [first]);
+
+    await gh.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
+    await reported(sent, 2);
+    await reportUsage();
+    assert.deepEqual(sent, [first, accountIdentities(gh.account)]);
+  });
+
+  void test("two servers are named in one report, however late the second", async (t) => {
+    const sent = reportsOf(t);
+    const late = heldAccount();
+    const dotcom = fakeGitHub(t);
+    const ghe = fakeGitHub(t, { ...late.options, host: "ghe.example.com" });
+    const { opened, reportUsage } = await launched(t, {
+      servers: [
+        githubServer("github.com", () => dotcom),
+        githubServer("ghe.example.com", () => ghe),
+      ],
+    });
+    await opened;
+    const reporting = reportUsage();
+    // Behind the lock a report is claimed under: one begun by now would be on record.
+    const claims: (string | null)[] = [];
+    await updateUsage((state) => {
+      claims.push(state.lastAttemptAt);
+      return { verdict: "read" };
+    });
+    assert.deepEqual(claims, [null], "nothing is reported before the second is read");
+    late.settle();
+    await reporting;
+    await reported(sent, 1);
+    assert.deepEqual(sent, [accountsIdentities([dotcom.account, ghe.account])]);
+  });
+
+  void test("a server tried again is reported once it is ready, and followed from then on", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const sent = reportsOf(t);
+    const dotcom = fakeGitHub(t);
+    const ghe = fakeGitHub(t, { host: "ghe.example.com" });
+    let tries = 0;
+    const { server, reportUsage } = await launched(t, {
+      servers: [
+        githubServer("github.com", () => dotcom),
+        githubServer("ghe.example.com", () => {
+          tries += 1;
+          if (tries === 1) throw new Error("settings unreadable");
+          return ghe;
+        }),
+      ],
+    });
+    await reportUsage();
+    await reported(sent, 1);
+    slotsOf(server)?.retry("ghe.example.com");
+    await reported(sent, 2);
+    await reportUsage();
+    assert.deepEqual(sent, [
+      accountIdentities(dotcom.account),
+      accountsIdentities([dotcom.account, ghe.account]),
+    ]);
+    // Each account is heard once, github.com's as well after the other one came.
+    await dotcom.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
+    await reported(sent, 3);
+    await reportUsage();
+    assert.deepEqual(sent.slice(2), [accountsIdentities([dotcom.account, ghe.account])]);
+  });
+
+  void test("a launch that fails reports nothing", async (t) => {
+    const sent = reportsOf(t);
+    const gh = fakeGitHub(t);
+    const { opened, stopBackground } = await launched(t, {
+      servers: [
+        slotOf({
+          github: gh.github,
+          connectivity: gh.connectivity,
+          account: gh.account,
+          openFn: () => {
+            throw new Error("no such pull request");
+          },
+        }),
+      ],
+      asked: { target: "octo/smoke#1" },
+    });
+    await assert.rejects(opened, /no such pull request/);
+    stopBackground();
+    await gh.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
+    assert.equal(await heartbeat({ identities: () => accountIdentities(gh.account) }), "sent");
+    assert.deepEqual(sent, [accountIdentities(gh.account)], "only the one made here");
   });
 });
 

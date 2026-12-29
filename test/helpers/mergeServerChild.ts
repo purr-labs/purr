@@ -225,7 +225,6 @@ const ghCtx = createGitHubContext({
 const server = await startServer({
   initial: null,
   port: 0,
-  open: false,
   now: () => Date.now() + offset,
   sleep: async () => {},
   mergeOpStoreOptions: { beforePublish },

@@ -923,7 +923,6 @@ void test("Route GET annotations: end-to-end with fake gh harness", async (t) =>
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -1049,7 +1048,6 @@ void test("Route GET annotations: returns empty without calling gh when no compl
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -1315,7 +1313,6 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -2120,7 +2117,6 @@ void test("Route GET annotations: answers first page at once with loading:true, 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -2317,7 +2313,6 @@ void test("Route GET annotations: failed follow-up logs once, keeps first-page d
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     annotationsCache,
@@ -2511,7 +2506,6 @@ void test("Route GET annotations: session refresh mid-drain completes the drain 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -2651,7 +2645,6 @@ void test("Route GET annotations: drain abandoned when session is dropped delete
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -2847,7 +2840,6 @@ void test("Poller-driven retry: failed drain retries on next poller tick without
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -3025,7 +3017,6 @@ void test("Poller-driven retry: session drop or account generation change clears
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

@@ -274,6 +274,8 @@ export interface AnnotationsCacheDeps {
   scope: DisposerScope;
   now?: () => number;
   failureTtlMs?: number;
+  /** The PR of a session key as a log line names it (default: the key). */
+  prName?: (sessionKey: string) => string;
 }
 
 /**
@@ -288,6 +290,7 @@ export class AnnotationsCache {
   private readonly cache: Cache<string, CommitAnnotations>;
   private readonly account: CacheAccount;
   private readonly scope: DisposerScope;
+  private readonly prName: (sessionKey: string) => string;
   private annotationsPaging: Record<string, AnnotationsPagingEntry> = {};
   /** The accounts whose change already resets their own paging entries, with that registration. */
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: accounts with a paging reset registered
@@ -296,6 +299,7 @@ export class AnnotationsCache {
   constructor(deps: AnnotationsCacheDeps) {
     this.account = deps.account;
     this.scope = deps.scope;
+    this.prName = deps.prName ?? ((sessionKey) => sessionKey);
     this.cache = createCache<string, CommitAnnotations>(
       {
         name: "annotations",
@@ -462,7 +466,7 @@ export class AnnotationsCache {
         if (dropIfAbandoned()) return;
         if (!alreadyFailed) {
           console.error(
-            `purr: loading remaining check annotations failed for ${sessionKey}@${commit.slice(0, 7)}: ${error instanceof Error ? error.message : String(error)}`,
+            `purr: loading remaining check annotations failed for ${this.prName(sessionKey)}@${commit.slice(0, 7)}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
         entry.paging = "failed";

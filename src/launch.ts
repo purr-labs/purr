@@ -6,43 +6,38 @@
 import type { Server } from "node:http";
 import { DEMO_PROVIDER, type ThemePref } from "@purr/api-types";
 
-import type { GitHub } from "./github.ts";
-import type { Account } from "./account/account.ts";
-import type { Connectivity } from "./connectivity.ts";
-import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
 import { ask } from "./ai/features/ask.ts";
 import { createAiSettings } from "./ai/settings.ts";
 import { createDeepener, type Deepener } from "./deepen.ts";
-import { engineAccount, engineHost } from "./engine.ts";
+import type { Engine, SharedServices } from "./engine.ts";
 import { askGuarded } from "./hostAnswers.ts";
+import type { HostPhase, HostSlots } from "./hostSlots.ts";
+import type { HostSource } from "./hostSource.ts";
+import type { LaunchOutcome, LaunchRequest } from "./launchTarget.ts";
 import { demoRegistration } from "./providers/demo/provider.ts";
 import { HighlightService } from "./highlightService.ts";
-import { startServerWith } from "./server.ts";
-import type { PrRef } from "./sessions.ts";
+import { startServerWith, type StartedServer } from "./server.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
-import { accountsIdentities, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
+import {
+  accountsIdentities,
+  heartbeat,
+  reportOnAccountChange,
+  scheduleHeartbeat,
+} from "./usage.ts";
 import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
-  /** The PR to pre-open; `null` lands on the sessionless landing page. */
-  initial: PrRef | null;
-  /** Pending launch target to resolve once signed in. */
-  launchTarget?: string | null;
+  /** The GitHub servers to serve. Nothing is made of one, or asked of it, before purr listens. */
+  servers: readonly HostSource[];
+  /** What the command line asks to open; `null` lands on the sessionless landing page. */
+  asked: LaunchRequest | null;
   /** `0` lets the OS pick, as the desktop app does. */
   port: number;
-  /** Whether to `open` the address in the default browser. */
-  open: boolean;
-  /** As `StartServerOptions.showLink`: only for a terminal. */
-  showLink?: ((link: string) => void) | undefined;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
   /** Notified whenever `PUT /api/ui-state/global` stores a valid `ThemePref`. */
   onThemeChange?: (theme: ThemePref) => void;
-  github: GitHub;
-  connectivity: Connectivity;
-  account?: Account;
-  identities?: IdentityContexts;
   /**
    * The local providers, registered with the server (`StartServerOptions.providers`): the ones
    * purr ships (`builtInProviders`) when not given.
@@ -54,20 +49,34 @@ export interface LaunchWebOptions {
 export const builtInProviders = (): LocalProviders =>
   new Map([[DEMO_PROVIDER, demoRegistration()]]);
 
+/** A purr that listens. Whoever launched it installs its shutdown, then waits for `opened`. */
 export interface LaunchedWeb {
   server: Server;
+  /** `http://127.0.0.1:<port>`. */
+  address: string;
   /**
-   * Synchronously SIGTERMs every background `git fetch` the deepeners own —
-   * `deepen.stopAll`. `startServerWith` already wires the same call to the
-   * server's `close` event; this is for a caller whose runtime may exit
-   * before that asynchronous close completes (the desktop window closing).
+   * What came of the launch, once its window can be opened: when the server it needs is ready,
+   * whatever others do (`StartedServer.opened`). Rejects with why the launch failed, once nothing
+   * of it runs any more, and with `HostsClosedError` when purr is closed first.
+   */
+  opened: Promise<LaunchOutcome>;
+  /**
+   * The usage report a command ends with (`heartbeat`), after this launch's own: on a terminal it
+   * is what shows the notice. Waits for the launch and for every server's first try.
+   */
+  reportUsage: () => Promise<void>;
+  /**
+   * Synchronously SIGTERMs every background `git fetch` the deepeners own (`deepen.stopAll`),
+   * and ends the launcher's own jobs. An engine that closes makes the same call; this is for a
+   * caller whose runtime may exit before that asynchronous close completes (the desktop window
+   * closing).
    */
   stopBackground: () => void;
 }
 
 /** Ends every host's downloads: one that fails to is logged, and keeps no other's going. */
 export const stopDownloads = (
-  hosts: readonly { readonly host: string; readonly deepen: Pick<Deepener, "stopAll"> }[],
+  hosts: Iterable<{ readonly host: string; readonly deepen: Pick<Deepener, "stopAll"> }>,
 ): void => {
   for (const { host, deepen } of hosts) {
     askGuarded(host, "stop its history downloads", () => deepen.stopAll());
@@ -75,8 +84,67 @@ export const stopDownloads = (
 };
 
 /**
- * Builds the storage janitor and each host's deepener, wires the one to the others, starts
- * the server, and schedules the deferred at-start sweep.
+ * Reports usage for the servers that are ready (`src/usage.ts`): from `begin` on, now and daily,
+ * once every server's first try has ended, so one report names them all; then on every sign-in or
+ * switch, and when a server that had failed is ready.
+ *
+ * Both long-lived surfaces need the daily timer: a desktop session left open for three weeks
+ * would otherwise report one day of use out of twenty-one. `scheduleHeartbeat` re-arms to the next
+ * due time and is inert when the user has opted out, has not seen the notice, or no endpoint is
+ * configured, so this costs nothing in those cases.
+ */
+const followUsage = (slots: HostSlots<Engine>) => {
+  const readyAccounts = () => slots.ready().map(({ reportedAccount }) => reportedAccount);
+  const identities = () => accountsIdentities(readyAccounts());
+  const tried = Promise.withResolvers<void>();
+  let allTried = false;
+  let scheduled = false;
+  let stopReportingChanges = (): void => {};
+  let stopFollowing = (): void => {};
+  const follow = (): void => {
+    const accounts = readyAccounts();
+    if (accounts.length === 0) return;
+    stopReportingChanges();
+    stopReportingChanges = reportOnAccountChange(accounts);
+    if (scheduled) {
+      void heartbeat({ identities });
+    } else {
+      scheduled = true;
+      scheduleHeartbeat({ identities });
+    }
+  };
+  const isIn = (phase: HostPhase["phase"]) => (host: string) => slots.phaseOf(host).phase === phase;
+  const changed = (hosts: readonly string[]): void => {
+    if (allTried) {
+      if (hosts.some(isIn("ready"))) follow();
+      return;
+    }
+    if (slots.names().some(isIn("loading"))) return;
+    allTried = true;
+    follow();
+    tried.resolve();
+  };
+  return {
+    begin: (): void => {
+      stopFollowing = slots.onChange((host) => changed([host]));
+      changed(slots.names());
+    },
+    /** One report more, after the first (`LaunchedWeb.reportUsage`). */
+    report: async (): Promise<void> => {
+      await tried.promise;
+      if (slots.ready().length > 0) await heartbeat({ identities });
+    },
+    stop: (): void => {
+      stopFollowing();
+      stopReportingChanges();
+    },
+  };
+};
+
+/**
+ * Builds the storage janitor, starts the server, and once the launch has opened schedules the
+ * deferred at-start sweep. Returns as soon as purr listens: what its servers read, and what the
+ * launch opens, comes after (`LaunchedWeb.opened`).
  *
  * The janitor is built first: a deepen job fires its cap-only sweep when a
  * clone completes (that is when the bytes land). What the job tells the janitor
@@ -94,10 +162,14 @@ export const stopDownloads = (
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
   const serverScope = createDisposerScope();
   const storage = createStorageJanitor({ scope: serverScope });
-  const deepenerFor = (github: GitHub): Deepener =>
-    createDeepener({
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the downloads of the engines that are open, which a shutdown ends at once
+  const downloads = new Set<{ readonly host: string; readonly deepen: Deepener }>();
+  // Each engine has a deepener of its own: it downloads through that host's client, and goes
+  // with its engine, a retried server's with the next one.
+  const deepenerFor: SharedServices["deepenerFor"] = (github, scope) => {
+    const deepen = createDeepener({
       github,
-      scope: serverScope,
+      scope,
       onCloneComplete: (dir) => storage.onCloneComplete(dir),
       // Settings → Storage must never show a row that is a minute behind the
       // download it is describing: the inventory's own 60s cache is fine, the
@@ -109,70 +181,76 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
       // effect on the next job with nothing to invalidate.
       eager: () => effectiveHistoryPolicy() === "eager",
     });
-  // One engine per host, each with a deepener of its own: it downloads through that host's
-  // client, and an engine that closes stops the one it was given. One host is served today.
-  const engines = [options].map(({ github, connectivity, account, identities }) => ({
-    github,
-    connectivity,
-    account,
-    identities,
-    deepen: deepenerFor(github),
-  }));
-  const accounts = engines.map(engineAccount);
-  const downloads = engines.map((engine) => ({ host: engineHost(engine), deepen: engine.deepen }));
+    const download = { host: github.account.host().host, deepen };
+    downloads.add(download);
+    scope.add(() => void downloads.delete(download));
+    return deepen;
+  };
   const highlightService = new HighlightService({ scope: serverScope });
-  highlightService.warm();
-  const server = await startServerWith({
-    initial: options.initial,
-    launchTarget: options.launchTarget,
-    port: options.port,
-    open: options.open,
-    showLink: options.showLink,
-    shell: options.shell,
-    onThemeChange: options.onThemeChange,
-    storage,
-    highlightService,
-    engines,
-    providers: options.providers ?? builtInProviders(),
-    ai: {
-      features: [ask],
-      settings: createAiSettings({ desktop: options.shell === "desktop" }),
-    },
-  });
+  const endBackground = (): void => {
+    stopDownloads(downloads);
+    storage.dispose();
+    serverScope.dispose();
+  };
+  /** Ends all this made, its workers too, for a launch that fails: its server ends none of it. */
+  const endFailed = async (): Promise<void> => {
+    endBackground();
+    await highlightService.stop();
+  };
+  let started: StartedServer;
+  try {
+    highlightService.warm();
+    started = await startServerWith({
+      asked: options.asked,
+      port: options.port,
+      shell: options.shell,
+      onThemeChange: options.onThemeChange,
+      storage,
+      deepenerFor,
+      highlightService,
+      servers: options.servers,
+      providers: options.providers ?? builtInProviders(),
+      ai: {
+        features: [ask],
+        settings: createAiSettings({ desktop: options.shell === "desktop" }),
+      },
+    });
+  } catch (error) {
+    await endFailed();
+    throw error;
+  }
+  const { server, address, slots } = started;
+  const usage = followUsage(slots);
+  const stopBackground = (): void => {
+    usage.stop();
+    endBackground();
+  };
   server.on("close", () => {
     serverScope.dispose();
   });
-  if (process.env.PURR_GC !== "0") {
-    setTimeout(() => void storage.sweep(), 30_000).unref();
-    const tidy = (): void => void server.tidyConversations();
-    const first = setTimeout(tidy, 30_000).unref();
-    const daily = setInterval(tidy, 24 * 60 * 60_000).unref();
-    serverScope.add(() => {
-      clearTimeout(first);
-      clearInterval(daily);
-    });
-  }
-  // Both long-lived surfaces start here -- the desktop sidecar
-  // (src/desktopMain.ts) and `purr` in a browser -- which is why the usage
-  // timer is armed in the shared launcher rather than in each of them.
-  //
-  // A one-shot ping at startup is not enough for these: a desktop session
-  // left open for three weeks would report one day of use out of
-  // twenty-one. scheduleHeartbeat re-arms to the next due time and is inert
-  // when the user has opted out, has not seen the notice, or no endpoint is
-  // configured, so this costs nothing in those cases.
-  scheduleHeartbeat({ identities: () => accountsIdentities(accounts) });
-  // And on every sign-in or switch, so a new identity is reported at once.
-  const stopReportingChanges = reportOnAccountChange(accounts);
-  return {
-    server,
-    stopBackground: () => {
-      stopReportingChanges();
-      stopDownloads(downloads);
-      storage.dispose();
-      serverScope.dispose();
-    },
-  };
+  const opened = (async (): Promise<LaunchOutcome> => {
+    try {
+      const outcome = await started.opened;
+      usage.begin();
+      if (process.env.PURR_GC !== "0") {
+        setTimeout(() => void storage.sweep(), 30_000).unref();
+        const tidy = (): void => void server.tidyConversations();
+        const first = setTimeout(tidy, 30_000).unref();
+        const daily = setInterval(tidy, 24 * 60 * 60_000).unref();
+        serverScope.add(() => {
+          clearTimeout(first);
+          clearInterval(daily);
+        });
+      }
+      return outcome;
+    } catch (error) {
+      await endFailed();
+      throw error;
+    }
+  })();
+  // Told to whoever waits for it, who may not yet.
+  opened.catch(() => {});
+  return { server, address, opened, reportUsage: usage.report, stopBackground };
 };
 
 /** A keep-alive socket must not hold the process open past this. */

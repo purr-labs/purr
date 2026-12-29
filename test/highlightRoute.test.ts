@@ -153,7 +153,6 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -396,7 +395,6 @@ void test("POST .../highlight/snippets: aborting the HTTP request drops still-qu
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -500,7 +498,6 @@ void test("GET .../highlight jumps ahead of queued POST .../highlight/bulk jobs 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -642,7 +639,6 @@ void test("GET .../highlight?priority=background queues in backgroundQueue behin
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,

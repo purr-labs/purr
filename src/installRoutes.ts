@@ -30,7 +30,8 @@ import { mermaidFrameHeaders } from "@purr/mermaid-frame";
 
 import { PERMISSIONS_POLICY } from "./artifacts/frame.ts";
 import type { EventBroker } from "./events.ts";
-import { askEach, describeChangeOn, type HostAnswers, type HostRegistry } from "./hostAnswers.ts";
+import { askEach, askGuarded, describeChangeOn, type TabHint } from "./hostAnswers.ts";
+import { HostFailedError, type HostSlots } from "./hostSlots.ts";
 import type { RouteHandler } from "./http.ts";
 import { NotOwnerError } from "./ledger.ts";
 import type { LocalChanges } from "./localChanges.ts";
@@ -42,6 +43,7 @@ import {
   prTextSubject,
   resolvePrText,
   wiredPrText,
+  type PrTextHost,
 } from "./prResolve.ts";
 import {
   ChangeRefusedError,
@@ -372,16 +374,18 @@ const joinIdentities = (answers: readonly PrIdentitiesPayload[]): PrIdentitiesPa
  * few seconds, which would go on for as long as the host fails.
  */
 const FAILED_HOST_RETRY_MS = 30_000;
+/** As `FAILED_HOST_RETRY_MS`, for a host that is still loading: its tabs wait for it to be ready. */
+const LOADING_HOST_RETRY_MS = 2000;
 
 /**
  * What the install's routes are made with: what every host shares, the hosts as the routes may
  * ask them, and what the server was started with.
  */
 export interface InstallDeps {
-  readonly hosts: HostRegistry;
+  readonly hosts: HostSlots;
   readonly dispatch: Pick<ChangeDispatch, "classifyLocator" | "resolveLocator">;
   readonly localChanges: Pick<LocalChanges, "describe" | "activity" | "identity">;
-  readonly owners: Pick<PrOwners, "connect" | "lease">;
+  readonly owners: Pick<PrOwners, "connect" | "lease" | "windowLive">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
   readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "gc"> | undefined;
   /** Told the tabs a window saves. */
@@ -466,19 +470,19 @@ export const createInstallRoutes = ({
     }
     return dispatched;
   };
-  /** Each of `items` with the host its PR is on, the hosts in the order `items` first names them. */
-  const byHost = <T>(items: readonly (readonly [GitHubChangeId, T])[]): Map<HostAnswers, T[]> => {
-    const parts = new Map<HostAnswers, T[]>();
-    for (const [id, item] of items) {
-      const host = hosts.get(id.host);
-      parts.set(host, [...(parts.get(host) ?? []), item]);
-    }
+  /**
+   * Each of `items` with the name of the host its PR is on, the hosts in the order `items` first
+   * names them.
+   */
+  const byHost = <T>(items: readonly (readonly [GitHubChangeId, T])[]): Map<string, T[]> => {
+    const parts = new Map<string, T[]>();
+    for (const [{ host }, item] of items) parts.set(host, [...(parts.get(host) ?? []), item]);
     return parts;
   };
   /** The hosts' PRs among dispatched keys, each host with its own, as its registries key them. */
   const askedByHost = (
     dispatched: readonly { key: string; id: ChangeId }[],
-  ): Map<HostAnswers, AskedPr[]> =>
+  ): Map<string, AskedPr[]> =>
     byHost(
       dispatched.flatMap(({ key, id }) =>
         id.kind === "github" ? [[id, { locator: key, ref: id.ref }] as const] : [],
@@ -498,19 +502,33 @@ export const createInstallRoutes = ({
         return answer ? [[key, { ...answer, ref: wire(id) }] as const] : [];
       }),
     );
+  /** Waits until the only host is ready. With several, none is waited for: those ready answer. */
+  const onlyReady = async (signal: AbortSignal): Promise<void> => {
+    const only = hosts.only();
+    if (only !== undefined) await hosts.whenReady(only, signal);
+  };
+  /** What a host that can't say its tab identities now answers in their place. */
+  const unanswered = (retryMs: number): PrIdentitiesPayload => ({
+    identities: {},
+    remote: { status: "error", remaining: null },
+    nextAttemptAt: new Date(now() + retryMs).toISOString(),
+  });
   /**
    * The tab identities of the PRs `asked` of each host, those of `prs` with their refs. One host
-   * that fails is that host's own `remote`, to be asked again soon, and the others answer all the
-   * same; when every one fails, so does the request.
+   * that fails, or one of several that is still loading, is that host's own `remote`, to be asked
+   * again soon, and the others answer all the same; when every one fails, so does the request.
    */
   const identitiesOnHosts = async (
-    asked: ReadonlyMap<HostAnswers, readonly AskedPr[]>,
+    asked: ReadonlyMap<string, readonly AskedPr[]>,
     prs: readonly { key: string; id: ChangeId }[],
+    signal: AbortSignal,
   ): Promise<PrIdentitiesPayload> => {
-    const names = [...asked.keys()].map(({ host }) => host);
+    await onlyReady(signal);
+    const names = [...asked.keys()];
     const parts = await Promise.allSettled(
       [...asked].map(async ([host, own]) => {
-        const answer = await host.identity(own);
+        if (hosts.phaseOf(host).phase === "loading") return unanswered(LOADING_HOST_RETRY_MS);
+        const answer = await (await hosts.whenReady(host, signal)).identity(own);
         const { identities } = answer;
         return { ...answer, identities: { ...identities, ...withRefs(prs, identities) } };
       }),
@@ -519,34 +537,91 @@ export const createInstallRoutes = ({
     if (failed.length === parts.length) throw failed[0]?.reason;
     const answers = parts.map((part, at): PrIdentitiesPayload => {
       if (part.status === "fulfilled") return part.value;
-      console.error("purr: %s answered no tab identities", names[at], part.reason);
-      return {
-        identities: {},
-        remote: { status: "error", remaining: null },
-        nextAttemptAt: new Date(now() + FAILED_HOST_RETRY_MS).toISOString(),
-      };
+      // That a host could not be started was logged as it failed, and a window that went away is
+      // no host's failure.
+      if (!signal.aborted && !(part.reason instanceof HostFailedError)) {
+        console.error("purr: %s answered no tab identities", names[at], part.reason);
+      }
+      return unanswered(FAILED_HOST_RETRY_MS);
     });
     return joinIdentities(answers);
   };
   /**
    * The host `text`, which holds no locator, is read on: the only one, or, with several, the one
-   * whose web origin its URL is on. Undefined when it says none of them.
+   * whose web origin its URL is on. Undefined when it says none of them. The host is waited for
+   * only by what text its descriptor can't read: a bare number, a branch's name.
    */
-  const hostOfText = (text: string): HostAnswers | undefined => {
+  const hostOfText = (text: string, signal: AbortSignal): PrTextHost | undefined => {
+    const on = (name: string): PrTextHost => {
+      const { host, webOrigin } = hosts.descriptor(name);
+      const target = async () => (await hosts.whenReady(name, signal)).openTarget();
+      return {
+        host,
+        openTarget: () =>
+          webOrigin === null
+            ? target()
+            : {
+                origin: webOrigin,
+                currentRepo: async () => await (await target()).currentRepo(),
+                resolveArgument: async (argument) =>
+                  await (await target()).resolveArgument(argument),
+              },
+      };
+    };
     const only = hosts.only();
-    if (only !== undefined || !isUrlShaped(text)) return only;
-    return hosts.all().find((host) => isOnOrigin(text.trim(), host.openTarget().origin));
+    if (only !== undefined) return on(only);
+    if (!isUrlShaped(text)) return undefined;
+    const named = hosts.names().find((name) => {
+      const { webOrigin } = hosts.descriptor(name);
+      return webOrigin !== null && isOnOrigin(text.trim(), webOrigin);
+    });
+    return named === undefined ? undefined : on(named);
   };
-  /** What Settings → Privacy shows: the heartbeat's payload, with every host's accounts. */
-  const usagePayload = (): UsagePayload =>
-    getUsagePayload(
-      process.env,
-      readReported(
-        hosts.all(),
-        (host) => host.usageAccounts(),
-        ({ host }) => host,
-      ),
-    );
+  /**
+   * What Settings → Privacy shows: the heartbeat's payload, with the accounts of every host that
+   * is ready.
+   */
+  const usagePayload = async (signal: AbortSignal): Promise<UsagePayload> => {
+    await onlyReady(signal);
+    const ready = hosts.ready();
+    const accounts =
+      ready.length === 0
+        ? []
+        : readReported(
+            ready,
+            (host) => host.usageAccounts(),
+            ({ host }) => host,
+            hosts.names().length,
+          );
+    return getUsagePayload(process.env, accounts);
+  };
+
+  /**
+   * The identities each window last named for its tabs on a host that is not ready, by host and
+   * window: the host is told once it is, of the windows still there.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: presence updates a loading host has yet to hear
+  const unheard = new Map<string, Map<string, readonly TabHint[]>>();
+  const keepForLater = (host: string, window: string, hints: readonly TabHint[]): void => {
+    const windows = unheard.get(host) ?? new Map<string, readonly TabHint[]>();
+    unheard.set(host, windows);
+    for (const known of windows.keys()) if (!owners.windowLive(known)) windows.delete(known);
+    // Of two windows naming one PR the last to change its hints counts, not the last to repeat
+    // them (`SessionBindings.noteRemembered`).
+    if (JSON.stringify(windows.get(window)) === JSON.stringify(hints)) return;
+    windows.delete(window);
+    windows.set(window, hints);
+  };
+  hosts.onChange((host) => {
+    const state = hosts.phaseOf(host);
+    if (state.phase !== "ready") return;
+    const windows = [...(unheard.get(host) ?? [])];
+    unheard.delete(host);
+    for (const [window, hints] of windows) {
+      if (!owners.windowLive(window)) continue;
+      askGuarded(host, "follow what a window shows", () => state.engine.presence(window, hints));
+    }
+  });
 
   return {
     /** The Mermaid render frame's document, under its own policy (`@purr/mermaid-frame`). */
@@ -616,8 +691,15 @@ export const createInstallRoutes = ({
         (actingKeys.length === 0 ||
           !actingKeys.every((key) => servedWithoutAccount(dispatch, key)));
       askEach(hosts, "follow what a window shows", (host) =>
-        host.presence(window, replaced ? (hints.get(host) ?? []) : null),
+        host.presence(window, replaced ? (hints.get(host.host) ?? []) : null),
       );
+      if (replaced) {
+        for (const host of hosts.names()) {
+          if (hosts.phaseOf(host).phase !== "ready") {
+            keepForLater(host, window, hints.get(host) ?? []);
+          }
+        }
+      }
       return { ok: true };
     },
 
@@ -702,13 +784,14 @@ export const createInstallRoutes = ({
      * real tab strip would ever hold — the cap keeps one request bounded, and
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
-    "GET /api/activity": async (url): Promise<Record<string, PrActivityPayload>> => {
+    "GET /api/activity": async (url, _body, signal): Promise<Record<string, PrActivityPayload>> => {
       // `prs` and `active` are dispatched apart: a host's poller watches only its own PRs, and
       // a local change answers from its own session. Every host is told, also of none.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
       const asked = askedByHost(prs);
+      if (asked.size > 0) await onlyReady(signal);
       askEach(hosts, "note its open tabs", (host) =>
-        host.noteOpen((asked.get(host) ?? []).map(({ ref }) => ref)),
+        host.noteOpen((asked.get(host.host) ?? []).map(({ ref }) => ref)),
       );
       const saysActive = url.searchParams.has("active");
       let activePr: GitHubChangeId | null = null;
@@ -724,9 +807,10 @@ export const createInstallRoutes = ({
         // A local change (or one not served here) is no PR a host's poller hurries.
         if (active && "id" in active && active.id.kind === "github") activePr = active.id;
       }
+      if (activePr !== null) await onlyReady(signal);
       const parts = askEach(hosts, "say what happened on its tabs", (host) => {
         const onHost = activePr?.host === host.host ? activePr.ref : null;
-        const said = host.activity(asked.get(host) ?? [], saysActive ? onHost : undefined);
+        const said = host.activity(asked.get(host.host) ?? [], saysActive ? onHost : undefined);
         return withRefs(prs, said);
       });
       const observed: Record<string, PrActivityPayload> = Object.assign({}, ...parts);
@@ -757,7 +841,7 @@ export const createInstallRoutes = ({
      * offline/rate-limited/refused call answers 200 with saved titles and a
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
-    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
+    "GET /api/prs/identity": async (url, _body, signal): Promise<PrIdentitiesPayload> => {
       // Each host answers its own PRs in one batch, the only one text references too (several
       // leave them unanswered); a local change answers from its provider.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
@@ -780,7 +864,7 @@ export const createInstallRoutes = ({
         // Local changes only: nothing of any host's is read.
         return { identities: localIdentities, remote: { status: "ok", remaining: null } };
       }
-      const answered = await identitiesOnHosts(asked, prs);
+      const answered = await identitiesOnHosts(asked, prs, signal);
       return { ...answered, identities: { ...answered.identities, ...localIdentities } };
     },
 
@@ -792,7 +876,7 @@ export const createInstallRoutes = ({
      * its response) hostage for all of it. A build failure surfaces on that
      * GET, which is exactly what the client's session-error escape watches.
      */
-    "POST /api/pr/open": async (_url, body): Promise<OpenPrResult> => {
+    "POST /api/pr/open": async (_url, body, signal): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       const located = await locatedPrText(text.trim(), (locator) =>
         dispatch.resolveLocator(locator),
@@ -806,9 +890,9 @@ export const createInstallRoutes = ({
       // serves a PR at its issue URL too, and a comment link the reader clicks is one the server
       // confirmed a PR. Of the refusals, only a bare number's is named: "cannot parse: 42" sent
       // users chasing the wrong problem.
-      const on = hostOfText(text);
+      const on = hostOfText(text, signal);
       if (on === undefined) throw new BadRequest(`cannot parse PR reference: ${text}`);
-      const target = on.openTarget();
+      const target = await on.openTarget();
       const issue = parseGithubLink(text.trim(), target.origin);
       const read =
         issue?.kind === "issue"
@@ -829,10 +913,10 @@ export const createInstallRoutes = ({
      * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
      * `POST /api/pr/open`: no session is built.
      */
-    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
+    "POST /api/prs/resolve": async (_url, body, signal): Promise<PrResolveResult> => {
       const { text } = asResolveBody(body);
       return resolvePrText(text, {
-        hostOf: hostOfText,
+        hostOf: (named) => hostOfText(named, signal),
         resolveLocator: (locator) => dispatch.resolveLocator(locator),
         wire: wireOrNull,
       });
@@ -861,24 +945,25 @@ export const createInstallRoutes = ({
     },
 
     /** Usage telemetry state and prospective payload (Settings → Privacy, first-run dialog). */
-    "GET /api/usage": async (): Promise<UsagePayload> => usagePayload(),
+    "GET /api/usage": async (_url, _body, signal): Promise<UsagePayload> =>
+      await usagePayload(signal),
 
-    "PUT /api/usage": async (_url, body): Promise<UsagePayload> => {
+    "PUT /api/usage": async (_url, body, signal): Promise<UsagePayload> => {
       const { optOut } = asUsageBody(body);
       const res = await setOptOut(optOut, process.env);
       if (!res) throw new Error("failed to update usage settings");
-      return usagePayload();
+      return await usagePayload(signal);
     },
 
     /**
      * Records disclosure on dialog dismissal. With { optOut: true } ("Don't send"),
      * both records disclosure and opts out in one call.
      */
-    "POST /api/usage/notice": async (_url, body): Promise<UsagePayload> => {
+    "POST /api/usage/notice": async (_url, body, signal): Promise<UsagePayload> => {
       const options = asUsageNoticeBody(body);
       const ok = await recordDisclosure("gui", process.env, true, options);
       if (!ok) throw new Error("failed to record usage notice disclosure");
-      return usagePayload();
+      return await usagePayload(signal);
     },
   };
 };

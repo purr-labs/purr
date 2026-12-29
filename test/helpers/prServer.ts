@@ -206,7 +206,7 @@ export const startPrServer = async (
     deviceFlow?: DeviceFlowManager;
     /** The server's history downloads (none by default: every clone is eager). */
     deepen?: Deepener;
-    /** Launch the server on PR 1 (`startServer({ initial })`): it pre-opens before listening. */
+    /** Launch the server on PR 1 (`startServer({ initial })`): the PR is open once it resolves. */
     launch?: boolean;
     /** Omit `options.identityChoices` so `startServer`'s own default `fileIdentityChoices` runs. */
     defaultIdentityChoices?: boolean;
@@ -519,12 +519,11 @@ export const startPrServer = async (
     };
   };
   opts.beforeStart?.(stateDirectory);
-  // A launch pre-opens PR 1 before the server listens, so its build is answered first.
+  // `startServer` resolves once a launch has opened PR 1, so its build is answered first.
   if (opts.launch) answerBuild(opts.headOid, opts.commits);
   server = await startServer({
     initial: opts.launch ? { owner: "octo", repo: "smoke", number: 1 } : null,
     port: 0,
-    open: false,
     github:
       opts.account && opts.account !== gh.github.account ? githubFor(gh, opts.account) : gh.github,
     connectivity: gh.connectivity,

@@ -588,8 +588,97 @@ export type ChangeRouteKey = keyof typeof CHANGE_ROUTES;
 
 /** The routes one handler serves on every provider's change: it knows no host. */
 export type NeutralHandlers = { readonly [K in ChangeRouteKey]?: ChangeHandle };
-/** The routes GitHub's path serves with a handler of its own. */
-export type GitHubHandlers = { readonly [K in ChangeRouteKey]?: GitHubServe };
+/**
+ * The routes GitHub's path serves with a handler of its own: listed apart from the handlers, which
+ * exist only once a host's engine does.
+ */
+const GITHUB_ROUTES = [
+  "GET review/ops/:id",
+  "POST asset-urls",
+  "GET asset/:token",
+  "GET artifact-frame/:token",
+  "GET repo/:owner/:repo/*",
+  "POST repo/:owner/:repo/*",
+  "GET user/:login",
+  "PATCH notes/:id",
+  "DELETE notes/:id",
+  "GET line-history",
+  "GET ai/conversations",
+  "POST ai/conversations",
+  "DELETE ai/conversations",
+  "POST ai/places",
+  "GET ai/conversations/:id",
+  "DELETE ai/conversations/:id",
+  "POST ai/conversations/:id/seen",
+  "POST ai/conversations/:id/turns",
+  "POST ai/conversations/:id/turns/:turn/stop",
+  "GET ai/conversations/:id/turns/:turn/stream",
+  "GET raw",
+  "GET acting",
+  "PUT acting",
+  "DELETE acting/remembered",
+  "POST attachments",
+  "GET merge",
+  "GET merge/operations",
+  "POST merge/ack",
+  "POST artifacts/search",
+  "GET session",
+  "GET commit-checks",
+  "POST highlight/snippets",
+  "POST reviewed",
+  "POST reviewed/bulk",
+  "POST review/undo",
+  "GET sync-status",
+  "GET review",
+  "POST review/comments",
+  "PATCH review/comments",
+  "DELETE review/comments",
+  "POST review/replies",
+  "POST review/resolve",
+  "POST review/unresolve",
+  "POST review/reactions",
+  "POST review/body",
+  "POST review/submit",
+  "DELETE review",
+  "POST review/conversation",
+  "PATCH review/conversation",
+  "DELETE review/conversation",
+  "PATCH review/reviews",
+  "POST outbox/adopt",
+  "POST outbox/discard",
+  "POST outbox/requeue",
+  "GET review/description",
+  "PATCH review/description",
+  "POST refresh",
+  "GET status",
+  "GET checks",
+  "GET annotations",
+  "POST merge",
+  "POST merge/delete-branch",
+  "POST merge/enable-auto",
+  "POST merge/disable-auto",
+  "POST merge/dequeue",
+  "POST merge/update-branch",
+  "POST merge/rebase-stack",
+  "POST review/reviewers/request",
+  "POST review/reviewers",
+  "DELETE review/reviewers",
+  "POST review/assignees",
+  "POST review/draft",
+  "POST review/state",
+  "DELETE review/assignees",
+  "GET mentionable",
+  "POST marks/batch",
+  "POST marks",
+] as const satisfies readonly ChangeRouteKey[];
+type GitHubRouteKey = (typeof GITHUB_ROUTES)[number];
+/** `GITHUB_ROUTES` as the route census takes a handler table. */
+export const GITHUB_ROUTE_TABLE: Readonly<Partial<Record<ChangeRouteKey, true>>> =
+  Object.fromEntries(GITHUB_ROUTES.map((key) => [key, true]));
+/** A handler for each of `GITHUB_ROUTES`, and for no other route. */
+export type GitHubHandlers = { readonly [K in GitHubRouteKey]: GitHubServe } & {
+  readonly [K in Exclude<ChangeRouteKey, GitHubRouteKey>]?: undefined;
+};
 /**
  * The routes a local change's path serves with a handler of its own (`serve`), and those a change
  * its provider does not serve now is still answered on (`ChangeRouteEntry.unserved`).

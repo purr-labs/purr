@@ -20,12 +20,19 @@ import { prApiPath } from "@purr/api-types";
 import { fingerprint } from "../../src/account/fingerprints.ts";
 import { createDisposerScope } from "../../src/cache.ts";
 import type { EngineOptions } from "../../src/engine.ts";
+import { slotOf, type HostSource } from "../../src/hostSource.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
+import type { LaunchOutcome } from "../../src/launchTarget.ts";
 import { resetReplayForTests } from "../../src/outbox.ts";
 import { PROVIDERS_DIR } from "../../src/providers/local/namespace.ts";
 import { createPrOwners, type PrOwners } from "../../src/prOwners.ts";
 import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
-import { startServerWith, type PurrServer, type TopLayerOptions } from "../../src/server.ts";
+import {
+  slotsOf,
+  startServerWith,
+  type PurrServer,
+  type TopLayerOptions,
+} from "../../src/server.ts";
 import { createStorageJanitor, type StorageJanitor } from "../../src/storage.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import { loadWhitespaceMode } from "../../src/whitespaceMode.ts";
@@ -207,6 +214,13 @@ export const engineOn = (root: string, host: Host, gh: FakeGitHub): EngineOption
   sleep: async () => {},
 });
 
+/** Waits until every host of `server` is ready. */
+export const allReady = async (server: PurrServer): Promise<void> => {
+  const slots = slotsOf(server);
+  assert.ok(slots);
+  await Promise.all(slots.names().map((host) => slots.whenReady(host)));
+};
+
 /** Fails unless every request `gh` was sent carried one of `allowed`, for `gh`'s account. */
 export const checkTokensOf = (
   host: Host,
@@ -243,10 +257,17 @@ export interface TwoEnginesOptions {
   top?: () => TopLayerOptions;
   /** What `host`'s engine is given beside its client. */
   engine?: (host: Host, gh: FakeGitHub) => Partial<EngineOptions>;
+  /**
+   * What `host`'s slot is filled by, given what would fill it: one held or failing, say. The
+   * server is then answered as it listens; without it, once every host is ready.
+   */
+  source?: (host: Host, source: HostSource) => HostSource;
 }
 
 export interface TwoEngines {
   server: PurrServer;
+  /** `StartedServer.opened`. */
+  opened: Promise<LaunchOutcome>;
   gh: Record<Host, FakeGitHub>;
   /** The URL of `/api/pr/<locator>` of octo/smoke#1 on that host. */
   pr: Record<Host, string>;
@@ -272,6 +293,8 @@ export interface TwoEngines {
   fileOf: (host: Host, suffix: string) => string;
   /** Where that host's clone of octo/smoke is. */
   cloneOf: (host: Host) => string;
+  /** The bare repository that host's octo/smoke is fetched from. */
+  originOf: (host: Host) => string;
   /** Lets `host`'s account send `token` from now on: a sign-in or a switch gave it that one. */
   allowToken: (host: Host, token: string) => void;
   /** Opens the PR's session on each of `hosts` (both by default). */
@@ -328,6 +351,7 @@ export const startTwoEngines = async (
     hosts = HOSTS,
     top,
     engine,
+    source,
   }: TwoEnginesOptions = {},
 ): Promise<TwoEngines> => {
   let closed: Promise<void> | null = null;
@@ -364,19 +388,19 @@ export const startTwoEngines = async (
   const scope = createDisposerScope();
   const storage = createStorageJanitor({ scope });
   const owners = createPrOwners(budget === undefined ? {} : { budget });
-  const engines = (order === "reversed" ? hosts.toReversed() : hosts).map(
-    (host): EngineOptions => ({
+  const servers = (order === "reversed" ? hosts.toReversed() : hosts).map((host): HostSource => {
+    const given = slotOf({
       ...engineOn(root, host, fakes[host]),
       ...engine?.(host, fakes[host]),
-    }),
-  );
-  const server = await startServerWith({
+    });
+    return source?.(host, given) ?? given;
+  });
+  const { server, opened } = await startServerWith({
     port: 0,
-    open: false,
     storage,
     owners,
     ...top?.(),
-    engines,
+    servers,
   });
   let events: SseClient | null = null;
   end = async () => {
@@ -385,6 +409,10 @@ export const startTwoEngines = async (
     scope.dispose();
     resetProcess();
   };
+  if (source === undefined) {
+    await opened;
+    await allReady(server);
+  }
   const address = server.address();
   assert.ok(address !== null && typeof address === "object");
   const base = `http://127.0.0.1:${address.port}`;
@@ -437,6 +465,7 @@ export const startTwoEngines = async (
 
   return {
     server,
+    opened,
     gh: fakes,
     pr: eachHost((host) => prUrl(host, 1)),
     locator,
@@ -453,6 +482,7 @@ export const startTwoEngines = async (
     cacheDir,
     fileOf: (host, suffix) => join(storageRoot("state", host), `octo__smoke__1${suffix}`),
     cloneOf: (host) => join(storageRoot("repos", host), "octo", "smoke"),
+    originOf: (host) => originOf(root, host),
     allowToken: (host, token) => void allowed[host].add(fingerprint(token)),
     open: async (...named) => {
       for (const host of named.length > 0 ? named : hosts) {

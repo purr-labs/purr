@@ -1274,12 +1274,11 @@ async function runAb(options) {
     path.join(ROOT_DIR, ".smoke", "run.sh"),
     path.join(tmpWorktree, ".smoke", "run.sh"),
   );
-  if (fs.existsSync(path.join(ROOT_DIR, "perf", "serve.ts"))) {
-    fs.mkdirSync(path.join(tmpWorktree, "perf"), { recursive: true });
-    fs.copyFileSync(
-      path.join(ROOT_DIR, "perf", "serve.ts"),
-      path.join(tmpWorktree, "perf", "serve.ts"),
-    );
+  // The server's entry is written against its own checkout's `src/`: the base keeps the one it has.
+  const baseServe = path.join(tmpWorktree, "perf", "serve.ts");
+  if (!fs.existsSync(baseServe)) {
+    fs.mkdirSync(path.dirname(baseServe), { recursive: true });
+    fs.copyFileSync(path.join(ROOT_DIR, "perf", "serve.ts"), baseServe);
   }
 
   const outBase = options.out ?? ".smoke-shots";

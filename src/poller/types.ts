@@ -241,6 +241,8 @@ export interface PollerDeps {
   idleMs?: number;
   /** Test log sink. Defaults to console.error. */
   log?: (message: string) => void;
+  /** The PR of a key as a log line names it (default: the key). */
+  prName?: (key: string) => string;
   /**
    * The default account: its account-scoped reset (`poller-records`). Also every PR's serving
    * account (gate and currency) when `accountOf` is absent.

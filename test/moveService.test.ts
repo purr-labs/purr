@@ -539,7 +539,6 @@ void test("HTTP routes: GET /api/pr/:locator/moves and moves/compare", async (t)
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -2337,7 +2336,6 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     moveService: service,

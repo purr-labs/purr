@@ -71,3 +71,35 @@ export const openInBrowser = (link: string, failed: () => void): (() => void) =>
   }
   return remove;
 };
+
+/**
+ * Leads the reader to the page at `address`: `open` opens it in the default browser, and `showLink`
+ * shows the link that does, when it is not opened or no browser is there. `showLink` is only for a
+ * terminal: what purr logs, a file may keep. Without it the address alone is logged. Answers how
+ * to delete what the browser is opened on, as `openInBrowser`.
+ */
+export const showPage = ({
+  address,
+  secret,
+  open,
+  showLink,
+}: {
+  address: string;
+  secret: string;
+  open: boolean;
+  showLink: ((link: string) => void) | undefined;
+}): (() => void) => {
+  const link = pageLink(address, secret);
+  const tellLink =
+    showLink ??
+    (() => console.log("purr — AI features need the link purr shows when it runs in a terminal"));
+  if (open || !showLink) console.log(`  ${address}`);
+  if (open) {
+    return openInBrowser(link, () => {
+      console.log("purr — no browser opened; open purr yourself");
+      tellLink(link);
+    });
+  }
+  tellLink(link);
+  return () => {};
+};

@@ -9,11 +9,19 @@ import { join } from "node:path";
 import { parseModule, pathTo, programOf, reachedFrom, takenBy } from "./helpers/moduleImports.ts";
 
 /** The modules above every engine: the server, what starts it, and what it serves beside a host. */
-const TOP = ["desktopMain.ts", "installRoutes.ts", "launch.ts", "localChanges.ts", "server.ts"];
+const TOP = [
+  "desktopMain.ts",
+  "hostSlots.ts",
+  "hostSource.ts",
+  "installRoutes.ts",
+  "launch.ts",
+  "localChanges.ts",
+  "server.ts",
+];
 
 void test("an engine imports nothing above it, types included", () => {
   // `hostAnswers.ts` is the one file the two sides share: the engine takes what a host answers
-  // from it, and never the registry of the hosts.
+  // from it, and never the slots of the hosts.
   const shared = "hostAnswers.ts";
   const cameFrom = reachedFrom(["engine.ts"], (file) => file !== shared);
   // Not vacuous: the walk follows values and types, past the engine's own imports.
@@ -168,9 +176,10 @@ const OF_ONE_HOST = [
 void test("the server reaches an engine through `Engine` alone", () => {
   const taken = takenBy("server.ts");
   const ofEngine = taken.filter(({ from }) => from === "engine.ts");
+  // Not even to make one: a slot's source does.
   assert.deepEqual(
-    ofEngine.filter(({ type }) => !type).map(({ name }) => name),
-    ["createEngine", "engineHost"],
+    ofEngine.filter(({ type }) => !type),
+    [],
   );
   assert.ok(ofEngine.some(({ name, type }) => name === "Engine" && type));
 

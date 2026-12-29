@@ -119,7 +119,6 @@ const ghCtx = createGitHubContext({
 const server = await startServer({
   initial: null,
   port: 0,
-  open: false,
   github: ghCtx.github,
   connectivity: ghCtx.connectivity,
 });

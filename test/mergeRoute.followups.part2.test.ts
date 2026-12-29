@@ -677,7 +677,6 @@ void test("GET merge returns persisted operations with box:null on a cold server
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

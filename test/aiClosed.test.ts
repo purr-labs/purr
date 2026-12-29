@@ -102,7 +102,6 @@ const purr = async (
   const server: PurrServer = await startServer({
     initial: null,
     port: 0,
-    open: false,
     shell: options.shell,
     github: gh.github,
     connectivity: gh.connectivity,

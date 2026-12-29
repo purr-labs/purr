@@ -139,7 +139,6 @@ void test("the file view refuses a file past MAX_BLOB_VIEW_BYTES: GET blob and b
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

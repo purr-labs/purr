@@ -1532,7 +1532,6 @@ void test("injected-offline session's revision-only read never calls the default
     connectivity: offlineConnectivity,
     github: currentGh.github,
     port: 0,
-    open: false,
   });
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 

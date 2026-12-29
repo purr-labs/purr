@@ -337,7 +337,6 @@ const startOwnServer = async (t: TestContext, route: string, state: AccountState
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     identities: gh.identities,

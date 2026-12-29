@@ -20,6 +20,7 @@ import { createDisposerScope } from "../src/cache.ts";
 import { GitError, localGitEnv, RepoMissingError } from "../src/git.ts";
 import type { Deepener } from "../src/deepen.ts";
 import { launchWeb } from "../src/launch.ts";
+import { slotOf } from "../src/hostSource.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
@@ -349,7 +350,6 @@ const world = async (
   const r = await registered(t, signedOut, durable);
   const shared = {
     port: 0,
-    open: false,
     github: { ...r.gh.github, account: r.account },
     connectivity: r.gh.connectivity,
     account: r.account,
@@ -357,8 +357,11 @@ const world = async (
   };
   let server: Server;
   if (via === "launchWeb") {
-    const launched = await launchWeb({ initial: null, ...options, ...shared });
+    const { port, providers, ...engine } = shared;
+    const asked = { target: options.launchTarget ?? undefined };
+    const launched = await launchWeb({ servers: [slotOf(engine)], asked, port, providers });
     t.after(() => launched.stopBackground());
+    await launched.opened;
     server = launched.server;
   } else {
     server = await startServer({ initial: null, ...options, ...shared });
@@ -745,7 +748,6 @@ void test("a change whose name has an underscore is served end to end", async (t
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     providers: new Map([[TEST_PROVIDER, localRegistration(provider, { my_change: [SEED] })]]),
@@ -851,7 +853,6 @@ void test("a provider whose lookup fails answers the request with a 500", async 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     providers: new Map([
@@ -1152,7 +1153,6 @@ void test("a local tab another purr owns is left out of the tab batches, and eve
   const other = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: { ...w.gh.github, account: w.account },
     connectivity: w.gh.connectivity,
     account: w.account,

@@ -312,7 +312,6 @@ void test("2f: startServer with initial PR in multi-identity mode does not crash
   const server = await startServer({
     initial: { owner: "acme", repo: "private", number: 42 },
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     sessionCache: false,

@@ -11,7 +11,11 @@ import { delimiter, join, parse } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { DESKTOP_MESSAGE_PREFIX } from "../src/desktopEnv.ts";
+import { announceReady, DESKTOP_MESSAGE_PREFIX, type DesktopMessage } from "../src/desktopEnv.ts";
+import { githubServer } from "../src/hostSource.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { heldAccount, launched, ownDirectories } from "./helpers/launchedWeb.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 void test("the desktop server leaves its launch directory before it starts", async (t) => {
@@ -166,7 +170,6 @@ void test(
     const ready = messages[0];
     const secret = String(Reflect.get(Object(ready), "page"));
     assert.match(secret, /^[\w-]{43}$/);
-    assert.ok(logged.length > 0);
     assert.ok(!logged.join("\n").includes(secret), "the shell logs every other line");
     assert.ok(typeof ready === "object" && ready !== null);
     assert.equal(Reflect.get(ready, "kind"), "ready");
@@ -289,5 +292,103 @@ void test(
 
     child.stdin.end();
     await childClosed;
+  },
+);
+
+void test("the desktop shell is told ready after the launch's server, not the last", async (t) => {
+  ownDirectories(t);
+  const first = heldAccount();
+  const last = heldAccount();
+  const web = await launched(t, {
+    servers: [
+      githubServer("ghe.example.com", () =>
+        fakeGitHub(t, { ...last.options, host: "ghe.example.com" }),
+      ),
+      githubServer("github.com", () => fakeGitHub(t, first.options)),
+    ],
+    shell: "desktop",
+  });
+  const sent: DesktopMessage[] = [];
+  const announced = announceReady(
+    { ...web, page: "s3cret" },
+    () => "dark",
+    async (message) => void sent.push(message),
+  );
+  await Promise.all([first.asked, last.asked]);
+  assert.equal((await fetch(`${web.address}/api/ui-state`)).status, 200);
+  assert.deepEqual(sent, [], "purr listens, and no server can serve the window yet");
+  first.settle();
+  await announced;
+  assert.deepEqual(sent, [
+    { kind: "theme", theme: "dark" },
+    { kind: "ready", port: Number(new URL(web.address).port), page: "s3cret" },
+  ]);
+});
+
+void test("the shell is told the theme and the port with no wait between them", async () => {
+  const sent: DesktopMessage[] = [];
+  // No line is taken yet: whatever a shutdown would do in between must find both sent.
+  const taken = Promise.withResolvers<void>();
+  const announced = announceReady(
+    { address: "http://127.0.0.1:4321", page: "s3cret", opened: Promise.resolve() },
+    () => "dark",
+    (message) => {
+      sent.push(message);
+      return taken.promise;
+    },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [
+    { kind: "theme", theme: "dark" },
+    { kind: "ready", port: 4321, page: "s3cret" },
+  ]);
+  taken.resolve();
+  await announced;
+});
+
+void test(
+  "the shell going away while an account is read ends the desktop server, with nothing said",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = tmpDir(t, "purr-desktop-gone-");
+    const [bin, state] = [join(root, "bin"), join(root, "state")];
+    for (const dir of [bin, state]) mkdirSync(dir);
+    // An install that signs in through gh, whose token question is not answered yet.
+    writeFileSync(join(state, "settings.json"), JSON.stringify({ mode: { source: "gh" } }));
+    const [asked, holding] = [join(root, "asked"), join(root, "hold")];
+    writeFileSync(holding, "");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+case "$1" in --version) echo "gh version 2.99.0"; exit 0;; esac
+touch "${asked}"
+for _ in $(seq 200); do [ -e "${holding}" ] || break; sleep 0.1; done
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    t.after(() => execFileSync("rm", ["-f", holding]));
+    const child = spawn(process.execPath, ["src/desktopMain.ts"], {
+      env: {
+        ...process.env,
+        GH_HOST: "",
+        GH_REPO: "",
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+        PURR_STATE_DIR: state,
+        PURR_CACHE_DIR: join(root, "cache"),
+        PURR_GC: "0",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    t.after(() => child.kill("SIGKILL"));
+    let said = "";
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on("data", (chunk) => (said += String(chunk)));
+    }
+    const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
+    await eventually(() => existsSync(asked), "gh being asked", 20_000);
+    child.stdin.end();
+    assert.equal(await ended, 0);
+    assert.equal(said, "");
   },
 );

@@ -1,14 +1,26 @@
 import { test, type TestContext } from "node:test";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
-import { startServer } from "../src/server.ts";
+import {
+  connecting,
+  heldAccount,
+  hostWithPr1,
+  launched,
+  ownDirectories,
+} from "./helpers/launchedWeb.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
+import { fingerprint } from "../src/account/fingerprints.ts";
+import { PAGE_SECRET_PARAM } from "@purr/api-types";
+import { githubServer, type SourceContext } from "../src/hostSource.ts";
+import { sessionsOf, slotsOf, startServer } from "../src/server.ts";
 import { terminalLocatorRefusal } from "../src/review.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
@@ -190,7 +202,6 @@ void test("signed-out start with target 123 -> after activate, boot/initialPr yi
     initial: null,
     launchTarget: "123",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -242,7 +253,6 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
     initial: null,
     launchTarget: "https://github.com/octo/smoke/pull/42",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -290,7 +300,6 @@ void test("a launch target no locator names boots with no initial PR, as a link 
     // Past the largest number a locator names: the launch resolves it, but nothing routes it.
     launchTarget: "octo/smoke#1234567890",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -404,7 +413,6 @@ void test("once-only target resolution across onChange, boot, and auth routes", 
     initial: null,
     launchTarget: "123",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -450,7 +458,6 @@ void test("failed pending target resolution surfaces launchError in boot payload
     // Outside a clone, a bare number cannot be resolved
     launchTarget: "999",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -488,7 +495,6 @@ void test("launchError is cleared on the server once delivered in a boot respons
     initial: null,
     launchTarget: "999",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -566,7 +572,6 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
     initial: null,
     launchTarget: "123",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -680,7 +685,6 @@ void test("clearing pending target: target is cleared after resolution and does 
     initial: null,
     launchTarget: "123",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -755,7 +759,6 @@ void test("device-flow/external sign in: boot awaits pending target resolution",
     initial: null,
     launchTarget: "42",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -786,7 +789,6 @@ void test("signed-in start with broken pre-open ref fails startup", async (t) =>
     startServer({
       initial: { owner: "octo", repo: "bad-broken", number: 999 },
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
       account: gh.account,
@@ -824,7 +826,6 @@ const startEnterpriseServer = async (t: TestContext, launchTarget: string | null
     initial: null,
     launchTarget,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1013,4 +1014,299 @@ void test("terminalLocatorRefusal decides a local locator with no GitHub host", 
   for (const text of ["github:github.com:octo/smoke#1", "octo/smoke#1", "feature/x", undefined]) {
     assert.equal(terminalLocatorRefusal(text), null, text);
   }
+});
+
+// How a launch opens its window ----------------------------------------------------------------
+
+const DOTCOM = "github.com";
+const GHE = "ghe.example.com";
+const PR_1 = { owner: "octo", repo: "smoke", number: 1 };
+const PR_1_PATH = `/api/pr/${encodeURIComponent(builtLocator(DOTCOM, PR_1))}/session`;
+
+const bootOf = async (address: string): Promise<Record<string, unknown>> => {
+  const res = await fetch(`${address}/api/boot`);
+  assert.equal(res.status, 200);
+  const boot: unknown = await res.json();
+  assert.ok(typeof boot === "object" && boot !== null);
+  return { ...boot };
+};
+
+const locatorIn = (boot: Record<string, unknown>): unknown => {
+  const { initialPr } = boot;
+  return typeof initialPr === "object" && initialPr !== null && "locator" in initialPr
+    ? initialPr.locator
+    : null;
+};
+
+/** The server `host`, whose tries `make` the contexts of. */
+const serverOn = (host: string, make: () => SourceContext) => githubServer(host, make);
+
+void test("an unreachable second server does not delay the window", async (t) => {
+  ownDirectories(t);
+  // Its account check never settles.
+  const unreachable = heldAccount();
+  const dotcom = hostWithPr1(t, DOTCOM);
+  const locator = builtLocator(DOTCOM, PR_1);
+  for (const target of [undefined, locator]) {
+    const ghe = fakeGitHub(t, { ...unreachable.options, host: GHE, defaultDeny: true });
+    const servers = [
+      serverOn(GHE, () => ghe),
+      serverOn(DOTCOM, () => (target === undefined ? fakeGitHub(t) : dotcom)),
+    ];
+    const { server, address, opened, close } = await launched(t, { servers, asked: { target } });
+    assert.deepEqual(await opened, { kind: "none" });
+    assert.equal(slotsOf(server)?.phaseOf(GHE).phase, "loading");
+    if (target !== undefined) assert.equal((await fetch(`${address}${PR_1_PATH}`)).status, 200);
+    await close();
+    assert.deepEqual(ghe.requests(), []);
+  }
+});
+
+void test("a signed-out launch opens the window, and the pull request after sign-in", async (t) => {
+  ownDirectories(t);
+  const gh = fakeGitHub(t);
+  await gh.account.signOut();
+  const { address, opened } = await launched(t, {
+    servers: [serverOn(DOTCOM, () => gh)],
+    asked: { target: "octo/smoke#42" },
+  });
+  assert.deepEqual(await opened, { kind: "sign-in", host: DOTCOM });
+  assert.equal(locatorIn(await bootOf(address)), null);
+  assert.deepEqual(gh.requests(), []);
+
+  await gh.account.useGh(null);
+  const boot = await bootOf(address);
+  assert.equal(boot.state, "signed-in");
+  assert.equal(locatorIn(boot), builtLocator(DOTCOM, { ...PR_1, number: 42 }));
+});
+
+void test("a launch whose account GitHub can't confirm keeps its target as well", async (t) => {
+  ownDirectories(t);
+  const gh = fakeGitHub(t, {
+    fingerprintKnown: false,
+    fetchViewer: () => Promise.reject(new Error("no route to host")),
+  });
+  const { opened } = await launched(t, {
+    servers: [serverOn(DOTCOM, () => gh)],
+    // No clone holds it: signed in, it would fail the launch.
+    asked: { target: "https://github.com/octo/smoke/issues/1" },
+  });
+  assert.deepEqual(await opened, { kind: "sign-in", host: DOTCOM });
+  assert.equal(gh.account.state().kind, "unverified");
+});
+
+void test("one of two servers failed: the window opens with its error, and Try again finds the target", async (t) => {
+  t.mock.method(console, "error", () => {});
+  ownDirectories(t);
+  const ghe = hostWithPr1(t, GHE);
+  let tries = 0;
+  const servers = [
+    serverOn(DOTCOM, () => fakeGitHub(t)),
+    serverOn(GHE, () => {
+      tries += 1;
+      if (tries === 1) throw new Error("settings unreadable");
+      return ghe;
+    }),
+  ];
+  const asked = { target: builtLocator(GHE, PR_1) };
+  const { server, address, opened } = await launched(t, { servers, asked });
+  assert.deepEqual(await opened, {
+    kind: "host-failed",
+    host: GHE,
+    error: "settings unreadable",
+  });
+  assert.equal((await fetch(`${address}/api/ui-state`)).status, 200);
+
+  const slots = slotsOf(server);
+  assert.ok(slots);
+  await slots.whenReady(DOTCOM);
+  slots.retry(GHE);
+  await slots.whenReady(GHE);
+  await eventually(
+    () => sessionsOf(server, GHE)?.openRefs().length === 1,
+    "the launch's pull request opened",
+  );
+  assert.deepEqual(sessionsOf(server, GHE)?.openRefs(), [PR_1]);
+  assert.deepEqual(sessionsOf(server, DOTCOM)?.openRefs(), []);
+});
+
+void test("none of two servers could start: the window opens with the first one's error", async (t) => {
+  t.mock.method(console, "error", () => {});
+  ownDirectories(t);
+  const failing = (host: string) =>
+    serverOn(host, () => {
+      throw new Error(`${host}'s settings are unreadable`);
+    });
+  const { address, opened } = await launched(t, { servers: [failing(GHE), failing(DOTCOM)] });
+  assert.deepEqual(await opened, {
+    kind: "host-failed",
+    host: GHE,
+    error: `${GHE}'s settings are unreadable`,
+  });
+  assert.equal((await fetch(`${address}/api/ui-state`)).status, 200);
+});
+
+void test("the only server failed: the command ends with its error", async (t) => {
+  ownDirectories(t);
+  const gh = fakeGitHub(t);
+  const closed = t.mock.method(gh.scope, "dispose").mock;
+  const logged = t.mock.method(console, "error", () => {});
+  // The context was made, and its engine can't be.
+  const crossed = { ...gh, identities: fakeGitHub(t).identities };
+  const { address, opened } = await launched(t, { servers: [serverOn(DOTCOM, () => crossed)] });
+  await assert.rejects(opened, {
+    message: "identity contexts must be built over the server's account",
+  });
+  assert.equal(await connecting(Number(new URL(address).port)), "ECONNREFUSED");
+  assert.equal(closed.callCount(), 1, "the context it made is closed");
+  assert.equal(logged.mock.callCount(), 0, "whoever launched it tells the error");
+});
+
+const LOCAL_GHE = "127.0.0.1:59999";
+
+/** What a `purr` of `runPurr` printed, and how it ended. */
+interface PurrRun {
+  code: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * The real `purr` with `args`, outside any clone, on a server nothing answers for. `token` is what
+ * its `gh` gives it, `octocat`'s when `known`. `gh auth token` waits while the file `hold` is there.
+ */
+const runPurr = (
+  t: TestContext,
+  args: string[],
+  { token, known = false, hold = false }: { token?: string; known?: boolean; hold?: boolean } = {},
+) => {
+  const root = tmpDir(t, "purr-cli-run-");
+  const [bin, state, cwd] = ["bin", "state", "cwd"].map((name) => join(root, name));
+  assert.ok(bin && state && cwd);
+  const hostState = join(state, LOCAL_GHE);
+  for (const dir of [bin, hostState, cwd]) mkdirSync(dir, { recursive: true });
+  const [ghLog, openLog, holding] = ["gh.log", "open.log", "hold"].map((name) => join(root, name));
+  assert.ok(ghLog && openLog && holding);
+  if (hold) writeFileSync(holding, "");
+  // Bounded, so none outlives a test that failed by much.
+  const wait = `for _ in $(seq 200); do [ -e "${holding}" ] || break; sleep 0.1; done`;
+  const answer = token === undefined ? "exit 1" : `echo ${token}`;
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$@" >> "${ghLog}"\n${wait}\n${answer}\n`, {
+    mode: 0o755,
+  });
+  // Logs where the file it is given leads.
+  const follow = `sed -n 's/.*;url=\\([^"]*\\)".*/\\1/p' "$1" >> "${openLog}"`;
+  writeFileSync(join(bin, "open"), `#!/bin/sh\n${follow}\n`, { mode: 0o755 });
+  if (token !== undefined) {
+    writeFileSync(join(hostState, "settings.json"), JSON.stringify({ mode: { source: "gh" } }));
+    if (known) {
+      const octocat = { host: LOCAL_GHE, userId: "U_octocat", login: "octocat" };
+      writeFileSync(
+        join(hostState, "fingerprints.json"),
+        JSON.stringify({ [fingerprint(token)]: octocat }),
+      );
+    }
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GH_HOST: LOCAL_GHE,
+    GH_REPO: "",
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    PURR_STATE_DIR: state,
+    PURR_CACHE_DIR: join(root, "cache"),
+    PURR_GC: "0",
+    PURR_TELEMETRY: "0",
+  };
+  const child = spawn(process.execPath, [BIN_PATH, ...args], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    execFileSync("rm", ["-f", holding]);
+    child.kill("SIGKILL");
+  });
+  let [stdout, stderr] = ["", ""];
+  child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+  child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+  const ended = new Promise<PurrRun>((resolve) => {
+    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+  const linesOf = (log: string): string[] =>
+    existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  return {
+    ended,
+    stdout: () => stdout,
+    signal: (name: NodeJS.Signals) => child.kill(name),
+    ghCalls: () => linesOf(ghLog),
+    browsed: () => linesOf(openLog),
+  };
+};
+
+const PATIENCE_MS = 20_000;
+
+void test("a pull request that can't be found ends the command with its message", async (t) => {
+  // Signed in, outside a clone: no server is asked, and the message says what to pass.
+  const purr = runPurr(t, ["123"], { token: "gho_known", known: true });
+  assert.deepEqual(await purr.ended, {
+    code: 1,
+    signal: null,
+    stdout: "",
+    stderr: 'purr: cannot resolve "123" — pass a PR URL or owner/repo#N, or run inside a clone\n',
+  });
+  assert.deepEqual(purr.browsed(), []);
+});
+
+void test("the terminal is told where purr is, and the browser opened there, unless --no-open", async (t) => {
+  for (const flags of [[], ["--no-open"]]) {
+    const purr = runPurr(t, ["octo/smoke#1", ...flags]);
+    await eventually(() => purr.stdout().includes("http://"), "purr's address", PATIENCE_MS);
+    const address = /http:\/\/127\.0\.0\.1:\d+/.exec(purr.stdout())?.[0];
+    assert.ok(address !== undefined);
+    if (flags.length === 0) {
+      await eventually(() => purr.browsed().length > 0, "the browser opened", PATIENCE_MS);
+    } else {
+      await eventually(() => purr.stdout().includes("in a terminal"), "all told", PATIENCE_MS);
+    }
+    const noLink = "purr — AI features need the link purr shows when it runs in a terminal\n";
+    assert.equal(
+      purr.stdout(),
+      `purr — no PR open; pick one in the UI\n  ${address}\n${flags.length === 0 ? "" : noLink}`,
+    );
+    purr.signal("SIGTERM");
+    const { code, stderr } = await purr.ended;
+    assert.deepEqual([code, stderr], [0, ""]);
+    const [opened, ...more] = purr.browsed();
+    assert.deepEqual(more, []);
+    if (flags.length > 0) {
+      assert.equal(opened, undefined);
+      continue;
+    }
+    const { origin, href } = new URL(opened ?? "");
+    assert.equal(origin, address);
+    assert.match(href.slice(origin.length), new RegExp(`^/#${PAGE_SECRET_PARAM}=[\\w-]{43}$`));
+  }
+});
+
+void test("a port in use ends the command before gh is asked for anything", async (t) => {
+  const taken = createServer();
+  await new Promise<void>((resolve) => taken.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => taken.close());
+  const address = taken.address();
+  assert.ok(address !== null && typeof address === "object");
+  const purr = runPurr(t, ["--port", String(address.port)], { token: "gho_known", known: true });
+  const { code, stdout, stderr } = await purr.ended;
+  assert.deepEqual([code, stdout], [1, ""]);
+  assert.match(stderr, /^purr: .*(EADDRINUSE|in use).*\n$/);
+  assert.deepEqual(purr.ghCalls(), []);
+});
+
+void test("Ctrl-C while gh is still asked for its token ends purr cleanly", async (t) => {
+  const purr = runPurr(t, ["octo/smoke#1"], { token: "gho_known", known: true, hold: true });
+  await eventually(() => purr.ghCalls().length > 0, "gh being asked", PATIENCE_MS);
+  assert.equal(purr.stdout(), "", "the window waits for the account");
+  purr.signal("SIGINT");
+  assert.deepEqual(await purr.ended, { code: 0, signal: null, stdout: "", stderr: "" });
+  assert.deepEqual(purr.browsed(), []);
 });

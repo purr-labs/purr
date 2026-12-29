@@ -176,6 +176,11 @@ const startOneActingWithSso = async (t: Parameters<typeof startWith>[0], prefix:
   const origin = new URL(s.pr).origin;
   const hubotCtx = s.identities.contextFor(asHubot);
   await hubotCtx.account.ready;
+  // The first read of each identity's reach would drop what is noted before it lands.
+  await eventually(
+    () => s.reachCalls.filter((call) => call === "setRefreshed").length === 2,
+    "both identities' first reach reads",
+  );
   await s.gh.idle();
   const reach = fileIdentityReach(join(storageRoot("state", "github.com"), IDENTITY_REACH_FILE));
   const octocat = s.gh.account.identities().find((i) => i.login === "octocat");

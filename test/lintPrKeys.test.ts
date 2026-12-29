@@ -105,26 +105,14 @@ const EXEMPT: readonly { file: string; expr: string; count: number; why: string 
     why: "log label",
   },
   {
-    file: "src/review.ts",
-    expr: "existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`",
-    count: 1,
-    why: "notice",
-  },
-  {
-    file: "src/review.ts",
-    expr: "to a GitHub pending review (${terminalSafe(session.repo)}#${session.pr.number})`",
-    count: 1,
-    why: "notice",
-  },
-  {
-    file: "src/review.ts",
-    expr: "local drafts for ${terminalSafe(session.repo)}#${session.pr.number} (kept locally)",
-    count: 1,
-    why: "notice",
-  },
-  {
     file: "src/server.ts",
-    expr: "`purr — ${terminalSafe(session.repo)}#${session.pr.number}: ${terminalSafe(session.pr.title)}`",
+    expr: "`${repo}#${pr.number}`",
+    count: 1,
+    why: "a local change's name in the terminal title",
+  },
+  {
+    file: "src/cliLines.ts",
+    expr: "`${owner}/${repo}#${number}`",
     count: 1,
     why: "terminal title",
   },

@@ -8,6 +8,8 @@ import { serializeCredential } from "../src/account/account.ts";
 import { fileFingerprintStore } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { createGitHubContext } from "../src/github.ts";
+import { formatLaunchLine } from "../src/cliLines.ts";
+import { slotOf } from "../src/hostSource.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { LocalProviders } from "../src/providers/dispatch.ts";
 
@@ -151,9 +153,7 @@ const context = createGitHubContext({
   ...(appIdentity ? { secrets: smokeKeychain(appIdentity) } : {}),
 });
 
-await context.account.ready;
-
-let initial: { owner: string; repo: string; number: number } | null = {
+let initial = {
   owner: "octo",
   repo: "smoke",
   number: 42,
@@ -169,22 +169,19 @@ if (values.initial) {
   }
 }
 
-// Not signed in at startup (a smoke fixture whose identity gh holds no token for): the PR is the
-// pending launch intent, resolved once signed in, as the CLI launches (`launchIntent`); a
-// signed-in start (every perf:check run) pre-opens it as before.
-const signedIn = context.account.state().kind === "signed-in";
-
-const { server, stopBackground } = await launchWeb({
-  initial: signedIn ? initial : null,
-  ...(signedIn || initial === null
-    ? {}
-    : { launchTarget: `${initial.owner}/${initial.repo}#${initial.number}` }),
+const { server, address, opened, stopBackground } = await launchWeb({
+  servers: [
+    slotOf({
+      github: context.github,
+      connectivity: context.connectivity,
+      account: context.account,
+      ...(smokeIdentities ? { identities: context.identities } : {}),
+    }),
+  ],
+  // As the CLI launches: opened now when signed in (every perf:check run), else kept until then (a
+  // smoke fixture whose identity gh holds no token for).
+  asked: { target: `${initial.owner}/${initial.repo}#${initial.number}` },
   port,
-  open: false,
-  github: context.github,
-  connectivity: context.connectivity,
-  account: context.account,
-  ...(smokeIdentities ? { identities: context.identities } : {}),
   ...(providers ? { providers } : {}),
 });
 
@@ -192,3 +189,8 @@ const shutdown = createShutdown(server, stopBackground);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, shutdown);
 }
+
+const outcome = await opened;
+console.log(formatLaunchLine(outcome));
+// Read by `bootFixture` (perf/fixture.mjs): the fixture's PR is open.
+console.log(`  ${address}`);

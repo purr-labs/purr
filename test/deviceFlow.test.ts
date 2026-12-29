@@ -229,7 +229,6 @@ void test("deviceFlow: device_code and access_token never appear in responses, l
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     deviceFlow: df,
@@ -657,7 +656,6 @@ void test("deviceFlow: DELETE /api/auth/device cancels active flow", async (t) =
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     deviceFlow: df,
@@ -698,7 +696,6 @@ void test("deviceFlow: appAvailable false when clientId empty or host not github
   const server1 = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh1.github,
     connectivity: gh1.connectivity,
     deviceFlow: df1,
@@ -727,7 +724,6 @@ void test("deviceFlow: appAvailable false when clientId empty or host not github
   const server2 = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh2.github,
     connectivity: gh2.connectivity,
     deviceFlow: df2,
@@ -909,7 +905,6 @@ void test("deviceFlow: X-Purr-Account mutation checks on POST and DELETE /api/au
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     deviceFlow: df,

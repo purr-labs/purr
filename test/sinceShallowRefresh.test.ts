@@ -173,7 +173,6 @@ const startShallowServer = async (t: TestContext) => {
   const server: Server = await startServer({
     initial: { owner: fixture.owner, repo: fixture.repo, number: fixture.number },
     port: 0,
-    open: false,
     deepen: fakeDeepener,
     github: gh.github,
     connectivity: gh.connectivity,

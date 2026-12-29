@@ -562,7 +562,6 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -4323,7 +4322,6 @@ void test("Call-site file cap (> 16 callers) emits honest truncations and suppor
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -4601,7 +4599,6 @@ void test("Depth-4 horizon honesty: change at hop 5 marks below.complete=false w
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -4741,7 +4738,6 @@ void test("HTTP includeBelow=0 skips edge.below computation while returning iden
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -4984,7 +4980,6 @@ void test("onlyDirection: true and HTTP ?direction=down resolve down cross-file 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,

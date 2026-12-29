@@ -14,12 +14,15 @@ import { createGitHubContext } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
 import { urlInput } from "@purr/github-refs";
-import type { Account } from "../src/account/account.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
 import { cacheDir } from "../src/sessions.ts";
-import { launchIntent } from "../src/launchTarget.ts";
+import { githubServer } from "../src/hostSource.ts";
+import { HostsClosedError } from "../src/hostSlots.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
+import type { LaunchOutcome } from "../src/launchTarget.ts";
+import { pageSecretOf } from "../src/server.ts";
+import { showPage } from "../src/pageSecret.ts";
 import type { Server } from "node:http";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { listSessions, stateDir } from "../src/state.ts";
@@ -38,7 +41,7 @@ import {
   recordDisclosure,
   setOptOut,
 } from "../src/usage.ts";
-import { formatStatusLine, formatListLine } from "../src/cliLines.ts";
+import { formatLaunchLine, formatStatusLine, formatListLine } from "../src/cliLines.ts";
 import {
   HISTORY_POLICIES,
   createStorageJanitor,
@@ -151,10 +154,59 @@ const printStatus = async (session: Session): Promise<void> => {
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
-/** The account main() signed in with; the heartbeat after it reports its username. */
-const cli: { account: Account | null } = { account: null };
+/** The usage report main() ends with, naming the accounts it read; null when it read none. */
+const cli: { reportUsage: (() => Promise<unknown>) | null } = { reportUsage: null };
 
-const main = async () => {
+/**
+ * The web UI, from anywhere: listens, then tells the terminal and opens the browser once the
+ * server `host` can serve what was asked for. A launch that fails rejects, nothing of it running.
+ */
+const launch = async (host: string): Promise<void> => {
+  // The flag sets the env var the server already reads per request (§3.9's
+  // "`PURR_NO_MERGE=1` (or `--no-merge`)"), rather than becoming a second,
+  // parallel way to express the same thing: one predicate
+  // (`server.mergeDisabled`) decides, so the flag and the variable can never
+  // disagree, and a request-time read keeps working for a user who exports the
+  // variable in a wrapper script instead.
+  if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
+  // Same shape as --no-merge: the flag sets the env var one predicate
+  // (`storage.effectiveHistoryPolicy`) already reads, rather than becoming
+  // a second, parallel way to say the same thing.
+  if (options.history !== undefined) {
+    if (!isHistoryPolicy(options.history)) {
+      throw new Error(
+        `--history must be one of ${HISTORY_POLICIES.join(", ")}, got: ${options.history}`,
+      );
+    }
+    process.env.PURR_HISTORY = options.history;
+  }
+  const { server, address, opened, reportUsage, stopBackground } = await launchWeb({
+    servers: [githubServer(host)],
+    asked: { target },
+    port: options.port ? Number(options.port) : 0,
+  });
+  installShutdownHandlers(server, stopBackground);
+  let outcome: LaunchOutcome;
+  try {
+    outcome = await opened;
+  } catch (error) {
+    // Closed by a signal while it loaded: the shutdown ends the process.
+    if (error instanceof HostsClosedError) return;
+    throw error;
+  }
+  console.log(formatLaunchLine(outcome));
+  const removeFile = showPage({
+    address,
+    secret: pageSecretOf(server),
+    open: !options["no-open"],
+    // The link holds the page's secret: into a file or a supervisor's log it doesn't go.
+    showLink: process.stdout.isTTY ? (link) => console.log(`  ${link}`) : undefined,
+  });
+  server.on("close", removeFile);
+  cli.reportUsage = reportUsage;
+};
+
+const main = async (): Promise<void> => {
   if (options.version) {
     console.log(`purr ${VERSION}`);
     return;
@@ -238,14 +290,15 @@ const main = async () => {
     }
   }
 
+  if (command === "web") return await launch(hostSelection.host);
+
   const cliDisposerScope = createDisposerScope();
   const context = createGitHubContext({ host: hostSelection.host, scope: cliDisposerScope });
   await context.account.ready;
-  cli.account = context.account;
+  cli.reportUsage = () => heartbeat({ identities: () => accountIdentities(context.account) });
 
   try {
-    const isWebOrGc = command === "web" || command === "gc";
-    if (!isWebOrGc && context.account.state().kind === "signed-out") {
+    if (command !== "gc" && context.account.state().kind === "signed-out") {
       console.error("Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
       process.exit(1);
     }
@@ -298,8 +351,8 @@ const main = async () => {
       return;
     }
 
-    // The web UI can launch from anywhere; the terminal commands still need a clone.
-    if (command !== "web" && !(await insideRepo())) {
+    // The web UI can launch from anywhere; the terminal commands need a clone.
+    if (!(await insideRepo())) {
       throw new Error("run purr from inside a git clone of the repo");
     }
 
@@ -317,54 +370,9 @@ const main = async () => {
         );
         return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
       }
-      default: {
-        // The flag sets the env var the server already reads per request (§3.9's
-        // "`PURR_NO_MERGE=1` (or `--no-merge`)"), rather than becoming a second,
-        // parallel way to express the same thing: one predicate
-        // (`server.mergeDisabled`) decides, so the flag and the variable can never
-        // disagree, and a request-time read keeps working for a user who exports the
-        // variable in a wrapper script instead.
-        if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
-        // Same shape as --no-merge: the flag sets the env var one predicate
-        // (`storage.effectiveHistoryPolicy`) already reads, rather than becoming
-        // a second, parallel way to say the same thing.
-        if (options.history !== undefined) {
-          if (!isHistoryPolicy(options.history)) {
-            throw new Error(
-              `--history must be one of ${HISTORY_POLICIES.join(", ")}, got: ${options.history}`,
-            );
-          }
-          process.env.PURR_HISTORY = options.history;
-        }
-        const { initial, launchTarget } = await launchIntent(target, {
-          account: context.account,
-          github: context.github,
-          capabilities: providerCapabilities,
-        });
-
-        const { server, stopBackground } = await launchWeb({
-          initial,
-          launchTarget,
-          port: options.port ? Number(options.port) : 0,
-          open: !options["no-open"],
-          // The link holds the page's secret: into a file or a supervisor's log it doesn't go.
-          showLink: process.stdout.isTTY ? (link) => console.log(`  ${link}`) : undefined,
-          github: context.github,
-          connectivity: context.connectivity,
-          account: context.account,
-          identities: context.identities,
-        });
-        installShutdownHandlers(server, () => {
-          stopBackground();
-          cliDisposerScope.dispose();
-        });
-        return server;
-      }
     }
   } finally {
-    if (command !== "web") {
-      cliDisposerScope.dispose();
-    }
+    cliDisposerScope.dispose();
   }
 };
 
@@ -389,8 +397,7 @@ try {
   // whole thing is bounded at 2s inside src/usage.ts and cannot throw,
   // print, or change the exit code. Commands that never sign in (`purr
   // telemetry`) send nothing: a report without a username is not one.
-  const account = cli.account;
-  if (account) await heartbeat({ identities: () => accountIdentities(account) });
+  await cli.reportUsage?.();
 } catch (error) {
   if (error instanceof GitError) {
     const detail = describeGitFailure(error.stderr);

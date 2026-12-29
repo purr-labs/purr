@@ -164,7 +164,6 @@ const restoredServer = async (
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     sessionCache: true,
     deepen,
     eventBroker,

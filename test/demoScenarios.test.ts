@@ -269,7 +269,6 @@ const serveTwo = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     providers: new Map([[DEMO_PROVIDER, demoRegistration({ scenariosDir: root })]]),

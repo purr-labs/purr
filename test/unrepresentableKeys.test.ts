@@ -32,7 +32,6 @@ const startOutside = async (t: TestContext) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,

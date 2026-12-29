@@ -636,7 +636,6 @@ void test("injected fetch rejecting with DNS or ECONNREFUSED after hand-over set
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github,
     account,
     connectivity,

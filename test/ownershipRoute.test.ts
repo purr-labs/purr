@@ -110,7 +110,6 @@ void test("a launch on a PR another process owns still serves, and the PR names 
   const server = await startServer({
     initial: { owner: "octo", repo: "smoke", number: 1 },
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

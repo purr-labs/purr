@@ -60,6 +60,8 @@ export interface MergeOpReconcilerDeps {
   /** The poller's own tick, the slowest cadence (async-merge spec §3.6). */
   pollTickMs: number;
   log?: (message: string) => void;
+  /** The PR of a key as a log line names it (default: the key). */
+  prName?: (prKey: string) => string;
 }
 
 /**
@@ -318,7 +320,9 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       if (!(error instanceof MergeOpStoreError)) throw error;
       if (!loggedUnreadable.has(prKey)) {
         loggedUnreadable.add(prKey);
-        log(`purr: merge records for ${prKey} are unreadable: ${error.message}`);
+        log(
+          `purr: merge records for ${deps.prName?.(prKey) ?? prKey} are unreadable: ${error.message}`,
+        );
       }
       return deps.pollTickMs;
     }

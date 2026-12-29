@@ -520,7 +520,7 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
     ["--use-system-ca", serveTs, "--dir", dir, "--port", String(port)],
     {
       cwd: fixture.clone,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         PATH: process.env.PATH,
         HOME: dir,
@@ -531,15 +531,14 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
   );
   let stderr = "";
   proc.stderr.on("data", (chunk) => (stderr += chunk));
+  let stdout = "";
+  proc.stdout.on("data", (chunk) => (stdout += chunk));
   const url = `http://127.0.0.1:${port}/`;
   const started = Date.now();
   for (;;) {
     if (proc.exitCode !== null) throw new Error(`purr exited: ${stderr}`);
-    try {
-      if ((await fetch(url)).ok) break;
-    } catch {
-      /* still starting */
-    }
+    // Printed once the fixture's PR is open. The port answers before that.
+    if (stdout.includes(`http://127.0.0.1:${port}\n`)) break;
     if (Date.now() - started > 30_000) {
       proc.kill("SIGTERM");
       throw new Error(`purr did not answer on ${url}: ${stderr}`);

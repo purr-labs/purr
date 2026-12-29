@@ -316,7 +316,6 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghCtx.github,
     connectivity: ghCtx.connectivity,
   });
@@ -408,7 +407,6 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghCtx.github,
     connectivity: ghCtx.connectivity,
   });
@@ -506,7 +504,6 @@ const mergeRaceFixture = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghCtx.github,
     connectivity: ghCtx.connectivity,
   });

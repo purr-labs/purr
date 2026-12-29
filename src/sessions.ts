@@ -552,6 +552,8 @@ export interface BoundDeps {
   scopeDeps: ScopeDeps;
   /** The server's "you" set (`review.ReviewDeps.youLogins`), the same for every identity. */
   youLogins: review.ReviewDeps["youLogins"];
+  /** `review.ReviewDeps.logPrefix`, the same for every identity. */
+  logPrefix?: review.ReviewDeps["logPrefix"];
   /** Whether automatic local-draft migration may run for `ref` during open. */
   canMigrateLocalDrafts?: (ref: PrRef) => boolean;
   /**
@@ -614,6 +616,7 @@ export const createOpenFn =
       ...(explicitScope ? { scope: explicitScope } : {}),
       ...(givenScopeDeps ? { scopeDeps: givenScopeDeps } : {}),
       ...(bound ? { account: bound.account } : {}),
+      ...(bound?.logPrefix ? { logPrefix: bound.logPrefix } : {}),
       ...(bound?.canMigrateLocalDrafts
         ? { canMigrateLocalDrafts: () => bound.canMigrateLocalDrafts!(ref) }
         : {}),
@@ -909,6 +912,8 @@ export interface SessionManagerOptions {
    * PR's per-PR controllers), as an explicit rebind does.
    */
   onSuperseded?: (ref: PrRef, session: GitHubSession) => void;
+  /** The PR as a log line names it (default: `legacyKey`). */
+  prName?: (ref: PrRef) => string;
 }
 
 export const createSessionManager = (
@@ -936,7 +941,7 @@ export const createSessionManager = (
     stillCurrent: () => boolean,
     refillChecks?: boolean,
   ) => void,
-  { stillBound, onSuperseded }: SessionManagerOptions = {},
+  { stillBound, onSuperseded, prName = legacyKey }: SessionManagerOptions = {},
 ): SessionManager => {
   /** The deps `ref` builds with: the caller's identity over the fixed deps. */
   const depsOf = (ref: PrRef, bound?: BoundDeps): review.ReviewDeps | undefined => {
@@ -1016,7 +1021,7 @@ export const createSessionManager = (
       !entries.get(key)?.managed?.entry.viewerStale;
     await review.drainCommitChecks(session, {
       stillCurrent,
-      label: key,
+      label: prName(ref),
       onSettled: (updated) => {
         if (updated) {
           managed.resetViews();
@@ -1039,7 +1044,7 @@ export const createSessionManager = (
     try {
       const drained = await review.drainSessionCommits(session, {
         stillCurrent,
-        label: key,
+        label: prName(ref),
       });
       if (!drained || !stillCurrent()) return;
       // As the identity the serving session was built as.

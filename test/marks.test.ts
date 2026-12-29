@@ -1394,7 +1394,6 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

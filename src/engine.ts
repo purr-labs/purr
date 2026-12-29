@@ -63,6 +63,15 @@ import {
   asUndoBody,
 } from "./writeBodies.ts";
 import type { HostAnswers } from "./hostAnswers.ts";
+import {
+  CLONE_PATH,
+  REPOS_PATH,
+  USER_PATH,
+  cloneAction,
+  isHostPattern,
+  type HostRouteKey,
+} from "./hostRouteTable.ts";
+import { untilAborted } from "./untilAborted.ts";
 import { reconcileScopes, resetReconciles, resolveShallowScopes } from "./reconcileScopes.ts";
 import { forgetOlderReviewPaging, resolveRequestScopes } from "./requestScopes.ts";
 import { relationContext } from "./changeArtifacts.ts";
@@ -90,7 +99,6 @@ import {
   type ArtifactRead,
   type ChangeHost,
   type ChangeRouted,
-  type ChangeRouteKey,
   type GitHubHandlers,
   type GitHubRequest,
   type GitHubServe,
@@ -264,7 +272,7 @@ import {
 } from "./browse.ts";
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider, isIdentityStale } from "./prIdentity.ts";
-import { resolveLaunchTarget } from "./launchTarget.ts";
+import { launchIntent, resolveLaunchTarget, type LaunchRequest } from "./launchTarget.ts";
 import {
   actingWithKeys,
   authWithKeys,
@@ -311,8 +319,7 @@ import {
   wireRefOrNull,
   type WireRef,
   type ChangeDescription,
-  kindNeedsAccount,
-  GITHUB_PROVIDER_NAME,
+  describePr,
   type GitHubChangeId,
   locatorOf,
 } from "./providers/dispatch.ts";
@@ -333,7 +340,7 @@ import {
   type StackedChange,
 } from "./providers/operations.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
-import { accountIdentities } from "./usage.ts";
+import { accountIdentities, type ReportedAccount } from "./usage.ts";
 import {
   type ArtifactSearchPayload,
   type AttachmentPayload,
@@ -1053,8 +1060,6 @@ export const mentionParticipants = async (
   }
 };
 
-/** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
-const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /**
  * A scoped read's bytes (a minted asset, a raw file): never stored, so every reuse asks again and
  * its binding is checked again. Nothing here can tell whether the bytes behind a mutable asset
@@ -1095,7 +1100,8 @@ export interface EngineOptions {
    * `deepen_disabled`, `createOpenFn` keeps using `gh repo clone --bare`, and
    * `fetchPullRequest` keeps taking its full-clone branch on the complete
    * clones the route-test fleet builds. So the fleet is behaviourally
-   * unchanged without one. `src/launch.ts#launchWeb` always passes one.
+   * unchanged without one. `src/launch.ts#launchWeb` has one made for every
+   * engine (`SharedServices.deepenerFor`).
    */
   deepen?: Deepener;
   /**
@@ -1314,35 +1320,6 @@ const asTokenBody = (body: unknown): { token: string } => {
     throw new BadRequest("expected { token: string }", "invalid-body");
   }
   return { token: body.token };
-};
-
-/**
- * `GET /api/storage/clone/:owner/:repo` and `POST …/deepen`. Deliberately
- * NOT PR-scoped: this is what the UI polls once a second while a download
- * runs, and a poll must never be able to open a session or start a clone.
- */
-const CLONE_PATH = /^\/api\/storage\/clone\/([\w.-]+)\/([\w.-]+)(\/deepen|\/cancel)?$/;
-
-/** The action a clone path's tail names, or null for the plain read. */
-const cloneAction = (tail: string | undefined): "deepen" | "cancel" | null => {
-  if (tail === "/deepen") return "deepen";
-  if (tail === "/cancel") return "cancel";
-  return null;
-};
-
-/** `/api/repos/:owner/:repo/<tail>` — repository-level inspection routes. */
-const REPOS_PATH = /^\/api\/repos\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
-
-/** Whether `method` on `pathname` is a route of one host whose path names a user or a repository. */
-const isHostPattern = (method: string | undefined, pathname: string): boolean => {
-  if (method === "GET" && USER_PATH.test(pathname)) return true;
-  if (method !== "GET" && method !== "POST") return false;
-  const [clone, owner = "", repo = "", tail] = CLONE_PATH.exec(pathname) ?? [];
-  if (clone === undefined) return REPOS_PATH.test(pathname);
-  // `GET` reads, `POST …/deepen` and `POST …/cancel` act. A name no repository has is refused as
-  // that, whatever is asked of it.
-  const named = isValidRepoSegment(owner) && isValidRepoSegment(repo);
-  return !named || (method === "POST") === (cloneAction(tail) !== null);
 };
 
 /**
@@ -1946,6 +1923,8 @@ export interface RefreshViewerStateDeps {
   /** What the PR's provider supports, as every `ReviewDeps` carries it. */
   capabilities: ProviderCapabilities;
   disposerScope?: DisposerScope;
+  /** The PR as a log line names it. */
+  prName?: (ref: PrRef) => string;
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
   sessions: SessionManager;
@@ -2063,7 +2042,10 @@ export const refreshViewerState = async (
         },
       );
       if (writeRes.outcome === "disk-failed") {
-        console.error(`purr: failed to save session cache for ${legacyKey(ref)}:`, writeRes.error);
+        console.error(
+          `purr: failed to save session cache for ${(deps.prName ?? legacyKey)(ref)}:`,
+          writeRes.error,
+        );
       }
     }
 
@@ -2175,10 +2157,22 @@ export interface SharedServices {
   /** The clones' janitor: the disk and its budget are the machine's. Absent when none runs. */
   readonly storage: StorageJanitor | undefined;
   /**
+   * Makes the history downloads of an engine that is given none (`EngineOptions.deepen`), through
+   * its client and for as long as `scope`. Absent when nothing is downloaded in the background.
+   */
+  readonly deepenerFor: ((github: GitHub, scope: DisposerScope) => Deepener) | undefined;
+  /**
    * Who "you" are on the changes no host serves, by provider (`AuthPayload.subjects`): data, so
    * an engine asks nothing of local changes. Empty when no local provider is registered.
    */
   readonly localSubjects: Readonly<Record<string, string[]>>;
+  /** A PR of `host` as a log line names it: with its server when purr has several. */
+  readonly prLabel: (host: string, ref: PrRef) => string;
+  /**
+   * What goes before a PR's name in a log line that spells it another way than `prLabel`: the
+   * server and a slash when purr has several, else nothing.
+   */
+  readonly logPrefix: (host: string) => string;
 }
 
 /** What a launch asks one host to open: a PR, or a target to resolve once the account can. */
@@ -2187,12 +2181,19 @@ export interface Launch {
   readonly target: string | null;
   /** Why the launch's target was refused before any host was asked; the boot delivers it once. */
   readonly error: { target: string; message: string } | null;
+  /**
+   * What the command line asked for, in place of `initial` and `target`: resolved as the launch is
+   * prepared when the account is signed in, else kept as `target` is (`launchIntent`).
+   */
+  readonly asked?: LaunchRequest | undefined;
 }
 
 /** What came of a launch's PR: its session, or why it is not open; neither when none was named. */
 export interface LaunchOpened {
   readonly session: Session | null;
   readonly refused: string | undefined;
+  /** Whether what was asked for waits for an account that can act. */
+  readonly kept: boolean;
 }
 
 /** What the app opens with of one host: all of the boot but the local changes offered. */
@@ -2230,13 +2231,13 @@ export interface Engine extends HostAnswers {
   revision(): string;
   /** The default account, as the answer to a failed request names it. */
   errorAccount(): ErrorAccount;
+  /** The default account, as the usage report reads and follows it. */
+  readonly reportedAccount: ReportedAccount;
   /** The answer to a failure of the host's network, its connection having been told. */
   unreachable(error: unknown): { error: string; offline: true };
 
-  /** The change routes with a handler of this host's own, for the route census. */
-  readonly changeHandlers: Readonly<Partial<Record<ChangeRouteKey, unknown>>>;
-  /** The host's routes that name no change, by method and path. Each answers its own failure. */
-  readonly hostRoutes: Readonly<Record<string, RouteHandler>>;
+  /** The host's route `key`, which names no change. It answers its own failure. */
+  hostRoute(key: HostRouteKey): RouteHandler;
   /** What the app opens with. A failure is the caller's to answer. */
   boot(): Promise<EngineBoot>;
   /**
@@ -2244,22 +2245,23 @@ export interface Engine extends HostAnswers {
    * its route is none a PR is served.
    */
   serve(request: EngineRequest, ref: PrRef, routed: ChangeRouted | null): Promise<boolean>;
-  /** Whether `servePattern` answers `method` on `pathname`, of this host as of any. */
-  servesPattern(method: string | undefined, pathname: string): boolean;
   /**
    * Answers a request whose path names a user or a repository of the host, failures included.
-   * False, with nothing sent, for any other.
+   * False, with nothing sent, for any other (`isHostPattern`).
    */
   servePattern(request: EngineRequest, body: unknown): Promise<boolean>;
 
-  /** Opens the launch's PR, before the server listens. Rejects when the PR cannot be opened. */
+  /**
+   * Opens the launch's PR, once the server listens. Rejects when what the command line asked for
+   * names no PR, and when the PR cannot be opened.
+   */
   prepareLaunch(launch: Launch): Promise<LaunchOpened>;
   /**
-   * Starts the outbox replay and the reach refresh: after `prepareLaunch`, before listening.
-   * Nothing once closed, as `listening`.
+   * Starts the outbox replay and the reach refresh: once, after `prepareLaunch`, on a server that
+   * listens. Nothing once stopped, as `listening`.
    */
   start(): void;
-  /** The server listens: the merges left unsettled are followed again. */
+  /** The merges left unsettled are followed again: after `start`. */
   listening(): void;
   /** Ends what would keep the server from closing: its timers, its sign-in, its reads. */
   stop(): void;
@@ -2277,11 +2279,13 @@ export interface Engine extends HostAnswers {
 
 /**
  * Builds the engine of the one host `account` is on, once that account has been read. Nothing is
- * opened and nothing replays until the server asks (`prepareLaunch`, `start`).
+ * opened and nothing replays until the server asks (`prepareLaunch`, `start`). Rejects as soon as
+ * `givenUp` aborts. A rejection leaves nothing of the engine behind; what it was given (`github`'s
+ * scope, `deepen`) stays its caller's.
  */
 export const createEngine = async (
   {
-    deepen,
+    deepen: givenDeepen,
     cloneRemoteUrl,
     sessionCache: sessionCacheOption,
     annotationsCache: explicitAnnotationsCache,
@@ -2310,8 +2314,12 @@ export const createEngine = async (
     moves: moveService,
     operations,
     storage,
+    deepenerFor,
     localSubjects,
+    prLabel,
+    logPrefix,
   }: SharedServices,
+  givenUp?: AbortSignal,
 ): Promise<Engine> => {
   const account = engineAccount({ account: explicitAccount, github: unadmittedRootGithub });
   /** The engine's one host, read once: an account answers the profile it was made with for good. */
@@ -2330,9 +2338,16 @@ export const createEngine = async (
   }
   /** What lives as long as the engine: disposed by its `close`, never by the server's own scope. */
   const engineScope = createDisposerScope();
+  /** Ends what is left of an engine that could not be made; let go of once one is. */
+  using unlessMade = new DisposableStack();
+  unlessMade.defer(() => engineScope.dispose());
+  let complete = false;
   if (unadmittedRootGithub.scope) {
-    engineScope.add(() => unadmittedRootGithub.scope?.dispose());
+    engineScope.add(() => {
+      if (complete) unadmittedRootGithub.scope?.dispose();
+    });
   }
+  const deepen = givenDeepen ?? deepenerFor?.(unadmittedRootGithub, engineScope);
   const identities =
     explicitIdentities ??
     createIdentityContexts({
@@ -2399,6 +2414,9 @@ export const createEngine = async (
   });
   /** The GitHub PR `ref` on this host, as what hosts share names it. */
   const changeOnHost = (ref: PrRef): ChangeRef => githubChangeRef(host, ref);
+  /** The PR `ref`, and the PR of key `key`, as a log line names it. */
+  const labelOf = (ref: PrRef): string => prLabel(host, ref);
+  const labelOfKey = (key: string): string => labelOf(refOfPrKey(key));
   let migratingPublished: string[] | null = null;
   let defaultMigration: { generation: number; keys: readonly string[] } | null = null;
   // Both hooks run only once a request or an account change reaches the bindings, after the
@@ -2456,7 +2474,7 @@ export const createEngine = async (
   // Bounded by the viewer verification timeout (`viewerTimeoutMs`, 10 s, in
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
-  await account.ready;
+  await untilAborted(account.ready, givenUp);
   // Owed-Viewed records are written only while this process owns the PR (`hostOwners`, below).
   // They are named by the PR's `legacyKey`, on this host.
   const ownsPr = (key: string): boolean => hostOwners.holds(refOfPrKey(key));
@@ -2465,6 +2483,7 @@ export const createEngine = async (
     scope: engineScope,
     owns: ownsPr,
   });
+  unlessMade.defer(() => dispatch.stop());
   // Shared answers exist once, in the default dispatch's shared part; each identity context
   // has its own viewer dispatch (spec §5.1).
   const { shared: sharedDispatch } = dispatch;
@@ -2667,6 +2686,7 @@ export const createEngine = async (
       baseChangeDeps: ctxDispatch.baseChangeDeps,
       scopeDeps: ctxScopeDeps,
       youLogins,
+      logPrefix: () => logPrefix(host),
       canMigrateLocalDrafts: (ref) => bindings.confirmedForWrites(ref),
       currentHeadOid: (ref) => poller.currentHeadOid(ref),
       capabilities: hostCapabilities(),
@@ -2728,7 +2748,8 @@ export const createEngine = async (
   };
   const hostStateDir = (session?: GitHubSession): string => outboxStoreFor(session ?? host);
   const annotationsCache =
-    explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: engineScope });
+    explicitAnnotationsCache ??
+    createAnnotationsCache({ account, scope: engineScope, prName: labelOfKey });
 
   const repoProducerSessions = createCache<string, ProducerSession>(
     {
@@ -2837,23 +2858,20 @@ export const createEngine = async (
         const ctx = ctxOf(session);
         if (identities.isLive(ctx)) forgetViewerSlice(ctx, ref);
       },
+      prName: labelOf,
     },
   );
   /** The GitHub PR `ref` on the served host (`githubChangeId`). */
   const githubId = (ref: PrRef): GitHubChangeId => githubChangeId(host, ref);
   /** How this host serves its PRs, as every ref, session payload and route gate reads it. */
-  const describeChange = ({ kind }: GitHubChangeId): ChangeDescription => ({
-    needsAccount: kindNeedsAccount(kind),
-    capabilities: hostCapabilities(),
-    providerName: GITHUB_PROVIDER_NAME,
-  });
-  /** `id`'s ref as the server sends it, carrying how it is served (`describeChange`). */
-  const wire = (id: GitHubChangeId): WireRef => wireRef(id, describeChange(id));
+  const described = (): ChangeDescription => describePr(hostCapabilities());
+  /** `id`'s ref as the server sends it, carrying how it is served (`described`). */
+  const wire = (id: GitHubChangeId): WireRef => wireRef(id, described());
   /** `ref`'s checks answer: what its poller last observed, as `checksAnswer` offers it. */
   const checksOf = (session: Session, ref: PrRef): PrChecksPayload =>
     checksAnswer(session, poller.checks(ref), hostCapabilities());
   /** `wire`, or null for a GitHub PR no locator names (`wireRefOrNull`). */
-  const wireOrNull = (id: GitHubChangeId): WireRef | null => wireRefOrNull(id, describeChange(id));
+  const wireOrNull = (id: GitHubChangeId): WireRef | null => wireRefOrNull(id, described());
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
     const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
     return refreshViewerState(ref, entry, {
@@ -2864,6 +2882,7 @@ export const createEngine = async (
       scopeDeps: ctxScopeDeps,
       youLogins,
       capabilities: hostCapabilities(),
+      prName: labelOf,
       disposerScope: engineScope,
       useSessionCache,
       sessions,
@@ -2872,7 +2891,7 @@ export const createEngine = async (
     });
   };
   /** Replays a freshly acquired PR's outbox (set with the replay machinery below). */
-  let replayAcquired: ((ledger: Ledger) => void) | undefined;
+  let replayAcquired: ((ledger: Ledger, ref: PrRef) => void) | undefined;
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again. A local change's release is its own sessions'
   // (`createLocalSessions`): nothing of GitHub's.
@@ -2885,6 +2904,7 @@ export const createEngine = async (
     // Its session gone, a binding no window shows goes too, memory only (S4-05).
     bindings.evictIdle([ref]);
   });
+  unlessMade.defer(stopOwnerReleases);
   // A local change's acquisition consults no GitHub session, outbox, replay or identity: its
   // provider recovered it, and its publications are named by its own sessions.
   const stopOwnerAcquires = hostOwners.onAcquire((ledger, ref) => {
@@ -2898,10 +2918,11 @@ export const createEngine = async (
       // mark left here is a crashed process's.
       outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir());
     } catch (error) {
-      console.error(`purr: clearing ${ledger.name}'s outbox marks failed`, error);
+      console.error(`purr: clearing ${labelOf(ref)}'s outbox marks failed`, error);
     }
-    replayAcquired?.(ledger);
+    replayAcquired?.(ledger, ref);
   });
+  unlessMade.defer(stopOwnerAcquires);
   // Asked by storage at each plan and each deletion, so adding it here — before
   // `sessions.open` can run for the very first time, below — is enough for both
   // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
@@ -2922,6 +2943,7 @@ export const createEngine = async (
     cloneState: (dir, clone) =>
       clone.host === host ? deepen?.state(dir, `${clone.owner}/${clone.repo}`) : undefined,
   });
+  unlessMade.defer(() => stopProtectingClones?.());
 
   // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
   // until its history completes, then every open session on that clone
@@ -2991,6 +3013,7 @@ export const createEngine = async (
       );
     });
   });
+  unlessMade.defer(() => unsubscribeShallowRefresh?.());
 
   /** Per (PR, commit): the completed-run fingerprint last announced. Cleared on close. */
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: fingerprints last announced, by PR and commit
@@ -3141,10 +3164,7 @@ export const createEngine = async (
         await runCarryOver(ref, session, env, gen);
       })
       .catch((error: unknown) => {
-        console.error(
-          `purr: carrying review across the rewrite of ${legacyKey(ref)} failed`,
-          error,
-        );
+        console.error(`purr: carrying review across the rewrite of ${labelOf(ref)} failed`, error);
       });
     carryOverLanes.set(dir, lane);
     void lane.finally(() => {
@@ -3227,7 +3247,7 @@ export const createEngine = async (
       if (!rollupRefreshFailing.has(legacyKey(ref))) {
         rollupRefreshFailing.add(legacyKey(ref));
         console.error(
-          `purr: refreshing per-commit checks failed for ${legacyKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
+          `purr: refreshing per-commit checks failed for ${labelOf(ref)}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
@@ -3273,6 +3293,7 @@ export const createEngine = async (
   };
 
   const prefetchHead = createHeadPrefetch({
+    prName: labelOf,
     sessionFor: (ref) => sessions.peek(ref),
     generation: (session) => ctxOf(review.asGitHubSession(session)).account.generation(),
     fetch: async (session, head, stillCurrent) => {
@@ -3338,6 +3359,7 @@ export const createEngine = async (
   });
   const poller = createPoller({
     account,
+    prName: labelOfKey,
     // Each PR's gates, budget and reads are its serving identity's (spec §5): another
     // identity's sign-out or spent budget never stops it.
     accountOf: (ref) => bindings.contextOf(ref).account,
@@ -3503,6 +3525,7 @@ export const createEngine = async (
       }
     },
   });
+  unlessMade.defer(() => poller.stop());
 
   const mergeOpStore = createMergeOpStore(
     { stateDir: store.stateDir(), host: host },
@@ -3532,6 +3555,7 @@ export const createEngine = async (
   // Merge-operation records (async-merge spec §3.6): this process's reconciler
   // watches the ops of the PRs it shows and publishes through THIS server's broker.
   const mergeOps = createMergeOpReconciler({
+    prName: labelOfKey,
     store: mergeOpStore,
     watched: () => poller.watched(),
     // An observation reads as the identity that started the merge while it is stored, else
@@ -4154,7 +4178,7 @@ export const createEngine = async (
     sessions.drop(ref);
   };
 
-  // Pre-opening before listen keeps today's behavior: a broken PR ref fails
+  // The launch's PR is opened before the window is: a broken PR ref fails
   // the launch rather than a later request. A PR another window owns (or no
   // room for it) is not broken: the launch goes on, and the tab says why.
   // With multiple identities, do not route on boot pre-open (ruling B1), and
@@ -4198,6 +4222,8 @@ export const createEngine = async (
   let currentInitialPr: GitHubChangeId | null = null;
   let pendingLaunchTarget: string | null = null;
   let launchError: { target: string; message: string } | null = null;
+  /** Settles once what the command line asked for is known as `currentInitialPr` or kept. */
+  let launchAdopted: Promise<void> = Promise.resolve();
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
 
   const startPendingResolution = (): Promise<PrRef | null> | null => {
@@ -4780,7 +4806,9 @@ export const createEngine = async (
           if (!reviewRefreshFailing.has(key)) {
             reviewRefreshFailing.add(key);
             if (outcome === "offline-fallback") {
-              console.error(`purr: background review refresh failed for ${key}: offline fallback`);
+              console.error(
+                `purr: background review refresh failed for ${labelOf(ref)}: offline fallback`,
+              );
             }
           }
         }
@@ -4792,7 +4820,7 @@ export const createEngine = async (
         if (!reviewRefreshFailing.has(key)) {
           reviewRefreshFailing.add(key);
           console.error(
-            `purr: background review refresh failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+            `purr: background review refresh failed for ${labelOf(ref)}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       } finally {
@@ -4955,6 +4983,7 @@ export const createEngine = async (
     });
   };
   const stopAccountChanges = watchPrincipal(identities.default);
+  unlessMade.defer(stopAccountChanges);
   eachPinnedContext(watchPrincipal);
   const storedIdentityStatuses = (): StoredIdentityStatus[] => {
     const known = census();
@@ -7171,12 +7200,60 @@ export const createEngine = async (
     }
   };
 
+  /**
+   * `launchIntent` of what the command line asked for. A page left open on this port may sign in
+   * or out, or switch, meanwhile: it is then asked again as the account of now, so only what that
+   * one is told fails the launch.
+   */
+  const askedIntent = async (
+    asked: LaunchRequest,
+  ): Promise<Awaited<ReturnType<typeof launchIntent>>> => {
+    for (;;) {
+      const generation = account.generation();
+      const settled = (): boolean => stopped || account.generation() === generation;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- asked again only as another account
+        const intent = await launchIntent(asked.target, {
+          account,
+          github: unadmittedRootGithub,
+          capabilities: hostCapabilities(),
+        });
+        if (settled()) return intent;
+      } catch (error) {
+        if (settled()) throw error;
+      }
+    }
+  };
+
   /** Opens the PR the launch named, or has its target resolved once the account can. */
-  const prepareLaunch = async ({ initial, target, error }: Launch): Promise<LaunchOpened> => {
+  const prepareLaunch = async ({
+    initial,
+    target,
+    error,
+    asked,
+  }: Launch): Promise<LaunchOpened> => {
     currentInitialPr = initial ? githubId(initial) : null;
     pendingLaunchTarget = target;
     launchError = error;
-    const session = initial ? await openInitialOnGitHub(initial) : null;
+    let opening = initial;
+    if (asked !== undefined) {
+      const adopting = askedIntent(asked).then((intent) => {
+        opening = intent.initial;
+        currentInitialPr = opening ? githubId(opening) : null;
+        pendingLaunchTarget = intent.launchTarget;
+      });
+      launchAdopted = adopting.catch(() => {});
+      await adopting;
+      if (stopped) return { session: null, refused: undefined, kept: false };
+    }
+    const generation = account.generation();
+    const session = opening
+      ? await openInitialOnGitHub(opening).catch((reason: unknown) => {
+          // The account it was opened as is not the one of now: its tab opens it as that one.
+          if (account.generation() !== generation) return null;
+          throw reason;
+        })
+      : null;
 
     engineScope.add(
       account.onChange(() => {
@@ -7189,7 +7266,8 @@ export const createEngine = async (
     if (pendingLaunchTarget !== null) {
       void startPendingResolution();
     }
-    return { session, refused: refused.message };
+    const kept = pendingLaunchTarget !== null && account.state().kind !== "signed-in";
+    return { session, refused: refused.message, kept };
   };
 
   /**
@@ -7325,6 +7403,7 @@ export const createEngine = async (
 
   /** What the app opens with, of this host: its launch PR, its account and where it stands. */
   const boot = async (): Promise<EngineBoot> => {
+    await launchAdopted;
     const p = startPendingResolution();
     if (p) await p;
     const currentRepo = await unadmittedRootGithub.currentRepoOrNull();
@@ -7345,7 +7424,7 @@ export const createEngine = async (
   };
 
   /** The routes one host answers: its sign-in and accounts, its connection and its lists. */
-  const hostRoutes: Readonly<Record<string, RouteHandler>> = {
+  const hostRoutes: Readonly<Record<HostRouteKey, RouteHandler>> = {
     "GET /api/auth": async (): Promise<AuthPayload> => {
       return authAnswer();
     },
@@ -7955,7 +8034,7 @@ export const createEngine = async (
 
   /**
    * Serves a request on a GitHub PR's path, the one entry for every change route of this host.
-   * The route is refused when the PR is not served what it needs (`describeChange`), before any
+   * The route is refused when the PR is not served what it needs (`described`), before any
    * identity is chosen and before anything is opened or acquired; then the request is admitted
    * (its identity resolved and its session opened as its route asks) and dispatched to its
    * handler, the route's neutral one or this host's own.
@@ -8010,7 +8089,7 @@ export const createEngine = async (
     };
     try {
       const id = githubId(ref);
-      const { capabilities } = describeChange(id);
+      const { capabilities } = described();
       const snapshot = admitRoute(url, id, routed, capabilities);
       const reading = readEarly(req, routed, capabilities);
       const early = reading && (await reading);
@@ -8155,7 +8234,7 @@ export const createEngine = async (
       }
       // Passed over: its comments stay queued, and the PRs after it are replayed all the same.
       if (error instanceof ReleaseFailedError) {
-        console.error(`purr: replaying ${legacyKey(ref)}'s outbox failed`, error);
+        console.error(`purr: replaying ${labelOf(ref)}'s outbox failed`, error);
         return null;
       }
       throw error;
@@ -8178,7 +8257,7 @@ export const createEngine = async (
       const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
       if (opened || ledger.admitted > 0 || hostOwners.leased(ref)) return;
       void hostOwners.release(ref).catch((error: unknown) => {
-        console.error(`purr: releasing ${legacyKey(ref)} failed`, error);
+        console.error(`purr: releasing ${labelOf(ref)} failed`, error);
       });
     };
   };
@@ -8224,10 +8303,10 @@ export const createEngine = async (
 
   /** What runs only once the launch's PR has been opened: replay, then the reach refresh. */
   const start = (): void => {
-    if (closed) return;
+    if (stopped) return;
     // A fresh acquisition replays the PR's queued entries: a PR whose owner exited is replayed
     // by the next process to take it, even one that stays online.
-    replayAcquired = (ledger) => {
+    replayAcquired = (ledger, ref) => {
       if (replayClaims.has(ledger.key) || !connectivity.isOnline()) return;
       const only = { repo: ledger.repo, number: ledger.number };
       const replayers = outbox.queuedOwnersAt(
@@ -8243,7 +8322,7 @@ export const createEngine = async (
           await ctx.account.ready;
           await runReplayFor(ctx, only);
         })().catch((error: unknown) => {
-          console.error(`purr: replaying ${ledger.name}'s outbox failed`, error);
+          console.error(`purr: replaying ${labelOf(ref)}'s outbox failed`, error);
         });
       }
     };
@@ -8343,15 +8422,17 @@ export const createEngine = async (
       // Never leave a git child writing into a cache dir the NEXT purr instance's
       // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
       // story on its own: the server's `close` does not fire while any request is still in
-      // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
-      // see `installShutdownHandlers`. This still covers every OTHER way a
-      // server is stopped (a test's own close, an embedder's).
+      // flight, so a signal calls `stopAll` itself, before this: see `createShutdown`
+      // (`src/launch.ts`). This still covers every OTHER way a server is stopped (a test's
+      // own close, a launch that fails).
       () => deepen?.stopAll(),
       () => unsubscribeShallowRefresh?.(),
       () => mergeOps.stop(),
     ]);
   };
 
+  complete = true;
+  unlessMade.move();
   return {
     host,
     openTarget: () => ({
@@ -8408,22 +8489,18 @@ export const createEngine = async (
       }
     },
     usageAccounts: () => accountIdentities(account),
-    describe: describeChange,
     revision: () => account.revision(),
     errorAccount: () => errorAccountOf(account),
+    reportedAccount: account,
     unreachable,
-    changeHandlers: githubHandlers,
-    hostRoutes: Object.fromEntries(
-      Object.entries(hostRoutes).map(([key, route]) => [key, answeringRoute(route)]),
-    ),
+    hostRoute: (key) => answeringRoute(hostRoutes[key]),
     boot,
     serve: serveRequest,
-    servesPattern: isHostPattern,
     servePattern,
     prepareLaunch,
     start,
     listening: () => {
-      if (!closed) mergeOps.start();
+      if (!stopped) mergeOps.start();
     },
     stop,
     close,

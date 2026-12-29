@@ -14,7 +14,6 @@ void test("POST /api/auth/gh selects gh source", async (t) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -44,7 +43,6 @@ const startAuthServer = async (t: TestContext, gh: ReturnType<typeof fakeGitHub>
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -160,7 +158,6 @@ void test("POST /api/auth/token activates personal access token and never echoes
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -211,7 +208,6 @@ void test("POST /api/auth/token returns 400 GitHub didn't accept that token on 4
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -261,7 +257,6 @@ void test("POST /api/auth/token returns 400 on SecretStoreError without secret",
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -288,7 +283,6 @@ void test("POST /api/auth/sign-out calls signOut() and sets signed-out mode", as
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -322,7 +316,6 @@ void test("POST /api/auth/token returns 409 account-changed when account changed
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

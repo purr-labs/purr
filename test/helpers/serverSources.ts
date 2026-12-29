@@ -26,12 +26,13 @@ export const LOCAL_SOURCES: readonly string[] = ["localChanges.ts"];
 
 /**
  * The files of `src/` the routes the install answers are written in, whoever hosts the changes a
- * request names, with the one interface they ask a host through.
+ * request names, with the one interface they ask a host through and the slots they find it in.
  */
 export const INSTALL_SOURCES: readonly string[] = [
   "installRoutes.ts",
   "ai/installRoutes.ts",
   "hostAnswers.ts",
+  "hostSlots.ts",
 ];
 
 /**
@@ -52,12 +53,14 @@ export const SHARED_SOURCES: readonly string[] = [
 
 /**
  * The files of `src/` cut out of `server.ts` that serve no route of their own: the table the
- * change routes are found in, what a failed request is answered with, and how a session's scopes
- * are read again once its clone is whole. Code moved here is scanned as it was before.
+ * change routes are found in, that of one host's own routes, what a failed request is answered
+ * with, and how a session's scopes are read again once its clone is whole. Code moved here is
+ * scanned as it was before.
  */
 export const SPLIT_SOURCES: readonly string[] = [
   "changeRoutes.ts",
   "errorAnswers.ts",
+  "hostRouteTable.ts",
   "reconcileScopes.ts",
 ];
 

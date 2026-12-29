@@ -26,6 +26,7 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { startServer } from "../src/server.ts";
 import { defaultConnectivity } from "../src/connectivity.ts";
 import { launchWeb } from "../src/launch.ts";
+import { slotOf } from "../src/hostSource.ts";
 
 const initRepo = (t: TestContext, prefix: string): string => {
   const dir = tmpDir(t, prefix);
@@ -429,7 +430,6 @@ void test("server close cleans up storage via explicit dispose", async (t) => {
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: defaultConnectivity,
     storage,
@@ -445,12 +445,11 @@ void test("server close cleans up storage via explicit dispose", async (t) => {
 void test("launchWeb: server close cleans up server-owned scope", async (t) => {
   const gh = fakeGitHub(t);
   const launched = await launchWeb({
-    initial: null,
+    servers: [slotOf({ github: gh.github, connectivity: defaultConnectivity })],
+    asked: null,
     port: 0,
-    open: false,
-    github: gh.github,
-    connectivity: defaultConnectivity,
   });
+  await launched.opened;
 
   await new Promise<void>((resolve) => launched.server.close(() => resolve()));
   launched.stopBackground();

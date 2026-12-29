@@ -3,14 +3,17 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
-import { connect, createServer } from "node:net";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { Worker } from "node:worker_threads";
 import { prApiPath, type BootPayload } from "@purr/api-types";
 
 import { createDisposerScope } from "../src/cache.ts";
 import { EventBroker } from "../src/events.ts";
+import { HighlightService } from "../src/highlightService.ts";
+import { githubServer, slotOf } from "../src/hostSource.ts";
+import { launchWeb } from "../src/launch.ts";
+import { MoveService } from "../src/moveService.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { pollerOf, startServer, type PurrServer, type StartServerOptions } from "../src/server.ts";
@@ -18,80 +21,24 @@ import { ownerFileFor } from "../src/state.ts";
 import { createStorageJanitor } from "../src/storage.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { withEnv } from "./helpers/env.ts";
-import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import {
-  answerReviews,
-  eventually,
-  prReadAnswer,
-  queryOf,
-  statusAnswer,
-} from "./helpers/multiAccountServer.ts";
-import { commitFile, initRepo } from "./helpers/prServer.ts";
+  connecting,
+  githubWithPr1,
+  heldAccount,
+  launched,
+  ownDirectories,
+  seedPr1,
+} from "./helpers/launchedWeb.ts";
+import { eventually, queryOf } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
-import { writeStateFile } from "./helpers/stateFile.ts";
-import { tmpDir } from "./helpers/tmp.ts";
 
 const HOST = "github.com";
 /** How long to wait for what the server does on its own: long, for a busy machine. */
 const PATIENCE_MS = 20_000;
 const PR_1 = { owner: "octo", repo: "smoke", number: 1 };
 const OCTOCAT = { host: HOST, userId: "U_octocat", login: "octocat" };
-
-/** A state directory and a cache of the test's own, used by every server it starts. */
-const ownDirectories = (t: TestContext): string => {
-  const root = tmpDir(t, "purr-lifecycle-");
-  const stateDirectory = join(root, "state");
-  withEnv(t, { PURR_STATE_DIR: stateDirectory, PURR_CACHE_DIR: join(root, "cache") });
-  return stateDirectory;
-};
-
-/** `octo/smoke#1` on a scratch origin, its clone known to the state in `stateDirectory`. */
-const seedPr1 = (t: TestContext, stateDirectory: string): { baseOid: string; headOid: string } => {
-  const repoPath = initRepo(t, "purr-lifecycle-repo-");
-  const base = commitFile(repoPath, "file.txt", "line1\n", "base");
-  const head = commitFile(repoPath, "file.txt", "line1\nline2\n", "head");
-  const push = (oid: string, ref: string): void => {
-    execFileSync("git", ["-C", repoPath, "push", "-qf", "origin", `${oid}:${ref}`]);
-  };
-  push(base.oid, "refs/heads/main");
-  push(head.oid, "refs/pull/1/head");
-  writeStateFile(stateDirectory, "octo/smoke", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    repoPath,
-  });
-  return { baseOid: base.oid, headOid: head.oid };
-};
-
-/** A GitHub that answers every read of PR 1, however often it is asked. */
-const githubWithPr1 = (
-  t: TestContext,
-  headOid: string,
-  options?: FakeGitHubOptions,
-): FakeGitHub => {
-  const gh = fakeGitHub(t, options);
-  answerReviews(gh);
-  gh.respondAlways("PurrPullRequest", prReadAnswer(1, headOid));
-  gh.respondAlways("PurrPullRequestStatus", statusAnswer(1, headOid));
-  return gh;
-};
-
-/** An account whose check with GitHub stays unanswered until `settle`. */
-const heldAccount = () => {
-  const asked = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  const options: FakeGitHubOptions = {
-    fingerprintKnown: false,
-    fetchViewer: async () => {
-      asked.resolve();
-      await answer.promise;
-      return { id: OCTOCAT.userId, login: OCTOCAT.login };
-    },
-  };
-  return { options, asked: asked.promise, settle: () => answer.resolve() };
-};
 
 /**
  * The timers started through the globals from now on, until the test ends. `quiet` waits on a
@@ -161,7 +108,6 @@ const start = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     identities: gh.identities,
@@ -177,16 +123,16 @@ const start = async (
   return { server, base, pr: `${base}${prApiPath({ locator: builtLocator(HOST, PR_1) })}`, close };
 };
 
-/** What connecting to `port` answers: `connected`, or the error's code. */
-const connecting = (port: number): Promise<string> =>
-  new Promise((resolve) => {
-    const socket = connect(port, "127.0.0.1");
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve("connected");
-    });
-    socket.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
-  });
+/** Waits until a server answers on `port`. */
+const listeningOn = async (port: number): Promise<void> => {
+  const deadline = Date.now() + PATIENCE_MS;
+  // oxlint-disable-next-line no-await-in-loop -- one try at a time
+  while ((await connecting(port)) !== "connected") {
+    assert.ok(Date.now() < deadline, "timed out waiting for a server that listens");
+    // oxlint-disable-next-line no-await-in-loop -- one try at a time
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
 
 /**
  * A free port below the range systems hand out for port 0, so no other server a test starts
@@ -217,22 +163,40 @@ const commentsPosted = (gh: FakeGitHub): unknown[] =>
       typeof body === "object" && body !== null && "variables" in body ? body.variables : body,
     );
 
-void test("the server listens only after the account check has settled", async (t) => {
+void test("the server answers while an account check is still open", async (t) => {
   ownDirectories(t);
   const account = heldAccount();
+  t.after(account.settle);
   const port = await freePort();
-  const starting = start(t, fakeGitHub(t, account.options), { port });
+  let started = false;
+  const starting = start(t, fakeGitHub(t, account.options), { port }).then((server) => {
+    started = true;
+    return server;
+  });
   await account.asked;
+  await listeningOn(port);
 
-  // A server started later, with nothing to wait for, is up: the first would be too by now.
-  const other = await start(t, fakeGitHub(t));
-  assert.equal((await fetch(`${other.base}/api/boot`)).status, 200);
-  assert.equal(await connecting(port), "ECONNREFUSED");
+  // What asks no account is answered; what does waits for it, and so does whoever started purr.
+  const base = `http://127.0.0.1:${port}`;
+  assert.equal((await fetch(`${base}/api/whitespace-mode`)).status, 200);
+  let booted = false;
+  const booting = fetch(`${base}/api/boot`).then((res) => {
+    booted = true;
+    return res;
+  });
+  // One with a body waits as well: that it was read in full is no client gone.
+  const written = fetch(`${base}/api/usage`, {
+    method: "PUT",
+    body: JSON.stringify({ optOut: true }),
+    signal: AbortSignal.timeout(PATIENCE_MS),
+  });
+  assert.equal((await fetch(`${base}/api/ui-state`)).status, 200);
+  assert.deepEqual([booted, started], [false, false]);
 
   account.settle();
-  const { base } = await starting;
-  assert.equal(base, `http://127.0.0.1:${port}`);
-  const boot = await fetch(`${base}/api/boot`);
+  assert.equal((await starting).base, base);
+  assert.equal((await written).status, 200);
+  const boot = await booting;
   assert.equal(boot.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
   const { state, login } = (await boot.json()) as BootPayload;
@@ -302,6 +266,121 @@ void test("startup work runs once: queued comments, launch target, first poll", 
   );
   assert.equal(named(gh, "PurrPullRequest").length, 1, "PR 1 is read once to open it");
   assert.equal(named(gh, "PurrPullRequestStatus").length, 1, "and polled once");
+});
+
+void test("a start that fails once it listens ends all it began, and sends nothing", async (t) => {
+  const stateDirectory = ownDirectories(t);
+  const { headOid } = seedPr1(t, stateDirectory);
+  addEntry(
+    "octo/smoke",
+    2,
+    "PR_smoke2",
+    { kind: "conversation", body: "Queued on PR 2" },
+    OCTOCAT,
+    stateDirectory,
+  );
+  const gh = githubWithPr1(t, headOid);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const highlightService = new HighlightService();
+  t.after(() => highlightService.stop());
+  const moveService = new MoveService({ scope: createDisposerScope() });
+  t.after(() => moveService.terminate());
+  const kept = [
+    t.mock.method(storage, "dispose").mock,
+    t.mock.method(highlightService, "stop").mock,
+    t.mock.method(moveService, "terminate").mock,
+  ];
+  const ownerFile = ownerFileFor("octo/smoke", 1, HOST);
+  let owned = false;
+  const port = await freePort();
+  await assert.rejects(
+    start(t, gh, {
+      port,
+      storage,
+      highlightService,
+      moveService,
+      initial: PR_1,
+      openFn: () => {
+        owned = existsSync(ownerFile);
+        throw new Error("no such pull request");
+      },
+    }),
+    /no such pull request/,
+  );
+  assert.equal(await connecting(port), "ECONNREFUSED");
+  assert.deepEqual([owned, existsSync(ownerFile)], [true, false], "the PR is let go");
+  assert.deepEqual(commentsPosted(gh), []);
+  assert.ok(loadOutbox("octo/smoke", 2, stateDirectory) !== null);
+  const ended = kept.map((end) => end.callCount());
+  assert.deepEqual(ended, [0, 0, 0], "what the caller gave is its own to end");
+});
+
+/** The worker threads the test's servers have made, and those of them that still run. */
+const watchWorkers = (t: TestContext) => {
+  // Every service unrefs a worker as it makes it.
+  const { mock } = t.mock.method(Worker.prototype, "unref");
+  const made = (): Worker[] => [
+    ...new Set(
+      mock.calls.flatMap(({ this: worker }) => (worker instanceof Worker ? [worker] : [])),
+    ),
+  ];
+  // An ended worker has no thread.
+  const running = (): Worker[] => made().filter(({ threadId }) => threadId !== -1);
+  return { made: () => made().length, running: () => running().length };
+};
+
+void test("a launch that can't listen leaves none of its workers running", async (t) => {
+  ownDirectories(t);
+  const workers = watchWorkers(t);
+  const gh = fakeGitHub(t);
+  const first = await launched(t, { servers: [githubServer(HOST, () => gh)] });
+  await first.opened;
+  const before = { made: workers.made(), running: workers.running() };
+  const second = launchWeb({
+    servers: [githubServer(HOST, () => assert.fail("no server is read"))],
+    asked: null,
+    port: Number(new URL(first.address).port),
+  });
+  await assert.rejects(second, /EADDRINUSE|in use/);
+  assert.ok(workers.made() > before.made, "its workers were warmed");
+  await eventually(() => workers.running() === before.running, "its workers gone", PATIENCE_MS);
+});
+
+void test("a launch that fails leaves nothing of it running", async (t) => {
+  const stateDirectory = ownDirectories(t);
+  // The clones' sweep is scheduled as for a user, unless the launch fails.
+  withEnv(t, { PURR_GC: undefined });
+  const { headOid } = seedPr1(t, stateDirectory);
+  const gh = githubWithPr1(t, headOid);
+  const timers = watchTimers(t);
+  const workers = watchWorkers(t);
+  const contextClosed = t.mock.method(gh.scope, "dispose").mock;
+  const ownerFile = ownerFileFor("octo/smoke", 1, HOST);
+  const opening = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<never>();
+  const { github, connectivity, account, identities } = gh;
+  const openFn = async (): Promise<never> => {
+    opening.resolve();
+    return await answer.promise;
+  };
+  const { address, opened } = await launched(t, {
+    servers: [slotOf({ github, connectivity, account, identities, openFn })],
+    asked: { target: "octo/smoke#1" },
+  });
+  await opening.promise;
+  assert.ok(existsSync(ownerFile), "the PR is this purr's while it opens");
+  const stream = await openEvents(address, { window: "w1" });
+  answer.reject(new Error("Pull request octo/smoke#1 not found"));
+
+  await assert.rejects(opened, { message: "Pull request octo/smoke#1 not found" });
+  assert.equal(await connecting(Number(new URL(address).port)), "ECONNREFUSED");
+  assert.ok(!existsSync(ownerFile), "its lock is let go");
+  assert.equal(contextClosed.callCount(), 1);
+  assert.ok(workers.made() > 0);
+  await eventually(() => workers.running() === 0, "its workers gone", PATIENCE_MS);
+  assert.deepEqual([timers.intervals(), timers.timeouts()], [0, 0]);
+  await stream.ended;
 });
 
 void test("closing releases every lock and leaves no timer or stream", async (t) => {

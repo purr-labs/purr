@@ -787,7 +787,6 @@ void test("GET /api/auth exposes credentialStorage across keychain, file, gh, an
   const serverA = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghA.github,
     connectivity: ghA.connectivity,
   });
@@ -838,7 +837,6 @@ void test("GET /api/auth exposes credentialStorage across keychain, file, gh, an
   const serverB = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: ghB.github,
     connectivity: ghB.connectivity,
   });

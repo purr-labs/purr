@@ -213,7 +213,6 @@ const serve = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     owners,
@@ -877,7 +876,6 @@ for (const name of ["review", "marks"]) {
       startServer({
         initial: null,
         port: 0,
-        open: false,
         github: gh.github,
         connectivity: gh.connectivity,
         owners: createPrOwners(),
@@ -1000,7 +998,6 @@ void test("a provider named as a PR route begins fails startup before its launch
       initial: null,
       launchTarget: "review:local:sandbox#1",
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
       owners,
