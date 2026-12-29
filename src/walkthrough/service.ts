@@ -1,0 +1,123 @@
+/** The walkthrough of a view: `GET ai/walkthrough`, what was saved laid over the marks' diff. */
+import type {
+  AiConversation,
+  Walkthrough,
+  WalkthroughPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
+import {
+  createPartitionedCache,
+  createWeakOwnerMemo,
+  type DisposerScope,
+  type PartitionedCache,
+} from "../cache.ts";
+import { changedSinceReview } from "../changedSinceReview.ts";
+import { scopeDiffFailed, scopeDiffLoad } from "../marks.ts";
+import { sessionScopeOf, type Session } from "../review.ts";
+import type { ResolvedScope } from "../scopeResolver.ts";
+import { layOut } from "./layout.ts";
+import { restOf, type RestRow } from "./rest.ts";
+import { savedIn } from "./saved.ts";
+import { standingIn } from "./standing.ts";
+
+interface LaidOut {
+  /** How many results it was made of: a conversation only ever gets more. */
+  results: number;
+  /** What was open then: the same map for as long as that is so. */
+  outstanding: ReadonlyMap<string, number>;
+  walkthrough: Walkthrough;
+}
+
+const cachesOf = createWeakOwnerMemo(
+  (
+    scope: DisposerScope,
+  ): {
+    rest: PartitionedCache<Session, string, RestRow[]>;
+    walks: PartitionedCache<Session, string, LaidOut>;
+  } => ({
+    rest: createPartitionedCache(
+      {
+        name: "walkthrough-rest",
+        invalidation: { on: "never", why: "a function of revisions, which never change" },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 20,
+      },
+      { scope },
+      (key) => key,
+    ),
+    walks: createPartitionedCache(
+      {
+        name: "walkthrough",
+        invalidation: {
+          on: "never",
+          why: "a function of revisions, and of what each entry says it was made of",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 10,
+      },
+      { scope },
+      (key) => key,
+    ),
+  }),
+);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the same map each time, as the entries compare it
+const NOTHING_OPEN: ReadonlyMap<string, number> = new Map();
+
+/**
+ * `conversation` over the view of `scope`; null when the reader asked for none there. A stop comes
+ * every few seconds while it is written, so only what a new one changes is worked out again.
+ */
+export const walkthroughFor = async (
+  session: Session,
+  {
+    scope,
+    mode,
+    conversation,
+  }: { scope: ResolvedScope; mode: WhitespaceMode; conversation: AiConversation | null },
+): Promise<WalkthroughPayload> => {
+  const revs = { left: scope.left, right: scope.right };
+  if (conversation === null) return { revs, walkthrough: null };
+  const results = conversation.turns
+    .flatMap(({ records }) => records)
+    .filter((record) => record.kind === "result");
+  const outstanding =
+    scope.scope.kind === "head" ? (await changedSinceReview(session)).outstanding : NOTHING_OPEN;
+  const { rest: restCache, walks } = cachesOf(sessionScopeOf(session));
+  const view = [session.base, revs.left, revs.right].join("\x1f");
+  const key = [conversation.id, view, mode].join("\x1f");
+  const held = walks.peek(session, key)?.value;
+  if (held?.results === results.length && held.outstanding === outstanding) {
+    return { revs, walkthrough: held.walkthrough };
+  }
+
+  const load = async (as: WhitespaceMode) => {
+    const loaded = await scopeDiffLoad(session, { base: revs.left, head: revs.right }, as);
+    if (scopeDiffFailed(loaded)) throw new Error(`git diff failed for ${revs.left}..${revs.right}`);
+    return loaded;
+  };
+  // What a file is by purr's rules does not depend on what is hidden of it.
+  const shown = await load("shown");
+  const { files } = mode === "shown" ? shown : await load(mode);
+  const { value: rest } = await restCache.get(session, view, async () => ({
+    kind: shown.cached ? "ok" : "failure",
+    value: await restOf(session, shown.files),
+  }));
+  const saved = await standingIn(session, savedIn(results), files, conversation.revs, revs);
+  const walkthrough: Walkthrough = {
+    conversation: conversation.id,
+    revs,
+    ...layOut({ files, ...saved, rest, outstanding }),
+    overall: null,
+    push: null,
+  };
+  if (shown.cached) {
+    walks.put(session, key, {
+      kind: "ok",
+      value: { results: results.length, outstanding, walkthrough },
+    });
+  }
+  return { revs, walkthrough };
+};

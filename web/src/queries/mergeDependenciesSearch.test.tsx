@@ -428,6 +428,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       coveredRoutes.add("GET raw");
       // Starts a conversation: a mutation, so no query definition names it.
       coveredRoutes.add("POST ai/conversations");
+      coveredRoutes.add("GET ai/walkthrough");
 
       for (const route of SNAPSHOT_BINDING_ROUTES) {
         expect(coveredRoutes.has(route), `missing binding route in coverage: ${route}`).toBe(true);

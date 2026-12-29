@@ -6672,6 +6672,7 @@ export const SNAPSHOT_SPECIAL_ROUTES = [
   "GET raw",
   "POST ai/conversations",
   "POST ai/places",
+  "GET ai/walkthrough",
 ] as const;
 
 /**

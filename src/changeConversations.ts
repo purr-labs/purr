@@ -3,7 +3,7 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type { AiPlacesPayload, AiStarted } from "@purr/api-types";
+import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
 import { parseScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
@@ -20,12 +20,15 @@ import {
   type GitHubRequest,
   type LocalHandlers,
 } from "./changeRoutes.ts";
+import { scopeKeyOf } from "./marks.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
 import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
-import { isSessionRev, prCommitRefsOf, scopeFor } from "./routeReads.ts";
+import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
 import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+import { WALKTHROUGH } from "./walkthrough/saved.ts";
+import { walkthroughFor } from "./walkthrough/service.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -221,6 +224,26 @@ export const createChangeConversations = (
       },
     });
   };
+  /** The walkthrough last used of those asked for on the view's scope, over the view shown. */
+  const readWalkthrough = async (
+    owner: ConversationOwner,
+    { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
+  ): Promise<WalkthroughPayload> => {
+    const session = await sessionOf();
+    requireSnapshot(snapshot, () => session.snapshotId);
+    const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
+    const scope = scopeFor(session, scopes, "query.scope");
+    const last = conversations
+      .list(owner)
+      .findLast(
+        (one) => one.feature === WALKTHROUGH && scopeKeyOf(one.scope) === scopeKeyOf(scope),
+      );
+    return await walkthroughFor(session, {
+      scope,
+      mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
+      conversation: last ? conversations.read(owner, last.id) : null,
+    });
+  };
   /** Serves what may be only in the files. */
   const fromFiles = (
     serve: (owner: ConversationOwner, request: AiChangeRequest) => unknown,
@@ -238,6 +261,7 @@ export const createChangeConversations = (
       "DELETE ai/conversations": fromFiles((owner) => conversations.removeAll(owner)),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
+      "GET ai/walkthrough": { change: readWalkthrough },
       "GET ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
         conversations.read(owner, id),
       ),

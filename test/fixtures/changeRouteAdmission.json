@@ -43,6 +43,9 @@
   "POST ai/places": {
     "scopedRead": true
   },
+  "GET ai/walkthrough": {
+    "scopedRead": true
+  },
   "GET ai/conversations/:id": {
     "scopedRead": true
   },
