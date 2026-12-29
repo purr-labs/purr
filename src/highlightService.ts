@@ -11,11 +11,16 @@ import { Worker } from "node:worker_threads";
 
 import {
   MAX_HIGHLIGHT_SNIPPET_CHARS,
+  type CodeBlock,
   type HighlightSnippetResult,
   type LineRun,
 } from "@purr/api-types";
 import { languageForFence } from "@purr/highlight";
 
+import { BlobStore } from "./blobStore.ts";
+import { decodeBlocks } from "./blockCodec.ts";
+import { BLOCKS_VERSION } from "./blocks/extract.ts";
+import { hasBlocksForLanguage } from "./blocks/queries.ts";
 import {
   defaultDiskCacheDeps,
   sweepCacheDir,
@@ -42,6 +47,7 @@ import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts"
 import type { HighlightFlowEngineQuery, HighlightFlowEngineResult } from "./symbols/flow.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type {
+  HighlightBlocksJob,
   HighlightFlowJob,
   HighlightFormattingJob,
   HighlightJob,
@@ -66,6 +72,12 @@ const OUTLINE_MEMORY_ENTRIES = 200;
 const DEFAULT_OUTLINE_MEMORY_BYTES = 16 * 1024 * 1024;
 /** The outline disk cache's cap (`cacheDir()/outline/`). */
 const DEFAULT_OUTLINE_DISK_BYTES = 50 * 1024 * 1024;
+/** Entries kept in block memory LRU. */
+const BLOCKS_MEMORY_ENTRIES = 200;
+/** Memory kept for blocks, measured as their JSON's length. */
+const DEFAULT_BLOCKS_MEMORY_BYTES = 8 * 1024 * 1024;
+/** The block disk cache's cap (`cacheDir()/blocks/`). */
+const DEFAULT_BLOCKS_DISK_BYTES = 25 * 1024 * 1024;
 /** Entries kept in formatting memory LRU. */
 const FORMATTING_MEMORY_ENTRIES = 200;
 /** Memory kept for formatting-only runs, measured as its JSON's length. */
@@ -120,6 +132,14 @@ export class OutlineUnavailableError extends Error {
   }
 }
 
+/** Blocks could not be worked out this time. Nothing is remembered: a later call tries again. */
+export class BlocksUnavailableError extends Error {
+  constructor(message = "Blocks unavailable: highlight worker failed or stopped") {
+    super(message);
+    this.name = "BlocksUnavailableError";
+  }
+}
+
 type SettledSnippetResult = { status: "ok"; lines: string[] } | { status: "plain" };
 
 interface SnippetWaiter {
@@ -144,6 +164,11 @@ interface WorkerOutlineOutcome {
   failed: boolean;
 }
 
+interface WorkerBlocksOutcome {
+  blocks: CodeBlock[] | null;
+  failed: boolean;
+}
+
 interface WorkerResolveOutcome {
   resolved: ScopeResolveResult | null;
   failed: boolean;
@@ -165,6 +190,7 @@ interface QueuedBlobJob {
   skipCount: number;
   resolve?: (outcome: WorkerJobOutcome) => void;
   resolveOutline?: (outcome: WorkerOutlineOutcome) => void;
+  resolveBlocks?: (outcome: WorkerBlocksOutcome) => void;
   resolveResolve?: (outcome: WorkerResolveOutcome) => void;
   resolveFlow?: (outcome: WorkerFlowOutcome) => void;
   resolveFormatting?: (outcome: WorkerFormattingOutcome) => void;
@@ -203,23 +229,46 @@ interface InFlightFormattingJob {
   queued?: QueuedBlobJob;
 }
 
+interface InFlightBlocksJob {
+  priority: HighlightPriority;
+  promise: Promise<CodeBlock[] | null>;
+  loading?: boolean;
+  queued?: QueuedBlobJob;
+}
+
 interface OutlineState {
-  memory: Map<string, { symbols: ServerOutlineSymbol[] | null; bytes: number }>;
-  memoryBytes: number;
-  lastSweep: number;
+  store: BlobStore<OutlineWithBindings>;
   inFlight: Map<string, InFlightOutlineJob>;
   waiting: Map<number, (outcome: WorkerOutlineOutcome) => void>;
 }
 
-function initOutlineState(): OutlineState {
-  return {
-    memory: new Map(),
-    memoryBytes: 0,
-    lastSweep: Number.NEGATIVE_INFINITY,
-    inFlight: new Map(),
-    waiting: new Map(),
-  };
+interface BlocksState {
+  store: BlobStore<CodeBlock[]>;
+  inFlight: Map<string, InFlightBlocksJob>;
+  waiting: Map<number, (outcome: WorkerBlocksOutcome) => void>;
 }
+
+const decodeOutline = (parsed: unknown): OutlineWithBindings | null | undefined => {
+  if (parsed === null || Array.isArray(parsed)) return parsed;
+  if (typeof parsed === "object" && "symbols" in parsed && Array.isArray(parsed.symbols)) {
+    const imports =
+      "imports" in parsed && Array.isArray(parsed.imports) ? parsed.imports : undefined;
+    const exports =
+      "exports" in parsed && Array.isArray(parsed.exports) ? parsed.exports : undefined;
+    return attachOutlineBindings(parsed.symbols, imports, exports);
+  }
+  return undefined;
+};
+
+/** Imports and exports are properties on the array, which JSON would drop. */
+const encodeOutline = (outline: OutlineWithBindings | null): unknown =>
+  outline !== null && (outline.imports !== undefined || outline.exports !== undefined)
+    ? {
+        symbols: Array.from(outline),
+        ...(outline.imports !== undefined ? { imports: outline.imports } : {}),
+        ...(outline.exports !== undefined ? { exports: outline.exports } : {}),
+      }
+    : outline;
 
 interface FormattingState {
   memory: Map<string, { verdicts: FormattingVerdicts | null; bytes: number }>;
@@ -241,6 +290,9 @@ function initFormattingState(): FormattingState {
 
 export const outlineCacheKey = (blob: string, language: string): string =>
   `${blob}-${language}-${HIGHLIGHTER_VERSION}-${OUTLINE_VERSION}`;
+
+export const blocksCacheKey = (blob: string, language: string): string =>
+  `${blob}-${language}-${HIGHLIGHTER_VERSION}-${BLOCKS_VERSION}`;
 
 export const formattingCacheKey = (oldBlob: string, newBlob: string, language: string): string =>
   `${oldBlob}-${newBlob}-${language}-${HIGHLIGHTER_VERSION}-${FORMATTING_VERSION}`;
@@ -335,7 +387,6 @@ interface Slot {
 
 export class HighlightService {
   private readonly dir: string;
-  private readonly outlineDir: string;
   private readonly formattingDir: string;
   private readonly workerUrl: URL;
   private readonly createWorker: (url: URL) => HighlightWorkerInstance;
@@ -344,11 +395,10 @@ export class HighlightService {
   private memoryBytes = 0;
   private readonly maxMemoryBytes: number;
   private readonly maxDiskBytes: number;
-  private readonly maxOutlineMemoryBytes: number;
-  private readonly maxOutlineDiskBytes: number;
   private readonly maxFormattingMemoryBytes: number;
   private readonly maxFormattingDiskBytes: number;
   private readonly outlineState: OutlineState;
+  private readonly blocksState: BlocksState;
   private readonly formattingState: FormattingState;
   private readonly sweepIntervalMs: number;
   private readonly diskDeps: DiskCacheDeps;
@@ -394,6 +444,8 @@ export class HighlightService {
       maxDiskBytes?: number;
       maxOutlineMemoryBytes?: number;
       maxOutlineDiskBytes?: number;
+      maxBlocksMemoryBytes?: number;
+      maxBlocksDiskBytes?: number;
       maxFormattingMemoryBytes?: number;
       maxFormattingDiskBytes?: number;
       sweepIntervalMs?: number;
@@ -414,19 +466,41 @@ export class HighlightService {
   ) {
     const baseCacheDir = options.cacheDir ?? defaultCacheDir();
     this.dir = join(baseCacheDir, "highlight");
-    this.outlineDir = join(baseCacheDir, "outline");
     this.formattingDir = join(baseCacheDir, "formatting");
     this.maxMemoryBytes = options.maxMemoryBytes ?? DEFAULT_MEMORY_BYTES;
     this.maxDiskBytes = options.maxDiskBytes ?? DEFAULT_DISK_BYTES;
-    this.maxOutlineMemoryBytes = options.maxOutlineMemoryBytes ?? DEFAULT_OUTLINE_MEMORY_BYTES;
-    this.maxOutlineDiskBytes = options.maxOutlineDiskBytes ?? DEFAULT_OUTLINE_DISK_BYTES;
     this.maxFormattingMemoryBytes =
       options.maxFormattingMemoryBytes ?? DEFAULT_FORMATTING_MEMORY_BYTES;
     this.maxFormattingDiskBytes = options.maxFormattingDiskBytes ?? DEFAULT_FORMATTING_DISK_BYTES;
-    this.outlineState = initOutlineState();
     this.formattingState = initFormattingState();
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.diskDeps = options.diskDeps ?? defaultDiskCacheDeps;
+    const shared = { sweepIntervalMs: this.sweepIntervalMs, diskDeps: this.diskDeps };
+    this.outlineState = {
+      store: new BlobStore({
+        ...shared,
+        dir: join(baseCacheDir, "outline"),
+        maxEntries: OUTLINE_MEMORY_ENTRIES,
+        maxMemoryBytes: options.maxOutlineMemoryBytes ?? DEFAULT_OUTLINE_MEMORY_BYTES,
+        maxDiskBytes: options.maxOutlineDiskBytes ?? DEFAULT_OUTLINE_DISK_BYTES,
+        decode: decodeOutline,
+        encode: encodeOutline,
+      }),
+      inFlight: new Map(),
+      waiting: new Map(),
+    };
+    this.blocksState = {
+      store: new BlobStore({
+        ...shared,
+        dir: join(baseCacheDir, "blocks"),
+        maxEntries: BLOCKS_MEMORY_ENTRIES,
+        maxMemoryBytes: options.maxBlocksMemoryBytes ?? DEFAULT_BLOCKS_MEMORY_BYTES,
+        maxDiskBytes: options.maxBlocksDiskBytes ?? DEFAULT_BLOCKS_DISK_BYTES,
+        decode: decodeBlocks,
+      }),
+      inFlight: new Map(),
+      waiting: new Map(),
+    };
     this.maxSnippetQueueChars = options.maxSnippetQueueChars ?? MAX_SNIPPET_QUEUE_CHARS;
     this.recycleIdleMs = options.recycleIdleMs ?? RECYCLE_IDLE_MS;
     this.poolSize = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
@@ -456,8 +530,8 @@ export class HighlightService {
     if (options.scope) {
       options.scope.add(() => {
         this.memory.clear();
-        this.outlineState.memory.clear();
-        this.outlineState.memoryBytes = 0;
+        this.outlineState.store.clear();
+        this.blocksState.store.clear();
         this.formattingState.memory.clear();
         this.formattingState.memoryBytes = 0;
       });
@@ -467,10 +541,11 @@ export class HighlightService {
   private makeJob(text: string, language: string, kind: "snippet"): HighlightSnippetJob;
   private makeJob(text: string, language: string, kind: "highlight"): HighlightLinesJob;
   private makeJob(text: string, language: string, kind: "outline"): HighlightJob;
+  private makeJob(text: string, language: string, kind: "blocks"): HighlightBlocksJob;
   private makeJob(
     text: string,
     language: string,
-    kind: "highlight" | "outline" | "snippet",
+    kind: "highlight" | "outline" | "blocks" | "snippet",
   ): HighlightJob {
     return { id: this.nextId++, kind, text, language };
   }
@@ -532,6 +607,11 @@ export class HighlightService {
           this.outlineState.waiting.delete(slot.jobId);
           resolveOutline({ outline: null, failed: true });
         }
+        const resolveBlocks = this.blocksState.waiting.get(slot.jobId);
+        if (resolveBlocks) {
+          this.blocksState.waiting.delete(slot.jobId);
+          resolveBlocks({ blocks: null, failed: true });
+        }
         const resolveWaiter = this.resolveWaiting.get(slot.jobId);
         if (resolveWaiter) {
           this.resolveWaiting.delete(slot.jobId);
@@ -589,6 +669,33 @@ export class HighlightService {
           this.waiting.delete(result.id);
           resolve({ lines: result.lines ?? null, failed: false });
         }
+        return;
+      }
+
+      const resolveBlocks = this.blocksState.waiting.get(result.id);
+      if (resolveBlocks) {
+        this.blocksState.waiting.delete(result.id);
+        slot.jobId = undefined;
+        slot.pendingRetire = false;
+        const blocksOutcome: WorkerBlocksOutcome = {
+          blocks: failed ? null : (result.blocks ?? null),
+          failed,
+        };
+        // A parser trap leaves the worker's WebAssembly runtime unusable, so after
+        // any failure it is replaced before it is given another job.
+        if (failed || (result.retire && slot.retireDue)) {
+          this.retireSlot(slot, worker);
+          resolveBlocks(blocksOutcome);
+          return;
+        }
+        if (result.retire) slot.retireDue = true;
+        slot.busy = false;
+        slot.foreground = false;
+        slot.background = false;
+        worker.unref();
+        resolveBlocks(blocksOutcome);
+        this.pump();
+        this.scheduleRecycle();
         return;
       }
 
@@ -821,6 +928,9 @@ export class HighlightService {
     for (const job of this.outlineState.inFlight.values()) {
       if (job.priority === "foreground" && job.loading) return true;
     }
+    for (const job of this.blocksState.inFlight.values()) {
+      if (job.priority === "foreground" && job.loading) return true;
+    }
     for (const job of this.formattingState.inFlight.values()) {
       if (job.priority === "foreground" && job.loading) return true;
     }
@@ -999,7 +1109,7 @@ export class HighlightService {
 
   /** Whether `outline` would answer from memory, without reading the blob. */
   holdsOutline(blob: string, language: string): boolean {
-    return this.outlineState.memory.has(outlineCacheKey(blob, language));
+    return this.outlineState.store.has(outlineCacheKey(blob, language));
   }
 
   /**
@@ -1024,10 +1134,9 @@ export class HighlightService {
     }
     if (!hasOutlineForLanguage(language)) return Promise.resolve(null);
     const key = outlineCacheKey(blob, language);
-    const remembered = this.outlineState.memory.get(key);
+    const remembered = this.outlineState.store.recall(key);
     if (remembered !== undefined) {
-      this.rememberOutline(key, remembered.symbols, remembered.bytes);
-      return Promise.resolve(toBlobOutline(blob, language, remembered.symbols));
+      return Promise.resolve(toBlobOutline(blob, language, remembered.value));
     }
     const pendingOutline = this.outlineState.inFlight.get(key);
     if (pendingOutline) {
@@ -1081,12 +1190,9 @@ export class HighlightService {
           const joined = await hlPending.outlineJoin;
           if (joined !== undefined) return joined;
         }
-        const afterWait = this.outlineState.memory.get(key);
-        if (afterWait !== undefined) {
-          this.rememberOutline(key, afterWait.symbols, afterWait.bytes);
-          return afterWait.symbols;
-        }
-        const cached = await this.fromOutlineDisk(key);
+        const afterWait = this.outlineState.store.recall(key);
+        if (afterWait !== undefined) return afterWait.value;
+        const cached = await this.outlineState.store.read(key);
         if (cached !== undefined) return cached;
 
         const hlNow = this.inFlight.get(hlKey);
@@ -1127,7 +1233,7 @@ export class HighlightService {
         }
 
         if (text === null) {
-          this.rememberOutline(key, null, 4);
+          this.outlineState.store.remember(key, null, 4);
           return null;
         }
         if (text.length > MAX_HIGHLIGHT_CHARS) {
@@ -1157,6 +1263,83 @@ export class HighlightService {
       })
       .catch(() => undefined);
     return job.then((symbols) => toBlobOutline(blob, language, symbols));
+  }
+
+  /**
+   * `blob`'s blocks as `language`, from memory, disk (`cacheDir()/blocks/`) or a worker job of
+   * their own: they never wait for a highlight job, and no other job computes them.
+   *
+   * `null` when the language has no block query, the blob is binary (`load()` resolves to
+   * `null`), over `MAX_HIGHLIGHT_CHARS`, or parses too badly. Rejects with
+   * `BlocksUnavailableError` when the worker or `load()` fails, or the service stops.
+   */
+  blocks(
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    priority: HighlightPriority = "foreground",
+  ): Promise<CodeBlock[] | null> {
+    if (this.stopping) {
+      return Promise.reject(new BlocksUnavailableError("Block service is stopping"));
+    }
+    if (!hasBlocksForLanguage(language)) return Promise.resolve(null);
+    const { store, inFlight } = this.blocksState;
+    const key = blocksCacheKey(blob, language);
+    const remembered = store.recall(key);
+    if (remembered !== undefined) return Promise.resolve(remembered.value);
+    const pending = inFlight.get(key);
+    if (pending) {
+      if (priority === "foreground" && pending.priority === "background") {
+        pending.priority = "foreground";
+        this.promoteJob(pending.queued);
+      }
+      return pending.promise;
+    }
+
+    const entry: InFlightBlocksJob = {
+      priority,
+      promise: Promise.resolve(null),
+      loading: true,
+    };
+    const job = (async (): Promise<CodeBlock[] | null> => {
+      try {
+        const cached = await store.read(key);
+        if (cached !== undefined) return cached;
+        let text: string | null;
+        try {
+          text = await load();
+        } catch (err) {
+          throw new BlocksUnavailableError(
+            err instanceof Error ? err.message : "Failed to load blob for blocks",
+          );
+        }
+        if (text === null) {
+          store.remember(key, null, 4);
+          return null;
+        }
+        if (text.length > MAX_HIGHLIGHT_CHARS) return store.store(key, null, !this.stopping);
+        entry.loading = false;
+        const outcome = await this.computeBlocks(text, language, entry);
+        if (outcome.failed) throw new BlocksUnavailableError("Blocks worker job failed");
+        return store.store(key, outcome.blocks, !this.stopping);
+      } finally {
+        entry.loading = false;
+      }
+    })();
+
+    entry.promise = job;
+    inFlight.set(key, entry);
+    if (priority === "foreground") {
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+    }
+    void job
+      .finally(() => {
+        inFlight.delete(key);
+        this.pump();
+      })
+      .catch(() => undefined);
+    return job;
   }
 
   /**
@@ -1512,6 +1695,7 @@ export class HighlightService {
       const item = this.queue.shift();
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
+      item?.resolveBlocks?.({ blocks: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
       item?.resolveFlow?.({ flowResult: null, failed: true });
       item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
@@ -1520,6 +1704,7 @@ export class HighlightService {
       const item = this.backgroundQueue.shift();
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
+      item?.resolveBlocks?.({ blocks: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
       item?.resolveFlow?.({ flowResult: null, failed: true });
       item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
@@ -1543,6 +1728,10 @@ export class HighlightService {
       this.outlineState.waiting.delete(id);
       resolveOutline({ outline: null, failed: true });
     }
+    for (const [id, resolveBlocks] of this.blocksState.waiting) {
+      this.blocksState.waiting.delete(id);
+      resolveBlocks({ blocks: null, failed: true });
+    }
     for (const [id, resolveWaiter] of this.resolveWaiting) {
       this.resolveWaiting.delete(id);
       resolveWaiter({ resolved: null, failed: true });
@@ -1557,8 +1746,8 @@ export class HighlightService {
     }
     this.snippetQueueChars = 0;
     this.memory.clear();
-    this.outlineState.memory.clear();
-    this.outlineState.memoryBytes = 0;
+    this.outlineState.store.clear();
+    this.blocksState.store.clear();
     this.formattingState.memory.clear();
     this.formattingState.memoryBytes = 0;
     this.snippetCache.clear();
@@ -1583,35 +1772,6 @@ export class HighlightService {
         touchEntry(file, this.diskDeps);
         this.remember(key, parsed, raw.length);
         return parsed;
-      }
-    } catch (err) {
-      if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") {
-        return undefined;
-      }
-      /* unreadable or corrupt cache entry: recompute */
-    }
-    return undefined;
-  }
-
-  private async fromOutlineDisk(key: string): Promise<ServerOutlineSymbol[] | null | undefined> {
-    try {
-      const file = join(this.outlineDir, `${key}.json`);
-      const raw = await readFile(file, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed === null || Array.isArray(parsed)) {
-        touchEntry(file, this.diskDeps);
-        this.rememberOutline(key, parsed, raw.length);
-        return parsed;
-      }
-      if (typeof parsed === "object" && "symbols" in parsed && Array.isArray(parsed.symbols)) {
-        const imports =
-          "imports" in parsed && Array.isArray(parsed.imports) ? parsed.imports : undefined;
-        const exports =
-          "exports" in parsed && Array.isArray(parsed.exports) ? parsed.exports : undefined;
-        const attached = attachOutlineBindings(parsed.symbols, imports, exports);
-        touchEntry(file, this.diskDeps);
-        this.rememberOutline(key, attached, raw.length);
-        return attached;
       }
     } catch (err) {
       if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") {
@@ -1659,25 +1819,7 @@ export class HighlightService {
     key: string,
     outline: OutlineWithBindings | null,
   ): ServerOutlineSymbol[] | null {
-    const payload =
-      outline !== null && (outline.imports !== undefined || outline.exports !== undefined)
-        ? {
-            symbols: Array.from(outline),
-            ...(outline.imports !== undefined ? { imports: outline.imports } : {}),
-            ...(outline.exports !== undefined ? { exports: outline.exports } : {}),
-          }
-        : outline;
-    const json = JSON.stringify(payload);
-    this.rememberOutline(key, outline, json.length);
-    if (!this.stopping) {
-      try {
-        writeFileAtomic(join(this.outlineDir, `${key}.json`), json, this.diskDeps);
-      } catch {
-        /* an unwritable cache directory: the memory cache still serves this process */
-      }
-      this.sweepOutlineSoon();
-    }
-    return outline;
+    return this.outlineState.store.store(key, outline, !this.stopping);
   }
 
   private storeFormatting(
@@ -1705,13 +1847,6 @@ export class HighlightService {
     sweepCacheDir(this.dir, this.maxDiskBytes, this.diskDeps);
   }
 
-  private sweepOutlineSoon(): void {
-    const now = Date.now();
-    if (now - this.outlineState.lastSweep < this.sweepIntervalMs) return;
-    this.outlineState.lastSweep = now;
-    sweepCacheDir(this.outlineDir, this.maxOutlineDiskBytes, this.diskDeps);
-  }
-
   private sweepFormattingSoon(): void {
     const now = Date.now();
     if (now - this.formattingState.lastSweep < this.sweepIntervalMs) return;
@@ -1737,28 +1872,6 @@ export class HighlightService {
       if (oldest.done) break;
       this.memoryBytes -= this.memory.get(oldest.value)?.bytes ?? 0;
       this.memory.delete(oldest.value);
-    }
-  }
-
-  private rememberOutline(key: string, symbols: ServerOutlineSymbol[] | null, bytes: number): void {
-    const mem = this.outlineState.memory;
-    const previous = mem.get(key);
-    if (previous) {
-      mem.delete(key);
-      this.outlineState.memoryBytes -= previous.bytes;
-    }
-    mem.set(key, { symbols, bytes });
-    this.outlineState.memoryBytes += bytes;
-
-    while (
-      mem.size > 1 &&
-      (mem.size > OUTLINE_MEMORY_ENTRIES ||
-        this.outlineState.memoryBytes > this.maxOutlineMemoryBytes)
-    ) {
-      const oldest = mem.keys().next();
-      if (oldest.done) break;
-      this.outlineState.memoryBytes -= mem.get(oldest.value)?.bytes ?? 0;
-      mem.delete(oldest.value);
     }
   }
 
@@ -1802,7 +1915,7 @@ export class HighlightService {
     const hasOutline = hasOutlineForLanguage(language);
     const fullOutKey = hasOutline ? outlineCacheKey(blob, language) : null;
     const cachedOutline =
-      fullOutKey !== null ? this.outlineState.memory.get(fullOutKey) : undefined;
+      fullOutKey !== null ? this.outlineState.store.peek(fullOutKey) : undefined;
     const lazyOutline = text.length > LAZY_OUTLINE_THRESHOLD_CHARS;
     const outKey =
       fullOutKey !== null && cachedOutline === undefined && !lazyOutline ? fullOutKey : null;
@@ -1868,7 +1981,7 @@ export class HighlightService {
           },
         );
         void outlinePromise.catch(() => undefined);
-        if (!existingOutline && !this.outlineState.memory.has(outKey)) {
+        if (!existingOutline && !this.outlineState.store.has(outKey)) {
           const outlineEntry: InFlightOutlineJob = {
             priority: entry.priority,
             promise: outlinePromise,
@@ -1887,7 +2000,7 @@ export class HighlightService {
       } else if (!hasOutline) {
         resolveOutlineJoin?.(null);
       } else if (cachedOutline !== undefined) {
-        resolveOutlineJoin?.(cachedOutline.symbols);
+        resolveOutlineJoin?.(cachedOutline.value);
       } else {
         resolveOutlineJoin?.(undefined);
       }
@@ -1931,6 +2044,33 @@ export class HighlightService {
         outlineKey: outKey,
         skipCount: 0,
         resolveOutline: (outcome) => {
+          entry.queued = undefined;
+          resolve(outcome);
+        },
+      };
+      entry.queued = queued;
+      if (entry.priority === "foreground") {
+        this.backgroundReady = false;
+        this.cancelBackgroundTimer();
+        this.queue.push(queued);
+      } else {
+        this.backgroundQueue.push(queued);
+      }
+      this.pump();
+    });
+  }
+
+  private computeBlocks(
+    text: string,
+    language: string,
+    entry: InFlightBlocksJob,
+  ): Promise<WorkerBlocksOutcome> {
+    if (this.stopping) return Promise.resolve({ blocks: null, failed: true });
+    return new Promise((resolve) => {
+      const queued: QueuedBlobJob = {
+        job: this.makeJob(text, language, "blocks"),
+        skipCount: 0,
+        resolveBlocks: (outcome) => {
           entry.queued = undefined;
           resolve(outcome);
         },
@@ -2077,9 +2217,9 @@ export class HighlightService {
 
         if (!candidate) break;
         if (candidate.job.kind === "outline" && candidate.outlineKey) {
-          const mem = this.outlineState.memory.get(candidate.outlineKey);
+          const mem = this.outlineState.store.peek(candidate.outlineKey);
           if (mem !== undefined) {
-            candidate.resolveOutline?.({ outline: mem.symbols, failed: false });
+            candidate.resolveOutline?.({ outline: mem.value, failed: false });
             continue;
           }
         }
@@ -2104,6 +2244,11 @@ export class HighlightService {
         if (dispatchedBlob.resolveOutline) {
           this.outlineState.waiting.set(dispatchedBlob.job.id, (outcome) =>
             dispatchedBlob.resolveOutline?.(outcome),
+          );
+        }
+        if (dispatchedBlob.resolveBlocks) {
+          this.blocksState.waiting.set(dispatchedBlob.job.id, (outcome) =>
+            dispatchedBlob.resolveBlocks?.(outcome),
           );
         }
         if (dispatchedBlob.resolveResolve) {

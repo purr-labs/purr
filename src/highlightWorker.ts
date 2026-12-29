@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 
-import type { LineRun } from "@purr/api-types";
+import type { CodeBlock, LineRun } from "@purr/api-types";
 import {
   createEngine,
   type HighlightEngine,
@@ -49,6 +49,13 @@ export interface HighlightOutlineJob {
   language: string;
 }
 
+export interface HighlightBlocksJob {
+  id: number;
+  kind: "blocks";
+  text: string;
+  language: string;
+}
+
 export interface HighlightResolveJob {
   id: number;
   kind: "resolve";
@@ -80,6 +87,7 @@ export type HighlightJob =
   | HighlightLinesJob
   | HighlightSnippetJob
   | HighlightOutlineJob
+  | HighlightBlocksJob
   | HighlightResolveJob
   | HighlightFlowJob
   | HighlightFormattingJob;
@@ -102,6 +110,7 @@ export interface HighlightResult {
   outline?: ServerOutlineSymbol[] | null;
   imports?: OutlineImport[];
   exports?: OutlineExport[];
+  blocks?: CodeBlock[] | null;
   outlinePending?: boolean;
   resolved?: ScopeResolveResult | null;
   flowResult?: HighlightFlowEngineResult | null;
@@ -259,6 +268,17 @@ export const handleJob = async (
       postReply(result);
       return;
     }
+    if (job.kind === "blocks") {
+      const blocks = await eng.extractBlocks(job.text, job.language);
+      const loadedGrammars = eng.loadedGrammars();
+      const result: HighlightResult =
+        blocks !== null && jobChars > retireThresholdChars
+          ? { id: job.id, blocks, retire: true, loadedGrammars }
+          : { id: job.id, blocks, loadedGrammars };
+      postReply(result);
+      return;
+    }
+
     if (job.kind === "outline") {
       const outline = await eng.extractOutline(job.text, job.language);
       const loadedGrammars = eng.loadedGrammars();

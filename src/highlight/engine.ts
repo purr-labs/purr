@@ -140,7 +140,7 @@ interface LoadedGrammar {
   injectionsQuery?: Query;
   outlineQuery?: Query | null;
   localsQuery?: Query | null;
-  blocksQuery?: Query | null;
+  blocksQuery?: Query;
 }
 
 const createParseCallback =
@@ -1030,16 +1030,12 @@ export const createEngine = ({
     }
   };
 
-  /** Compiled on first use, as the outline query is, so a broken one fails only blocks. */
-  const getBlocksQuery = (grammar: LoadedGrammar, source: string): Query | null => {
-    if (grammar.blocksQuery !== undefined) return grammar.blocksQuery;
-    try {
-      grammar.blocksQuery = new Query(grammar.lang, source);
-    } catch {
-      grammar.blocksQuery = null;
-    }
-    return grammar.blocksQuery;
-  };
+  /**
+   * Compiled on first use, so a broken one fails only blocks. A failure is thrown, never answered
+   * as "no blocks": it can also come from a runtime another file broke, and `null` is cached.
+   */
+  const getBlocksQuery = (grammar: LoadedGrammar, source: string): Query =>
+    (grammar.blocksQuery ??= new Query(grammar.lang, source));
 
   const runHighlightAndOutline = async (
     code: string,
@@ -1322,7 +1318,6 @@ export const createEngine = ({
 
       const hostGrammar = await loadGrammar(grammarId);
       const blocksQuery = getBlocksQuery(hostGrammar, source);
-      if (!blocksQuery) return null;
 
       // A line too long to parse is left out of the input, so its blocks would be wrong.
       const { input, long } = prepareInput(text);

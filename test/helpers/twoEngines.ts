@@ -335,7 +335,7 @@ const filesUnder = (
  */
 export const SHARED = {
   state: [PROVIDERS_DIR, "storage.json", "ui", "whitespace-mode.json"],
-  cache: [PROVIDERS_DIR, "dependencies", "formatting", "highlight", "moves", "outline"],
+  cache: [PROVIDERS_DIR, "blocks", "dependencies", "formatting", "highlight", "moves", "outline"],
 } as const;
 
 /** Whether an event is `host`'s: it names a locator of that host. */

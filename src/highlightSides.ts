@@ -7,7 +7,13 @@
 // only when the highlight cache (keyed by blob oid) misses: a cache hit costs
 // no git at all. A miss sizes the blob first, and one past the file view's
 // limit (`MAX_BLOB_VIEW_BYTES`) is never read: it is answered unhighlighted.
-import type { DiffResponse, HighlightPayload, LineRun } from "@purr/api-types";
+import type {
+  BlocksPayload,
+  CodeBlock,
+  DiffResponse,
+  HighlightPayload,
+  LineRun,
+} from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { isOid } from "@purr/scope";
 
@@ -132,6 +138,12 @@ export interface Highlighter {
   ) => Promise<ServerBlobOutline | null>;
   /** Whether `outline` would answer from memory, without reading the blob. */
   holdsOutline?: (blob: string, language: string) => boolean;
+  blocks?: (
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    priority?: HighlightPriority,
+  ) => Promise<CodeBlock[] | null>;
   resolve?: (
     blob: string,
     language: string,
@@ -198,6 +210,13 @@ export const createHighlightSides = (
     sides: HighlightSide[],
     knownRevs?: HighlightKnownRevs,
   ) => Promise<boolean[]>;
+  /** Each side's blocks, in order; null for a side with no file at its rev. */
+  blocks: (
+    dir: string,
+    sides: HighlightSide[],
+    priority?: HighlightPriority,
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<(BlocksPayload | null)[]>;
   /** Resolves the binding and member chain at `(line, column)` on `side`, at foreground priority (§3.1). */
   resolve: (
     dir: string,
@@ -567,6 +586,23 @@ export const createHighlightSides = (
         if (settled.status === "rejected") throw settled.reason;
         return settled.value;
       }),
+    blocks: async (dir, sides, priority = "foreground", knownRevs) => {
+      if (!service.blocks) return sides.map(() => null);
+      const blocksFn = service.blocks.bind(service);
+      const resolvedSides = await resolveRevs(dir, sides, knownRevs);
+      await resolve(dir, resolvedSides);
+      return Promise.all(
+        resolvedSides.map(async (side): Promise<BlocksPayload | null> => {
+          const blob = resolved.peek(keyOf(dir, side))?.value;
+          const oid = blob?.oid;
+          if (!oid) return null;
+          const language = languageFor(side.path);
+          if (!language || blob.generated) return { blob: oid, language, blocks: null };
+          const blocks = await blocksFn(oid, language, () => textOf(oid, dir), priority);
+          return { blob: oid, language, blocks };
+        }),
+      );
+    },
     resolve: async (dir, side, line, column, knownRevs, query, beforeLargeParse) => {
       if (!service.resolve) return null;
       const resolveFn = service.resolve.bind(service);

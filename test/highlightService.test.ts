@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
@@ -23,9 +23,16 @@ import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { CRASH_MARKER } from "./helpers/crashOnFirstJob.ts";
 import { defaultDiskCacheDeps } from "../src/diskCache.ts";
+import { createEngine } from "../src/highlight/engine.ts";
 import { grammarForLanguage, type GrammarId } from "../src/highlight/policy.ts";
-import { HighlightService, MAX_SNIPPET_QUEUE_CHARS } from "../src/highlightService.ts";
 import {
+  blocksCacheKey,
+  BlocksUnavailableError,
+  HighlightService,
+  MAX_SNIPPET_QUEUE_CHARS,
+} from "../src/highlightService.ts";
+import {
+  handleJob,
   resolveGrammarsDir,
   resolveRuntimeWasm,
   WORKER_RETIRE_THRESHOLD_CHARS,
@@ -1732,4 +1739,283 @@ void test("priority: outlines a click brings forward wait their turn afresh", as
   harness.step();
   const order = harness.dispatched.map((job) => job.text);
   assert.ok(order.indexOf("shown") !== -1 && order.indexOf("shown") <= 4, order.join(", "));
+});
+
+const FUNCTION_SOURCE = "function f() {\n  return 1;\n}\n";
+
+/** Real workers, with every job they are sent. */
+const recordingWorkers = () => {
+  const jobs: HighlightJob[] = [];
+  const built: Worker[] = [];
+  const createWorker = (url: URL): Worker => {
+    const worker = new Worker(url);
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = (message: HighlightJob | { type: "warm" }) => {
+      if (!("type" in message)) jobs.push(message);
+      post(message);
+    };
+    built.push(worker);
+    return worker;
+  };
+  const blockJobs = () => jobs.filter((job) => job.kind === "blocks");
+  return { jobs, built, blockJobs, createWorker };
+};
+
+const blockService = (
+  t: TestContext,
+  options: ConstructorParameters<typeof HighlightService>[0] = {},
+) => {
+  const workers = recordingWorkers();
+  const cacheDir = options.cacheDir ?? tmpDir(t, "purr-blocks-");
+  const service = new HighlightService({
+    poolSize: 1,
+    createWorker: workers.createWorker,
+    ...options,
+    cacheDir,
+  });
+  t.after(() => service.stop());
+  return { service, cacheDir, ...workers };
+};
+
+const loading = (source: string | null) => {
+  const load = () => {
+    load.calls++;
+    return Promise.resolve(source);
+  };
+  load.calls = 0;
+  return load;
+};
+
+void test("blocks: the first call runs one job and the next none", async (t) => {
+  const { service, blockJobs } = blockService(t);
+  const load = loading(FUNCTION_SOURCE);
+  const first = await service.blocks("b1", "typescript", load);
+  assert.equal(first?.[0]?.kind, "function");
+  assert.deepEqual(await service.blocks("b1", "typescript", load), first);
+  assert.equal(blockJobs().length, 1);
+  assert.equal(load.calls, 1);
+});
+
+void test("blocks: two calls at once share one job", async (t) => {
+  const { service, blockJobs } = blockService(t);
+  const load = loading(FUNCTION_SOURCE);
+  const [a, b] = await Promise.all([
+    service.blocks("b1", "typescript", load),
+    service.blocks("b1", "typescript", load),
+  ]);
+  assert.ok(a);
+  assert.equal(a, b);
+  assert.equal(blockJobs().length, 1);
+  assert.equal(load.calls, 1);
+});
+
+void test("blocks: a new service reads the answer from disk", async (t) => {
+  const first = blockService(t);
+  const blocks = await first.service.blocks("b1", "typescript", loading(FUNCTION_SOURCE));
+  assert.deepEqual(readdirSync(join(first.cacheDir, "blocks")), [
+    `${blocksCacheKey("b1", "typescript")}.json`,
+  ]);
+  await first.service.stop();
+  const second = blockService(t, { cacheDir: first.cacheDir });
+  const load = loading("SOMETHING ELSE");
+  assert.deepEqual(await second.service.blocks("b1", "typescript", load), blocks);
+  assert.equal(load.calls, 0);
+  assert.equal(second.jobs.length, 0);
+});
+
+void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", async (t) => {
+  const cacheDir = tmpDir(t, "purr-blocks-corrupt-");
+  const at = { line: 1, column: 0 };
+  const good = { kind: "function", start: at, openerEnd: at, close: 3, parent: null };
+  const mark = { line: 1, column: 0, length: 1 };
+  const entries = [
+    "",
+    '[{"kind":"func',
+    "{}",
+    '"blocks"',
+    ...[
+      null,
+      { ...good, kind: "nonsense" },
+      { ...good, start: { line: "1", column: 0 } },
+      { ...good, start: { line: 0, column: 0 } },
+      { ...good, openerEnd: undefined },
+      { ...good, close: 1.5 },
+      { ...good, parent: 0 },
+      { ...good, parent: undefined },
+      { ...good, named: "yes" },
+      { ...good, elseOf: 7 },
+      { ...good, marks: [mark] },
+      { ...good, marks: [mark, { line: 1, column: -1, length: 1 }] },
+    ].map((block) => JSON.stringify([block])),
+  ];
+  mkdirSync(join(cacheDir, "blocks"), { recursive: true });
+  for (const [n, entry] of entries.entries()) {
+    writeFileSync(join(cacheDir, "blocks", `${blocksCacheKey(`c${n}`, "typescript")}.json`), entry);
+  }
+  const { service } = blockService(t, { cacheDir });
+  for (const [n, entry] of entries.entries()) {
+    const blocks = await service.blocks(`c${n}`, "typescript", loading(FUNCTION_SOURCE));
+    assert.equal(blocks?.[0]?.close, 3, entry);
+    assert.equal(blocks?.[0]?.named, true, entry);
+  }
+});
+
+void test("blocks: a null answer is remembered", async (t) => {
+  const { service, cacheDir, blockJobs } = blockService(t);
+  const binary = loading(null);
+  assert.equal(await service.blocks("bin", "typescript", binary), null);
+  assert.equal(await service.blocks("bin", "typescript", binary), null);
+  assert.equal(binary.calls, 1);
+  // A line too long to parse: the worker answers null, which is kept on disk too.
+  const long = loading(`const a = "${"x".repeat(3_000)}";\n`);
+  assert.equal(await service.blocks("long", "typescript", long), null);
+  assert.equal(await service.blocks("long", "typescript", long), null);
+  assert.equal(long.calls, 1);
+  assert.equal(blockJobs().length, 1);
+  assert.ok(existsSync(join(cacheDir, "blocks", `${blocksCacheKey("long", "typescript")}.json`)));
+});
+
+void test("blocks: an unsupported language never loads the text", async (t) => {
+  const { service, jobs } = blockService(t);
+  const load = loading("fn main() {\n}\n");
+  assert.equal(await service.blocks("r", "rust", load), null);
+  assert.equal(load.calls, 0);
+  assert.equal(jobs.length, 0);
+});
+
+void test("blocks: the memory and disk caches stay under their byte caps", async (t) => {
+  const { service, cacheDir, blockJobs } = blockService(t, {
+    maxBlocksMemoryBytes: 200,
+    maxBlocksDiskBytes: 500,
+    sweepIntervalMs: 0,
+  });
+  for (let n = 0; n < 6; n++) {
+    await service.blocks(`m${n}`, "typescript", loading(FUNCTION_SOURCE));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  const dir = join(cacheDir, "blocks");
+  assert.ok(dirBytes(dir) <= 500, `${dirBytes(dir)} bytes on disk`);
+  rmSync(dir, { recursive: true, force: true });
+  await service.blocks("m0", "typescript", loading(FUNCTION_SOURCE));
+  assert.equal(blockJobs().length, 7, "the oldest entry left memory");
+});
+
+void test(
+  "blocks: a worker crash rejects, and the next call works",
+  { timeout: 5000 },
+  async (t) => {
+    rmSync(CRASH_MARKER, { force: true });
+    t.after(() => rmSync(CRASH_MARKER, { force: true }));
+    const { service } = blockService(t, {
+      workerUrl: new URL("./helpers/crashingHighlightWorker.ts", import.meta.url),
+    });
+    const load = loading(FUNCTION_SOURCE);
+    await assert.rejects(service.blocks("k", "typescript", load), BlocksUnavailableError);
+    assert.equal((await service.blocks("k", "typescript", load))?.length, 1);
+  },
+);
+
+void test("blocks: a failed load rejects and is not remembered", async (t) => {
+  const { service } = blockService(t);
+  await assert.rejects(
+    service.blocks("l", "typescript", () => Promise.reject(new Error("git failed"))),
+    BlocksUnavailableError,
+  );
+  assert.equal((await service.blocks("l", "typescript", loading(FUNCTION_SOURCE)))?.length, 1);
+});
+
+// The TypeScript grammar traps on this, which leaves the worker's whole WebAssembly runtime
+// unusable: every later job in it fails.
+void test("blocks: a parser trap replaces the worker, so the next job works", async (t) => {
+  const { service, built } = blockService(t);
+  const trap = 'x = f<typeof import("a")>();\n'.repeat(4_000);
+  await assert.rejects(service.blocks("trap", "typescript", loading(trap)), BlocksUnavailableError);
+  assert.equal((await service.blocks("ok", "typescript", loading(FUNCTION_SOURCE)))?.length, 1);
+  assert.match((await service.highlight("h", "typescript", loading(FUNCTION_SOURCE)))![0]!, /hl-/);
+  assert.equal(built.length, 2);
+});
+
+// A trap in another job leaves the worker just as unusable. A `null` from it would be kept for good.
+void test("blocks: a worker broken by another job never answers null", async (t) => {
+  const { service } = blockService(t);
+  const trap = 'x = f<typeof import("a")>();\n'.repeat(4_000);
+  await service.highlight("trap", "typescript", loading(trap));
+  const load = loading(FUNCTION_SOURCE);
+  const first = await service.blocks("ok", "typescript", load).catch(() => "failed");
+  assert.notEqual(first, null);
+  assert.equal((await service.blocks("ok", "typescript", load))?.length, 1);
+});
+
+void test("blocks: a foreground call promotes a waiting background one", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-blocks-promote-"),
+    poolSize: 1,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+  const running = service.highlight("running", "typescript", loading("running\n"));
+  await waitFor(() => harness.dispatched.length === 1);
+  const first = service.blocks("one", "typescript", loading("one\n"), "background");
+  const second = service.blocks("two", "typescript", loading("two\n"), "background");
+  // Both are past their disk miss and queued.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const promoted = service.blocks("two", "typescript", loading("unused\n"));
+  harness.releaseAll();
+  await Promise.all([running, first, second, promoted]);
+  assert.deepEqual(
+    harness.dispatched.map((job) => job.text),
+    ["running\n", "two\n", "one\n"],
+  );
+});
+
+void test("blocks: highlighting and outlines never start a blocks job", async (t) => {
+  const { service, jobs, blockJobs, cacheDir } = blockService(t);
+  await service.highlight("b", "typescript", loading(FUNCTION_SOURCE));
+  await service.outline("b", "typescript", loading(FUNCTION_SOURCE));
+  await service.outline("o", "typescript", loading(FUNCTION_SOURCE));
+  assert.ok(jobs.length > 0);
+  assert.equal(blockJobs().length, 0);
+  assert.equal(existsSync(join(cacheDir, "blocks")), false);
+});
+
+void test("blocks: stopping rejects running, queued and later calls", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-blocks-stop-"),
+    poolSize: 1,
+    createWorker: harness.createWorker,
+  });
+  const running = service.blocks("one", "typescript", loading("one\n"));
+  const queued = service.blocks("two", "typescript", loading("two\n"));
+  const rejected = Promise.all([
+    assert.rejects(running, BlocksUnavailableError),
+    assert.rejects(queued, BlocksUnavailableError),
+  ]);
+  await waitFor(() => harness.dispatched.length === 1);
+  await service.stop();
+  await rejected;
+  await assert.rejects(
+    service.blocks("three", "typescript", loading("three\n")),
+    BlocksUnavailableError,
+  );
+});
+
+void test("blocks: a job over the retire threshold marks its worker for retiring", async () => {
+  const replies: HighlightResult[] = [];
+  const engine = createEngine({
+    grammarsDir: testGrammarsDir(),
+    runtimeWasm: resolveRuntimeWasm(),
+  });
+  const run = (id: number, source: string) =>
+    handleJob({ id, kind: "blocks", text: source, language: "typescript" }, engine, (reply) => {
+      if (!("type" in reply)) replies.push(reply);
+    });
+  await run(1, FUNCTION_SOURCE);
+  await run(2, FUNCTION_SOURCE.repeat(WORKER_RETIRE_THRESHOLD_CHARS / FUNCTION_SOURCE.length + 1));
+  assert.equal(replies[0]?.blocks?.length, 1);
+  assert.equal(replies[0]?.retire, undefined);
+  assert.equal(replies[1]?.retire, true);
 });

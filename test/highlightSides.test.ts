@@ -804,3 +804,63 @@ void test("which paths are files is one git read, kept for the outlines that fol
   await sides.outline("/repo", [paths[2]!]);
   assert.deepEqual(calls.blobsAt, [["h.ts", "h.tsx", "h/index.ts"]]);
 });
+
+void test("blocks: each side's blocks by blob, and none unread for a generated or unsupported one", async () => {
+  const { deps, calls } = fakeGit(
+    {
+      "c1:a.ts": "oid-a",
+      "c1:dist/app.min.js": "oid-min",
+      "c1:notes.xyz": "oid-x",
+      "c1:bin.ts": "oid-bin",
+      "c1:big.ts": "oid-big",
+    },
+    { "oid-a": "source", "oid-bin": "abc\0def" },
+  );
+  const asked: { blob: string; language: string; text: string | null; priority?: string }[] = [];
+  const service = {
+    ...fakeService(),
+    blocks: async (
+      blob: string,
+      language: string,
+      load: () => Promise<string | null>,
+      priority?: "foreground" | "background",
+    ) => {
+      const text = await load();
+      asked.push({ blob, language, text, priority });
+      return text === null ? null : [];
+    },
+  };
+  // Past the size limit: `blobContent` answers null without reading it.
+  const blobContent: HighlightSidesDeps["blobContent"] = (oid, dir) =>
+    oid === "oid-big" ? Promise.resolve(null) : deps.blobContent(oid, dir);
+  const sides = createHighlightSides(
+    service,
+    { ...deps, blobContent },
+    { scope: createDisposerScope() },
+  );
+  const answers = await sides.blocks(
+    "/repo",
+    ["a.ts", "gone.ts", "dist/app.min.js", "notes.xyz", "bin.ts", "big.ts"].map((path) => ({
+      rev: "c1",
+      path,
+    })),
+    "background",
+  );
+  assert.deepEqual(answers, [
+    { blob: "oid-a", language: "typescript", blocks: [] },
+    null,
+    { blob: "oid-min", language: "javascript", blocks: null },
+    { blob: "oid-x", language: null, blocks: null },
+    { blob: "oid-bin", language: "typescript", blocks: null },
+    { blob: "oid-big", language: "typescript", blocks: null },
+  ]);
+  assert.deepEqual(asked.map((call) => call.blob).toSorted(), ["oid-a", "oid-big", "oid-bin"]);
+  assert.ok(asked.every((call) => call.priority === "background"));
+  assert.deepEqual(calls.blobContent.toSorted(), ["oid-a", "oid-bin"]);
+});
+
+void test("blocks: a highlighter without them answers null for every side", async () => {
+  const { deps } = fakeGit({}, {});
+  const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
+  assert.deepEqual(await sides.blocks("/repo", [{ rev: "c1", path: "a.ts" }]), [null]);
+});
