@@ -83,15 +83,20 @@
 (object) @block.object @body
 (array) @block.array @body
 
-; What a test suite is given: `describe("…", () => { … })`. After the functions, to win over them.
+; What a test suite is given: `describe("…", () => { … })`. It can be in
+; parentheses. These come after the functions, to win over them. The lists are flat: with one inside
+; another, some of the functions are not matched.
 ((call_expression
   function: (identifier) @_suite
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#any-of? @_suite "describe" "suite"))
 ; `describe.only(…)`, `describe.concurrent.only(…)`
 ((call_expression
@@ -103,10 +108,13 @@
     property: (_) @_mode)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#any-of? @_suite "describe" "suite")
   (#any-of? @_mode
     "only" "skip" "todo" "concurrent" "sequential" "serial" "parallel" "shuffle" "fixme"))
@@ -116,10 +124,13 @@
     function: (member_expression object: (identifier) @_suite property: (_) @_with))
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#any-of? @_suite "describe" "suite")
   (#any-of? @_with "each" "for" "if" "skipIf" "runIf" "todoIf"))
 ; `describe.only.each(…)(…)`, `describe.concurrent.only.each(…)(…)`
@@ -135,10 +146,13 @@
       property: (_) @_with))
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#any-of? @_suite "describe" "suite")
   (#any-of? @_mode
     "only" "skip" "todo" "concurrent" "sequential" "serial" "parallel" "shuffle" "fixme")
@@ -148,10 +162,13 @@
   function: (member_expression object: (identifier) @_test property: (_) @_suite)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#eq? @_test "test")
   (#any-of? @_suite "describe" "suite"))
 ; `test.describe.only(…)`, `test.describe.serial.only(…)`
@@ -166,10 +183,13 @@
     property: (_) @_mode)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body)
-      (function_expression body: (_) @body)
-      (generator_function body: (_) @body)
-    ] @block.namespace))
+      (arrow_function body: (_) @body) @block.namespace
+      (function_expression body: (_) @body) @block.namespace
+      (generator_function body: (_) @body) @block.namespace
+      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
+      (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
+    ]))
   (#eq? @_test "test")
   (#any-of? @_suite "describe" "suite")
   (#any-of? @_mode

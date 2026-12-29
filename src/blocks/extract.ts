@@ -4,13 +4,16 @@ import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
-export const BLOCKS_VERSION = "v1";
+export const BLOCKS_VERSION = "v2";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "1549d62969827ed050eae81ab30e3d6df3b87f6d36683abdd758c225ee09970b";
+  "8e2fdf62dd66419adbdaf30743e550ee00d881a99f73a26e3d7419107bb9b2ab";
 
-/** A file past either limit has no blocks at all, rather than some of them. */
+/**
+ * A file past either limit has no blocks at all, rather than some of them. Each opener in an
+ * `elsePast` counts as a block.
+ */
 export const MAX_BLOCKS = 20_000;
 export const MAX_BLOCK_DEPTH = 200;
 /**
@@ -379,7 +382,8 @@ export const extractBlocks = (
     const open = block.block.marks === undefined || candidate.kind === "case";
     if (!isDamaged(damage, from, to, open)) found.push(block);
   }
-  if (found.length > MAX_BLOCKS) return null;
+  let count = found.length;
+  if (count > MAX_BLOCKS) return null;
   found.sort((a, b) => a.from - b.from || b.to - a.to);
 
   const indexByKey = new Map(found.map(({ key }, index) => [key, index]));
@@ -394,6 +398,8 @@ export const extractBlocks = (
     open.push({ index, to, depth });
 
     setFollowed(block, key, before, indexByKey, candidates, damage);
+    count += block.elsePast?.length ?? 0;
+    if (count > MAX_BLOCKS) return null;
   }
   return found.map(({ block }) => block);
 };

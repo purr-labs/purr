@@ -1849,6 +1849,16 @@ void test("blocks: that an else is cut is read back from disk", async (t) => {
   assert.equal(load.calls, 0);
 });
 
+void test("blocks: an answer the first version left on disk is not served", async (t) => {
+  const cacheDir = tmpDir(t, "purr-blocks-version-");
+  mkdirSync(join(cacheDir, "blocks"), { recursive: true });
+  const key = blocksCacheKey("b1", "typescript").replace(/-v\d+$/, "-v1");
+  writeFileSync(join(cacheDir, "blocks", `${key}.json`), "[]");
+  const { service } = blockService(t, { cacheDir });
+  const blocks = await service.blocks("b1", "typescript", loading(FUNCTION_SOURCE));
+  assert.equal(blocks?.length, 1);
+});
+
 void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", async (t) => {
   const cacheDir = tmpDir(t, "purr-blocks-corrupt-");
   const at = { line: 1, column: 0 };

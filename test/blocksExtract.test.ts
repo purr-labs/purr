@@ -174,6 +174,46 @@ void test("the callback of a suite is a namespace, however the suite is written"
   }
 });
 
+void test("the callback of a suite can be any function, in parentheses or not", async () => {
+  const kindsOf = async (callee: string, callback: string, language: string): Promise<string[]> => {
+    const body = `${callback} {\n  check(() => {\n    go();\n  });\n}`;
+    const outlines = [body, `(${body})`].map(async (given) =>
+      outlineOf(await blocksOf(language, `${callee}("a", ${given});`)),
+    );
+    return Promise.all(outlines);
+  };
+  const suite = "namespace 1-5\n  callback 2-4";
+  for (const callee of [
+    "describe",
+    "describe.only",
+    "describe.concurrent.only",
+    "describe.each(cases)",
+    "describe.only.each(cases)",
+    "test.describe",
+    "test.describe.only",
+    "test.describe.serial.only",
+  ]) {
+    for (const callback of [
+      "() =>",
+      "x =>",
+      "function ()",
+      "function named()",
+      "function* ()",
+      "function* named()",
+    ]) {
+      for (const language of ["typescript", "tsx", "javascript"]) {
+        assert.deepEqual(
+          await kindsOf(callee, callback, language),
+          [suite, suite],
+          `${language}: ${callee} ${callback}`,
+        );
+      }
+    }
+  }
+  const plain = "callback 1-5\n  callback 2-4";
+  assert.deepEqual(await kindsOf("test.only", "() =>", "typescript"), [plain, plain]);
+});
+
 void test("only the callback a suite is given is a namespace", async () => {
   for (const language of ["typescript", "tsx", "javascript", "jsx"]) {
     const blocks = await blocksOf(language, [
@@ -874,6 +914,19 @@ void test("too many blocks give none", async () => {
   const code = (count: number): string => "if (a) {\nb()}\n".repeat(count);
   assert.equal((await blocksOf("typescript", code(MAX_BLOCKS))).length, MAX_BLOCKS);
   assert.equal(await engine.extractBlocks(code(MAX_BLOCKS + 1), "typescript"), null);
+});
+
+void test("too many skipped branches give none: each counts as a block does", async () => {
+  // One block, and an opener for the `if` and each `elif`.
+  const chain = (openers: number): string =>
+    `if a: go()\n${"elif b: go()\n".repeat(openers - 1)}else:\n    stop()\n`;
+  const [block] = await blocksOf("python", chain(MAX_BLOCKS - 1));
+  assert.equal(block!.elsePast?.length, MAX_BLOCKS - 1);
+  assert.equal(await engine.extractBlocks(chain(MAX_BLOCKS), "python"), null);
+  // One block and one opener each.
+  const pairs = (count: number): string => "if (a) go(); else {\n  stop();\n}\n".repeat(count);
+  assert.equal((await blocksOf("typescript", pairs(MAX_BLOCKS / 2))).length, MAX_BLOCKS / 2);
+  assert.equal(await engine.extractBlocks(pairs(MAX_BLOCKS / 2 + 1), "typescript"), null);
 });
 
 void test("too much nesting gives none", async () => {
