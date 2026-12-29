@@ -22,7 +22,9 @@ const next = z
   .string()
   .max(40)
   .optional()
-  .describe("For the part after another: what that one ended with, as it is.");
+  .describe(
+    "For the part after another, beside the same input: what that one ended with, as it is.",
+  );
 
 const PARTS = "A long answer comes in parts; use next for the one after.";
 
@@ -56,11 +58,17 @@ const orUnread = async (
   }
 };
 
+/** What a call reads on from, and the most bytes its answer has. */
+interface PageAsked {
+  after: string | undefined;
+  most: number;
+}
+
 /** The part of `blocks` that `after` is for, or the first; `note` is to be known before any. */
-const inPages = (blocks: readonly Material[], after: string | undefined, note = ""): ToolAnswer =>
+const inPages = (blocks: readonly Material[], { after, most }: PageAsked, note = ""): ToolAnswer =>
   blocks.length === 0 && after === undefined
     ? answered([...(note === "" ? [] : [note]), "[There are none.]"].join("\n"))
-    : pageOf(blocks, after, note);
+    : pageOf(blocks, most, after, note);
 
 /** `remark` in its block; `about` says what it is on. */
 export const remarkBlock = (
@@ -115,12 +123,12 @@ const readComments = (about: AboutChange): Tool =>
       `reviews with what they concluded, oldest first. For comments on lines of the code, use ` +
       `read_review_threads. ${PARTS}`,
     input: z.strictObject({ next }),
-    run: async ({ next: after }, signal) =>
+    run: async ({ next: after }, signal, most) =>
       await orUnread(signal, async () => {
         const { remarks, isPartial } = await about.talk();
         return inPages(
           remarks.map((remark) => remarkBlock(remark)),
-          after,
+          { after, most },
           isPartial ? "[The texts of reviews could not be read.]" : "",
         );
       }),
@@ -138,13 +146,13 @@ const readThreads = (about: AboutChange, sides: RepoSides): Tool =>
       next,
     }),
     label: ({ path = "" }) => path,
-    run: async ({ path = "", next: after }, signal) =>
+    run: async ({ path = "", next: after }, signal, most) =>
       await orUnread(signal, async () => {
         const { threads } = await about.talk();
         const blocks = threads.flatMap((thread, index) =>
           path === "" || thread.path === path ? threadBlocks(thread, index + 1, sides) : [],
         );
-        return inPages(blocks, after);
+        return inPages(blocks, { after, most });
       }),
   });
 
@@ -153,14 +161,14 @@ const readCommits = (about: AboutChange): Tool =>
     name: "read_commits",
     description: `Read the messages of the change's commits in full, oldest first. ${PARTS}`,
     input: z.strictObject({ next }),
-    run: async ({ next: after }, signal) =>
+    run: async ({ next: after }, signal, most) =>
       await orUnread(signal, async () => {
         const { commits, hasMore } = await about.commits(signal);
         const blocks = commits.map(({ oid, by, message }) =>
           material("commit", { id: oid.slice(0, ID_CHARS), by }, message.trimEnd()),
         );
         const note = "[There are more commits, which purr has not read yet.]";
-        return inPages(blocks, after, hasMore ? note : "");
+        return inPages(blocks, { after, most }, hasMore ? note : "");
       }),
   });
 
@@ -184,7 +192,7 @@ const readArtifact = ({ list, read }: NonNullable<AboutChange["artifacts"]>): To
       next,
     }),
     label: ({ key = "" }) => titles.get(key) ?? key,
-    run: async ({ key, next: after }, signal) =>
+    run: async ({ key, next: after }, signal, most) =>
       await orUnread(signal, async () => {
         if (key === undefined) {
           const { artifacts, hasMore } = await list();
@@ -193,7 +201,7 @@ const readArtifact = ({ list, read }: NonNullable<AboutChange["artifacts"]>): To
           const lines = artifactLines(artifacts).join("\n");
           return inPages(
             artifacts.length === 0 ? [] : [material("artifacts", {}, lines)],
-            after,
+            { after, most },
             hasMore ? "[There are more, which could not be read.]" : "",
           );
         }
@@ -204,7 +212,7 @@ const readArtifact = ({ list, read }: NonNullable<AboutChange["artifacts"]>): To
         const { title, by, format, text } = one;
         titles.set(key, oneLine(title));
         if (text === null) return refused("This artifact is too long, or not a text.");
-        return inPages([material("artifact", { title, by, format }, text)], after);
+        return inPages([material("artifact", { title, by, format }, text)], { after, most });
       }),
   });
 };
@@ -254,14 +262,14 @@ const readStacked = ({ list, read }: NonNullable<AboutChange["stack"]>): Tool =>
       const pr = `#${String(number)}`;
       return path === undefined ? pr : `${path} in ${pr}`;
     },
-    run: async ({ number, path, next: after }, signal) =>
+    run: async ({ number, path, next: after }, signal, most) =>
       await orUnread(signal, async () => {
         if (number === undefined) {
           const { entries, hasMore } = await list();
           const lines = stackLines(entries).join("\n");
           return inPages(
             entries.length === 0 ? [] : [material("stack", {}, lines)],
-            after,
+            { after, most },
             hasMore ? "[There are more, which purr has not read.]" : "",
           );
         }
@@ -269,7 +277,7 @@ const readStacked = ({ list, read }: NonNullable<AboutChange["stack"]>): Tool =>
         const one = await read(number, signal);
         if (one === null) return refused(`${pr} is not another pull request of this stack.`);
         const note = stackLine(number, one);
-        if (path === undefined) return inPages(saidBy(pr, one), after, note);
+        if (path === undefined) return inPages(saidBy(pr, one), { after, most }, note);
         const isIt = (key: "path" | "oldPath") => (file: StackedFile) => file[key] === path;
         const file = one.files.find(isIt("path")) ?? one.files.find(isIt("oldPath"));
         if (file === undefined) {
@@ -279,7 +287,11 @@ const readStacked = ({ list, read }: NonNullable<AboutChange["stack"]>): Tool =>
         if (file.patch === null) {
           return refused(`There is no diff of ${path}: it is binary, too long, or only renamed.`);
         }
-        return inPages([material("diff", { pr, path: file.path }, file.patch)], after, note);
+        return inPages(
+          [material("diff", { pr, path: file.path }, file.patch)],
+          { after, most },
+          note,
+        );
       }),
   });
 

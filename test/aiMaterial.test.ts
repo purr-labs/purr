@@ -2,13 +2,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { material, pageOf, plain } from "../src/ai/material.ts";
+import { material, pageOf as pageWithin, plain, type Material } from "../src/ai/material.ts";
 
-const MAX_CHARS = 60_000;
+const MOST = 60_000;
+const pageOf = (blocks: readonly Material[], next?: string, most = MOST) =>
+  pageWithin(blocks, most, next);
 
 /** How `page` says to go on, when there is more. */
 const nextOf = (page: string): string | undefined =>
-  /\n\[More follows\. Go on with next: "([^"]+)"\.\]$/.exec(page)?.[1];
+  /\n\[More follows\. Go on with the same input and next: "([^"]+)"\.\]$/.exec(page)?.[1];
 
 void test("a text is in a block that says whose it is", () => {
   const block = material("comment", { by: "mona", part: "author" }, "Two\nlines");
@@ -73,7 +75,7 @@ void test("what does not fit follows on the next page, and says whose it is ther
     assert.ok(pages < 10);
     const { text, refused } = pageOf(blocks, next);
     assert.equal(refused, false);
-    assert.ok(text.length <= MAX_CHARS, String(text.length));
+    assert.ok(text.length <= MOST, String(text.length));
     const lines = text.split("\n");
     assert.match(lines[0] ?? "", /^<comment by="user\d"( continued)?>$/);
     assert.equal(
@@ -105,14 +107,14 @@ void test("a later page is of the very texts the one before was, or none", () =>
   ] as const) {
     const { text, refused } = pageOf(blocks, after);
     assert.equal(refused, true, text.slice(0, 100));
-    assert.match(text, /Read it from the start, without next/);
+    assert.match(text, /Give the same input as before, or read it from the start, without next/);
   }
 });
 
 void test("only the page asked for is made of a text of very many lines", () => {
   const blocks = [material("artifact", {}, "\n".repeat(5_000_000))];
   const started = performance.now();
-  assert.ok(pageOf(blocks).text.length <= MAX_CHARS);
+  assert.ok(pageOf(blocks).text.length <= MOST);
   // Some tens of milliseconds, most of them for the mark; it was over a second.
   assert.ok(performance.now() - started < 700);
 });
@@ -124,4 +126,38 @@ void test("a text made to be slow to look through is not", () => {
   assert.equal(plain(`<${spaces}/${spaces}comment>`), `&lt;${spaces}/${spaces}comment>`);
   // Some milliseconds; it was seconds when each space could belong to either side of the slash.
   assert.ok(performance.now() - started < 1000);
+});
+
+void test("a page has no more bytes than its reader is shown, in any script", () => {
+  for (const [letter, most] of [
+    ["x", 10_000],
+    ["語", 10_000],
+    ["😀", 20_000],
+  ] as const) {
+    const lines = Array.from({ length: 900 }, (_, at) => `${String(at)} ${letter.repeat(60)}`);
+    const blocks = [material("artifact", { title: "Spec" }, lines.join("\n"))];
+    const seen: string[] = [];
+    let next: string | undefined;
+    do {
+      const { text } = pageOf(blocks, next, most);
+      assert.ok(Buffer.byteLength(text) <= most, String(Buffer.byteLength(text)));
+      // And not much less, or it takes more parts than it has to.
+      next = nextOf(text);
+      if (next !== undefined) assert.ok(Buffer.byteLength(text) > most - 1000);
+      seen.push(...text.split("\n").filter((line) => /^\d/.test(line)));
+    } while (next !== undefined);
+    assert.deepEqual(seen, lines);
+  }
+});
+
+void test("going on gets further, however little a page may have", () => {
+  const blocks = [material("comment", { by: "mona" }, `One\n${"語".repeat(5000)}\nLast`)];
+  let next: string | undefined;
+  let text = "";
+  for (let pages = 0; pages === 0 || next !== undefined; pages += 1) {
+    assert.ok(pages < 10);
+    ({ text } = pageOf(blocks, next, 1000));
+    next = nextOf(text);
+  }
+  assert.match(text, /\nLast\n<\/comment>$/);
 });

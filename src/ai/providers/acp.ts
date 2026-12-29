@@ -74,6 +74,8 @@ export interface AgentProviderOptions {
   asksForTools: boolean;
   /** As `AgentPreset.slowTools`. */
   slowTools: boolean;
+  /** As `AiProvider.answerBytes`. */
+  answerBytes: number;
   idle: IdleAgents;
   /** The model and effort chosen for it; null leaves its own setting alone. */
   model: string | null;
@@ -621,6 +623,7 @@ const openSession = (
 export const agentProvider = (options: AgentProviderOptions): AiProvider => ({
   name: options.name,
   stands: options.stands,
+  answerBytes: options.answerBytes,
   open: (opening) => openSession(options, opening),
 });
 

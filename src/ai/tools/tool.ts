@@ -26,9 +26,14 @@ export interface Tool {
   /**
    * Runs the tool on whatever the model sent. A mistake the model can correct is a refused answer;
    * a throw (an abort, a revision the clone no longer holds, a failing git) is not for the model.
+   * What it finds comes in parts of at most `most` bytes, which is what the model is shown of one
+   * answer (`AiProvider.answerBytes`).
    */
-  call(input: unknown, signal: AbortSignal): Promise<ToolAnswer>;
+  call(input: unknown, signal: AbortSignal, most?: number): Promise<ToolAnswer>;
 }
+
+/** The most bytes of an answer for a model that is shown all of it. */
+export const ANSWER_BYTES = 60_000;
 
 /** The most characters of what is wrong with an input; it can quote the input itself. */
 const MAX_PROBLEM_CHARS = 2000;
@@ -42,7 +47,7 @@ export const defineTool = <Input>(definition: {
   description: string;
   input: z.ZodType<Input>;
   label?: (input: Input) => string;
-  run: (input: Input, signal: AbortSignal) => Promise<ToolAnswer>;
+  run: (input: Input, signal: AbortSignal, most: number) => Promise<ToolAnswer>;
 }): Tool => ({
   name: definition.name,
   description: definition.description,
@@ -51,10 +56,10 @@ export const defineTool = <Input>(definition: {
     const parsed = definition.input.safeParse(input);
     return parsed.success ? (definition.label?.(parsed.data) ?? "") : "";
   },
-  call: async (input, signal) => {
+  call: async (input, signal, most = ANSWER_BYTES) => {
     signal.throwIfAborted();
     const parsed = definition.input.safeParse(input);
     if (!parsed.success) return refused(z.prettifyError(parsed.error).slice(0, MAX_PROBLEM_CHARS));
-    return definition.run(parsed.data, signal);
+    return definition.run(parsed.data, signal, most);
   },
 });

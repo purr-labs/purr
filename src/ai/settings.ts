@@ -46,6 +46,7 @@ import { wordsOf } from "./agents/command.ts";
 import { createIdleAgents } from "./agents/idle.ts";
 import {
   AGENT_PRESETS,
+  answerBytesOf,
   isInstalled,
   isRestricted,
   launchOf,
@@ -438,6 +439,7 @@ export const createAiSettings = (
       },
       asksForTools: !isRestricted(preset, command),
       slowTools: preset.slowTools ?? false,
+      answerBytes: answerBytesOf(preset, command),
       idle,
       ...choice,
     };

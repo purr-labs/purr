@@ -3629,24 +3629,29 @@ const MAX_PATH_TEXT = 64 * 1024;
 
 /**
  * The entries of directory `path` (canonical, as git prints it; `""` for the root) at `rev`, a
- * commit or a tree, in git's order: at most `maxEntries` of them, `cut` when there are more. Git
- * is stopped there, so a huge directory is never held whole. Null when `rev` has no directory at
- * `path`; fails as `treeEntryAt` does.
+ * commit or a tree, in git's order: at most `maxEntries` of them after the first `skip`, `cut` when
+ * there are more. Git is stopped there, so a huge directory is never held whole. Null when `rev`
+ * has no directory at `path`; fails as `treeEntryAt` does.
  */
 export const listDirectory = async (
   rev: string,
   path: string,
-  { maxEntries, ...options }: WalkOptions & { maxEntries: number },
+  { maxEntries, skip = 0, ...options }: WalkOptions & { maxEntries: number; skip?: number },
 ): Promise<{ entries: DirectoryEntry[]; cut: boolean } | null> => {
   const directory = await treeEntryAt(rev, path, options);
   if (directory?.kind !== "directory") return null;
   const entries: DirectoryEntry[] = [];
   let cut = false;
+  let toSkip = skip;
   let partial = "";
   const onText = (text: string): boolean => {
     const records = (partial + text).split("\0");
     partial = records.pop()!;
     for (const record of records) {
+      if (toSkip > 0) {
+        toSkip -= 1;
+        continue;
+      }
       if (entries.length === maxEntries) {
         cut = true;
         return true;

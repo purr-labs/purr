@@ -50,10 +50,15 @@ const change = (t: TestContext, before: Files, after: Files = {}) => {
 
 const callerOf =
   (repo: { dir: string; before: string; after: string }) =>
-  (name: string, input: unknown, signal = new AbortController().signal): Promise<ToolAnswer> => {
+  (
+    name: string,
+    input: unknown,
+    signal = new AbortController().signal,
+    most?: number,
+  ): Promise<ToolAnswer> => {
     const tool = repoTools(repo).find((candidate) => candidate.name === name);
     assert.ok(tool, `no tool ${name}`);
-    return tool.call(input, signal);
+    return tool.call(input, signal, most);
   };
 
 const ok = (text: string): ToolAnswer => ({ text, refused: false });
@@ -100,6 +105,51 @@ void test("read_file answers a range and says where to go on", async (t) => {
   assert.equal((await read({ from: 3, to: 2 })).refused, true);
   const empty = await call("read_file", { side: "before", path: "empty" });
   assert.deepEqual(empty, ok("[The file is empty.]"));
+});
+
+void test("an answer has no more bytes than its reader is shown", async (t) => {
+  const lines = Array.from({ length: 1000 }, (_, at) => `語 ${String(at)} ${"語".repeat(20)}`);
+  const names = Array.from({ length: 900 }, (_, at) => `many/語語語-${String(at)}`);
+  const { call } = change(t, {
+    "long.txt": `${lines.join("\n")}\n`,
+    ...Object.fromEntries(names.map((name) => [name, "x\n"])),
+  });
+  const side = "before";
+  const asked = async (name: string, input: object, most: number): Promise<string> => {
+    const { text } = await call(name, { side, ...input }, undefined, most);
+    assert.ok(Buffer.byteLength(text) <= most, `${name}: ${String(Buffer.byteLength(text))}`);
+    return text;
+  };
+  const seen: string[] = [];
+  let from = 1;
+  for (let more = true; more;) {
+    const text = await asked("read_file", { path: "long.txt", from }, 10_000);
+    const next = /\n\[More lines follow\. Read on from line (\d+)\.\]$/.exec(text);
+    seen.push(...text.split("\n").flatMap((line) => /^\d+\t(.*)$/.exec(line)?.[1] ?? []));
+    more = next !== null;
+    if (next) assert.ok(Number(next[1]) > from);
+    from = Number(next?.[1]);
+  }
+  assert.deepEqual(seen, lines);
+  assert.match(await asked("grep", { pattern: "語" }, 10_000), /\n\[More results follow\./);
+  const listed: string[] = [];
+  let entry = 1;
+  for (let more = true; more;) {
+    const page = await asked("list_dir", { path: "many", from: entry }, 10_000);
+    const next = /\n\[More entries follow\. Go on with .* from: (\d+)\.\]$/.exec(page);
+    listed.push(...page.split("\n").filter((line) => line.startsWith("語")));
+    more = next !== null;
+    if (next) assert.ok(Number(next[1]) > entry);
+    entry = Number(next?.[1]);
+  }
+  assert.deepEqual(listed.map((name) => `many/${name}`).toSorted(), names.toSorted());
+  assert.equal(
+    await asked("list_dir", { path: "many", from: 901 }, 10_000),
+    "[The directory ends before entry 901.]",
+  );
+  // Its first line is there whatever it takes: reading on from it would never end.
+  const least = await call("read_file", { side, path: "long.txt" }, undefined, 1);
+  assert.match(least.text, /^1\t語 0 .*\n\[More lines follow\. Read on from line 2\.\]$/);
 });
 
 void test("read_file bounds long lines and long answers, and shows no binary", async (t) => {
@@ -221,7 +271,10 @@ void test("list_dir bounds how many entries it answers", async (t) => {
   const names = Array.from({ length: 1001 }, (_, i) => `d/f${String(i).padStart(4, "0")}`);
   const { call } = change(t, Object.fromEntries(names.map((name) => [name, "x"])));
   const lines = (await call("list_dir", { side: "before", path: "d" })).text.split("\n");
-  assert.deepEqual(lines.slice(999), ["f0999", "[More entries follow.]"]);
+  assert.deepEqual(lines.slice(999), [
+    "f0999",
+    "[More entries follow. Go on with the same input and from: 1001.]",
+  ]);
 });
 
 void test("no input reaches outside the two revisions", async (t) => {

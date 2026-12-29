@@ -239,7 +239,8 @@ pull requests are open here, which decides when the saved ones go.
 the server each time a model asks (`tools/about.ts`); `overview.ts` is what
 `defineFeature` puts before the first prompt of every feature. A tool keeps
 nothing between the parts of a long answer: each is read again, and refused when
-the text has changed. Any text somebody wrote goes into a prompt or an answer
+the text has changed. A part is no longer than what the model is shown of one
+answer (`AiProvider.answerBytes`): agents hide the rest of a longer one. Any text somebody wrote goes into a prompt or an answer
 through `material.ts`, which says whose it is and lets it neither end its block
 nor open one. `answerer.ts` is who answers: a provider with its model and effort,
 one value in settings, in what starts a conversation and on every turn.
@@ -256,8 +257,9 @@ has it, and `src/ai/installRoutes.ts` those that are about none.
 
 Every AI route needs the page's secret (`X-Purr-Page`,
 `web/src/lib/pageSecret.ts`). A preset in `agents/presets.ts` counts as limited
-to purr's tools only once that was tried against the real agent; try them all
-again before a release.
+to purr's tools only once that was tried against the real agent, and its
+`answerBytes` is what it was seen to show its model whole; try them all again
+before a release.
 
 `bun run test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.

@@ -2,6 +2,8 @@
 // server, is paid for once however often it is asked for, and is followed by any number of pages
 // without one of them losing or repeating a record.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -43,6 +45,7 @@ import {
 import { aboutOf, remark } from "./helpers/aiAbout.ts";
 import { aborted, fakeAi, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
 
 void test("a turn is asked once and every record is numbered", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello]);
@@ -57,6 +60,34 @@ void test("a turn is asked once and every record is numbered", async (t) => {
   assert.deepEqual(ai.prompts, [FIRST]);
   const { instructions = "" } = ai.opened[0] ?? {};
   assert.ok(instructions.startsWith('Explain code in "Two is 2".\n\n'));
+});
+
+void test("a tool answers no more at once than the model is shown", async (t) => {
+  const sizes: number[] = [];
+  const { ai, conversations, owner, request, repo } = world(t, [
+    async function* ({ call }) {
+      const input = { side: "after", path: "long.txt" };
+      sizes.push(Buffer.byteLength((await call("read_file", input)).text));
+      yield says("Read.");
+    },
+  ]);
+  writeFileSync(join(repo.dir, "long.txt"), "語 and more of it\n".repeat(5000));
+  builderGit("-C", repo.dir, "add", "-A");
+  builderGit("-C", repo.dir, "commit", "-qm", "long");
+  const after = builderGit("-C", repo.dir, "rev-parse", "HEAD");
+  const prepare = async () => ({
+    repo: { ...repo, after },
+    title: "Two is 2",
+    description: "",
+    find,
+  });
+  for (const answerBytes of [undefined, 10_000]) {
+    ai.provider.answerBytes = answerBytes;
+    await watch(conversations, owner, await conversations.start(request({ prepare }))).ended;
+  }
+  const [whole = 0, less = 0] = sizes;
+  assert.ok(whole > 40_000 && whole <= 60_000, String(whole));
+  assert.ok(less > 9000 && less <= 10_000, String(less));
 });
 
 void test("a follower gets what came before it and what comes after, once each, from any position", async (t) => {

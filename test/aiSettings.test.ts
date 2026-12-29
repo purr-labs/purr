@@ -640,6 +640,21 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
   assert.equal((await chosenProvider(open()))?.name, "Antigravity");
 });
 
+void test("who answers says how much of an answer its model is shown", async (t) => {
+  const { settings } = setUp(t);
+  await settings.setKey("anthropic", KEY);
+  await settings.update({ provider: "copilot" });
+  const bytesOf = async (provider: AiProviderId) =>
+    (await settings.provider({ provider, model: null, effort: null }))?.answerBytes;
+  assert.equal(await bytesOf("copilot"), 20_000);
+  await settings.update({
+    agents: { copilot: { command: "my-copilot", confirmed: "my-copilot" } },
+  });
+  assert.equal(await bytesOf("copilot"), 10_000);
+  // Nothing comes between purr and an API.
+  assert.equal(await bytesOf("anthropic"), undefined);
+});
+
 void test("another command needs its own confirmation, whoever is chosen", async (t) => {
   const { settings } = setUp(t);
   const own = (await agentOf(settings, "codex")).command;
