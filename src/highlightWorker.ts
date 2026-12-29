@@ -272,7 +272,8 @@ export const handleJob = async (
       const blocks = await eng.extractBlocks(job.text, job.language);
       const loadedGrammars = eng.loadedGrammars();
       const result: HighlightResult =
-        blocks !== null && jobChars > retireThresholdChars
+        // Even a file with no blocks was read into the parser's memory.
+        jobChars > retireThresholdChars
           ? { id: job.id, blocks, retire: true, loadedGrammars }
           : { id: job.id, blocks, loadedGrammars };
       postReply(result);

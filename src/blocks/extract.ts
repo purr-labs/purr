@@ -1,15 +1,14 @@
-import type { Node, QueryMatch } from "web-tree-sitter";
-
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
 import type { GrammarId } from "../highlight/policy.ts";
 import { isDamaged, parseDamage } from "./parseErrors.ts";
+import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
 export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "47ab1a292b86581c8088ad2cbda724bcf5d79adb65dce30e9a74c9fce7c96b1a";
+  "1628a48d67208bf6a9dcf875ffaed34d702b6c7f50eb6c063440fe4188875301";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -22,12 +21,12 @@ export const MAX_SYNTAX_DEPTH = 1_000;
 
 interface Candidate {
   kind: BlockKind;
-  node: Node;
-  body: Node | undefined;
+  node: BlockSyntaxNode;
+  body: BlockSyntaxNode | undefined;
   named: boolean;
-  openTag: Node | undefined;
-  closeTag: Node | undefined;
-  selfTag: Node | undefined;
+  openTag: BlockSyntaxNode | undefined;
+  closeTag: BlockSyntaxNode | undefined;
+  selfTag: BlockSyntaxNode | undefined;
   pattern: number;
 }
 
@@ -42,7 +41,8 @@ interface Found {
 const isLiteral = (kind: BlockKind): boolean => kind === "object" || kind === "array";
 
 /** A literal and the function returning it share a body, and are two blocks. */
-const bodyKey = (body: Node, literal: boolean): string => `${body.id}${literal ? "l" : ""}`;
+const bodyKey = (body: BlockSyntaxNode, literal: boolean): string =>
+  `${body.id}${literal ? "l" : ""}`;
 
 const positionOf = (point: { row: number; column: number }): { line: number; column: number } => ({
   line: point.row + 1,
@@ -50,20 +50,20 @@ const positionOf = (point: { row: number; column: number }): { line: number; col
 });
 
 /** The last child that is not a comment: one after a `}` can be parsed as part of its block. */
-const lastPart = (node: Node): Node | null => {
+const lastPart = (node: BlockSyntaxNode): BlockSyntaxNode | null => {
   let last = node.lastChild;
   while (last?.isExtra) last = last.previousSibling;
   return last;
 };
 
 /** The node's last token: a node can run on over the line break after it. */
-const lastToken = (node: Node): Node => {
+const lastToken = (node: BlockSyntaxNode): BlockSyntaxNode => {
   let last = node;
   for (let next = lastPart(last); next; next = lastPart(last)) last = next;
   return last;
 };
 
-const startOf = (node: Node): Node => {
+const startOf = (node: BlockSyntaxNode): BlockSyntaxNode => {
   if (node.childCount === 0) return node;
   return node.children.find((c) => c && c.type !== "decorator" && !c.isExtra) ?? node;
 };
@@ -74,7 +74,10 @@ const CLOSERS: Record<string, string> = { "{": "}", "[": "]" };
  * The brackets around `body`. They must start it, or it must be the block itself (a `switch` whose
  * braces follow its value): `a[0]` as a body is not bracketed.
  */
-const bracketsOf = (body: Node, node: Node): { open: Node; close: Node } | null => {
+const bracketsOf = (
+  body: BlockSyntaxNode,
+  node: BlockSyntaxNode,
+): { open: BlockSyntaxNode; close: BlockSyntaxNode } | null => {
   const close = lastPart(body);
   if (!close) return null;
   const open = body.children.find((c) => c && CLOSERS[c.type] === close.type);
@@ -83,13 +86,13 @@ const bracketsOf = (body: Node, node: Node): { open: Node; close: Node } | null 
   return { open, close };
 };
 
-const isEmpty = (body: Node, open: Node, close: Node): boolean =>
+const isEmpty = (body: BlockSyntaxNode, open: BlockSyntaxNode, close: BlockSyntaxNode): boolean =>
   !body.namedChildren.some(
     (c) => c && c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
   );
 
 /** The `:` or `=>` before `body`, past any comments. */
-const tokenBefore = (body: Node): Node | null => {
+const tokenBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
   // The siblings are read once: each step of `previousSibling` searches for the node again.
   const siblings = body.parent?.children ?? [];
   let index = siblings.findIndex((c) => c?.id === body.id) - 1;
@@ -98,7 +101,7 @@ const tokenBefore = (body: Node): Node | null => {
   return previous && (previous.type === ":" || previous.type === "=>") ? previous : null;
 };
 
-export const isTooDeep = (root: Node): boolean => {
+export const isTooDeep = (root: BlockSyntaxNode): boolean => {
   const cursor = root.walk();
   try {
     let depth = 0;
@@ -118,7 +121,7 @@ export const isTooDeep = (root: Node): boolean => {
 };
 
 /** A `case` body can be a wrapper around the braces that are all of it. */
-const unwrapBraces = (body: Node): Node => {
+const unwrapBraces = (body: BlockSyntaxNode): BlockSyntaxNode => {
   if (body.childCount === 0) return body;
   const parts = body.children.filter((c) => c && !c.isExtra);
   return parts.length === 1 && parts[0]!.firstChild?.type === "{" ? parts[0]! : body;
@@ -130,7 +133,7 @@ const unwrapBraces = (body: Node): Node => {
  * `else` is the alternative to.
  */
 const branchesFollowed = (
-  statements: Iterable<Node>,
+  statements: Iterable<BlockSyntaxNode>,
   elses: ReadonlyMap<number, string>,
   catches: ReadonlySet<number>,
 ): Map<string, string> => {
@@ -157,7 +160,7 @@ const branchesFollowed = (
 };
 
 /** `<name`, or the whole tag when nothing but `>` follows the name. */
-const tagMark = (tag: Node): BlockMark => {
+const tagMark = (tag: BlockSyntaxNode): BlockMark => {
   const name = tag.childForFieldName("name");
   const end = name && name.endIndex + 1 < tag.endIndex ? name.endIndex : tag.endIndex;
   return { ...positionOf(tag.startPosition), length: end - tag.startIndex };
@@ -175,8 +178,8 @@ const blockOf = (
   // (A `case` runs past its body, and an `else` can be just the keyword before it.)
   const extent = kind === "case" || !body ? node : body;
   if (extent.endPosition.row <= start.startPosition.row) return null;
-  let openerEnd: Node["endPosition"];
-  let last: Node;
+  let openerEnd: BlockSyntaxNode["endPosition"];
+  let last: BlockSyntaxNode;
   let marks: [BlockMark, BlockMark] | undefined;
 
   if (openTag && closeTag) {
@@ -242,8 +245,8 @@ const blockOf = (
  * `@else.in` (the statement an `else` is part of), `@open.tag`, `@close.tag` and `@self.tag`.
  */
 export const extractBlocks = (
-  matches: QueryMatch[],
-  root: Node,
+  matches: BlockQueryMatch[],
+  root: BlockSyntaxNode,
   grammar: GrammarId,
 ): CodeBlock[] | null => {
   const damage = parseDamage(root, grammar);
@@ -251,14 +254,14 @@ export const extractBlocks = (
 
   const candidates = new Map<string, Candidate>();
   const literalBodies = new Set<number>();
-  const statements = new Map<number, Node>();
+  const statements = new Map<number, BlockSyntaxNode>();
   /** The key of each `else` clause, by the clause's node. */
   const elses = new Map<number, string>();
   const catches = new Set<number>();
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
-    const captures: Record<string, Node> = {};
+    const captures: Record<string, BlockSyntaxNode> = {};
     for (const { name, node } of match.captures) {
       if (name.startsWith("block.")) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the queries name only block kinds
@@ -270,7 +273,7 @@ export const extractBlocks = (
     }
     const node = captures.block;
     if (!kind || !node) continue;
-    let body: Node | null | undefined = captures.body;
+    let body: BlockSyntaxNode | null | undefined = captures.body;
     while (body?.isExtra) body = body.nextSibling;
     if (kind === "case" && body) body = unwrapBraces(body);
     const literal = isLiteral(kind);

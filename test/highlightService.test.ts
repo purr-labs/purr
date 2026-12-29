@@ -1841,6 +1841,9 @@ void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", asyn
       { ...good, openerEnd: undefined },
       { ...good, close: 1.5 },
       { ...good, parent: 0 },
+      { ...good, start: { line: 4, column: 0 }, openerEnd: { line: 4, column: 0 } },
+      { ...good, start: { line: 2, column: 0 } },
+      { ...good, start: { line: 1, column: 4 }, openerEnd: { line: 1, column: 3 } },
       { ...good, parent: undefined },
       { ...good, named: "yes" },
       { ...good, elseOf: 7 },
@@ -1957,10 +1960,11 @@ void test("blocks: a foreground call promotes a waiting background one", async (
   t.after(() => service.stop());
   const running = service.highlight("running", "typescript", loading("running\n"));
   await waitFor(() => harness.dispatched.length === 1);
-  const first = service.blocks("one", "typescript", loading("one\n"), "background");
-  const second = service.blocks("two", "typescript", loading("two\n"), "background");
-  // Both are past their disk miss and queued.
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  const one = loading("one\n");
+  const two = loading("two\n");
+  const first = service.blocks("one", "typescript", one, "background");
+  const second = service.blocks("two", "typescript", two, "background");
+  await allQueued(one, two);
   const promoted = service.blocks("two", "typescript", loading("unused\n"));
   harness.releaseAll();
   await Promise.all([running, first, second, promoted]);
@@ -1989,10 +1993,10 @@ void test("blocks: stopping rejects running, queued and later calls", async (t) 
     createWorker: harness.createWorker,
   });
   const running = service.blocks("one", "typescript", loading("one\n"));
-  const queued = service.blocks("two", "typescript", loading("two\n"));
+  const waiting = service.blocks("two", "typescript", loading("two\n"));
   const rejected = Promise.all([
     assert.rejects(running, BlocksUnavailableError),
-    assert.rejects(queued, BlocksUnavailableError),
+    assert.rejects(waiting, BlocksUnavailableError),
   ]);
   await waitFor(() => harness.dispatched.length === 1);
   await service.stop();
@@ -2015,7 +2019,189 @@ void test("blocks: a job over the retire threshold marks its worker for retiring
     });
   await run(1, FUNCTION_SOURCE);
   await run(2, FUNCTION_SOURCE.repeat(WORKER_RETIRE_THRESHOLD_CHARS / FUNCTION_SOURCE.length + 1));
+  // Too long a line: no blocks, but the file was still read into the worker's memory.
+  await run(3, `const a = "${"x".repeat(WORKER_RETIRE_THRESHOLD_CHARS)}";\n`);
   assert.equal(replies[0]?.blocks?.length, 1);
   assert.equal(replies[0]?.retire, undefined);
   assert.equal(replies[1]?.retire, true);
+  assert.equal(replies[2]?.blocks, null);
+  assert.equal(replies[2]?.retire, true);
+});
+
+/** A one-worker service on a held fake worker, and the order its jobs are dispatched in. */
+const heldService = (
+  t: TestContext,
+  options: ConstructorParameters<typeof HighlightService>[0] = {},
+) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-blocks-order-"),
+    poolSize: 1,
+    createWorker: harness.createWorker,
+    ...options,
+  });
+  t.after(() => service.stop());
+  const order = () => harness.dispatched.map((job) => `${job.kind} ${job.text.trim()}`);
+  return { service, harness, order };
+};
+
+/** Waits for each text to have been read, after which its job is queued at once. */
+const allQueued = async (...loads: { calls: number }[]) => {
+  await waitFor(() => loads.every((load) => load.calls > 0));
+  await new Promise((resolve) => setImmediate(resolve));
+};
+
+/** `count` calls made with a loader each, returned once all their jobs are queued. */
+const ask = async (
+  count: number,
+  call: (n: number, load: () => Promise<string | null>) => Promise<unknown>,
+  name: string,
+) => {
+  const loads = Array.from({ length: count }, (_, n) => loading(`${name}${n}\n`));
+  const calls = loads.map((load, n) => call(n, load));
+  await allQueued(...loads);
+  return calls;
+};
+
+void test("blocks: background blocks never run ahead of waiting foreground highlighting", async (t) => {
+  const { service, harness, order } = heldService(t);
+  const running = service.highlight("run", "typescript", loading("run\n"));
+  await waitFor(() => harness.dispatched.length === 1);
+  const blocks = await ask(
+    3,
+    (n, load) => service.blocks(`b${n}`, "typescript", load, "background"),
+    "b",
+  );
+  const highlights = await ask(
+    20,
+    (n, load) => service.highlight(`h${n}`, "typescript", load),
+    "h",
+  );
+  const calls = [running, ...blocks, ...highlights];
+  harness.releaseAll();
+  await Promise.all(calls);
+  assert.deepEqual(
+    order().map((job) => job.split(" ")[0]),
+    [...Array<string>(21).fill("highlight"), "blocks", "blocks", "blocks"],
+  );
+});
+
+void test("blocks: overdue blocks wait for a foreground highlight that is still loading", async (t) => {
+  const { service, harness, order } = heldService(t, { maxBackgroundSkips: 0 });
+  const running = service.highlight("run", "typescript", loading("run\n"));
+  await waitFor(() => harness.dispatched.length === 1);
+  const load = loading("b\n");
+  const blocks = service.blocks("b", "typescript", load, "background");
+  await allQueued(load);
+  const gate = Promise.withResolvers<string>();
+  const reading = { calls: 0 };
+  const next = service.highlight("next", "typescript", () => {
+    reading.calls++;
+    return gate.promise;
+  });
+  await allQueued(reading);
+  harness.step();
+  await running;
+  assert.equal(harness.dispatched.length, 1);
+  gate.resolve("next\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  harness.releaseAll();
+  await Promise.all([blocks, next]);
+  assert.deepEqual(order(), ["highlight run", "highlight next", "blocks b"]);
+});
+
+void test("blocks: background blocks still get a turn during a long prefetch", async (t) => {
+  const { service, harness, order } = heldService(t);
+  const running = service.highlight("run", "typescript", loading("run\n"));
+  await waitFor(() => harness.dispatched.length === 1);
+  const blocks = await ask(
+    1,
+    (_, load) => service.blocks("b", "typescript", load, "background"),
+    "b",
+  );
+  const highlights = await ask(
+    20,
+    (n, load) => service.highlight(`h${n}`, "typescript", load, "background"),
+    "h",
+  );
+  const calls = [running, ...blocks, ...highlights];
+  harness.releaseAll();
+  await Promise.all(calls);
+  assert.equal(order().indexOf("blocks b0"), 9);
+});
+
+/** Fake workers for failing blocks jobs: each call is answered by `end`, or runs and succeeds. */
+const failingBlocks = (t: TestContext) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-blocks-failures-"),
+    poolSize: 1,
+    createWorker,
+  });
+  t.after(() => service.stop());
+  let sent = 0;
+  const call = async (key: string, end: "error" | "crash" | "ok") => {
+    const answer = service.blocks(key, "typescript", loading(FUNCTION_SOURCE)).then(
+      (blocks) => (blocks === null ? "null" : "blocks"),
+      () => "rejected",
+    );
+    let settled: string | undefined;
+    void answer.then((value) => {
+      settled = value;
+    });
+    const jobs = () => workers.reduce((total, worker) => total + worker.jobs.length, 0);
+    await waitFor(() => settled !== undefined || jobs() > sent);
+    if (jobs() === sent) return { answer: await answer, ran: false };
+    sent++;
+    const worker = workers.at(-1)!;
+    const { id } = worker.jobs.at(-1)!;
+    if (end === "crash") worker.crash();
+    else worker.emit("message", end === "error" ? { id, error: "trap" } : { id, blocks: [] });
+    return { answer: await answer, ran: true };
+  };
+  return { call };
+};
+
+// One error can be another file's doing: a worker it broke fails the next job too.
+void test("blocks: a file that fails twice answers null without another job", async (t) => {
+  const { call } = failingBlocks(t);
+  assert.deepEqual(await call("bad", "error"), { answer: "rejected", ran: true });
+  assert.deepEqual(await call("bad", "error"), { answer: "rejected", ran: true });
+  assert.deepEqual(await call("bad", "ok"), { answer: "null", ran: false });
+});
+
+void test("blocks: crashes are not counted against a file", async (t) => {
+  const { call } = failingBlocks(t);
+  await call("k", "crash");
+  await call("k", "crash");
+  assert.deepEqual(await call("k", "ok"), { answer: "blocks", ran: true });
+});
+
+void test("blocks: only the latest failing files are remembered, and only in memory", async (t) => {
+  const { call } = failingBlocks(t);
+  for (let n = 0; n <= 200; n++) {
+    await call(`f${n}`, "error");
+    await call(`f${n}`, "error");
+  }
+  assert.equal((await call("f200", "ok")).ran, false);
+  assert.equal((await call("f0", "ok")).ran, true);
+});
+
+void test("blocks: a second large job replaces its worker", async (t) => {
+  const built: Worker[] = [];
+  const { service } = blockService(t, {
+    recycleIdleMs: 60_000,
+    createWorker: (url) => {
+      const worker = new Worker(url, {
+        workerData: { retireThresholdChars: 10 } satisfies HighlightWorkerData,
+      });
+      built.push(worker);
+      return worker;
+    },
+  });
+  await service.blocks("one", "typescript", loading(FUNCTION_SOURCE));
+  assert.equal(built.length, 1);
+  await service.blocks("two", "typescript", loading(FUNCTION_SOURCE));
+  await waitFor(() => built.length === 2);
 });

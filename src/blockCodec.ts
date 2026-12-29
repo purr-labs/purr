@@ -27,10 +27,13 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isCount = (value: unknown, min: number): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 
-const isPosition = (value: unknown): value is Record<string, unknown> =>
+const isPosition = (value: unknown): value is Record<string, unknown> & CodeBlock["start"] =>
   isObject(value) && isCount(value.line, 1) && isCount(value.column, 0);
 
 const isMark = (value: unknown): boolean => isPosition(value) && isCount(value.length, 1);
+
+const isBefore = (a: CodeBlock["start"], b: CodeBlock["start"]): boolean =>
+  a.line < b.line || (a.line === b.line && a.column < b.column);
 
 /** An earlier block: a parent and the branch an `else` follows both come first. */
 const isEarlier = (value: unknown, index: number): boolean => isCount(value, 0) && value < index;
@@ -41,7 +44,8 @@ const isBlock = (value: unknown, index: number): boolean =>
   Object.hasOwn(KINDS, value.kind) &&
   isPosition(value.start) &&
   isPosition(value.openerEnd) &&
-  isCount(value.close, 1) &&
+  !isBefore(value.openerEnd, value.start) &&
+  isCount(value.close, value.start.line) &&
   (value.parent === null || isEarlier(value.parent, index)) &&
   (value.named === undefined || value.named === true) &&
   (value.elseOf === undefined || isEarlier(value.elseOf, index)) &&

@@ -78,6 +78,10 @@ const BLOCKS_MEMORY_ENTRIES = 200;
 const DEFAULT_BLOCKS_MEMORY_BYTES = 8 * 1024 * 1024;
 /** The block disk cache's cap (`cacheDir()/blocks/`). */
 const DEFAULT_BLOCKS_DISK_BYTES = 25 * 1024 * 1024;
+/** Files whose blocks jobs failed that are remembered. */
+const BLOCKS_FAILED_ENTRIES = 200;
+/** A first failure can be another file's doing: it may have left the worker broken. */
+const BLOCKS_FAILURES_ALLOWED = 2;
 /** Entries kept in formatting memory LRU. */
 const FORMATTING_MEMORY_ENTRIES = 200;
 /** Memory kept for formatting-only runs, measured as its JSON's length. */
@@ -167,6 +171,8 @@ interface WorkerOutlineOutcome {
 interface WorkerBlocksOutcome {
   blocks: CodeBlock[] | null;
   failed: boolean;
+  /** The worker answered with an error, rather than crashing or being stopped. */
+  errored?: boolean;
 }
 
 interface WorkerResolveOutcome {
@@ -244,6 +250,8 @@ interface OutlineState {
 
 interface BlocksState {
   store: BlobStore<CodeBlock[]>;
+  /** Error replies by key, so a file that traps the parser stops costing a worker. */
+  failures: Map<string, number>;
   inFlight: Map<string, InFlightBlocksJob>;
   waiting: Map<number, (outcome: WorkerBlocksOutcome) => void>;
 }
@@ -498,6 +506,8 @@ export class HighlightService {
         maxDiskBytes: options.maxBlocksDiskBytes ?? DEFAULT_BLOCKS_DISK_BYTES,
         decode: decodeBlocks,
       }),
+      // oxlint-disable-next-line purr/no-adhoc-state -- controller: bounded count of failed jobs
+      failures: new Map(),
       inFlight: new Map(),
       waiting: new Map(),
     };
@@ -680,6 +690,7 @@ export class HighlightService {
         const blocksOutcome: WorkerBlocksOutcome = {
           blocks: failed ? null : (result.blocks ?? null),
           failed,
+          errored: failed,
         };
         // A parser trap leaves the worker's WebAssembly runtime unusable, so after
         // any failure it is replaced before it is given another job.
@@ -935,6 +946,24 @@ export class HighlightService {
       if (job.priority === "foreground" && job.loading) return true;
     }
     return false;
+  }
+
+  /** A highlight job of the reader's is queued, or still reading what it will queue. */
+  private get foregroundHighlightWaiting(): boolean {
+    if (this.queue.some((q) => q.job.kind === "highlight")) return true;
+    for (const job of this.inFlight.values()) {
+      if (job.priority === "foreground" && job.loading) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a waiting non-highlight background job has been skipped often enough to go next.
+   * Blocks never go ahead of the reader's highlighting, however long they have waited.
+   */
+  private isDue(q: QueuedBlobJob): boolean {
+    if (q.job.kind === "blocks" && this.foregroundHighlightWaiting) return false;
+    return q.skipCount >= this.maxBackgroundSkips;
   }
 
   /** True while any worker is running a job. */
@@ -1271,7 +1300,8 @@ export class HighlightService {
    *
    * `null` when the language has no block query, the blob is binary (`load()` resolves to
    * `null`), over `MAX_HIGHLIGHT_CHARS`, or parses too badly. Rejects with
-   * `BlocksUnavailableError` when the worker or `load()` fails, or the service stops.
+   * `BlocksUnavailableError` when the worker or `load()` fails, or the service stops. A blob
+   * whose job has twice answered with an error is `null` from then on, for this process only.
    */
   blocks(
     blob: string,
@@ -1287,6 +1317,9 @@ export class HighlightService {
     const key = blocksCacheKey(blob, language);
     const remembered = store.recall(key);
     if (remembered !== undefined) return Promise.resolve(remembered.value);
+    if ((this.blocksState.failures.get(key) ?? 0) >= BLOCKS_FAILURES_ALLOWED) {
+      return Promise.resolve(null);
+    }
     const pending = inFlight.get(key);
     if (pending) {
       if (priority === "foreground" && pending.priority === "background") {
@@ -1320,7 +1353,9 @@ export class HighlightService {
         if (text.length > MAX_HIGHLIGHT_CHARS) return store.store(key, null, !this.stopping);
         entry.loading = false;
         const outcome = await this.computeBlocks(text, language, entry);
+        if (outcome.errored) this.countBlocksFailure(key);
         if (outcome.failed) throw new BlocksUnavailableError("Blocks worker job failed");
+        this.blocksState.failures.delete(key);
         return store.store(key, outcome.blocks, !this.stopping);
       } finally {
         entry.loading = false;
@@ -1340,6 +1375,14 @@ export class HighlightService {
       })
       .catch(() => undefined);
     return job;
+  }
+
+  private countBlocksFailure(key: string): void {
+    const { failures } = this.blocksState;
+    const count = (failures.get(key) ?? 0) + 1;
+    failures.delete(key);
+    failures.set(key, count);
+    if (failures.size > BLOCKS_FAILED_ENTRIES) failures.delete(failures.keys().next().value!);
   }
 
   /**
@@ -2181,10 +2224,7 @@ export class HighlightService {
 
         const dueBgIdx = hasBgSlot
           ? this.backgroundQueue.findIndex(
-              (q) =>
-                q.job.kind !== "highlight" &&
-                !this.isAdoptingOutline(q) &&
-                q.skipCount >= this.maxBackgroundSkips,
+              (q) => q.job.kind !== "highlight" && !this.isAdoptingOutline(q) && this.isDue(q),
             )
           : -1;
         if (dueBgIdx !== -1) {
@@ -2314,10 +2354,7 @@ export class HighlightService {
     const hasPendingDispatch =
       this.hasHighlightWork || this.slots.some((s) => s.busy || s.retiring || s.warming);
     const hasNotDueNonHl = this.backgroundQueue.some(
-      (q) =>
-        q.job.kind !== "highlight" &&
-        !this.isAdoptingOutline(q) &&
-        q.skipCount < this.maxBackgroundSkips,
+      (q) => q.job.kind !== "highlight" && !this.isAdoptingOutline(q) && !this.isDue(q),
     );
     if (
       !hasNotDueNonHl ||

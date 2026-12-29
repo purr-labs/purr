@@ -1,7 +1,6 @@
-import type { Node } from "web-tree-sitter";
-
 import type { GrammarId } from "../highlight/policy.ts";
 import { EXEMPTIONS } from "./exemptions.ts";
+import type { BlockSyntaxNode } from "./syntax.ts";
 
 interface DamageRange {
   /** Where the code before the error ends, with only space and comments between them. */
@@ -41,7 +40,7 @@ const TAGS: ReadonlySet<string> = new Set([
  * Whether what is inside an ERROR can put the rest of the file out of step: a bracket without its
  * pair or a tag may open or close a block somewhere else.
  */
-const upsetsFile = (error: Node): boolean => {
+const upsetsFile = (error: BlockSyntaxNode): boolean => {
   const expected: string[] = [];
   const cursor = error.walk();
   try {
@@ -61,23 +60,27 @@ const upsetsFile = (error: Node): boolean => {
   }
 };
 
-const rangeOf = (node: Node, after: number): DamageRange => ({
+const rangeOf = (node: BlockSyntaxNode, after: number): DamageRange => ({
   after,
   start: node.startIndex,
   end: node.endIndex,
 });
 
 /** Where the node's last token ends: a node can run on over the line break after it. */
-const codeEnd = (node: Node): number => {
+const codeEnd = (node: BlockSyntaxNode): number => {
   let last = node;
-  for (let next: Node | undefined = node; next; next = last.children.findLast((c) => !c.isExtra)) {
+  for (
+    let next: BlockSyntaxNode | undefined = node;
+    next;
+    next = last.children.findLast((c) => !c.isExtra)
+  ) {
     last = next;
   }
   return last.endIndex;
 };
 
 /** Which parts of a file its parse errors make untrustworthy. */
-export const parseDamage = (root: Node, grammar: GrammarId): ParseDamage => {
+export const parseDamage = (root: BlockSyntaxNode, grammar: GrammarId): ParseDamage => {
   const exemptions = EXEMPTIONS[grammar] ?? [];
   const ranges: DamageRange[] = [];
   if (root.isError) {
@@ -87,7 +90,7 @@ export const parseDamage = (root: Node, grammar: GrammarId): ParseDamage => {
   for (let next = pending.pop(); next; next = pending.pop()) {
     const { node } = next;
     let located = false;
-    let previous: Node | undefined;
+    let previous: BlockSyntaxNode | undefined;
     for (const [index, child] of node.children.entries()) {
       const before = previous;
       if (!child.isExtra) previous = child;

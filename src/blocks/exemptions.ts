@@ -1,25 +1,24 @@
-import type { Node } from "web-tree-sitter";
-
 import type { GrammarId } from "../highlight/policy.ts";
+import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
  * Whether an ERROR node is a known gap in the grammar, in code that is right. It is given its
  * parent and its place there: a node asked for its neighbours searches the tree for itself. It goes
  * by the types of nodes, never by their text, which can be made to look like anything.
  */
-export type Exemption = (error: Node, parent: Node, index: number) => boolean;
+export type Exemption = (error: BlockSyntaxNode, parent: BlockSyntaxNode, index: number) => boolean;
 
-const typesOf = (node: Node): string => node.children.map((c) => c.type).join(" ");
+const typesOf = (node: BlockSyntaxNode): string => node.children.map((c) => c.type).join(" ");
 
 /** `import("…")` */
-const isImportCall = (node: Node | undefined): boolean =>
+const isImportCall = (node: BlockSyntaxNode | undefined): boolean =>
   node?.type === "call_expression" &&
   !node.hasError &&
   typesOf(node) === "import arguments" &&
   typesOf(node.lastChild!) === "( string )";
 
 /** Whether `node` ends in `<typeof import("…")`, which the grammar reads as a comparison. */
-const endsInTypeofImport = (node: Node | undefined): boolean => {
+const endsInTypeofImport = (node: BlockSyntaxNode | undefined): boolean => {
   let parent = node;
   for (let last = parent?.lastChild; last; parent = last, last = last.lastChild) {
     if (last.type !== "unary_expression" || parent?.type !== "binary_expression") continue;
@@ -33,7 +32,7 @@ const endsInTypeofImport = (node: Node | undefined): boolean => {
   return false;
 };
 
-const isEmptyParameters = (node: Node | undefined): boolean =>
+const isEmptyParameters = (node: BlockSyntaxNode | undefined): boolean =>
   node?.type === "formal_parameters" && typesOf(node) === "( )";
 
 /**
