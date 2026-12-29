@@ -82,7 +82,13 @@ export interface ConversationOwner {
 }
 
 /** The change as a start finds it: the rest of what a feature is told comes from its owner. */
-type PreparedChange = Pick<FeatureContext, "repo" | "title" | "description" | "find">;
+type PreparedChange = Pick<FeatureContext, "repo" | "title" | "description" | "find"> & {
+  /**
+   * The scope of the view with its commits in full, where a page may have shortened one: by the
+   * next push the same letters can be another commit's. Without it, as `StartRequest.view` says.
+   */
+  scope?: string | null;
+};
 
 export interface StartRequest {
   owner: ConversationOwner;
@@ -1157,7 +1163,7 @@ export const createAiConversations = (options: {
     answerer: AiAnswerer | null,
     { asked, by, begins }: Pick<Start, "asked" | "by"> & { begins: Begins },
   ): Promise<AiStarted> => {
-    const { owner, start, view } = request;
+    const { owner, start } = request;
     const feature = options.features.find(({ id }) => id === request.feature);
     if (feature === undefined) throw new AiRefusedError("ai-unknown-feature");
     const { subject: given, begin: beginFeature } = feature.read(request.subject);
@@ -1182,7 +1188,8 @@ export const createAiConversations = (options: {
         const asks = await providerOf(answerer);
         provider = asks;
         signal.throwIfAborted();
-        const context = await request.prepare(signal);
+        const { scope = request.view.scope, ...context } = await request.prepare(signal);
+        const view: AiView = { ...request.view, scope };
         const { find } = context;
         const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
         const opening = await beginFeature(

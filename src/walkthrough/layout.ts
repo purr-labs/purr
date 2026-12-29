@@ -26,6 +26,11 @@ export interface PartSaid {
 export interface LayoutInput {
   /** The diff on screen, as `scopeDiffLoad` answers it: with whitespace hidden, what is left. */
   files: readonly DiffFileInput[];
+  /**
+   * The same diff with nothing hidden, where `files` is not that. Who has a line is settled on it,
+   * so hiding whitespace takes lines out of a stop and never brings any in.
+   */
+  shown?: readonly DiffFileInput[];
   /** In the order they were saved. */
   claims: readonly Claim[];
   parts: readonly PartSaid[];
@@ -59,7 +64,9 @@ const isIn = (
   lines[side].some(({ start, end }) => start <= to && from <= end);
 
 interface Diff {
+  /** With nothing hidden. */
   taken: Taken;
+  onScreen: Taken;
   names: Names;
   editsAt: EditsAt;
 }
@@ -77,12 +84,15 @@ const withFilesOnce = (claim: Claim): Claim => ({
 });
 
 /** `saved` with the lines it gets, without the files it gets nothing of; null when that is all. */
-const stopOf = ({ taken, names, editsAt }: Diff, saved: Claim): WalkStop | null => {
+const stopOf = ({ taken, onScreen, names, editsAt }: Diff, saved: Claim): WalkStop | null => {
   const claim = withFilesOnce(saved);
   const { id, title, kind } = claim;
   const proven = kind === "story" ? { files: claim.files } : provenGroup(taken, editsAt, claim);
   const files = proven.files.flatMap(({ look, ...file }): WalkFile[] => {
-    const got = claimLines(taken, { path: file.path, lines: file.lines, by: title });
+    const wanted = { path: file.path, by: title };
+    const all = claimLines(taken, { ...wanted, lines: file.lines });
+    if ("problem" in all) return [];
+    const got = claimLines(onScreen, { ...wanted, lines: all.lines });
     if ("problem" in got) return [];
     const its = { ...file, ...got };
     return [look && isIn(look, its, names) ? { ...its, look } : its];
@@ -121,26 +131,32 @@ const partsOf = (said: readonly PartSaid[], stops: ReadonlyMap<number, WalkStop[
 
 export const layOut = ({
   files,
+  shown = files,
   claims,
   parts,
   rest,
   outstanding,
 }: LayoutInput): Pick<Walkthrough, "parts" | "last"> => {
-  const taken = takenIn(files);
-  const diff = { taken, names: namesIn(files), editsAt: editsIn(files) };
+  const onScreen = takenIn(files);
+  const diff = {
+    taken: takenIn(shown),
+    onScreen,
+    names: namesIn(files),
+    editsAt: editsIn(shown, onScreen),
+  };
   const stops = new Map<number, WalkStop[]>();
   for (const claim of claims) {
     const stop = stopOf(diff, claim);
     if (stop !== null) stops.set(claim.part, [...(stops.get(claim.part) ?? []), stop]);
   }
   const kinds = new Map(rest.flatMap(({ kind, paths }) => paths.map((path) => [path, kind])));
-  const left = Map.groupBy(leftIn(taken), ({ path }) => kinds.get(path) ?? "unplaced");
+  const left = Map.groupBy(leftIn(onScreen), ({ path }) => kinds.get(path) ?? "unplaced");
   const last: WalkStop[] = [
     {
       id: "outstanding",
       kind: "outstanding",
       title: "Still open from your last review",
-      files: openIn(taken, outstanding),
+      files: openIn(onScreen, outstanding),
     },
     {
       id: "unplaced",

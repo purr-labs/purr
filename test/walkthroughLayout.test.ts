@@ -1,6 +1,6 @@
 // A walkthrough over a diff: whatever a model claims, every changed line and every file that
 // changed without one is in one stop, once.
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 import type {
@@ -12,7 +12,7 @@ import type {
   WalkStop,
 } from "@purr/api-types";
 import type { DiffFileInput } from "../src/marks.ts";
-import { editsOf } from "../src/sameEdit.ts";
+import { compareEdit, editsOf } from "../src/sameEdit.ts";
 import { claimLines, takenIn, type Claim } from "../src/walkthrough/claims.ts";
 import { layOut, type LayoutInput, type PartSaid } from "../src/walkthrough/layout.ts";
 import type { RestRow } from "../src/walkthrough/rest.ts";
@@ -109,20 +109,28 @@ const randomOf = (seed: number) => {
   };
 };
 
+const whitespaceHidden = (files: readonly DiffFileInput[]): DiffFileInput[] =>
+  overlayFilesOf(files.map((file) => diffEntryFor(file, 1, true)));
+
 /** A diff and what is claimed of it, much of which makes no sense. */
-const nonsense = (seed: number): LayoutInput => {
+const nonsense = (seed: number): LayoutInput & { shown: readonly DiffFileInput[] } => {
   const random = randomOf(seed);
   const upTo = (most: number): number => Math.floor(random() * (most + 1));
   const pick = <T>(from: readonly T[]): T => from[upTo(from.length - 1)]!;
   const many = <T>(most: number, make: (index: number) => T): T[] =>
     Array.from({ length: upTo(most) }, (_, index) => make(index));
 
-  const files = many(8, (index): DiffFileInput[] => {
+  const shown = many(8, (index): DiffFileInput[] => {
     const path = `file-${index}.ts`;
     let start = 1;
     const hunks = many(4, () => {
       const hunk = hunkOf(
-        random() < 0.4 ? ["-a", "+b", " c", "-a", "+b"] : many(12, () => pick(["-a", "+b", " c"])),
+        random() < 0.4
+          ? pick([
+              ["-a", "+b", " c", "-a", "+b"],
+              ["-a", "-c d", "+b", "+cd", " c", "-a", "+b"],
+            ])
+          : many(12, () => pick(["-a", "+b", " c", "+ a"])),
         (start += upTo(20)),
       );
       start += hunk.lines.length + 1;
@@ -133,13 +141,15 @@ const nonsense = (seed: number): LayoutInput => {
     if (kind < 0.1) return [{ ...fileOf(path), suppressed: true }];
     // As git shows a file that became a link.
     if (kind < 0.2) {
-      const removed = { ...fileOf(path, hunkOf(["-a", "-b"])), path: null, newBlob: null };
+      const was = random() < 0.5 ? fileOf(path) : fileOf(path, hunkOf(["-a", "-b"]));
+      const removed = { ...was, path: null, newBlob: null };
       const added = random() < 0.5 ? fileOf(path) : fileOf(path, hunkOf(["+c"]));
       return [removed, { ...added, oldPath: null, oldBlob: null }];
     }
     return [kind < 0.4 ? fileOf(path) : file];
   }).flat();
-  const paths = [...files.map(({ path, oldPath }) => path ?? oldPath ?? ""), "unknown.ts"];
+  const files = random() < 0.5 ? shown : whitespaceHidden(shown);
+  const paths = [...shown.map(({ path, oldPath }) => path ?? oldPath ?? ""), "unknown.ts"];
   const ranges = () =>
     many(3, () => {
       const start = pick([1, upTo(80)]);
@@ -170,11 +180,11 @@ const nonsense = (seed: number): LayoutInput => {
     pictures: [],
   }));
   const outstanding = paths.filter(() => random() < 0.5).map((path) => openAt(path));
-  return { files, claims, parts, rest, outstanding };
+  return { files, shown, claims, parts, rest, outstanding };
 };
 
 void test("every changed line and every file without one is in one stop, whatever is claimed", () => {
-  let [claimed, whole, groups] = [0, 0, 0];
+  let [claimed, whole, both, groups] = [0, 0, 0, 0];
   for (let seed = 0; seed < 300; seed++) {
     const input = nonsense(seed);
     // Of each file git lists, not of each path: one path can be there twice.
@@ -182,7 +192,11 @@ void test("every changed line and every file without one is in one stop, whateve
       const name = path ?? oldPath ?? "";
       const lines = hunks.flatMap((hunk) => hunk.lines).filter(({ type }) => type !== "context");
       if (suppressed) return [];
-      if (lines.length === 0) return [`${name} whole`];
+      if (lines.length === 0) {
+        const isTwice =
+          input.files.filter((file) => (file.path ?? file.oldPath) === name).length > 1;
+        return [`${name} whole${isTwice ? (path === null ? " before" : " after") : ""}`];
+      }
       return lines.map(({ type, oldNumber, newNumber }) =>
         type === "del" ? `${name} before ${oldNumber}` : `${name} after ${newNumber}`,
       );
@@ -190,8 +204,12 @@ void test("every changed line and every file without one is in one stop, whateve
 
     const walk = layOut(input);
     const stops = stopsOf(walk);
-    const told = ({ path, lines: its, isLineless }: WalkFile): string[] =>
-      isLineless ? [`${path} whole`, ...named(path, its)] : named(path, its);
+    const told = ({ path, lines: its, isLineless, linelessSides }: WalkFile): string[] => [
+      ...(isLineless ? (linelessSides?.map((side) => ` ${side}`) ?? [""]) : []).map(
+        (side) => `${path} whole${side}`,
+      ),
+      ...named(path, its),
+    ];
     const placed = stops
       .filter(({ kind }) => kind !== "outstanding")
       .flatMap(({ files }) => files.map(told));
@@ -203,24 +221,30 @@ void test("every changed line and every file without one is in one stop, whateve
     for (const { files } of stops) {
       assert.equal(new Set(files.map(({ path }) => path)).size, files.length);
     }
-    // A group is whole edits, as many as it says.
-    for (const { kind, files, places } of stops) {
+    // A group is whole edits of the diff with nothing hidden, each of its kind, as many as it says.
+    for (const { kind, files, places, swaps: its } of stops) {
       if (kind !== "same" && kind !== "near") continue;
-      const its = new Set(files.flatMap(({ path, lines }) => named(path, lines)));
-      const edits = input.files.flatMap(editsOf).filter(({ path, before, after }) => {
+      const left = new Set(files.flatMap(({ path, lines }) => named(path, lines)));
+      const edits = input.shown.flatMap(editsOf).filter((edit) => {
+        const { before, after } = edit;
         const lines = linesOf({ before: before ? [before] : [], after: after ? [after] : [] });
-        const all = named(path, lines);
-        return all.every((one) => its.has(one)) && all.every((one) => its.delete(one));
+        const onScreen = named(edit.path, lines).filter((one) => changed.includes(one));
+        const isIn = onScreen.length > 0 && onScreen.every((one) => left.delete(one));
+        if (isIn) assert.equal(compareEdit(edit, new Map([["a", "b"]])), kind, `seed ${seed}`);
+        return isIn;
       });
-      assert.deepEqual([edits.length, its.size], [places, 0], `seed ${seed}`);
+      assert.deepEqual([edits.length, left.size], [places, 0], `seed ${seed}`);
+      assert.deepEqual(its, [{ from: "a", to: "b" }]);
       groups += 1;
     }
     const ofParts = walk.parts.flatMap((part) => part.stops.flatMap(({ files }) => files));
     claimed += ofParts.length;
     whole += ofParts.filter(({ isLineless }) => isLineless).length;
+    both += ofParts.filter(({ linelessSides }) => linelessSides?.length === 2).length;
   }
   // The claims are not all nonsense.
-  assert.ok(claimed > 300 && whole > 30 && groups > 20, `${claimed} ${whole} ${groups}`);
+  const enough = claimed > 300 && whole > 30 && both > 5 && groups > 20;
+  assert.ok(enough, `${claimed} ${whole} ${both} ${groups}`);
 });
 
 void test("a hunk is shared by the stops that claim lines of it, each with its own", () => {
@@ -327,11 +351,12 @@ void test("an edit in many places has only the places that are that edit, and co
   const near = laidOut(files, {
     claims: [claim("1", its, { kind: "near", swaps, places: 123 })],
   });
+  // Nor is a place that swaps the names and nothing else one of those that do more.
   assert.deepEqual(shape(near), {
-    "1": ["a.ts -1 -3 -5 +1 +3 +5", "b.ts -1 +1"],
-    unplaced: ["other.ts -1 +1"],
+    "1": ["a.ts -3 +3", "b.ts -1 +1"],
+    unplaced: ["other.ts -1 +1", "a.ts -1 -5 +1 +5"],
   });
-  assert.equal(near.parts[0]?.stops[0]?.places, 4);
+  assert.equal(near.parts[0]?.stops[0]?.places, 2);
   for (const nothing of [{ swaps: [] }, { swaps: undefined }]) {
     const claims = [claim("1", its, { kind: "same", places: 3, ...nothing })];
     assert.deepEqual(laidOut(files, { claims }).parts, []);
@@ -344,9 +369,16 @@ void test("half of an edit is no place of a group, whoever has the other half", 
     fileOf("b.ts", hunkOf(["-foo", "+bar"])),
     fileOf("c.ts", hunkOf(["-foo(1)", "-foo(2)", "+bar(1)", "+bar(2)"])),
   ];
+  const nearly = files.map((file) => ({
+    ...file,
+    hunks: file.hunks.map((hunk) => ({
+      ...hunk,
+      lines: hunk.lines.map((one) => (one.type === "add" ? { ...one, text: `${one.text};` } : one)),
+    })),
+  }));
   const groupOf = (kind: "same" | "near") =>
     shape(
-      laidOut(files, {
+      laidOut(kind === "same" ? files : nearly, {
         claims: [
           claim("1", [{ path: "a.ts", lines: linesOf({ after: [range(1)] }) }]),
           claim(
@@ -366,22 +398,101 @@ void test("half of an edit is no place of a group, whoever has the other half", 
   assert.deepEqual(groupOf("near"), expected);
 });
 
+void test("a group says only the names its places swap, and is none when they are too many", () => {
+  const of = (rows: string[][], pairs: string[][], kind: "same" | "near" = "same") => {
+    const files = rows.map((its, at) => fileOf(`${at}.ts`, hunkOf(its)));
+    const asked = pairs.map(([from = "", to = ""]) => ({ from, to }));
+    const its = files.map(({ path }) => ({ path: path ?? "", lines: line(1) }));
+    const walk = laidOut(files, { claims: [claim("1", its, { kind, swaps: asked })] });
+    return walk.parts[0]?.stops[0];
+  };
+  const pairs = [
+    ["foo", "bar"],
+    ["one", "two"],
+  ];
+  const untouched = ["-foo(one, two)", "+bar(one, two)"];
+  assert.deepEqual(of([untouched, untouched], pairs)?.swaps, swaps);
+  // In quotes and outside of them it is one name.
+  assert.deepEqual(of([['-foo("foo")', '+bar("bar")']], pairs)?.swaps, swaps);
+  assert.deepEqual(of([["-'foo'", "+'bar'"]], pairs)?.swaps, swaps);
+
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, at) => [`alpha${at}`, `beta${at}`]);
+  for (const kind of ["same", "near"] as const) {
+    const end = kind === "same" ? "" : ";";
+    const rows = (count: number) => many(count).map(([from, to]) => [`-${from}`, `+${to}${end}`]);
+    assert.equal(of(rows(6), many(6), kind)?.places, 6);
+    assert.equal(of(rows(7), many(7), kind), undefined);
+  }
+});
+
+void test("a part of an edit that hidden whitespace leaves is no place of a group", () => {
+  const shown = [
+    fileOf("a.ts", hunkOf(["-foo()", "+bar()"])),
+    fileOf("b.ts", hunkOf(["-foo()", '-say("a b")', "+bar()", '+say("ab")'])),
+    fileOf("c.ts", hunkOf(["-foo()", "-a;", "+bar();", "+  a;"])),
+    // Nothing of it is on screen, so it is no place either.
+    fileOf("d.ts", hunkOf(["-foo bar", "+foo  bar"])),
+  ];
+  const files = whitespaceHidden(shown);
+  const of = (kind: "same" | "near", at: WalkLines) => {
+    const its = shown.map(({ path }) => ({ path: path ?? "", lines: at }));
+    const walk = laidOut(files, { shown, claims: [claim("1", its, { kind, swaps })] });
+    return [shape(walk), walk.parts[0]?.stops[0]?.places];
+  };
+  assert.deepEqual(of("same", line(1)), [
+    { "1": ["a.ts -1 +1"], unplaced: ["b.ts -1 +1", "c.ts -1 +1"] },
+    1,
+  ]);
+  // A whole one has what is left of it on screen.
+  const all = linesOf({ before: [range(1, 2)], after: [range(1, 2)] });
+  assert.deepEqual(of("near", all), [
+    { "1": ["b.ts -1 +1", "c.ts -1 +1"], unplaced: ["a.ts -1 +1"] },
+    2,
+  ]);
+});
+
+void test("a claim of a few lines far apart looks only at those", () => {
+  const last = 1_000_000;
+  const taken = takenIn([fileOf("a.ts", hunkOf(["+a"]), hunkOf(["+b"], last))]);
+  const { after } = taken.get("a.ts")!;
+  const looks = [mock.method(after, "has"), mock.method(after, "get")];
+  const lines = linesOf({ after: [range(1, last)] });
+  assert.deepEqual(claimLines(taken, { path: "a.ts", lines, by: "First" }), {
+    lines: linesOf({ after: [range(1), range(last)] }),
+  });
+  const count = looks.reduce((sum, look) => sum + look.mock.callCount(), 0);
+  assert.ok(count < 10, String(count));
+});
+
 void test("a link that is a picture now has both, the line and the file without one", () => {
   const files = [
     { ...fileOf("a", hunkOf(["-target"])), path: null, newBlob: null },
     { ...fileOf("a"), oldPath: null, oldBlob: null, binary: true },
   ];
   const lines = linesOf({ before: [range(1)] });
-  const both = [{ path: "a", lines, isLineless: true }];
+  const added = { isLineless: true, linelessSides: ["after"] };
+  const both = [{ path: "a", lines, ...added }];
   assert.deepEqual(laidOut(files).last[0]?.files, both);
   const of = (id: string, its: WalkLines) => claim(id, [{ path: "a", lines: its }]);
   const stops = (...claims: Claim[]) =>
     stopsOf(laidOut(files, { claims })).map((stop) => [stop.id, stop.files]);
   assert.deepEqual(stops(of("1", lines), of("2", linesOf({}))), [["1", both]]);
   assert.deepEqual(stops(of("1", linesOf({})), of("2", lines)), [
-    ["1", [{ path: "a", lines: linesOf({}), isLineless: true }]],
+    ["1", [{ path: "a", lines: linesOf({}), ...added }]],
     ["2", [{ path: "a", lines }]],
   ]);
+  // As a picture that is a link to nothing now: neither of the two has a line.
+  const neither = files.map((file) => ({ ...file, hunks: [] }));
+  const each = [
+    { path: "a", lines: linesOf({}), isLineless: true, linelessSides: ["before", "after"] },
+  ];
+  assert.deepEqual(laidOut(neither).last[0]?.files, each);
+  const walk = laidOut(neither, { claims: [of("1", linesOf({})), of("2", lines)] });
+  assert.deepEqual(
+    stopsOf(walk).map((stop) => [stop.id, stop.files]),
+    [["1", each]],
+  );
 });
 
 void test("hidden whitespace takes its lines out of their stops, and the stops left empty", () => {
@@ -405,8 +516,8 @@ void test("hidden whitespace takes its lines out of their stops, and the stops l
     "2": ["c.ts -1 +1"],
     outstanding: ["a.ts", "b.ts"],
   });
-  const hidden = overlayFilesOf(shown.map((file) => diffEntryFor(file, 1, true)));
-  const walk = laidOut(hidden, { claims, outstanding });
+  const hidden = whitespaceHidden(shown);
+  const walk = laidOut(hidden, { shown, claims, outstanding });
   // Of `c.ts` its new name is left.
   assert.deepEqual(shape(walk), { "1": ["a.ts -2 +2"], "2": ["c.ts"], outstanding: ["a.ts"] });
   assert.equal(walk.parts[0]?.stops[1]?.files[0]?.isLineless, true);

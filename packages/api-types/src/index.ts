@@ -6034,6 +6034,11 @@ export interface WalkFile {
    */
   isLineless?: true;
   /**
+   * Beside `isLineless`, for a file that became another kind: the diff has its path twice, as one
+   * that is removed and one that is added. These of the two are without a line.
+   */
+  linelessSides?: WalkPlace["side"][];
+  /**
    * Of the `outstanding` stop: what is still open in it, each with the reviews that saw it. The
    * file can be gone from the diff (`headPath` is null).
    */

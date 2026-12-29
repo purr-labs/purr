@@ -116,7 +116,7 @@ export const walkthroughFor = async (
   const walkthrough: Walkthrough = {
     conversation: conversation.id,
     revs,
-    ...layOut({ files, ...saved, rest, outstanding }),
+    ...layOut({ files, shown: shown.files, ...saved, rest, outstanding }),
     overall: null,
     push: null,
   };

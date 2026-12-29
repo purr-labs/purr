@@ -2,7 +2,8 @@
 // parts, stops and pictures, by hand here, and the server lays them over the change.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -117,6 +118,23 @@ const walkOf = async (pr: string, page: Page, query = ""): Promise<Walkthrough> 
   return walkthrough;
 };
 
+/** Makes the last commit in `root` again with an id that begins as `oid` does; the new id. */
+const likened = (root: string, oid: string): string => {
+  const git = (args: string[], input = ""): string =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8", input });
+  const commit = git(["cat-file", "commit", "HEAD"]);
+  for (let nth = 0; ; nth += 1) {
+    const body = `${commit}${String(nth)}\n`;
+    const id = createHash("sha1")
+      .update(`commit ${String(body.length)}\0${body}`)
+      .digest("hex");
+    if (!id.startsWith(oid.slice(0, 4))) continue;
+    assert.equal(git(["hash-object", "-t", "commit", "-w", "--stdin"], body).trim(), id);
+    git(["reset", "-q", "--soft", id]);
+    return id;
+  }
+};
+
 /** A pull request of `commits` on `base`, on a server that starts again and gets pushes. */
 const change = async (t: TestContext, base: Commit, commits: Commit[], ...scripts: Script[]) => {
   const root = initRepo(t, "purr-walkthrough-");
@@ -145,12 +163,20 @@ const change = async (t: TestContext, base: Commit, commits: Commit[], ...script
       assert.ok(session);
       return session;
     },
-    restart: async () => {
+    /** Starts purr again, with `edit` done to each file of its conversations meanwhile. */
+    restart: async (edit?: (saved: string) => string) => {
       await s.close();
+      const dir = join(s.stateDirectory, "ai", "conversations");
+      for (const name of edit ? readdirSync(dir, { recursive: true, encoding: "utf8" }) : []) {
+        const file = join(dir, name);
+        if (edit && name.endsWith(".json")) writeFileSync(file, edit(readFileSync(file, "utf8")));
+      }
       s = await start(s.stateDirectory);
     },
-    push: async (files: Commit) => {
-      oids.push(commitTree(root, files, "push"));
+    /** With `like`, its id begins as that one does; with `isInstead`, no other commit is left. */
+    push: async (files: Commit, { like, isInstead }: { like?: string; isInstead?: true } = {}) => {
+      const oid = commitTree(root, files, "push");
+      oids.splice(isInstead ? 0 : oids.length, oids.length, like ? likened(root, like) : oid);
       await s.refresh(oids.at(-1) ?? "", listed());
     },
     /** How many changed lines git has for each file from `left` to the head. */
@@ -541,6 +567,41 @@ void test("an edit in many places is two stops, and hidden whitespace is in none
   assert.deepEqual(idsOf(hidden), idsOf(walkthrough));
 });
 
+void test("hiding whitespace makes no edit of a group out of a part of another", async (t) => {
+  const group: Saved = {
+    type: "add_stop",
+    data: {
+      part: 1,
+      stops: [
+        {
+          kind: "same",
+          title: "Another name",
+          files: [line1("one.ts"), line1("two.ts")],
+          swaps: [{ from: "foo", to: "bar" }],
+          places: 2,
+        },
+      ],
+    },
+  };
+  const s = await change(
+    t,
+    { "one.ts": text("foo();"), "two.ts": text("foo();", 'say("a b");') },
+    [{ "one.ts": text("bar();"), "two.ts": text("bar();", 'say("ab");') }],
+    writes(group),
+  );
+  const page = await s.page();
+  await written(page);
+  const two = { shown: [range(1, 2)], hidden: [range(1)] };
+  for (const [query, left] of [
+    ["", two.shown],
+    ["?ws=hide", two.hidden],
+  ] as const) {
+    const [stop, unplaced] = stopsOf(await walkOf(s.pr(), page, query));
+    assert.deepEqual([stop?.places, stop?.files], [1, [line1("one.ts")]], query);
+    assert.deepEqual(unplaced?.files, [{ path: "two.ts", lines: lines([...left], [...left]) }]);
+  }
+});
+
 /** A model that writes when the test says so, until it is stopped. */
 const dictated = () => {
   const calling = Promise.withResolvers<ScriptedTurn["call"]>();
@@ -657,6 +718,39 @@ void test("a page finds it however the scope was written, also once purr started
   await isFound(page);
   await s.restart();
   await isFound(await s.page());
+});
+
+void test("a scope with a short commit id stays the one it was asked on after a push", async (t) => {
+  for (const isOld of [false, true]) {
+    const s = await change(
+      t,
+      { "a.ts": text("0") },
+      [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+      writes(storyOf("Since the first", "a.ts", [range(1)], [range(1)])),
+    );
+    const [first = ""] = s.oids;
+    const [short, full] = [`since:${first.slice(0, 4)}`, `since:${first}`];
+    const page = await s.page();
+    const marks = await fetch(`${s.pr()}/marks?scope=${full}`, { headers: page.headers });
+    const { identity: resolution } = await ok<MarksPayload>(marks);
+    const id = await written(page, { scope: short, resolution });
+    const saved = await ok<AiConversation>(await page.send("GET", `/${id}`));
+    assert.equal(saved.scope, full);
+    // Older conversations have it as it was asked.
+    if (isOld) await s.restart((files) => files.replaceAll(`"${full}"`, `"${short}"`));
+
+    // Now it could be either of two commits, and then only another one.
+    await s.push({ "b.ts": text("3") }, { like: first });
+    const walkthrough = await walkOf(s.pr(), await s.page(), `?scope=${full}`);
+    assert.deepEqual(outline(walkthrough), [
+      ["story", "Since the first", "a.ts"],
+      ["unplaced", "Unplaced changes", "b.ts"],
+    ]);
+    await s.push({ "a.ts": text("4") }, { like: first, isInstead: true });
+    const [other = ""] = s.oids;
+    assert.ok(other !== first && other.startsWith(first.slice(0, 4)));
+    assert.equal(await read(s.pr(), await s.page(), `?scope=since:${other}`), null);
+  }
 });
 
 /** Marks all of the file at `path` reviewed, in all changes. */
