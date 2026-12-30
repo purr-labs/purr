@@ -17,9 +17,11 @@ export interface TestRow {
   readonly html?: string;
   /** The part of a moved block's frame the row draws. */
   readonly frame?: "top" | "mid" | "bottom";
-  /** A class for another tint: a draft's, a selection's. */
-  readonly tint?: string;
+  /** The class of another state, on the element that has it: a draft's, a selection's, the focus. */
+  readonly state?: "draft-range" | "range-selected" | "focus";
   readonly reviewed?: boolean;
+  /** Shows a note of the line's, with its form open under it. */
+  readonly noteForm?: boolean;
 }
 
 export interface TestDocument {
@@ -48,6 +50,27 @@ const escape = (text: string): string => text.replaceAll("&", "&amp;").replaceAl
 const toneOf = ({ old, neu }: TestRow): string =>
   old === undefined ? "add" : neu === undefined ? "del" : "";
 
+/** A note's chip and form as `NoteChip` places them, without the looks. */
+const OpenNoteForm = (): ReactNode => (
+  <span data-chip-cluster="">
+    <span style={{ position: "relative", display: "inline-flex" }}>
+      note
+      <span
+        data-note-popover=""
+        style={{
+          position: "absolute",
+          top: "100%",
+          left: 0,
+          zIndex: "var(--z-sticky)",
+          width: 220,
+          height: 36,
+          background: "var(--bg-raised)",
+        }}
+      />
+    </span>
+  </span>
+);
+
 const Code = ({
   doc,
   row,
@@ -64,8 +87,12 @@ const Code = ({
         __html: row.html ?? escape(doc.lines[(row.neu ?? row.old)! - 1]!),
       }}
     />
+    {row.noteForm && <OpenNoteForm />}
   </div>
 );
+
+const frameOf = ({ frame }: TestRow) =>
+  frame && { "data-move-key": "move", "data-move-frame": frame };
 
 const Half = ({ doc, row, side }: { doc: TestDocument; row: TestRow; side: Side }): ReactNode => {
   const line = side === "LEFT" ? row.old : row.neu;
@@ -79,12 +106,24 @@ const Half = ({ doc, row, side }: { doc: TestDocument; row: TestRow; side: Side 
     );
   }
   const tone = toneOf(row);
+  const { state, reviewed } = row;
   return (
     <>
-      <td className={`num ${tone}`} data-side={side}>
+      <td
+        className={`num ${tone} ${state === "range-selected" ? state : ""}`}
+        data-side={side}
+        data-reviewed={reviewed}
+        {...frameOf(row)}
+      >
         {line}
       </td>
-      <td data-code-cell className={`code ${tone} ${half}`} data-side={side}>
+      <td
+        data-code-cell
+        className={`code ${tone} ${half} ${state === "draft-range" ? state : ""}`}
+        data-side={side}
+        data-reviewed={reviewed}
+        {...frameOf(row)}
+      >
         <Code doc={doc} row={row} />
       </td>
     </>
@@ -92,16 +131,17 @@ const Half = ({ doc, row, side }: { doc: TestDocument; row: TestRow; side: Side 
 };
 
 const Row = ({ doc, row }: { doc: TestDocument; row: TestRow }): ReactNode => {
-  const frame = row.frame && { "data-move-key": "move", "data-move-frame": row.frame };
+  const frame = frameOf(row);
+  const unified = doc.view === "unified";
   const tone = toneOf(row);
   return (
     <tr
-      className={doc.view === "unified" ? `${tone} ${row.tint ?? ""}` : undefined}
-      data-reviewed={row.reviewed}
+      className={unified ? `${tone} ${row.state ?? ""}` : row.state === "focus" ? "focus" : ""}
+      data-reviewed={unified ? row.reviewed : undefined}
       data-left-key={row.old && `LEFT:${row.old}`}
       data-right-key={row.neu && `RIGHT:${row.neu}`}
     >
-      {doc.view === "split" ? (
+      {!unified ? (
         <>
           <Half doc={doc} row={row} side="LEFT" />
           <td data-move-lane="" />
@@ -124,6 +164,9 @@ const Row = ({ doc, row }: { doc: TestDocument; row: TestRow }): ReactNode => {
   );
 };
 
+const sideLines = ({ rows }: TestDocument, side: "old" | "neu"): number[] =>
+  rows.flatMap((row) => (typeof row === "object" && row[side] ? [row[side]] : []));
+
 const Pane = ({ doc }: { doc: TestDocument }): ReactNode => (
   <div className="diff" data-diff-root="" style={{ width: doc.width, overflow: "auto" }}>
     <div className="diff-table-wrap">
@@ -138,7 +181,12 @@ const Pane = ({ doc }: { doc: TestDocument }): ReactNode => (
           {doc.view === "split" && <col style={{ width: 56 }} />}
           <col />
         </colgroup>
-        <tbody>
+        <tbody
+          data-left-max={Math.max(...sideLines(doc, "old"))}
+          data-right-max={Math.max(...sideLines(doc, "neu"))}
+          data-left-range={`${Math.min(...sideLines(doc, "old"))}-${Math.max(...sideLines(doc, "old"))}`}
+          data-right-range={`${Math.min(...sideLines(doc, "neu"))}-${Math.max(...sideLines(doc, "neu"))}`}
+        >
           {doc.rows.map((row, index) =>
             row === "comment" ? (
               <tr key={index} className="comment-row">
@@ -166,10 +214,10 @@ export const mount = async (doc: TestDocument, theme: "light" | "dark"): Promise
   document.body.replaceChildren(document.createElement("div"));
   const root = createRoot(document.body.firstElementChild!);
   flushSync(() => root.render(<Pane doc={doc} />));
-  const table = blockTable([doc.block]);
+  const blocks = blockTable([doc.block]);
   line = createScopeLine(
     pane(),
-    () => table,
+    () => blocks,
     (_path, _side, at) => doc.lines[at - 1] ?? null,
   );
   await document.fonts.ready;
@@ -177,12 +225,27 @@ export const mount = async (doc: TestDocument, theme: "light" | "dark"): Promise
 
 const pane = (): HTMLElement => document.querySelector<HTMLElement>("[data-diff-root]")!;
 
-export const point = (side: Side, at: number): void =>
+/** The next frame has been laid out and painted. */
+const painting = async (): Promise<void> => {
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+};
+
+export const point = async (side: Side, at: number): Promise<void> => {
   line!.pointAt({ path: PATH, side, line: at });
+  await painting();
+};
+
+export const resizePane = async (width: number): Promise<void> => {
+  pane().style.width = `${width}px`;
+  await painting();
+};
+
+const table = (): HTMLTableElement => document.querySelector("table[data-path]")!;
+const isSplit = (): boolean => table().classList.contains("split");
 
 /** Scrolls the code sideways, as the pane's scrollbars do. */
 export const scrollSideways = (px: number): void => {
-  if (document.querySelector("table.split")) {
+  if (isSplit()) {
     pane().style.setProperty("--split-scroll-left", `${px}px`);
     pane().style.setProperty("--split-scroll-right", `${px}px`);
   } else pane().scrollLeft = px;
@@ -193,7 +256,8 @@ const boxOf = ({ left, top, right, bottom }: DOMRect): Box => ({ left, top, righ
 const cellOf = (index: number, side: Side): Element => {
   const row = document.querySelectorAll("tbody > tr")[index]!;
   return (
-    row.querySelector(`td.code[data-side="${side}"]`) ?? row.querySelector("td.code, td[colspan]")!
+    row.querySelector(`:is([data-code-cell], [data-blank-cell])[data-side="${side}"]`) ??
+    row.querySelector("[data-code-cell], [colspan]")!
   );
 };
 
@@ -203,7 +267,8 @@ export const cellBox = (index: number, side: Side): Box =>
 /** Where the browser puts `text` in the row, its first occurrence. */
 export const textBox = (index: number, side: Side, text: string): Box => {
   const walker = document.createTreeWalker(
-    cellOf(index, side).querySelector(".code-body > span:last-child")!,
+    // After the +/- marker, in unified.
+    cellOf(index, side).firstElementChild!.children[isSplit() ? 0 : 1]!,
     NodeFilter.SHOW_TEXT,
   );
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -217,12 +282,25 @@ export const textBox = (index: number, side: Side, text: string): Box => {
   throw new Error(`No ${text} in row ${index}`);
 };
 
+/** Whether the open note form is what shows at every corner of its box and in its middle. */
+export const noteFormShows = (): boolean => {
+  const form = document.querySelector("[data-note-popover]")!;
+  const { left, top, right, bottom } = form.getBoundingClientRect();
+  return [
+    [left + 1, top + 1],
+    [right - 1, top + 1],
+    [left + 1, bottom - 1],
+    [right - 1, bottom - 1],
+    [(left + right) / 2, (top + bottom) / 2],
+  ].every(([x, y]) => document.elementFromPoint(x!, y!) === form);
+};
+
 /** The width of a character in the code's font. */
 export const charWidth = (): number => {
   const probe = document.createElement("span");
   probe.style.cssText = "position: absolute; width: 100ch";
-  document.querySelector("table.diff-table")!.parentElement!.append(probe);
-  probe.style.font = getComputedStyle(document.querySelector("table.diff-table")!).font;
+  table().parentElement!.append(probe);
+  probe.style.font = getComputedStyle(table()).font;
   const { width } = probe.getBoundingClientRect();
   probe.remove();
   return width / 100;
@@ -251,12 +329,12 @@ const pixel = ({ data, width }: ImageData, x: number, y: number): string =>
   data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3).join();
 
 /**
- * Whether a pixel changed. By more than one step of a channel: blending rounds the soft corners of
+ * Whether a pixel changed. By more than two steps of a channel: blending rounds the soft corners of
  * a mark's fill the other way at times, which nobody can see.
  */
 const changed = (x: number, y: number): boolean => {
   const at = (y * after.width + x) * 4;
-  return [0, 1, 2].some((i) => Math.abs(before.data[at + i]! - after.data[at + i]!) > 1);
+  return [0, 1, 2].some((i) => Math.abs(before.data[at + i]! - after.data[at + i]!) > 2);
 };
 
 /** The columns of the box, as far as it is on screen, that changed, with how many of their pixels did. */
@@ -270,6 +348,31 @@ export const changedColumns = ({ left, top, right, bottom }: Box): [x: number, c
     if (count > 0) columns.push([x, count]);
   }
   return columns;
+};
+
+/** The smallest box around the pixels of the box that changed, or null. */
+export const changedBox = (box: Box): Box | null => {
+  const columns = changedColumns(box);
+  if (columns.length === 0) return null;
+  const left = columns[0]![0];
+  const right = columns.at(-1)![0] + 1;
+  const rows: number[] = [];
+  for (let y = Math.round(box.top); y < Math.round(box.bottom); y++) {
+    for (let x = left; x < right; x++) if (changed(x, y)) rows.push(y);
+  }
+  return { left, right, top: rows[0]!, bottom: rows.at(-1)! + 1 };
+};
+
+/** The colour most pixels of the box have now. */
+export const commonColour = ({ left, top, right, bottom }: Box): string => {
+  const counts = new Map<string, number>();
+  for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+    for (let x = Math.ceil(left); x < Math.floor(right); x++) {
+      const colour = pixel(after, x, y);
+      counts.set(colour, (counts.get(colour) ?? 0) + 1);
+    }
+  }
+  return [...counts].toSorted((a, b) => b[1] - a[1])[0]![0];
 };
 
 /** The colours the pixels of a column that changed have now. */

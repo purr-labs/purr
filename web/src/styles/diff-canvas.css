@@ -1399,77 +1399,110 @@ td.code.draft-range {
 
 /* ---------- Scope line ----------
    A line down the block of the line pointed at or focused, between its opening and closing lines,
-   half a character into the column where the opening line's text starts
-   (lib/scopeLine.ts sets the attribute and --scope-col). A background: behind the text, under every
-   mark and frame, with no layout of its own. It keeps the draft wash, the one other background
-   image a code cell has, and outranks the row tints' `background` shorthands. */
+   half a character into the column where the opening line's text starts, and a box behind each of
+   its two brackets (lib/scopeLine.ts sets the attributes and variables). Backgrounds: behind the
+   text, under every mark and frame, with no layout of their own. They keep the draft wash, the one
+   other background image a code cell has, and outrank the row tints' `background` shorthands. */
 
-table.diff-table td.code:is([data-code-cell], [data-blank-cell])[data-scope-line] {
-  --scope-x: calc(12px + (var(--scope-col) + 0.5) * 1ch - var(--scope-scroll, 0px));
-  background-image: linear-gradient(var(--text-muted), var(--text-muted)), var(--row-wash, none);
-  background-size:
-    1px 100%,
-    auto;
+table.diff-table td.code[data-scope-line] {
+  --scope-ink: var(--text-muted);
+  --scope-size: 1px 100%;
+  --scope-at: calc(12px + (var(--scope-col) + 0.5) * 1ch - var(--scope-scroll, 0px)) 0;
+}
+
+/* Measured from the code body's corner. */
+table.diff-table td.code[data-scope-bracket] {
+  --scope-ink: color-mix(in srgb, var(--text) 22%, transparent);
+  --scope-size: var(--bracket-size);
+  --scope-at: calc(12px + var(--bracket-x) - var(--scope-scroll, 0px)) var(--bracket-y);
+}
+
+table.diff-table
+  tr
+  td.code:is([data-code-cell], [data-blank-cell]):is([data-scope-line], [data-scope-bracket]) {
+  background-image: linear-gradient(var(--scope-ink), var(--scope-ink)), var(--row-wash, none);
+  background-size: var(--scope-size), auto;
   background-repeat: no-repeat, repeat;
   background-position:
-    var(--scope-x) 0,
+    var(--scope-at),
     0 0;
 }
 
 /* Split's code scrolls sideways inside its cell, side by side. */
-table.diff-table.split.nowrap td.code[data-scope-line][data-side="LEFT"] {
+table.diff-table.split.nowrap
+  td.code:is([data-scope-line], [data-scope-bracket])[data-side="LEFT"] {
   --scope-scroll: var(--split-scroll-left, 0px);
 }
 
-table.diff-table.split.nowrap td.code[data-scope-line][data-side="RIGHT"] {
+table.diff-table.split.nowrap
+  td.code:is([data-scope-line], [data-scope-bracket])[data-side="RIGHT"] {
   --scope-scroll: var(--split-scroll-right, 0px);
 }
 
 /* A changed word's fill or outline would cut the line, most of all where code moved into a new
-   block: the added indentation is marked right where the line runs. In a cell with one, the line is
-   drawn again over the marks, at the same place. It only ever darkens (in dark themes, lightens)
-   what is there: every fill gives way to it, whatever the row's tint, and text stays readable. */
-table.diff-table td.code[data-scope-line]:has(mark.intraline) .code-body {
+   block: the added indentation is marked right where the line runs. It would hide a bracket's box
+   too. In a cell with one, they are drawn over the marks, at the same place. They only ever darken
+   (in dark themes, lighten) what is there: every fill gives way, whatever the row's tint, and text
+   stays readable. A browser that doesn't blend here draws them plainly: a hairline, and a box that
+   lets most of the text through. The isolated group is the code alone, so that a form open in the
+   row still covers the rows below. */
+table.diff-table
+  td.code:is([data-scope-line], [data-scope-bracket])
+  .code-body
+  > span:has(mark.intraline) {
   isolation: isolate;
 }
 
-table.diff-table td.code[data-scope-line]:has(mark.intraline) .code-body::after {
+table.diff-table
+  td.code:is([data-scope-line], [data-scope-bracket])
+  .code-body
+  > span:has(mark.intraline)::after {
   content: "";
   position: absolute;
-  /* Clear of a moved block's frame. */
-  inset: 2px 0;
-  background: linear-gradient(var(--text-muted), var(--text-muted)) var(--scope-x) 0 / 1px 100%
-    no-repeat;
+  inset: 0;
+  /* Clear of a moved block's frame and of the focused row's 2px outline. */
+  clip-path: inset(2px 0);
+  background: linear-gradient(var(--scope-ink), var(--scope-ink)) var(--scope-at) /
+    var(--scope-size) no-repeat;
   mix-blend-mode: darken;
   pointer-events: none;
 }
 
 [data-theme="dark"]
   table.diff-table
-  td.code[data-scope-line]:has(mark.intraline)
-  .code-body::after {
+  td.code:is([data-scope-line], [data-scope-bracket])
+  .code-body
+  > span:has(mark.intraline)::after {
   mix-blend-mode: lighten;
 }
 
-/* Where the code body, not the cell, is what the line is placed in: out to the cell's edges. */
-table.diff-table.split.nowrap td.code[data-scope-line]:has(mark.intraline) .code-body::after,
+/* See-through, so drawn once only: over the marks. */
+table.diff-table tr td.code[data-code-cell][data-scope-bracket]:has(mark.intraline) {
+  background-image: var(--row-wash, none);
+  background-size: auto;
+  background-repeat: repeat;
+  background-position: 0 0;
+}
+
+/* Where the code body, not the cell, is what they are placed in: out to the cell's edges. */
+table.diff-table.split.nowrap
+  td.code:is([data-scope-line], [data-scope-bracket])
+  .code-body
+  > span:has(mark.intraline)::after,
 table.diff-table.split
-  td.code.symbol-fold-marker-cell[data-scope-line]:has(mark.intraline)
-  .code-body::after {
+  td.code.symbol-fold-marker-cell:is([data-scope-line], [data-scope-bracket])
+  .code-body
+  > span:has(mark.intraline)::after {
   left: calc(var(--scope-scroll, 0px) - 12px);
   right: calc(-10px - var(--scope-scroll, 0px));
 }
 
 /* Matches and matching words stay over the line. */
 table.diff-table
-  td.code[data-scope-line]:has(mark.intraline)
+  td.code:is([data-scope-line], [data-scope-bracket]):has(mark.intraline)
   mark:is(.find-match, .find-current, .occurrence) {
   position: relative;
   z-index: 1;
-}
-
-::highlight(purr-scope) {
-  background-color: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
 /* ------------------------------------------------ rendered markdown diff */

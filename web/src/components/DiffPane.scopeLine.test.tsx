@@ -22,6 +22,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
+import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { CommitViewer } from "./CommitViewer.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
@@ -95,10 +96,8 @@ const NEW_BLOCKS = [block("function", 1, 6, null, [13, 0]), block("if", 2, 5, 0,
 let requested: string[];
 let answers: Record<Side, CodeBlock[]>;
 let blocksGate: Promise<void> | null;
-let highlights: Map<string, Set<AbstractRange>>;
-/** The text nodes the bracket highlights are in. */
-const brackets = (): (string | null)[] =>
-  [...(highlights.get("purr-scope") ?? [])].map((range) => range.startContainer.textContent);
+let layout: FakeLayout;
+const brackets = (): string[] => layout.brackets();
 
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
 
@@ -215,9 +214,7 @@ beforeEach(() => {
   requested = [];
   blocksGate = null;
   answers = { LEFT: OLD_BLOCKS, RIGHT: NEW_BLOCKS };
-  highlights = new Map();
-  vi.stubGlobal("Highlight", Set);
-  vi.stubGlobal("CSS", { highlights });
+  layout = fakeLayout();
   stubFetch();
 });
 afterEach(() => {
@@ -236,7 +233,7 @@ describe("the scope line in the diff", () => {
     point(cell("RIGHT:3"));
     expect(marked()).toEqual(IF_ROWS);
     expect(cell("RIGHT:3").style.getPropertyValue("--scope-col")).toBe("3");
-    expect(brackets()).toEqual(["  if (x) {", "  }"]);
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
     fireEvent.pointerLeave(root());
     expect(marked()).toEqual([]);
     expect(brackets()).toEqual([]);
@@ -257,6 +254,30 @@ describe("the scope line in the diff", () => {
     // On past the blank beside the line only the new side has.
     point(cell("LEFT:3"));
     expect(marked()).toEqual(["2|2:LEFT", "3|3:LEFT", "|4:LEFT", "4|5:LEFT"]);
+  });
+
+  it("has the cells the styles are written for", async () => {
+    for (const view of ["unified", "split"] as const) {
+      const { unmount } = show(view);
+      await blocksIn();
+      const code = cell("RIGHT:3");
+      expect(code.matches("table.diff-table td.code[data-code-cell]")).toBe(true);
+      expect(code.closest("table")!.classList.contains("split")).toBe(view === "split");
+      // The code is one span beside the marker and the chips, so what is laid over its marks can
+      // be a group of its own.
+      expect(code.children).toHaveLength(1);
+      const body = code.firstElementChild!;
+      expect(body.matches("div.code-body")).toBe(true);
+      const spans = [...body.children].map((child) => child.className);
+      expect(spans).toEqual(view === "split" ? [""] : ["marker", ""]);
+      expect(body.lastElementChild!.textContent).toBe(NEW[2]);
+      unmount();
+    }
+    show("split");
+    await blocksIn();
+    const blank = document.querySelector("tr[data-right-key='RIGHT:4'] [data-blank-cell]")!;
+    expect(blank.matches("td.code[data-side='LEFT']")).toBe(true);
+    expect(blank.children).toHaveLength(0);
   });
 
   it("works in one column, for an added file", async () => {
@@ -426,7 +447,7 @@ describe("the scope line in the diff", () => {
     await act(async () => {
       opener.innerHTML = "  <b>if</b> (x) <i>{</i>";
     });
-    expect(brackets()).toContain("{");
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
     act(() => useUi.setState({ view: "split" }));
     expect(marked()).toEqual(["3|3:RIGHT", "|4:RIGHT"]);
   });
@@ -475,12 +496,12 @@ describe("the scope line's styles", () => {
 
   it("are a background, which changes no layout, over the row's own", () => {
     const at = css.indexOf(
-      "table.diff-table td.code:is([data-code-cell], [data-blank-cell])[data-scope-line] {",
+      "td.code:is([data-code-cell], [data-blank-cell]):is([data-scope-line], [data-scope-bracket]) {",
     );
     expect(at).toBeGreaterThan(-1);
     const rule = css.slice(at, css.indexOf("}", at));
-    expect(rule).toMatch(/background-image:[^;]*var\(--text-muted\)[^;]*var\(--row-wash, none\)/);
-    expect(rule).toMatch(/background-size:\s*1px 100%,\s*auto;/);
+    expect(rule).toMatch(/background-image:[^;]*var\(--scope-ink\)[^;]*var\(--row-wash, none\)/);
+    expect(rule).toMatch(/background-size:\s*var\(--scope-size\),\s*auto;/);
     expect(rule).not.toMatch(/padding|border|margin|width|background:|!important/);
   });
 
@@ -495,9 +516,7 @@ describe("the scope line's styles", () => {
   });
 
   it("mark the brackets in a neutral colour", () => {
-    expect(css).toMatch(
-      /::highlight\(purr-scope\) \{\s*background-color: color-mix\(in srgb, var\(--text\) 22%, transparent\);\s*\}/,
-    );
+    expect(css).toMatch(/--scope-ink: color-mix\(in srgb, var\(--text\) 22%, transparent\);/);
   });
 });
 

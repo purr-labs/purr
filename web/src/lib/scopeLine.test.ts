@@ -1,6 +1,7 @@
 import type { BlockKind, CodeBlock, Side } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { blockTable } from "./blockTable.ts";
 import { createScopeLine, spotAt, type ScopeLineController, type ScopeSpot } from "./scopeLine.ts";
 
@@ -73,13 +74,21 @@ const chunk = (rows: Row[], html = rows.map(unifiedRow).join("")): string => {
 let root: HTMLElement;
 let line: ScopeLineController;
 let blocks: Partial<Record<Side, CodeBlock[]>>;
-let highlights: Map<string, Set<AbstractRange>>;
-const ranges = (): AbstractRange[] => [...(highlights.get("purr-scope") ?? [])];
+let layout: FakeLayout;
+const brackets = (): string[] => layout.brackets();
 
 const show = (...chunks: string[]): void => {
   const table = document.createElement("table");
   table.dataset.path = PATH;
   table.innerHTML = chunks.join("");
+  // Each chunk carries the last line so far, too.
+  for (const side of ["left", "right"]) {
+    let max = "0";
+    for (const body of table.querySelectorAll("tbody")) {
+      max = body.getAttribute(`data-${side}-range`)?.split("-")[1] ?? max;
+      body.setAttribute(`data-${side}-max`, max);
+    }
+  }
   root.replaceChildren(table);
 };
 
@@ -99,21 +108,11 @@ const columns = (): string[] => [
     ),
   ),
 ];
-const brackets = (): string[] =>
-  ranges().map((range) => {
-    const live = document.createRange();
-    live.setStart(range.startContainer, range.startOffset);
-    live.setEnd(range.endContainer, range.endOffset);
-    const row = live.startContainer.parentElement!.closest("tr")!;
-    return `${row.dataset.rightKey ?? row.dataset.leftKey} ${live.toString()}`;
-  });
 const rows = (from: number, to: number): string[] =>
   both(from, to).map(({ old, neu }) => `${old}|${neu}`);
 
 beforeEach(() => {
-  highlights = new Map();
-  vi.stubGlobal("Highlight", Set);
-  vi.stubGlobal("CSS", { highlights });
+  layout = fakeLayout();
   root = document.createElement("div");
   document.body.append(root);
   blocks = { RIGHT: BLOCKS, LEFT: BLOCKS };
@@ -123,7 +122,7 @@ beforeEach(() => {
       const found = path === PATH ? blocks[side] : undefined;
       return found ? blockTable(found) : null;
     },
-    (_path, _side, n) => SOURCE[n - 1] ?? null,
+    (_path, _side, n) => SOURCE[n - 1] ?? "later();",
   );
 });
 afterEach(() => {
@@ -230,7 +229,7 @@ describe("the scope line's rows", () => {
       chunk([{ old: 6, neu: 4 }], unifiedRow("gap")),
       chunk([{ old: 7, neu: 5 }, gone(8)]),
     );
-    line.pointAt(at(4));
+    line.focusOn(at(4));
     expect(marked()).toEqual(["4|", "5|"]);
     // With no line of the new side after it in the hunk, only the chunk above tells.
     show(
@@ -239,6 +238,14 @@ describe("the scope line's rows", () => {
     );
     line.repaint();
     expect(marked()).toEqual(["4|", "5|"]);
+  });
+
+  it("take in chunks of the other side's rows alone at the top of a hunk inside the block", () => {
+    const gone = (old: number): Row => ({ old, text: "gone();" });
+    const hunk = [chunk(["head", gone(12)]), chunk([gone(13)]), chunk([{ old: 14, neu: 4 }])];
+    show(chunk(["head", { old: 8, neu: 1, text: SOURCE[0]! }, gone(9)]), ...hunk);
+    line.pointAt(at(4));
+    expect(marked()).toEqual(["12|", "13|", "14|4"]);
   });
 
   it("are the pointed side's alone in split", () => {
@@ -428,24 +435,16 @@ describe("repainting the scope line", () => {
   it("finds the brackets again in replaced HTML, and keeps none of a row that left", () => {
     show(chunk(both(1, 8)));
     line.pointAt(at(3));
-    const before = ranges();
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
     const text = root.querySelector('[data-right-key="RIGHT:2"] .code-body > span:last-child')!;
     text.innerHTML = '\t<b>if</b> (x) <i class="p">{</i>';
+    const reads = layout.reads();
     line.repaint();
     expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
-    expect(ranges().some((range) => before.includes(range))).toBe(false);
+    expect(layout.reads()).toBe(reads + 2);
     root.querySelector('[data-right-key="RIGHT:5"]')!.remove();
     line.repaint();
     expect(brackets()).toEqual(["RIGHT:2 {"]);
-  });
-
-  it("keeps the brackets' ranges while they are where they were", () => {
-    show(chunk(both(1, 8)));
-    line.pointAt(at(3));
-    const before = ranges();
-    line.repaint();
-    expect(ranges().every((range, i) => range === before[i])).toBe(true);
-    expect(ranges()).toHaveLength(2);
   });
 
   it("heeds changes to the shown file's code only, and its table going", async () => {
@@ -472,7 +471,7 @@ describe("repainting the scope line", () => {
     expect(await changeIn(table.tBodies[0]!)).toBe(1);
     table.remove();
     await Promise.resolve();
-    expect(ranges()).toEqual([]);
+    expect(brackets()).toEqual([]);
     observer.disconnect();
     lookups.mockRestore();
   });
@@ -482,7 +481,8 @@ describe("repainting the scope line", () => {
     line.pointAt(at(3));
     line.dispose();
     expect(marked()).toEqual([]);
-    expect(ranges()).toEqual([]);
+    expect(root.querySelector("[style*=scope], [style*=bracket]")).toBeNull();
+    expect(brackets()).toEqual([]);
   });
 });
 
@@ -509,17 +509,62 @@ describe("the scope line's brackets", () => {
     expect(marked()).toEqual(rows(3, 4));
   });
 
-  it("may be missing, as in Python, or unsupported by the browser", () => {
+  it("may be missing, as in Python", () => {
     blocks = { RIGHT: [block("function", 1, 7, null)] };
     show(chunk(both(1, 8)));
     line.pointAt(at(3));
     // Without a closing token, the last line is one of the block's own.
     expect(marked()).toEqual(rows(2, 7));
     expect(brackets()).toEqual([]);
-    vi.stubGlobal("CSS", {});
-    blocks = { RIGHT: BLOCKS };
-    line.repaint();
+  });
+
+  it("are measured after the frame's layout, never in the pointer's event", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    expect(layout.reads()).toBe(0);
+    expect(brackets()).toHaveLength(2);
+    expect(layout.reads()).toBe(2);
+    line.pointAt(at(6));
+    // Those of the block that was left go at once.
+    expect(root.querySelector("[data-scope-bracket]")).toBeNull();
+    expect(layout.reads()).toBe(2);
+  });
+
+  it("are not measured during a scroll, but once it settles", () => {
+    show(chunk(both(1, 8)));
+    line.scrollStarted();
+    line.focusOn(at(3));
     expect(marked()).toEqual(rows(3, 4));
+    expect(brackets()).toEqual([]);
+    expect(layout.reads()).toBe(0);
+    line.scrollSettled(null);
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+  });
+
+  it("move with their text when the width changes", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    expect(brackets()).toHaveLength(2);
+    layout.boxes = () => [new DOMRect(40, 23, 10, 14)];
+    layout.frame("resized");
+    const cell = root.querySelector<HTMLElement>("[data-scope-bracket]")!;
+    expect(cell.style.getPropertyValue("--bracket-x")).toBe("40px");
+    expect(cell.style.getPropertyValue("--bracket-y")).toBe("23px");
+    expect(cell.style.getPropertyValue("--bracket-size")).toBe("10px 14px");
+  });
+
+  it("have one box over several pieces of text, and none when broken over two lines", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    layout.boxes = () => [new DOMRect(40, 3, 10, 14), new DOMRect(50, 2, 20, 16)];
+    layout.frame();
+    const cell = root.querySelector<HTMLElement>("[data-scope-bracket]")!;
+    expect(cell.style.getPropertyValue("--bracket-x")).toBe("40px");
+    expect(cell.style.getPropertyValue("--bracket-size")).toBe("30px 16px");
+    layout.boxes = () => [new DOMRect(200, 3, 10, 14), new DOMRect(0, 23, 20, 14)];
+    layout.frame("resized");
+    expect(root.querySelector("[data-scope-bracket]")).toBeNull();
+    expect(cell.style.getPropertyValue("--bracket-x")).toBe("");
   });
 });
 

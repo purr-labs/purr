@@ -126,17 +126,29 @@ const expectInOpenerColumn = async (
   expect(Math.abs(x - middle), `painted at ${x}, for ${middle}`).toBeLessThanOrEqual(1);
 };
 
-/** Expects the bracket's box, and nothing else in its row, to have changed. */
+/** Expects the bracket's box, and nothing else in its cell, to have changed. */
 const expectOnlyBracket = async (
   row: number,
   bracket: string,
   side: Side = "RIGHT",
 ): Promise<void> => {
   const box = await call<Box>("textBox", row, side, bracket);
-  const columns = (await changedIn(row, side)).map(([x]) => x);
-  expect(columns.length, `the ${bracket} in row ${row} is marked`).toBeGreaterThan(0);
-  expect(Math.abs(columns[0]! - box.left)).toBeLessThanOrEqual(1);
-  expect(Math.abs(columns.at(-1)! + 1 - box.right)).toBeLessThanOrEqual(1);
+  const changed = await call<Box | null>("changedBox", await call("cellBox", row, side));
+  expect(changed, `the ${bracket} in row ${row} is marked`).not.toBeNull();
+  for (const edge of ["left", "top", "right", "bottom"] as const) {
+    expect(Math.abs(changed![edge] - box[edge]), `its ${edge} edge`).toBeLessThanOrEqual(1);
+  }
+};
+
+/** Expects the bracket's box to be tinted, once, over `fill`. */
+const expectBracketTint = async (row: number, bracket: string, fill: string): Promise<void> => {
+  const box = await call<Box>("textBox", row, "RIGHT", bracket);
+  const colour = await call<string>("commonColour", box);
+  const tint = await call<string>("painted", `color-mix(in srgb, var(--text) 22%, ${fill})`);
+  const channels = (of: string): number[] => of.split(",").map(Number);
+  for (const [i, channel] of channels(colour).entries()) {
+    expect(Math.abs(channel - channels(tint)[i]!), `${colour}, for ${tint}`).toBeLessThan(2);
+  }
 };
 
 beforeAll(async () => {
@@ -286,6 +298,92 @@ describe.each(THEMES)("the scope line as painted, %s", (theme) => {
     await draw(documentOf([opener, "    go();", "  }"]), theme, 2);
     await expectOnlyBracket(0, "{");
     await expectOnlyBracket(2, "}");
+    await expectBracketTint(0, "{", "var(--bg)");
+  });
+
+  const wordy = `  if ("${"some words ".repeat(9)}") {`;
+
+  it("a bracket on a wrapped line's second row is marked there", async () => {
+    for (const view of ["unified", "split"] as const) {
+      const width = view === "split" ? 1100 : 560;
+      await draw(documentOf([wordy, "    go();", "  }"], { view, width }), theme, 2);
+      const cell = await call<Box>("cellBox", 0, "RIGHT");
+      expect((await call<Box>("textBox", 0, "RIGHT", "{")).top - cell.top).toBeGreaterThan(20);
+      await expectOnlyBracket(0, "{");
+    }
+  }, 60_000);
+
+  it("brackets move with the code sideways, in split too", async () => {
+    const indent = " ".repeat(48);
+    const lines = [
+      `${indent}if (ready) {`,
+      `${indent}  go("${"long ".repeat(60)}");`,
+      `${indent}}`,
+    ];
+    for (const view of ["unified", "split"] as const) {
+      for (const html of [undefined, `${indent}if (ready) <mark class="intraline">{</mark>`]) {
+        const rows = [{ neu: 1, html }, ...both(2, 3)];
+        const doc = documentOf(lines, { view, rows, wrap: false });
+        await draw(doc, theme, 2, { scroll: 200 });
+        await expectOnlyBracket(0, "{");
+        await expectOnlyBracket(2, "}");
+        // Scrolled on after they were measured.
+        await call("mount", doc, theme);
+        await call("scrollSideways", 120);
+        const before = await screenshot();
+        await call("scrollSideways", 0);
+        await call("point", "RIGHT", 2);
+        await call("scrollSideways", 120);
+        await call("compare", before, await screenshot());
+        await expectOnlyBracket(0, "{");
+      }
+    }
+  }, 60_000);
+
+  it("a bracket is marked over a changed word, once", async () => {
+    const lines = ["  if (ready) {", "    go();", "  }"];
+    const html = '  if (ready) <mark class="intraline">{</mark>';
+    for (const view of ["unified", "split"] as const) {
+      for (const outline of [false, true]) {
+        const rows = [{ neu: 1, html }, ...both(2, 3)];
+        await draw(documentOf(lines, { view, rows, outline }), theme, 2);
+        await expectOnlyBracket(0, "{");
+        if (!outline) await expectBracketTint(0, "{", "var(--add-emph)");
+      }
+      // A changed word elsewhere in the line.
+      const beside = [{ neu: 1, html: '  <mark class="intraline">if</mark> (ready) {' }];
+      await draw(documentOf(lines, { view, rows: [...beside, ...both(2, 3)] }), theme, 2);
+      await expectOnlyBracket(0, "{");
+      await expectBracketTint(0, "{", "var(--add-bg)");
+    }
+  }, 60_000);
+
+  it("brackets are where their text went when the pane's width changed", async () => {
+    for (const view of ["unified", "split"] as const) {
+      const [wide, narrow] = view === "split" ? [2000, 1100] : [1100, 560];
+      const doc = documentOf([wordy, "    go();", "  }"], { view, width: narrow });
+      await call("mount", doc, theme);
+      const before = await screenshot();
+      await call("mount", { ...doc, width: wide }, theme);
+      await call("point", "RIGHT", 2);
+      const { top } = await call<Box>("textBox", 0, "RIGHT", "{");
+      await call("resizePane", narrow);
+      expect((await call<Box>("textBox", 0, "RIGHT", "{")).top).toBeGreaterThan(top);
+      await call("compare", before, await screenshot());
+      await expectOnlyBracket(0, "{");
+    }
+  }, 60_000);
+
+  it("a note's open form covers the row below, also in a row with changed words", async () => {
+    const lines = ["  if (ready) {", "    go();", "    on();", "  }"];
+    const html = '  <mark class="intraline">  </mark>go();';
+    for (const view of ["unified", "split"] as const) {
+      const rows = [{ old: 1, neu: 1 }, { neu: 2, html, noteForm: true }, ...both(3, 4)];
+      await call("mount", documentOf(lines, { view, rows }), theme);
+      expect(await call("noteFormShows")).toBe(true);
+      await call("point", "RIGHT", 2);
+      expect(await call("noteFormShows"), view).toBe(true);
+    }
   });
 
   it("a moved block's frame stays over the line", async () => {
@@ -415,14 +513,34 @@ describe.each(THEMES)("the scope line as painted, %s", (theme) => {
   );
 
   it.each([
-    ["a draft's", { tint: "draft-range" }],
-    ["a selection's", { tint: "range-selected" }],
+    ["a draft's", { state: "draft-range" }],
+    ["a selection's", { state: "range-selected" }],
     ["a reviewed line's", { reviewed: true }],
-  ])("over %s tint too", async (_, state) => {
+  ] as const)("over %s tint too", async (_, state) => {
     const { lines, rows } = reindented();
     const tinted = rows.map((row) => (row === "comment" ? row : { ...row, ...state }));
-    await draw(documentOf(lines, { rows: tinted }), theme, 1);
-    await lineColumn([1, 2], theme);
+    for (const view of ["unified", "split"] as const) {
+      await draw(documentOf(lines, { view, rows: tinted }), theme, 1);
+      await lineColumn(view === "split" ? [1] : [1, 2], theme);
+    }
+  });
+
+  it("the focused row's outline stays over the line, with changed words or without", async () => {
+    const { lines } = reindented();
+    for (const html of [undefined, '  <mark class="intraline">  </mark>go();']) {
+      const focused: TestRow[] = [
+        { old: 1, neu: 1 },
+        { neu: 2, html, state: "focus" },
+        { old: 3, neu: 3 },
+      ];
+      await draw(documentOf(lines, { rows: focused }), theme, 1);
+      const cell = await call<Box>("cellBox", 1, "RIGHT");
+      expect(await call("changedColumns", { ...cell, bottom: cell.top + 2 })).toEqual([]);
+      expect(await call("changedColumns", { ...cell, top: cell.bottom - 2 })).toEqual([]);
+      const columns = await changedIn(1);
+      expect(columns).toHaveLength(1);
+      expect(columns[0]![1]).toBe(Math.round(cell.bottom - cell.top) - 4);
+    }
   });
 
   it("a wrapped line's text stays over the line, marked or not", async () => {
