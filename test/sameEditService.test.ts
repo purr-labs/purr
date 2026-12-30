@@ -84,6 +84,35 @@ void test("what is reviewed is not offered, and one undo takes all of them back"
   assert.deepEqual((await sameEdits(at, "path=src/a.ts")).same, same);
 });
 
+void test("with whitespace hidden, a place the view leaves out is not offered", async (t) => {
+  const at = await scenario(t, [
+    {
+      "a.ts": 'fields("AB", "CDX");\n',
+      "b.ts": 'label("AB CDX");\n',
+      "c.ts": 'label("AB", "CDX");\n',
+      "d.ts": 'label("AB CDX");\nold(AB);\n',
+    },
+    {
+      "a.ts": 'fields("ABC", "DX");\n',
+      "b.ts": 'label("ABC DX");\n',
+      "c.ts": 'label("ABC", "DX");\n',
+      "d.ts": 'label("ABC DX");\nnew1(ABC);\n',
+    },
+  ]);
+  const shown = await sameEdits(at, "path=a.ts");
+  assert.deepEqual([paths(shown.same), paths(shown.near)], [["b.ts", "c.ts"], ["d.ts"]]);
+  const hidden = await sameEdits(at, "path=a.ts&ws=hide");
+  assert.deepEqual([paths(hidden.same), paths(hidden.near)], [["c.ts"], ["d.ts"]]);
+
+  // What is offered is what a mark made in that view covers.
+  const changes = marksOf(hidden.same);
+  const body = { scope: "head", expectedBase: hidden.revs.left, expectedHead: hidden.revs.right };
+  await at.setMode("hidden");
+  assert.equal((await at.write("marks/batch", { ...body, changes }, "hidden")).status, 200);
+  assert.deepEqual((await sameEdits(at, "path=a.ts&ws=hide")).same, []);
+  await at.setMode("shown");
+});
+
 void test("the lines beside the marked ones do not say what the edit is", async (t) => {
   const at = await scenario(t, [
     {
