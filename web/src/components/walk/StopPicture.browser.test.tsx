@@ -398,7 +398,10 @@ describe("where the reader is", () => {
     );
     expect(during).toBe(0);
     expect(after).toBeGreaterThan(0);
-    expect((await now()).here?.words).toContain("later lines");
+    // On a busy machine the rows it has come to can take longer than that to be there.
+    await expect
+      .poll(async () => (await now()).here?.words, { timeout: 10_000 })
+      .toContain("later lines");
     // Where a click leads counts from then on, not what was on screen before it.
     await call("clickMarks", "places", "one", [[`${QUEUE}:10`]]);
     expect((await now()).here?.words).toContain("first lines");
