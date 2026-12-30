@@ -100,7 +100,8 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   },
   "lib/showInList.ts": {
     writes: 3,
-    scrolls: "a list of its caller (search results, a walkthrough), to keep its row visible",
+    scrolls:
+      "a list of its caller (search results, a walkthrough, lines over its page), to keep its row visible",
   },
   "components/SearchPreviewPane.tsx": {
     writes: 1,

@@ -1,12 +1,14 @@
 // Lines a picture leads to that are not on the page of any stop, or that belong beside others: to
 // be read only, whatever the file is. What cannot be read says so.
 import type { DiffLine, WalkPlace } from "@purr/api-types";
-import { useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Badge, Button, Text } from "@/ui";
 import { compilePathFilter } from "../../lib/files.ts";
+import { onReaderScroll } from "../../lib/readerScroll.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
+import { showInList } from "../../lib/showInList.ts";
 import { lineHtml, useBlobHighlight } from "../../lib/useBlobHighlight.ts";
 import type { WalkEnd } from "../../lib/walkState.ts";
 import { modeOf } from "../../lib/whitespaceMode.ts";
@@ -77,6 +79,30 @@ const bodyClass = css({
   paddingInline: "8",
 });
 
+/**
+ * Shows the first of the lines meant, and of the others what fits, in `body`: again when it gets
+ * another height, from what is beside it, but not once the reader scrolls it.
+ */
+const useLinesInSight = (body: RefObject<HTMLElement | null>, isThere: boolean): void => {
+  useLayoutEffect(() => {
+    const own = body.current;
+    if (!isThere || !own || typeof ResizeObserver === "undefined") return undefined;
+    const show = (): void => {
+      const rows = own.querySelectorAll<HTMLElement>("[data-excerpt-anchor]");
+      for (const row of [[...rows].at(-1), rows[0]]) if (row) showInList(own, row, false);
+    };
+    show();
+    const observer = new ResizeObserver(show);
+    observer.observe(own);
+    const stop = (): void => observer.disconnect();
+    const stopWatching = onReaderScroll(own, stop);
+    return () => {
+      stop();
+      stopWatching();
+    };
+  }, [body, isThere]);
+};
+
 const NOTES = {
   unchanged: "not changed in this PR",
   notShown: "not shown while whitespace is hidden",
@@ -108,6 +134,7 @@ export const WalkPeek = ({
       isCurrent ? noteOf({ ...view, ws, isShown: compilePathFilter(filter).test }, at, stop) : null,
     [isCurrent, view, ws, at, stop, filter],
   );
+  const body = useRef<HTMLDivElement>(null);
   return (
     <section
       data-walk-peek=""
@@ -136,13 +163,13 @@ export const WalkPeek = ({
           </span>
         )}
       </header>
-      <div className={bodyClass}>
+      <div ref={body} className={bodyClass}>
         {isOutside && (
           <Text as="p" tone="muted">
             What the picture shows here is outside the repository. These lines use it.
           </Text>
         )}
-        <Lines view={view} at={at} isCurrent={isCurrent} />
+        <Lines view={view} at={at} isCurrent={isCurrent} body={body} />
       </div>
     </section>
   );
@@ -152,10 +179,13 @@ const Lines = ({
   view,
   at,
   isCurrent,
+  body,
 }: {
   view: WalkView;
   at: WalkPlace;
   isCurrent: boolean;
+  /** What they scroll in. */
+  body: RefObject<HTMLElement | null>;
 }): ReactNode => {
   const { path, side } = at;
   const isChanged = useMemo(() => changedLines(view, at), [view, at]);
@@ -166,6 +196,7 @@ const Lines = ({
     { rev, path, from, to: last + AROUND },
     { isInChange: isChanged !== null, isCurrent },
   );
+  useLinesInSight(body, read.data !== undefined);
   const repo = useSessionRepo(useUi((state) => state.pr));
   const source = useMemo(() => ({ blob: "", rev, path }), [rev, path]);
   const inRepo = useMemo(() => (repo === undefined ? null : { repoPath: repo }), [repo]);

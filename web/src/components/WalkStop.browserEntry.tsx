@@ -573,6 +573,15 @@ export const filterTo = async (query: string): Promise<void> => {
   await frames(30);
 };
 
+/** Whether the head of the file at `path` has less than its whole name, or not all it ends with. */
+export const isHeadCut = (path: string): boolean => {
+  const name = pane().querySelector<HTMLElement>(
+    `[data-section-path="${path}"] [data-section-path-title]`,
+  )!;
+  const head = name.closest("header")!;
+  return name.scrollWidth > name.clientWidth || head.scrollWidth > head.clientWidth;
+};
+
 const peeksNow = (): HTMLElement[] => [
   ...document.querySelectorAll<HTMLElement>("[data-walk-peek]"),
 ];

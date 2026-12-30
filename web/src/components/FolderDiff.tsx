@@ -353,7 +353,7 @@ const SectionHeader = memo(function SectionHeader({
       >
         <span
           data-section-path-title=""
-          className={`file-section-path${file.survivesToHead === false ? " reverted" : ""}`}
+          className={`file-section-path${file.survivesToHead === false ? " reverted" : ""} ${at === null ? "" : inStopPathClass}`}
           // A plain click just falls through to the section's own mousedown
           // (below) — that already activates this section in place. ctrl/⌘ or
           // middle-click instead opens the file as its own single-file split,
@@ -443,6 +443,9 @@ const SectionHeader = memo(function SectionHeader({
  * problem, so it re-renders only when the observed width crosses a bucket.
  */
 const WIDTH_RERENDER_BUCKET_PX = 120;
+/** What a stop says beside the name leaves enough of it to know the file by. */
+const inStopPathClass = css({ minWidth: "[88px]" });
+
 const PLACEHOLDER_PROP = { [PLACEHOLDER_ATTRIBUTE]: "" } as const;
 
 const FolderDiffInner = ({

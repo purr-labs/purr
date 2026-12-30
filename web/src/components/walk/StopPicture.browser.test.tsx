@@ -420,6 +420,12 @@ describe("the lines on screen", () => {
     expect((await now()).line).toBe("This file is not in the picture.");
   });
 
+  it("are said beside the name of the file, which stays there on a narrow page", async () => {
+    const long = small("places", { [LONG_WORDS]: at(QUEUE, 10, 15) });
+    await open(world([long]), { width: 380 + SIDEBAR, height: 900 });
+    expect(await call("isHeadCut", QUEUE)).toBe(false);
+  });
+
   it("are gone with a file that the filter takes off the page", async () => {
     await open(world([small("places", { drops: at(A, 10, 15) })]));
     await call("clickMark", "drops");
@@ -539,17 +545,19 @@ describe("what is shown over the page", () => {
   });
 
   it.each([380, 700])("says which files it has, and leads there, in %d px", async (width) => {
-    const before = { side: "before" as const, from: 120, to: 150 };
-    const ends = [
-      { path: "packages/workspace/src/review/pendingChange.ts", ...before },
-      { path: B, ...before },
-    ];
+    const long = "packages/workspace/src/review/pendingChange.ts";
+    // One before the change, and one in a file that the filter hides.
+    const ends: WalkPlace[] = [{ ...at(long, 120, 150), side: "before" }, at(B, 121, 126)];
     await open(world([arrow("way", ...ends)]), { width: width + SIDEBAR, height: 900 });
     await call("filterTo", "queue");
-    await call("pressButton", "Show picture").catch(() => {});
     await call("clickMark", "asks");
     const heads = await call<PeekHead[]>("peekHeads");
     expect(heads.map(({ path }) => path)).toEqual(ends.map(({ path }) => path));
+    // Of each its first line, however little room it has.
+    expect(await call("peekStarts")).toEqual([
+      { line: "120", isSeen: true },
+      { line: "121", isSeen: true },
+    ]);
     for (const head of heads) {
       expect(head).toMatchObject({ isInside: true, canOpen: true });
       expect(head.shown).toBeGreaterThanOrEqual(Math.min(200, Math.floor(head.needed)));
