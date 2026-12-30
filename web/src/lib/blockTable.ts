@@ -35,7 +35,15 @@ interface Path {
   index: number;
   opens: number;
   outer: Path | null;
+  /** The whole path's blocks, outermost first, once asked for. */
+  indexes: readonly number[] | null;
 }
+
+const NO_BLOCKS: readonly number[] = [];
+
+/** One array for each path, as scrolling asks for the same few over and over. */
+const indexesOf = (path: Path | null): readonly number[] =>
+  path ? (path.indexes ??= [...indexesOf(path.outer), path.index]) : NO_BLOCKS;
 
 /** For each block, the path to pin from inside it. */
 const pathsOf = (blocks: readonly CodeBlock[]): (Path | null)[] => {
@@ -43,7 +51,7 @@ const pathsOf = (blocks: readonly CodeBlock[]): (Path | null)[] => {
   for (const [index, { kind, start, parent }] of blocks.entries()) {
     const outer = parent === null ? null : paths[parent]!;
     const pins = PINNABLE_KINDS.has(kind) && outer?.opens !== start.line;
-    paths.push(pins ? { index, opens: start.line, outer } : outer);
+    paths.push(pins ? { index, opens: start.line, outer, indexes: null } : outer);
   }
   return paths;
 };
@@ -73,7 +81,6 @@ const build = (blocks: readonly CodeBlock[]): BlockTable => {
     edges
       .add(start.line)
       .add(openerEnd.line + 1)
-      .add(close)
       .add(close + 1);
   }
   const lines = [...edges].toSorted((a, b) => a - b);
@@ -121,11 +128,7 @@ const build = (blocks: readonly CodeBlock[]): BlockTable => {
   return {
     blocks,
     scopeAt: (line) => scopes[stretchOf(line)] ?? null,
-    pinPathAt: (line) => {
-      const path: number[] = [];
-      for (let at = pins[stretchOf(line)] ?? null; at; at = at.outer) path.push(at.index);
-      return path.toReversed();
-    },
+    pinPathAt: (line) => indexesOf(pins[stretchOf(line)] ?? null),
   };
 };
 

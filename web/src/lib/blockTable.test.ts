@@ -123,6 +123,13 @@ describe("scopeAt", () => {
 });
 
 describe("pinPathAt", () => {
+  it("gives the same array wherever the path is the same", () => {
+    const table = blockTable([block("function", 1, 9), block("if", 3, 5, 0)]);
+    expect(table.pinPathAt(8)).toBe(table.pinPathAt(1));
+    expect(table.pinPathAt(5)).toBe(table.pinPathAt(3));
+    expect(table.pinPathAt(10)).toBe(table.pinPathAt(0));
+  });
+
   it("leaves out classes, namespaces, objects, arrays and elements", () => {
     const blocks = [
       block("namespace", 1, 20),
@@ -227,7 +234,7 @@ const brutePath = (blocks: CodeBlock[], line: number): number[] => {
 const expectSameAsBrute = (blocks: CodeBlock[]) => {
   const table = blockTable(blocks);
   const end = Math.max(0, ...blocks.map((b) => b.close)) + 2;
-  for (let line = 1; line <= end; line++) {
+  for (let line = 0; line <= end; line++) {
     expect({ line, scope: table.scopeAt(line), path: table.pinPathAt(line) }).toEqual({
       line,
       scope: bruteScope(blocks, line),
