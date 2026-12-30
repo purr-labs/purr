@@ -131,6 +131,10 @@ const build = (blocks: readonly CodeBlock[]): BlockTable => {
 
 const tables = new WeakMap<readonly CodeBlock[], BlockTable>();
 
+/** The blocks' table if `blockTable` has built it: building one takes too long for a pointer event. */
+export const builtBlockTable = (blocks: readonly CodeBlock[]): BlockTable | null =>
+  tables.get(blocks) ?? null;
+
 export const blockTable = (blocks: readonly CodeBlock[]): BlockTable => {
   let table = tables.get(blocks);
   if (!table) {

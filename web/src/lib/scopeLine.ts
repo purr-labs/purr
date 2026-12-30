@@ -7,7 +7,7 @@ import type { BlockMark, CodeBlock, Side } from "@purr/api-types";
 
 import type { BlockTable } from "./blockTable.ts";
 import { cssEscape } from "./cssEscape.ts";
-import { parseRangeAttr } from "./panels.ts";
+import { firstChunkReaching, parseRangeAttr } from "./panels.ts";
 import { collectCodeTextNodes } from "./selectionOccurrences.ts";
 import { indentColumns } from "./wrapEstimate.ts";
 
@@ -25,6 +25,8 @@ export interface ScopeLineController {
   scrollSettled(under: ScopeSpot | null): void;
   /** Rows were mounted or their HTML was replaced: paint the current block on them. */
   repaint(): void;
+  /** The blocks or rows of `path` changed: repaints if that is the file the line is in. */
+  published(path: string): void;
   /** The pane's DOM changed: repaints if that touched the shown file's rows or code. */
   changed(records: readonly MutationRecord[]): void;
   dispose(): void;
@@ -80,6 +82,12 @@ export const spotAt = (element: Element): ScopeSpot | null => {
   return line === null ? null : { path, side, line };
 };
 
+/** The mounted row of a line, or null. */
+const rowOf = (table: HTMLTableElement, { side, line }: ScopeSpot): Element | null =>
+  table.tBodies[firstChunkReaching(table, side, line)]?.querySelector(
+    `tr[${ROW_KEY[side]}="${side}:${line}"]`,
+  ) ?? null;
+
 /**
  * The block's mounted code cells, its ends' too, with their lines on its side. A row that has no
  * line there (a deleted one, for the new side) is in the block when it is between its two ends.
@@ -87,10 +95,21 @@ export const spotAt = (element: Element): ScopeSpot | null => {
 const cellsOf = (
   table: HTMLTableElement,
   side: Side,
-  { start, openerEnd, close }: CodeBlock,
+  block: CodeBlock,
 ): { cell: HTMLElement; line: number | null }[] => {
   const cells: { cell: HTMLElement; line: number | null }[] = [];
-  const goesOnPast = (line: number): boolean => line >= openerEnd.line && line < close;
+  const { start, openerEnd, close: end } = block;
+  const goesOnPast = (line: number): boolean => line >= openerEnd.line && line < end;
+  const chunks = table.tBodies;
+  const rangeOf = (index: number) => parseRangeAttr(chunks[index]!, CHUNK_RANGE[side]);
+  const opensHunk = (index: number) =>
+    chunks[index]!.rows[0]?.hasAttribute("data-hunk-head") === true;
+  let first = firstChunkReaching(table, side, start.line);
+  const reachedAt = first < 0 ? null : rangeOf(first);
+  if (!reachedAt) return cells;
+  // Chunks of the other side's rows alone, at the top of a hunk the block goes on into.
+  if (goesOnPast(reachedAt[0] - 1)) while (first > 0 && !opensHunk(first)) first -= 1;
+
   /** The side's last line so far in this hunk, and the cells waiting for its first. */
   let before: number | null = null;
   let waiting: HTMLElement[] = [];
@@ -98,36 +117,35 @@ const cellsOf = (
     if (goesOnPast(line - 1)) for (const cell of waiting) cells.push({ cell, line: null });
     waiting = [];
   };
-  for (const body of table.tBodies) {
-    if (body.rows[0]?.hasAttribute("data-hunk-head")) {
+  for (let index = first; index < chunks.length; index++) {
+    if (opensHunk(index)) {
       before = null;
       waiting = [];
     }
-    const range = parseRangeAttr(body, CHUNK_RANGE[side]);
-    if (range && range[0] > close) {
+    const range = rangeOf(index);
+    if (range && range[0] > end) {
       reached(range[0]);
       break;
     }
-    if (!range || range[1] >= start.line) {
-      for (const row of body.rows) {
-        const line = lineOf(row, side);
-        const cell = codeCellOn(row, side);
-        if (!cell) continue;
-        if (line === null) {
-          if (before === null) waiting.push(cell);
-          else if (goesOnPast(before)) cells.push({ cell, line });
-          continue;
-        }
-        reached(line);
-        before = line;
-        if (line >= start.line && line <= close) cells.push({ cell, line });
+    for (const row of chunks[index]!.rows) {
+      const line = lineOf(row, side);
+      const cell = codeCellOn(row, side);
+      if (!cell) continue;
+      if (line === null) {
+        if (before === null) waiting.push(cell);
+        else if (goesOnPast(before)) cells.push({ cell, line });
+        continue;
       }
+      reached(line);
+      before = line;
+      if (line >= start.line && line <= end) cells.push({ cell, line });
     }
     // Said by the chunk itself, as its rows may not be mounted.
     if (range) {
       reached(range[0]);
       before = range[1];
     }
+    if (before !== null && before >= end) break;
   }
   return cells;
 };
@@ -267,18 +285,19 @@ export const createScopeLine = (
   /** In unified a line on both sides is the new side's, though it was picked in split. */
   const asShown = (spot: ScopeSpot): ScopeSpot => {
     if (spot.side === "RIGHT") return spot;
-    const row = fileTable(spot.path)?.querySelector(
-      `tr[data-left-key="LEFT:${spot.line}"][data-right-key]`,
-    );
+    const shownIn = fileTable(spot.path);
+    const row = shownIn && rowOf(shownIn, spot);
     const line = row && !isSplitRow(row) ? lineOf(row, "RIGHT") : null;
     return line === null ? spot : { ...spot, side: "RIGHT", line };
   };
 
+  const followed = (): ScopeSpot | null =>
+    last === "pointer" ? (pointer ?? focus) : (focus ?? pointer);
+
   const find = (): Shown | null => {
-    const focused = focus && asShown(focus);
-    const spot = last === "pointer" ? (pointer ?? focused) : (focused ?? pointer);
+    const spot = followed();
     if (!spot) return null;
-    const { path, side, line } = spot;
+    const { path, side, line } = spot === focus ? asShown(spot) : spot;
     const blocks = tableOf(path, side);
     const index = blocks?.scopeAt(line) ?? null;
     const block = index === null ? undefined : blocks?.blocks[index];
@@ -369,6 +388,9 @@ export const createScopeLine = (
       unmeasured = false;
     },
     repaint,
+    published: (path) => {
+      if (path === shown?.path || path === followed()?.path) repaint();
+    },
     changed: (records) => {
       if (!table) return;
       const inCode = ({ target }: MutationRecord): boolean => {

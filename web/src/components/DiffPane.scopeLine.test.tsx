@@ -1,4 +1,11 @@
-import type { BlockKind, CodeBlock, DiffFile, DiffLine, Side } from "@purr/api-types";
+import type {
+  BlockKind,
+  BlocksPayload,
+  CodeBlock,
+  DiffFile,
+  DiffLine,
+  Side,
+} from "@purr/api-types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
@@ -6,6 +13,7 @@ import { dirname, join } from "node:path";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { builtBlockTable } from "../lib/blockTable.ts";
 import { COMMIT_MAIN_PANEL_ID } from "../lib/findSources.ts";
 import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
@@ -129,6 +137,8 @@ const stubFetch = (others: (url: string) => unknown = () => ({})): void => {
     }),
   );
 };
+const hasBlocks = (data: unknown): boolean =>
+  typeof data === "object" && data !== null && "blocks" in data;
 const blockRequests = (): string[] => requested.filter((url) => url.includes("/blocks?"));
 
 const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -278,6 +288,16 @@ describe("the scope line in the diff", () => {
     const blank = document.querySelector("tr[data-right-key='RIGHT:4'] [data-blank-cell]")!;
     expect(blank.matches("td.code[data-side='LEFT']")).toBe(true);
     expect(blank.children).toHaveLength(0);
+  });
+
+  it("builds the blocks' tables when they arrive, not when a line is pointed at", async () => {
+    show("unified");
+    const arrived = () =>
+      queryClient
+        .getQueriesData<BlocksPayload | null>({ predicate: ({ state }) => hasBlocks(state.data) })
+        .flatMap(([, data]) => (data?.blocks ? [data.blocks] : []));
+    await waitFor(() => expect(arrived()).toHaveLength(2));
+    await waitFor(() => expect(arrived().every((blocks) => builtBlockTable(blocks))).toBe(true));
   });
 
   it("works in one column, for an added file", async () => {

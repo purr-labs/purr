@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { useUi, type UiState } from "../store.ts";
-import { blockTable, type BlockTable } from "./blockTable.ts";
+import { blockTable, builtBlockTable, type BlockTable } from "./blockTable.ts";
 import { onGestureIdle } from "./gesture.ts";
 import { decodeHtmlText } from "./markRanges.ts";
 import { createScopeLine, spotAt, type ScopeSpot } from "./scopeLine.ts";
@@ -29,26 +29,40 @@ interface FileSides {
 export interface PaneBlocks {
   /** Returns the withdrawal. */
   publish: (path: string, sides: FileSides) => () => void;
+  /** Builds the tables of the blocks published for a file. */
+  prepare: (path: string) => void;
+  /** Null until `prepare` has built it. */
   tableOf: (path: string, side: Side) => BlockTable | null;
   textOf: (path: string, side: Side, line: number) => string | null;
-  /** Called when a file's blocks or rows changed. Returns the unsubscription. */
-  onChange: (listener: () => void) => () => void;
+  /** Called with a file's path when its blocks or rows changed. Returns the unsubscription. */
+  onChange: (listener: (path: string) => void) => () => void;
 }
 
 const createPaneBlocks = (): PaneBlocks => {
   const files = new Map<string, FileSides>();
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(path: string) => void>();
+  const notify = (path: string): void => {
+    for (const listener of listeners) listener(path);
+  };
   return {
     publish: (path, sides) => {
       files.set(path, sides);
-      for (const listener of listeners) listener();
+      notify(path);
       return () => {
         if (files.get(path) === sides) files.delete(path);
       };
     },
+    prepare: (path) => {
+      const { LEFT, RIGHT } = files.get(path)?.blocks ?? {};
+      const missing = [LEFT, RIGHT].flatMap((side) =>
+        side && !builtBlockTable(side) ? [side] : [],
+      );
+      for (const blocks of missing) blockTable(blocks);
+      if (missing.length > 0) notify(path);
+    },
     tableOf: (path, side) => {
       const blocks = files.get(path)?.blocks[side];
-      return blocks ? blockTable(blocks) : null;
+      return blocks ? builtBlockTable(blocks) : null;
     },
     textOf: (path, side, line) => {
       const html = files.get(path)?.lines[side]?.[line - 1];
@@ -101,6 +115,8 @@ export const FileBlocksSource = ({
       }),
     [pane, path, file, highlighted, left, right],
   );
+  // Not in the layout effect, which the rows' paint waits for, nor in the first pointer event.
+  useEffect(() => pane?.prepare(path), [pane, path, left, right]);
   return null;
 };
 
@@ -203,9 +219,9 @@ export const useScopeLine = (
 
     const observer = new MutationObserver((records) => line.changed(records));
     observer.observe(root, { childList: true, subtree: true });
-    const stopBlocks = blocks.onChange(() => {
+    const stopBlocks = blocks.onChange((changed) => {
       refocus();
-      line.repaint();
+      line.published(changed);
     });
     const stopFocus = useUi.subscribe((state, prev) => {
       if (state.focusLine !== prev.focusLine || state.path !== prev.path) refocus();

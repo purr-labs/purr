@@ -407,7 +407,50 @@ describe("which line the scope line follows", () => {
   });
 });
 
+describe("a file of many hunks", () => {
+  const HUNKS = 2000;
+  /** Ten lines apart. Those around the block have a deleted line's own chunk in the middle. */
+  const hunk = (n: number): string[] =>
+    Math.abs(n - 1500) > 3
+      ? [chunk(["head", { old: n * 10 + 1, neu: n * 10 + 1, text: "a" }])]
+      : [
+          chunk(["head", { old: n * 10 + 1, neu: n * 10 + 1, text: "a" }]),
+          chunk([{ old: n * 10 + 2, text: "gone" }]),
+          chunk([{ old: n * 10 + 3, neu: n * 10 + 2, text: "b" }]),
+        ];
+  const chunksReadBy = (act: () => void): number => {
+    const reads = [
+      vi.spyOn(HTMLTableSectionElement.prototype, "rows", "get"),
+      vi.spyOn(Element.prototype, "getAttribute"),
+    ];
+    act();
+    const read = reads.flatMap((spy) => spy.mock.contexts);
+    for (const spy of reads) spy.mockRestore();
+    return new Set(read.filter((element) => element instanceof HTMLTableSectionElement)).size;
+  };
+
+  it("has only the block's chunks visited, wherever it is", () => {
+    blocks = { RIGHT: [block("if", 15001, 15012, null)] };
+    show(...Array.from({ length: HUNKS }, (_, n) => hunk(n)).flat());
+    // Two searches (the opening line and the pointed row's) of some 2,000 chunks, and the block's six.
+    expect(chunksReadBy(() => line.pointAt(at(15002)))).toBeLessThan(40);
+    expect(marked()).toEqual(["15002|", "15003|15002", "15011|15011", "15012|", "15013|15012"]);
+    expect(chunksReadBy(() => line.repaint())).toBeLessThan(40);
+  });
+});
+
 describe("repainting the scope line", () => {
+  it("happens for the shown file's blocks, not another's", () => {
+    show(chunk(both(1, 8)));
+    line.pointAt(at(3));
+    const lookups = vi.spyOn(blockTable(BLOCKS), "scopeAt");
+    line.published("other.ts");
+    expect(lookups).not.toHaveBeenCalled();
+    line.published(PATH);
+    expect(lookups).toHaveBeenCalledTimes(1);
+    lookups.mockRestore();
+  });
+
   it("draws the current block when its blocks arrive late", () => {
     blocks = {};
     show(chunk(both(1, 8)));

@@ -463,27 +463,41 @@ const tbodyCumulativeMax = (
   return 0;
 };
 
-const binarySearchMdTable = (
-  mdTable: HTMLTableElement,
+/**
+ * The index of the first of the table's chunks whose lines on `side` go as far as `line`, or -1.
+ * A binary search over the running maximum each chunk carries, mounted or not.
+ */
+export const firstChunkReaching = (
+  table: HTMLTableElement,
   side: "LEFT" | "RIGHT",
-  lineNum: number,
-): HTMLElement | null => {
+  line: number,
+): number => {
   const maxAttr = side === "LEFT" ? "data-left-max" : "data-right-max";
   const rangeAttr = side === "LEFT" ? "data-left-range" : "data-right-range";
-  const tBodies = mdTable.tBodies;
+  const { tBodies } = table;
   let lo = 0;
   let hi = tBodies.length - 1;
-  let firstCandidate = -1;
+  let first = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const maxVal = tbodyCumulativeMax(tBodies[mid]!, maxAttr, rangeAttr);
-    if (maxVal >= lineNum) {
-      firstCandidate = mid;
+    if (tbodyCumulativeMax(tBodies[mid]!, maxAttr, rangeAttr) >= line) {
+      first = mid;
       hi = mid - 1;
     } else {
       lo = mid + 1;
     }
   }
+  return first;
+};
+
+const binarySearchMdTable = (
+  mdTable: HTMLTableElement,
+  side: "LEFT" | "RIGHT",
+  lineNum: number,
+): HTMLElement | null => {
+  const rangeAttr = side === "LEFT" ? "data-left-range" : "data-right-range";
+  const { tBodies } = mdTable;
+  const firstCandidate = firstChunkReaching(mdTable, side, lineNum);
   if (firstCandidate === -1) return null;
   let targetTbody = tBodies[firstCandidate]!;
   if (isPlaceholderTbody(targetTbody)) return null;
