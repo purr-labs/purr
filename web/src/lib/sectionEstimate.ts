@@ -7,7 +7,7 @@
 import { SHAPE_LENGTH_BUCKET, type DiffFile, type DiffShapeFile } from "@purr/api-types";
 
 import { whitespaceMarks, splitPairs, effectiveView } from "./diff.ts";
-import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
+import { HUNK_HEAD_HEIGHT, ROW_HEIGHT } from "./sectionVirtualizer.ts";
 import { splitRowLines, unifiedRowLines, type WrapChars } from "./wrapEstimate.ts";
 
 /**
@@ -92,7 +92,7 @@ export const shapeBodyHeight = (
     : null;
   // Whole pixels: a fractional placeholder puts every row below it off the
   // pixel grid the pane scrolls in, where no correction can hold a row exactly.
-  return Math.round((heads + shapeLines(file, rows, perLine)) * ROW_HEIGHT);
+  return Math.round(heads * HUNK_HEAD_HEIGHT + shapeLines(file, rows, perLine) * ROW_HEIGHT);
 };
 
 const diffHeights = new WeakMap<DiffFile, Map<string, number>>();
@@ -110,7 +110,6 @@ export const diffBodyHeight = (
   if (cached !== undefined) return cached;
   let lines = 0;
   for (const hunk of file.hunks) {
-    lines += 1;
     if (effective === "split") {
       for (const pair of splitPairs(hunk.lines, whitespaceMarks(file))) {
         lines += splitRowLines(pair, chars);
@@ -119,7 +118,7 @@ export const diffBodyHeight = (
       for (const line of hunk.lines) lines += unifiedRowLines(line, chars);
     }
   }
-  const height = lines * ROW_HEIGHT;
+  const height = file.hunks.length * HUNK_HEAD_HEIGHT + lines * ROW_HEIGHT;
   if (!perFile) {
     perFile = new Map();
     diffHeights.set(file, perFile);

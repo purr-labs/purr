@@ -451,7 +451,7 @@ td.elsewhere .code-body > span:not([data-elsewhere-note]) {
 /* The row for changed lines of other stops that are folded away. It is as tall as a hunk's header,
    but goes with the text: nothing below is under it. */
 tr.elsewhere-fold td {
-  padding: 2px 10px;
+  padding: 1px 10px;
   background: var(--bg-sunken);
   border-block: 1px solid var(--border-muted);
 }

@@ -78,6 +78,37 @@ describe("shapeBodyHeight", () => {
   });
 });
 
+/** The row at the top of a hunk, as tall as Chrome draws it. */
+const HEAD_PX = 28;
+
+describe("the height of a hunk's header", () => {
+  it("is its own, not a line's, from a shape", () => {
+    // Two hunks: three lines of context, one changed, three of context.
+    const two = shape([10, 0, 11, 1, 40, 0, 42, 1]);
+    expect(shapeBodyHeight(two, 3, "unified", null)).toBe(2 * HEAD_PX + 14 * 20);
+  });
+
+  it("is its own from a diff, and a row for lines that are folded away is as tall", () => {
+    const line = { type: "add" as const, oldNumber: null, newNumber: 1, text: "a" };
+    const hunk = { header: "", oldStart: 0, newStart: 1, lines: [line] };
+    const elsewhere = { lines: 4, stops: ["two"], key: "RIGHT:5-8", rows: [] };
+    const file: DiffFile = {
+      oldPath: "a.ts",
+      path: "a.ts",
+      displayPath: "a.ts",
+      oldBlob: null,
+      newBlob: null,
+      status: "modified",
+      binary: false,
+      additions: 5,
+      deletions: 0,
+      hunks: [hunk, { ...hunk, lines: [], elsewhere }],
+    };
+    expect(diffBodyHeight(file, "unified", null)).toBe(2 * HEAD_PX + 20);
+    expect(diffBodyHeight({ ...file }, "split", null)).toBe(2 * HEAD_PX + 20);
+  });
+});
+
 describe("diffBodyHeight", () => {
   const addedFile: DiffFile = {
     oldPath: null,
