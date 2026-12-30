@@ -8,7 +8,7 @@ import {
   type WhitespaceMode,
 } from "@purr/api-types";
 import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useMemo, useRef } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
@@ -17,7 +17,7 @@ import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useCanBeAsked, type AiOwner } from "./ai.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { aiWalkthroughKey, isSameAiWalkthrough } from "./keys.ts";
+import { aiWalkthroughKey, isSameAiWalkthrough, modeOfAiWalkthrough } from "./keys.ts";
 import {
   sessionQuery,
   useCommitsLoading,
@@ -99,17 +99,27 @@ const useAskedView = (of: string | null): Asked => {
   };
 };
 
+/** What was read before, and the whitespace setting it was read with. */
+interface Before extends WalkthroughPayload {
+  readonly readWith: WhitespaceMode;
+}
+
+const isBefore = (payload: WalkthroughPayload): payload is Before => "readWith" in payload;
+
 /**
  * While another version or whitespace setting of the same scope is read, the one before stays: the
- * page of a stop would empty under its reader. It says which versions its lines are of.
+ * page of a stop would empty under its reader. It says which versions its lines are of, and its key
+ * which setting: the settings since then say nothing of it, as reads come and fail between renders.
  */
 const beforeOf =
   ({ queryKey }: AskedView) =>
   (
     previous: WalkthroughPayload | undefined,
     query: { queryKey: readonly unknown[] } | undefined,
-  ): WalkthroughPayload | undefined =>
-    query !== undefined && isSameAiWalkthrough(query.queryKey, queryKey) ? previous : undefined;
+  ): Before | undefined =>
+    previous !== undefined && query !== undefined && isSameAiWalkthrough(query.queryKey, queryKey)
+      ? { ...previous, readWith: modeOfAiWalkthrough(query.queryKey) }
+      : undefined;
 
 /**
  * `payload` for a reader who is in the walkthrough `held`: asked for one that it does not have, the
@@ -151,10 +161,7 @@ export const useReadShownWalk = (): ShownWalk => {
   const { data, isPlaceholderData: isPlaceholder, isSuccess, isFetching } = useWalkthrough();
   const isSettled = isSuccess && !isPlaceholder && !isFetching;
   const wanted = useUi(modeOf);
-  const readFor = useRef(wanted);
-  // While there is nothing, what is shown next can still be the one from before.
-  if (data !== undefined && !isPlaceholder) readFor.current = wanted;
-  const ws = readFor.current;
+  const ws = data !== undefined && isBefore(data) ? data.readWith : wanted;
   return useMemo(() => {
     const payload = data && asHeld(data, held);
     return { walk: walkOf(payload), id: idOf(payload), ws, isPlaceholder, isSettled };

@@ -1898,9 +1898,11 @@ export const aiWalkthroughKey = (
 export const isSameAiWalkthrough = (
   a: readonly unknown[],
   b: ReturnType<typeof aiWalkthroughKey>,
-): boolean =>
+): a is ReturnType<typeof aiWalkthroughKey> =>
   a.length === b.length &&
   b.every((part, at) => at === 5 || at === 7 || at === 8 || a[at] === part);
+/** The whitespace setting a walkthrough was asked for with. */
+export const modeOfAiWalkthrough = (key: ReturnType<typeof aiWalkthroughKey>) => key[7];
 export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "start"] as const);
 export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: string) =>

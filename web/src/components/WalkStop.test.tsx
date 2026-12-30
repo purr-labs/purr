@@ -787,6 +787,30 @@ describe("nothing is marked but what is shown now", () => {
     },
   );
 
+  it("draws no line by an answer that came just before the setting was changed back", async () => {
+    const [shown, hidden] = [walkKey("shown"), walkKey("hidden")].map((key) => {
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      return { key, answer };
+    });
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    show("one");
+    await settled();
+    const answerHidden = holdNext("/ai/walkthrough?ws=hide");
+    act(() => useUi.setState({ hideWhitespace: true }));
+    await settled();
+    // Nothing is drawn between the two.
+    await act(async () => {
+      answerHidden(Response.json(hidden!.answer));
+      while (queryClient.getQueryData(hidden!.key) === undefined) await Promise.resolve();
+      useUi.setState({ hideWhitespace: false });
+    });
+    await settled();
+    expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
+    act(() => void queryClient.setQueryData(shown!.key, shown!.answer));
+    await waitFor(() => expect(rowsOf()).toContain("+30"));
+  });
+
   /** Leaves the first stop, and comes back to it once white space counts and that is not read. */
   const comesBack = {
     "at once": async (): Promise<void> => {
