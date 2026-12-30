@@ -401,6 +401,30 @@ describe("the page of a walkthrough", () => {
     expect(await call("clickRow", "Stop one")).toEqual({ path: FIRST, top: 0 });
   });
 
+  it("comes back to the same line and offset from a jump, at every step", async () => {
+    await widen(1360);
+    await mount("mountWalk");
+    for (const [title, away] of [
+      ["Stop one", "Stop two"],
+      ["Stop two", "Stop three"],
+      ["Stop three", "Stop one"],
+    ] as const) {
+      // Taken up as the path, from the first file to well into the second.
+      await call("walkTo", title.slice("Stop ".length));
+      for (const down of [137, 1900, 3301]) {
+        await call("drawnInScroll", down, 12);
+        const before = await call<Seen>("first");
+        const { path } = await call<{ path: string }>("bar");
+        await call("clickRow", away);
+        expect((await call<{ text: string }>("bar")).text).toContain("You left the path");
+        await call("comeBack");
+        expect(await driftFrom(before)).toBeLessThanOrEqual(0.5);
+        expect((await call<{ path: string }>("bar")).path).toBe(path);
+        expect((await call<{ text: string }>("bar")).text).not.toContain("You left the path");
+      }
+    }
+  }, 120_000);
+
   it("draws nothing but the lines while it is scrolled, and then says which file is read", async () => {
     await widen(1360);
     await mount("mountWalk");

@@ -1,7 +1,14 @@
 // Walking through a pull request: which step the reader is at, what its button marks, and where
 // that leads. The server says what is in the walkthrough and the marks what is reviewed; here is
 // only the way through it. What is on the page of a stop is `shownStop.ts`'s.
-import type { MarksPayload, Side, WalkFile, WalkPlace, Walkthrough } from "@purr/api-types";
+import type {
+  MarksPayload,
+  Side,
+  WalkFile,
+  WalkPlace,
+  WalkStop,
+  Walkthrough,
+} from "@purr/api-types";
 import { useMemo } from "react";
 
 import {
@@ -48,7 +55,7 @@ import {
   type JumpDestination,
 } from "./reviewNavigation.ts";
 import { isOfSession, isOnStop, isStopOpened, walkNow } from "./shownStop.ts";
-import { patchWalk, setActivePanel, useUi, type UiState } from "./store.ts";
+import { patchWalk, setActivePanel, setActivePanelLocation, useUi, type UiState } from "./store.ts";
 import { capturePlace } from "./navRegistry.ts";
 import { leavingFrom, noteJump, walkStateOf } from "./walkPlace.ts";
 
@@ -409,6 +416,40 @@ export const goToStop = (delta: 1 | -1): void => {
     view.steps.filter(({ stop }) => stop.id === to),
   );
   if (target !== null) goToStep(target.id);
+};
+
+/** Where `n` or `p` goes on once the stop on screen has nothing further. */
+export interface OpenBeyond {
+  readonly stop: WalkStop;
+  /** Of the file to go to, or the first one on the page of a group. */
+  readonly path: string;
+  /** Whether the way there passes the end of the walkthrough, or its start. */
+  readonly isWrapped: boolean;
+  /** Says that the reader is there, and that the path goes on from it. */
+  readonly enter: () => void;
+}
+
+/** The nearest step with something to review in another stop than `from`, on that side of it. */
+export const openBeyond = (from: string, direction: 1 | -1): OpenBeyond | null => {
+  const view = walkViewNow();
+  if (view === null) return null;
+  const steps = direction === 1 ? view.steps : view.steps.toReversed();
+  const isHere = ({ stop }: WalkStep): boolean => stop.id === from;
+  const last = steps.findLastIndex(isHere);
+  const isOpen = (step: WalkStep): boolean => !isHere(step) && !view.isDone(step);
+  const after = steps.slice(last + 1).find(isOpen);
+  const step = after ?? steps.slice(0, last + 1).find(isOpen);
+  const path = step === undefined ? null : pathOf(step);
+  if (step === undefined || path === null) return null;
+  return {
+    stop: step.stop,
+    path,
+    isWrapped: after === undefined,
+    enter: () => {
+      patch(view, { mode: "walk", path: step.id, place: null, isAtEnd: false, light: null });
+      setActivePanelLocation(path, "", step.stop.id);
+    },
+  };
 };
 
 /* ------------------------------------------------------------ marking */

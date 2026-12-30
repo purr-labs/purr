@@ -419,6 +419,7 @@ export const JumpBar = (): ReactNode => {
   const path = useUi((state) => state.path);
   const dir = useUi((state) => state.dir);
   const stop = useUi((state) => activePanelStop(state.panels));
+  const isStop = stop !== null;
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -525,15 +526,17 @@ export const JumpBar = (): ReactNode => {
                   className={popoverLayerClass}
                 >
                   <Menu.Popup className={jbMenuPopupClass} role="menu">
-                    <Menu.Group>
-                      <Menu.GroupLabel>Folder</Menu.GroupLabel>
-                      <Menu.Item icon={<FolderIcon />} onClick={toggleFolderView}>
-                        {dir !== null
-                          ? "Back to single file"
-                          : "View this file's folder as document"}
-                      </Menu.Item>
-                    </Menu.Group>
-                    {allFolders.length > 0 && <Menu.Separator />}
+                    {!isStop && (
+                      <Menu.Group>
+                        <Menu.GroupLabel>Folder</Menu.GroupLabel>
+                        <Menu.Item icon={<FolderIcon />} onClick={toggleFolderView}>
+                          {dir !== null
+                            ? "Back to single file"
+                            : "View this file's folder as document"}
+                        </Menu.Item>
+                      </Menu.Group>
+                    )}
+                    {!isStop && allFolders.length > 0 && <Menu.Separator />}
                     {allFolders.map((fld) => (
                       <Menu.Item
                         key={fld}
@@ -701,18 +704,23 @@ export const JumpBar = (): ReactNode => {
             );
           })()}
           <Tooltip
-            content={withShortcut(
-              dir !== null
-                ? "Back to one file at a time"
-                : "View this file's folder as one document",
-              "pr.toggleFolderView",
-            )}
+            content={
+              isStop
+                ? "A stop already shows its files on one page"
+                : withShortcut(
+                    dir !== null
+                      ? "Back to one file at a time"
+                      : "View this file's folder as one document",
+                    "pr.toggleFolderView",
+                  )
+            }
           >
             <button
               type="button"
               className={jbActionBtnRecipe()}
               aria-pressed={dir !== null}
               aria-label="Folder view"
+              disabled={isStop}
               onClick={toggleFolderView}
             >
               Folder<span className={jbLongClass}>{" view"}</span>

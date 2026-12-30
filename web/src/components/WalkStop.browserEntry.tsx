@@ -9,6 +9,7 @@ import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
 import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { queryClient } from "../queryClient.ts";
 import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
+import { backToPlace, goToStep, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
@@ -88,6 +89,19 @@ export const clickRow = async (title: string): Promise<{ path: string | null; to
     .click();
   await frames(30);
   return { path: useUi.getState().path, top: pane().scrollTop };
+};
+
+/** Goes to the first file of `stop` on the path. */
+export const walkTo = async (stop: string): Promise<void> => {
+  const step = walkViewNow()!.steps.find((one) => one.stop.id === stop)!;
+  goToStep(step.id);
+  await frames(30);
+};
+
+/** Back to the place where the reader left the path, as Escape does. */
+export const comeBack = async (): Promise<void> => {
+  backToPlace();
+  await frames(30);
 };
 
 /** What the bar has, and which of its words are cut or outside of it. */

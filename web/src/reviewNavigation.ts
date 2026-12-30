@@ -62,10 +62,11 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { isOnStop, shownStop, walkNow } from "./shownStop.ts";
+import { isOnStop, isStopOpened, isStopStillShown, shownStop, walkNow } from "./shownStop.ts";
 import { stopById } from "./lib/walkPath.ts";
+import { openBeyond } from "./walk.ts";
 import { leavingFrom, noteJump } from "./walkPlace.ts";
-import { isDoneIn, isShared } from "./lib/walkPart.ts";
+import { isDoneIn, isShared, type ShownStop } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
@@ -600,6 +601,48 @@ const NONE_TOASTS = {
 /** At most this many restarts when the data under a navigation changes (spec §3.3). */
 const MAX_RESTARTS = 2;
 
+const WRAPPED_TOASTS = {
+  1: "Wrapped to the first unreviewed change",
+  [-1]: "Wrapped to the last unreviewed change",
+} as const;
+
+/**
+ * On into another stop of the walkthrough, at its first unreviewed change (its last for `p`); null
+ * when no other has one.
+ */
+const stepBeyond = async (
+  tx: NavTx,
+  from: ShownStop,
+  direction: 1 | -1,
+): Promise<NavOutcome | null> => {
+  const beyond = openBeyond(from.stop.id, direction);
+  if (beyond === null) return null;
+  const { path } = beyond;
+  const file = filesInScope(getSessionNow()!, useUi.getState().scope).find(
+    (one) => one.path === path,
+  );
+  // What is left closed for its size is opened by the reader, at its head.
+  const isClosed = file === undefined || isGated(file, useUi.getState().loadedLargeDiffs);
+  const targets = isClosed ? [] : ((await rowsIn(from.walk, beyond.stop, path))?.targets ?? []);
+  if (!isCurrent(tx)) return "cancelled";
+  if (!isStopStillShown(from)) {
+    toast(FAILED_TOAST);
+    return "failed";
+  }
+  if (beyond.isWrapped) toast(WRAPPED_TOASTS[direction]);
+  navMutate(beyond.enter);
+  // A row of The rest shows no file until the reader looks.
+  if (beyond.stop.kind === "rest" && !isStopOpened(useUi.getState(), beyond.stop.id)) {
+    return "landed";
+  }
+  const key = direction === 1 ? targets[0] : targets.at(-1);
+  const target: NavTarget =
+    key === undefined ? { kind: "file", path } : { kind: "line", path, ...targetOfKey(key) };
+  const outcome = await landOn(tx, target, activePanelId());
+  if (outcome === "ok") return "landed";
+  return outcome === "cancelled" ? "cancelled" : "failed";
+};
+
 /** One step of `n` / `p`: find the target over ready data, then land on it. */
 const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
   const i = inputs();
@@ -669,17 +712,15 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
       continue;
     }
     if (!result) return "failed";
+    if (i.stop !== null && (result.kind === "none" || result.wrapped)) {
+      const beyond = await stepBeyond(tx, i.stop, direction);
+      if (beyond !== null) return beyond;
+    }
     if (result.kind === "none") {
       toast(NONE_TOASTS[result.reason]);
       return "failed";
     }
-    if (result.wrapped) {
-      toast(
-        direction === 1
-          ? "Wrapped to the first unreviewed change"
-          : "Wrapped to the last unreviewed change",
-      );
-    }
+    if (result.wrapped) toast(WRAPPED_TOASTS[direction]);
     const outcome = await landOn(tx, targetOf(result), activePanelId());
     if (outcome === "ok") return "landed";
     return outcome === "cancelled" ? "cancelled" : "failed";

@@ -625,8 +625,10 @@ describe("getting around in a stop", () => {
     expect(visited).toEqual([
       [WHOLE, "RIGHT:4"],
       [WHOLE, "RIGHT:5"],
-      [WHOLE, "RIGHT:4"],
+      // The stop has no more: on into the next one, at the first line it has left.
+      [SHARED, "LEFT:13"],
     ]);
+    expect(useUi.getState().panels.panels[0]?.stop).toBe("two");
   });
 
   it("finds words in the rows it shows, not in those folded away", () => {
@@ -1142,8 +1144,9 @@ describe("when the walkthrough comes to say something else", () => {
 
   it.each([
     ["n", 1, null, SHARED, "LEFT:23"],
-    ["p", -1, "LEFT:23", WHOLE, "RIGHT:5"],
-  ] as const)("%s goes to a line that is still the stop's", async (_, by, from, path, line) => {
+    // The first change of its stop: on to the last one there is, of the last stop.
+    ["p", -1, "LEFT:23", SHARED, "RIGHT:27"],
+  ] as const)("%s goes by the lines that the stops have now", async (_, by, from, path, line) => {
     show("one");
     if (from !== null) {
       const target = { kind: "line" as const, key: from };

@@ -312,7 +312,7 @@ import {
   isStopStillShown,
   shownStop,
 } from "./shownStop.ts";
-import { bringOnPage, goToUndone, isWalking, markStep } from "./walk.ts";
+import { bringOnPage, goToStop, goToUndone, isWalking, markStep } from "./walk.ts";
 import {
   activatePanel,
   activePanelDir,
@@ -1923,6 +1923,10 @@ export const moveFile = (delta: number): void => {
     if (next) selectCommitFile(next.path);
     return;
   }
+  if (isWalking()) {
+    goToStop(delta > 0 ? 1 : -1);
+    return;
+  }
   const { dir } = state;
   const ordered = orderedVisible();
   const files = dir === null ? ordered : filesUnderDir(ordered, dir);
@@ -2045,6 +2049,10 @@ export const closeFolderView = (): void => {
 /** Single-file ↔ folder view for the active panel (`f`, or the header button).
  * Entering folder view roots the document at the active file's directory. */
 export const toggleFolderView = (): void => {
+  if (isOnStop()) {
+    toast("A stop already shows its files on one page");
+    return;
+  }
   const { dir, path } = useUi.getState();
   if (dir !== null) closeFolderView();
   else openFolderView(path ? directoryOf(path) : "");
