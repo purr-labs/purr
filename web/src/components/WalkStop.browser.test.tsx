@@ -47,7 +47,7 @@ const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
 const LONG = "src/components/conversation/PullRequestConversationThreadComposer.browser.test.tsx";
 /** A file of the first stop alone where it is in one, and so shown rendered. */
 const DOC = "docs/guide.md";
-const FILES = [FIRST, SECOND, LONG, DOC];
+const FILES = [FIRST, SECOND, LONG];
 const REVS = { left: "base-sha", right: "head-sha" };
 
 /** A stretch of a file: what git would show of it, and the stop its changes are in. */
@@ -170,7 +170,7 @@ const seeded = (
     snapshotId: "snap-1",
     base: revs.left,
     head: revs.right,
-    headFiles: FILES.map((path) =>
+    headFiles: [...FILES, DOC].map((path) =>
       makeFile(path, {
         additions: 240,
         deletions: 36,
@@ -208,7 +208,7 @@ const seeded = (
       unread: [],
     });
   }
-  for (const path of FILES) {
+  for (const path of [...FILES, DOC]) {
     for (const context of [3, 12, FULL_CONTEXT]) {
       client.setQueryData(diffKey(fixtureRef, "snap-1", "head", path, context, false), {
         ...diffOf(path, hunksAt(path === DOC ? docRows : rows, context)),

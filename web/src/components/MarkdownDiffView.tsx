@@ -3141,7 +3141,12 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     "published",
   );
   const model = mintedModel.rendered;
-  const isShown = !isWaitingForBlobs && model !== null;
+  // Past the server's size limit a side has no text to render.
+  const tooLargeBlob =
+    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
+    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  const isFailed = (hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError);
+  const isShown = !isWaitingForBlobs && !isFailed && tooLargeBlob === null && model !== null;
   useLayoutEffect(() => {
     if (isShown) shownPath.current = path;
   }, [isShown, path]);
@@ -3538,12 +3543,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const inPlace = (instead: ReactNode): ReactNode =>
     shownPath.current === path ? <ReplacedRows path={path}>{instead}</ReplacedRows> : instead;
 
-  // Past the server's size limit a side has no text to render: say so instead.
-  const tooLargeBlob =
-    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
-    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
   if (tooLargeBlob) {
-    return (
+    return inPlace(
       <PlacementsProvider file={file} revs={revs} loading={loading}>
         {banner}
         {modeChangedNote}
@@ -3551,11 +3552,11 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         {fileThreads}
         {renderedRawToolbar}
         <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
-      </PlacementsProvider>
+      </PlacementsProvider>,
     );
   }
 
-  if ((hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError)) {
+  if (isFailed) {
     const err = beforeBlob.error ?? afterBlob.error;
     return inPlace(
       <PlacementsProvider file={file} revs={revs} loading={loading}>

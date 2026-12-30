@@ -738,20 +738,25 @@ const DOC = "src/widget.md";
 const blobKeyOf = (rev: string, snapshot = "snap-1") =>
   prBlobQuery(fixtureRef, snapshot, DOC, rev).queryKey;
 
+const blobInfo = (rev: string, size: number) => ({
+  owner: "octo",
+  repo: "purr",
+  rev,
+  oid: `blob-${rev}`,
+  path: DOC,
+  size,
+});
+
 /** The text of `DOC` at `rev`, without the lines that are only on the other side. */
 const seedBlob = (rev: string, gone: "add" | "del", snapshot?: string): void => {
   const lines = fileRows(RUNS, "shown").flatMap(({ type, text }) => (type === gone ? [] : [text]));
+  const content = lines.join("\n");
   const blob: BlobPayload = {
-    owner: "octo",
-    repo: "purr",
-    rev,
-    oid: `blob-${rev}`,
-    path: DOC,
-    content: lines.join("\n"),
+    ...blobInfo(rev, content.length),
+    content,
     lines,
     totalLines: lines.length,
     binary: false,
-    size: lines.join("\n").length,
   };
   queryClient.setQueryData(blobKeyOf(rev, snapshot), blob);
 };
@@ -1090,6 +1095,8 @@ describe("nothing is marked but what is shown now", () => {
     ["the tick", "is read", byDocTick],
     ["r", "could not be read", byR],
     ["the tick", "could not be read", byDocTick],
+    ["r", "is too large", byR],
+    ["the tick", "is too large", byDocTick],
   ])(
     "marks nothing by %s after a push while the text of a rendered file %s",
     async (_, how, mark) => {
@@ -1120,6 +1127,10 @@ describe("nothing is marked but what is shown now", () => {
         answer(Response.json({ error: "git failed" }, { status: 400 }));
         await within(section(DOC)).findByRole("button", { name: "Retry" });
       }
+      if (how === "is too large") {
+        answer(Response.json({ ...blobInfo(revs.right, 6_000_000), tooLarge: true }));
+        await within(section(DOC)).findByText(/^Too large to render here/);
+      }
       expect(rendered()).toBeNull();
       expect(sectionTick(DOC).disabled).toBe(true);
       mark();
@@ -1131,6 +1142,22 @@ describe("nothing is marked but what is shown now", () => {
       expect(sectionTick(DOC).disabled).toBe(false);
     },
   );
+
+  it("lets a rendered file be marked before its first text is there, also by a second try", async () => {
+    seedDoc();
+    queryClient.removeQueries({ queryKey: blobKeyOf(REVS.right), exact: true });
+    const refuse = holdNext(`rev=${REVS.right}`);
+    show("one", { markdownDiffMode: "rendered", path: DOC, panels: stopPanel("one", DOC) });
+    await settled();
+    expect(sectionTick(DOC).disabled).toBe(false);
+    refuse(Response.json({ error: "no" }, { status: 400 }));
+    const retry = await within(section(DOC)).findByRole("button", { name: "Retry" });
+    expect(sectionTick(DOC).disabled).toBe(false);
+    holdNext(`rev=${REVS.right}`);
+    fireEvent.click(retry);
+    await settled();
+    expect(sectionTick(DOC).disabled).toBe(false);
+  });
 
   it("marks a file that is folded away, whose rows nobody waits for", async () => {
     show("one");
