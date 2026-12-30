@@ -145,6 +145,15 @@ describe("a picture that takes most of the page", () => {
       });
     const walk = world([pictureOf("path")]);
     const plain = walkFile(NOTICE, linesFor("one"));
+    /** At the file that is the first of the stop, as code. */
+    const atNotice: Partial<UiState> = {
+      path: NOTICE,
+      panels: {
+        active: "main",
+        panels: [{ id: "main", path: NOTICE, dir: "", stop: atStop("one") }],
+      },
+      markdownDiffMode: "raw",
+    };
 
     it.each([
       // Lines of another stop are folded away in the first.
@@ -153,13 +162,7 @@ describe("a picture that takes most of the page", () => {
     ])(
       "leaves three whole rows of code for one who scrolls into it, in %d x %d px, %s",
       async (panel, height, path) => {
-        const files = [plain, spoken(path)];
-        const panels = {
-          active: "main",
-          panels: [{ id: "main", path: NOTICE, dir: "", stop: atStop("one") }],
-        };
-        const ui: Partial<UiState> = { path: NOTICE, panels, markdownDiffMode: "raw" };
-        await open(withFirst(walk, files), { panel, height, ui });
+        await open(withFirst(walk, [plain, spoken(path)]), { panel, height, ui: atNotice });
         if ((await now()).name === null) await call("pressButton", "Show picture");
         expect((await now()).name).toBe("Where it goes");
         expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
@@ -194,7 +197,7 @@ describe("a picture that takes most of the page", () => {
       const [first, ...stops] = part!.stops;
       const group = { ...first!, kind: "same" as const, places: 1, swaps: names };
       const grouped = { ...walk, parts: [{ ...part!, stops: [group, ...stops] }, ...others] };
-      await open(grouped, { panel: 380, height: 660 });
+      await open(grouped, { panel: 380, height: 660, ui: atNotice });
       expect(await now()).toMatchObject({ name: null, top: 0 });
       expect(await call("wholeRows")).toBeGreaterThanOrEqual(3);
       await call("goInto", null, 600);
@@ -206,7 +209,7 @@ describe("a picture that takes most of the page", () => {
     describe("with the choice of Rendered or Raw", () => {
       const panels = {
         active: "main",
-        panels: [{ id: "main", path: GUIDE, dir: "", stop: "one" }],
+        panels: [{ id: "main", path: GUIDE, dir: "", stop: atStop("one") }],
       };
       const openGuide = async (
         walked: Walkthrough,
