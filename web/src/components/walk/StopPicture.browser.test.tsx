@@ -23,6 +23,8 @@ import {
   withPicturePage,
   resize,
   LONG_WORDS,
+  CASES,
+  NOTICE,
   QUEUE,
   TEST,
   A,
@@ -281,10 +283,36 @@ describe("the lines on screen", () => {
         isReadable: true,
       });
       expect(await call("headWords", EDITOR)).toContain(link);
-      // Without the picture the link is beside the name, and has what that leaves.
+      expect(await call("isLinkWhole", EDITOR)).toBe(true);
       await call("pressButton", "Hide picture");
       expect(await call("saidOf", EDITOR)).toBeNull();
       expect(await call("isHeadCut", EDITOR)).toBe(false);
+      expect(await call("isLinkWhole", EDITOR)).toBe(true);
+      expect(await call("headWords", EDITOR)).toContain(link);
+    },
+  );
+
+  it.each([
+    [380, NOTICE],
+    [945, CASES],
+  ])(
+    "leave the link whole beside a long name in a panel of %d px, with the picture and without",
+    async (panel, path) => {
+      const look = { look: at(path, 306) };
+      const files = [walkFile(path, linesFor("one"), [], look)];
+      const walk = withFirst(world([small("places", { [LONG_WORDS]: at(path, 900) })]), files);
+      const panels = {
+        ...EDITOR_AT.panels!,
+        panels: [{ ...EDITOR_AT.panels!.panels[0]!, path }],
+      };
+      await open(walk, { panel, ui: { path, panels } });
+      const width = await call<number>("nameWidth", path);
+      for (const button of [null, "Hide picture", "Show picture"]) {
+        if (button !== null) await call("pressButton", button);
+        expect(await call("isLinkWhole", path), String(button)).toBe(true);
+        expect(await call("nameWidth", path), String(button)).toBeGreaterThanOrEqual(width);
+        expect(Math.abs(await call<number>("gapUnderHead", path))).toBeLessThanOrEqual(1);
+      }
     },
   );
 

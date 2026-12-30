@@ -591,6 +591,10 @@ export const gapUnderHead = (path: string): number => {
 export const headWords = (path: string): string =>
   pane().querySelector<HTMLElement>(`[data-section-path="${path}"] [data-section-head]`)!.innerText;
 
+/** How wide what can be read of the name of the file at `path` is. */
+export const nameWidth = (path: string): number =>
+  pane().querySelector(`[data-section-path="${path}"] [data-section-path-title]`)!.clientWidth;
+
 /** What the head of the file at `path` says of it in the picture, and whether all of it is read. */
 export const saidOf = (path: string): { text: string; isReadable: boolean } | null => {
   const words = pane().querySelector<HTMLElement>(
@@ -599,6 +603,60 @@ export const saidOf = (path: string): { text: string; isReadable: boolean } | nu
   if (words === null) return null;
   const isReadable = words.scrollWidth <= words.clientWidth && isReached(words);
   return { text: words.textContent, isReadable };
+};
+
+const wordsUnder = (path: string): HTMLElement =>
+  pane().querySelector(`[data-section-path="${path}"] [data-walk-words]`)!.parentElement!
+    .parentElement!;
+
+export interface WordsNow {
+  /** How much of them is hidden, in pixels. */
+  hidden: number;
+  /** Whether the first line of them can be read, with nothing over it. */
+  isRead: boolean;
+  /** Whether the keyboard comes to them. */
+  isKeyed: boolean;
+  scrolled: number;
+}
+
+const wordsNow = (box: HTMLElement): WordsNow => {
+  const { left, top } = box.getBoundingClientRect();
+  return {
+    hidden: box.scrollHeight - box.clientHeight,
+    isRead: box.contains(document.elementFromPoint(left + 40, top + 14)),
+    isKeyed: box.tabIndex === 0,
+    scrolled: box.scrollTop,
+  };
+};
+
+/** What is said under the name of the file at `path`. */
+export const wordsOf = (path: string): WordsNow => wordsNow(wordsUnder(path));
+
+export const focusWords = async (path: string): Promise<void> => {
+  wordsUnder(path).focus();
+  await frames(2);
+};
+
+/** The titles over the code, the lowest last, and whether all of each is seen and reached. */
+export const titlesNow = (): { text: string; isSeen: boolean }[] => {
+  const header = document.querySelector<HTMLElement>("[data-walk-header]")!;
+  return [...header.querySelectorAll<HTMLElement>("h2, h3")].map((title) => ({
+    text: title.textContent,
+    isSeen: isInside(title, header) && isReached(title),
+  }));
+};
+
+/** Whether the words of the part over the code scroll, and the keyboard comes to them. */
+export const isWordCut = (): boolean =>
+  document.querySelector<HTMLElement>("[data-walk-header] [role=group][tabindex='0']") !== null;
+
+/** Whether all of the button that shows and hides the picture is seen and reached. */
+export const isToggleSeen = (): boolean => {
+  const header = document.querySelector<HTMLElement>("[data-walk-header]")!;
+  const button = [...header.querySelectorAll<HTMLElement>("button")].find(
+    (one) => one.textContent === toggleWords(),
+  );
+  return button !== undefined && isInside(button, header) && isReached(button);
 };
 
 /** What the app says in passing, for as long as it does. */

@@ -360,44 +360,41 @@ const isAt = (
 const wideClass = css({ "@container stop-files (max-width: 940px)": { display: "none" } });
 const narrowClass = css({ "@container stop-files (min-width: 940.02px)": { display: "none" } });
 
-/** The way to the main lines, where the file does not begin with them. */
-export const MainLines = ({ path }: { path: string }): ReactNode => {
-  const at = useContext(WalkStopContext);
-  const look = at === null ? undefined : stopFile(at, path)?.look;
-  return at === null || look === undefined ? null : <MainLinesOf at={at} path={path} look={look} />;
-};
-
-const MainLinesOf = ({
-  at,
-  path,
-  look,
-}: {
-  at: DocumentStop;
-  path: string;
-  look: WalkPlace;
-}): ReactNode => {
-  const { data } = useDiff(path);
+/**
+ * The main lines of a file whose rows are on the page, where these do not begin with them; null
+ * where there is no way to show.
+ */
+export const useMainLines = (
+  at: DocumentStop,
+  path: string,
+  hasRows: boolean,
+): WalkPlace | null => {
+  const look = hasRows ? stopFile(at, path)?.look : undefined;
+  const { data } = useDiff(look === undefined ? null : path);
   const context = useUi(effectiveContext);
   const opened = useUi((state) => state.openedFolds[foldsKey(at, path)]);
-  const isShown = useMemo(() => {
+  return useMemo(() => {
     const file = data?.files.find((one) => (one.displayPath ?? one.path) === path);
-    if (data === undefined || file === undefined || !isOfRevs(at, data.revs)) return false;
-    return !isFirst(partIn(at, path, file.hunks, { opened: opened ?? [], context }), look);
+    if (look === undefined || data === undefined || file === undefined) return null;
+    if (!isOfRevs(at, data.revs)) return null;
+    const hunks = partIn(at, path, file.hunks, { opened: opened ?? [], context });
+    return isFirst(hunks, look) ? null : look;
   }, [data, at, path, look, opened, context]);
-  if (!isShown) return null;
-  return (
-    <button
-      type="button"
-      className={linkRecipe({ kind: "lines" })}
-      aria-label={`Go to the main lines, ${String(look.from)}`}
-      title={`Go to the main lines, ${String(look.from)}`}
-      onClick={() => showNamed(at.walk, at.stop.id, look)}
-    >
-      <span className={wideClass}>Go to the main lines, {look.from}</span>
-      <span className={narrowClass}>Line {look.from}</span>
-    </button>
-  );
 };
+
+/** The way to the main lines of a file. */
+export const MainLines = ({ at, look }: { at: DocumentStop; look: WalkPlace }): ReactNode => (
+  <button
+    type="button"
+    className={linkRecipe({ kind: "lines" })}
+    aria-label={`Go to the main lines, ${String(look.from)}`}
+    title={`Go to the main lines, ${String(look.from)}`}
+    onClick={() => showNamed(at.walk, at.stop.id, look)}
+  >
+    <span className={wideClass}>Go to the main lines, {look.from}</span>
+    <span className={narrowClass}>Line {look.from}</span>
+  </button>
+);
 
 /** What was said rests on lines that a push changed since. */
 const OLD_NOTE = " (from before the push)";

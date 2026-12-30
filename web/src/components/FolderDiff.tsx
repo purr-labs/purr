@@ -28,7 +28,7 @@ import {
 } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { DiffResponse, FileView, WalkFile } from "@purr/api-types";
+import type { DiffResponse, FileView, WalkFile, WalkPlace } from "@purr/api-types";
 
 import { css, cva } from "styled-system/css";
 import { Button, EmptyState, IconButton } from "@/ui";
@@ -124,6 +124,7 @@ import {
   AlsoOpen,
   FileTop,
   MainLines,
+  useMainLines,
   NoFilesOnPage,
   StillOpen,
   StopHead,
@@ -219,7 +220,7 @@ const stopPathClass = css({
     overflow: "hidden",
     textOverflow: "ellipsis",
   },
-  "& > :last-child": { flex: "none" },
+  "& > :last-child": { minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" },
 });
 
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
@@ -244,20 +245,16 @@ const headRecipe = cva({
     "& > [data-said]": { display: "contents" },
   },
   variants: {
-    // The name of the file is cut last: before it what is said beside it, and then the link there.
+    // What the picture says is cut first, then the name of the file. The way to its main lines is
+    // whole wherever it is there.
     isInStop: {
       true: {
         "& > [data-section-path-title]": { flex: "[1 1 auto]" },
-        "& > [data-said] > button": {
-          flexShrink: "[999]",
-          minWidth: "[0]",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-        },
+        "& > [data-said] > button": { flex: "none" },
       },
       false: {},
     },
-    isWithWords: {
+    isWithSaid: {
       true: {
         "@container stop-files (max-width: 940px)": {
           "& > [data-section-path-title]": { flex: "1" },
@@ -370,20 +367,19 @@ const SectionSinceMarker = ({
 const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
-  hasRows,
   isWithOpen,
-  isWithWords,
+  isWithSaid,
+  mainLines,
   onToggle,
   panelId,
 }: {
   file: FileView;
   collapsed: boolean;
-  /** Its diff is on the page, not a placeholder or a bar that loads it. */
-  hasRows: boolean;
   /** Its tick closes what is still open in it as well. */
   isWithOpen: boolean;
-  /** The picture over the page says something of it. */
-  isWithWords: boolean;
+  /** The picture over the page says something of it, or there is a way to its main lines. */
+  isWithSaid: boolean;
+  mainLines: WalkPlace | null;
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
@@ -402,7 +398,7 @@ const SectionHeader = memo(function SectionHeader({
   );
   return (
     <header
-      className={`file-section-head ${headRecipe({ isInStop: at !== null, isWithOpen, isWithWords })}`}
+      className={`file-section-head ${headRecipe({ isInStop: at !== null, isWithOpen, isWithSaid })}`}
       {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}
     >
       <button
@@ -467,7 +463,7 @@ const SectionHeader = memo(function SectionHeader({
       {at !== null && (
         <span data-said="">
           <InPicture at={at} path={file.path} panelId={panelId ?? "main"} />
-          {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
+          {mainLines !== null && <MainLines at={at} look={mainLines} />}
         </span>
       )}
       <ChurnWidget
@@ -1350,35 +1346,7 @@ const StopDocument = ({
 
 const BLOCK_OPTIONS = { kind: "block" } as const;
 
-/**
- * One file's `<section>` in a folder document — header, plus either the real
- * diff body or a fixed-height placeholder.
- *
- * Memoized on primitives, which is the point. `setNear` fires on every scroll
- * batch, and this used to be an inline `files.map` body with per-file closures
- * and a freshly-built `loading` element, so one scroll re-rendered and
- * reconciled EVERY mounted section in the document. Now a scroll re-renders
- * only the sections whose own membership actually flipped.
- *
- * `placeholderHeight` is passed as a number rather than a ready-made node for
- * the same reason: a JSX element prop is a new object every render.
- */
-const FileSection = memo(function FileSection({
-  file,
-  collapsed,
-  isWithOpen,
-  mounted,
-  isActive,
-  placeholderHeight,
-  id,
-  layout,
-  gated,
-  summaryCounts,
-  register,
-  onToggle,
-  onActivate,
-  panelId,
-}: {
+interface FileSectionProps {
   file: FileView;
   collapsed: boolean;
   /** In a stop: only a check marks it, which closes what is still open in it as well. */
@@ -1399,7 +1367,58 @@ const FileSection = memo(function FileSection({
   onToggle: (path: string) => void;
   onActivate: (path: string) => void;
   panelId?: string;
-}): ReactNode {
+}
+
+/**
+ * One file's `<section>` in a folder document — header, plus either the real
+ * diff body or a fixed-height placeholder.
+ *
+ * Memoized on primitives, which is the point. `setNear` fires on every scroll
+ * batch, and this used to be an inline `files.map` body with per-file closures
+ * and a freshly-built `loading` element, so one scroll re-rendered and
+ * reconciled EVERY mounted section in the document. Now a scroll re-renders
+ * only the sections whose own membership actually flipped.
+ *
+ * `placeholderHeight` is passed as a number rather than a ready-made node for
+ * the same reason: a JSX element prop is a new object every render.
+ */
+const FileSection = memo(function FileSection(props: FileSectionProps): ReactNode {
+  const at = useContext(WalkStopContext);
+  return at === null ? (
+    <Section {...props} at={null} mainLines={null} />
+  ) : (
+    <StopSection {...props} at={at} />
+  );
+});
+
+const StopSection = (props: FileSectionProps & { at: DocumentStop }): ReactNode => {
+  const { at, file, mounted, gated, collapsed } = props;
+  const mainLines = useMainLines(at, file.path, mounted && !gated && !collapsed);
+  return <Section {...props} mainLines={mainLines} />;
+};
+
+const Section = ({
+  at,
+  mainLines,
+  file,
+  collapsed,
+  isWithOpen,
+  mounted,
+  isActive,
+  placeholderHeight,
+  id,
+  layout,
+  gated,
+  summaryCounts,
+  register,
+  onToggle,
+  onActivate,
+  panelId,
+}: FileSectionProps & {
+  /** The stop that is shown; null in a folder. */
+  at: DocumentStop | null;
+  mainLines: WalkPlace | null;
+}): ReactNode => {
   const path = file.path;
   const onMouseDownCapture = (event: ReactMouseEvent<HTMLElement>): void => {
     // A split click (ctrl/⌘/middle) on the path TITLE opens a NEW
@@ -1441,9 +1460,9 @@ const FileSection = memo(function FileSection({
     },
     [register],
   );
-  const at = useContext(WalkStopContext);
-  const isWithWords = useIsSpokenOf(at, panelId ?? "main");
-  const lines = isWithOpen && isWithWords ? 3 : isWithOpen || isWithWords ? 2 : 1;
+  const isSpokenOf = useIsSpokenOf(at, panelId ?? "main");
+  const isWithSaid = isSpokenOf || mainLines !== null;
+  const lines = isWithOpen && isWithSaid ? 3 : isWithOpen || isWithSaid ? 2 : 1;
   const look = useLook(at, path);
   const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
   const style = useMemo(() => ({ height }), [height]);
@@ -1458,9 +1477,9 @@ const FileSection = memo(function FileSection({
         <SectionHeader
           file={file}
           collapsed={collapsed}
-          hasRows={mounted && !gated && !collapsed}
           isWithOpen={isWithOpen}
-          isWithWords={isWithWords}
+          isWithSaid={isWithSaid}
+          mainLines={mainLines}
           onToggle={onToggle}
           panelId={panelId}
         />
@@ -1489,4 +1508,4 @@ const FileSection = memo(function FileSection({
       )}
     </section>
   );
-});
+};

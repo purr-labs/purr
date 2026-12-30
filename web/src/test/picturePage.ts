@@ -32,6 +32,13 @@ export const LAST = "test/last.test.ts";
 /** A file with its old path and folders before its name, all of which that name goes before. */
 export const EDITOR = "assets/js/hooks/cell_editor/live_editor.js";
 
+/** A file with a name that has no room beside anything in a narrow panel. */
+export const NOTICE = "src/components/ChangedSinceNotice.tsx";
+/** One with the choice of Rendered or Raw over its lines. */
+export const GUIDE = "docs/guide.md";
+/** A name that has none in a wide one either. */
+export const CASES = `test/${"every_case_of_a_reader_that_is_slow_".repeat(3)}.test.ts`;
+
 /** What of a file changed, and in which stop; the marks of the pictures lie all over it. */
 const STRETCH: [run: string, stop?: string][] = [[" 9"], ["+6", "one"], [" 14"], ["+8", "two"]];
 const RUNS = Array.from({ length: 90 }, () => STRETCH).flat();
@@ -43,6 +50,9 @@ const ROWS: Record<string, DiffLine[]> = {
   [A]: LONG,
   [B]: LONG,
   [EDITOR]: LONG,
+  [NOTICE]: LONG,
+  [CASES]: LONG,
+  [GUIDE]: LONG,
 };
 
 export const linesFor = (...stops: string[]): [number, number][] => {
@@ -196,6 +206,14 @@ export const withPicturePage = (): void => {
 
 export const resize = async (width: number, height: number): Promise<void> => {
   await page.resize(width, height);
+};
+
+/** Presses the arrow down as a reader does, and waits until what it scrolls is at rest. */
+export const pressDown = async (): Promise<void> => {
+  const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 };
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  await call("frames", 30);
 };
 
 export const OVERALL = small("overall", { "One pile": at(QUEUE, 10) });
