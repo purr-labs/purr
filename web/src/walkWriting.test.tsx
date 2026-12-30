@@ -18,6 +18,7 @@ import {
   writingWorld,
   type WritingWorld,
 } from "./test/walkWriting.tsx";
+import { goToStep } from "./walk.ts";
 
 const FILES = {
   "src/a.ts": [" 3", "+2", " 10", "+3", " 3"],
@@ -825,5 +826,186 @@ describe("the walkthrough the reader is in", () => {
     expect(world.ai.of("POST", "/stop").map(({ path }) => path)).toEqual([
       "conversations/c2/turns/t1/stop",
     ]);
+  });
+});
+
+describe("after a push", () => {
+  const TELL = "Walk me through what's new";
+  const NEW = walkStop("new", THREE.files, { kind: "new", title: "New since this walkthrough" });
+  const PUSHED = {
+    parts: AFTER_TWO.parts,
+    last: [NEW],
+    push: { added: 4, gone: 1, old: 2 },
+  };
+  const asked = (world: WritingWorld): unknown[] =>
+    world.ai.of("POST", "conversations").map(({ body }) => body.subject);
+  const about = (after: string) => ({ about: "new", after });
+  const bar = (): string => document.querySelector("[data-guide-bar]")!.textContent;
+  const close = (): void => {
+    fireEvent.click(within(screen.getByLabelText("Your walkthrough")).getByLabelText("Close"));
+  };
+  const pushed = async (): Promise<WritingWorld> => {
+    const world = await startWritten();
+    await world.becomes(PUSHED);
+    return world;
+  };
+  const tell = async (): Promise<void> => {
+    fireEvent.click(screen.getAllByRole("button", { name: TELL })[0]!);
+    await walkSettled();
+  };
+
+  it("says once what it did, and moves nobody", async () => {
+    const world = await pushed();
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(notice()).toContain(
+      "The change was updated: 4 lines are new, 2 explanations are from before that, 1 explanation is gone",
+    );
+    close();
+    await world.heard();
+    expect(notice()).toBeNull();
+    expect(side()).toContain("4 lines are new since this was written.");
+    expect(has(TELL)).toBe(true);
+  });
+
+  it("offers nothing to tell when it brought no line", async () => {
+    const world = await startWritten();
+    await world.becomes({ parts: AFTER_TWO.parts, last: [], push: { added: 0, gone: 0, old: 1 } });
+    expect(notice()).toContain("The change was updated: 1 explanation is from before that");
+    expect(has(TELL)).toBe(false);
+  });
+
+  it("has what is new told after all there was, with the reader where they are", async () => {
+    const world = await startWritten();
+    await press("Skip for now");
+    expect(whereabouts()).toBe("two src/b.ts");
+    await world.becomes(PUSHED);
+    await tell();
+    expect(asked(world)).toEqual([{ about: "all" }, about("c1")]);
+    expect(whereabouts()).toBe("two src/b.ts");
+    expect(notice()).toBeNull();
+    expect(side()).toContain("Claude Code is telling you what is new");
+    const before = titles();
+    expect(side()).toContain("skipped");
+    await world.brings({
+      parts: [...AFTER_TWO.parts, walkPart("q", [THREE])],
+      last: [],
+      push: null,
+    });
+    expect(titles().slice(0, before.length)).toEqual(before);
+    expect(titles().at(-1)).toBe("Part q");
+    expect(bar()).toContain("Next: part 2: Part q");
+    expect(side()).toContain("skipped");
+    await world.ends("done");
+    expect(notice()).toBeNull();
+    await markHere();
+    expect(whereabouts()).toBe("three src/c.ts");
+  });
+
+  it("takes a reader of the new lines to where their stop comes", async () => {
+    const world = await pushed();
+    act(() => goToStep("new\0src/c.ts"));
+    await walkSettled();
+    expect(whereabouts()).toBe("new src/c.ts");
+    await tell();
+    // Stop one was passed over.
+    expect(endPage()).toContain("Stop one");
+    expect(world.written()).toHaveLength(2);
+  });
+
+  it("says of one that comes while what is new is told, and tells that after it", async () => {
+    const world = await pushed();
+    await tell();
+    const parts = [...AFTER_TWO.parts, walkPart("q", [THREE])];
+    await world.becomes({ parts, last: [NEW], push: { added: 2, gone: 0, old: 3 } });
+    expect(notice()).toContain("2 lines are new");
+    // One at a time: it is offered once this one is done.
+    expect(has(TELL)).toBe(false);
+    expect(side()).toContain("is telling you what is new");
+    await world.ends("done");
+    await tell();
+    expect(asked(world).at(-1)).toEqual(about("c2"));
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("tries again after what it came to, when nothing new was told", async () => {
+    const world = await pushed();
+    await tell();
+    await world.ends("failed", { kind: "error", message: "There is no credit left." });
+    expect(side()).toContain("What is new could not be told");
+    expect(side()).toContain("There is no credit left.");
+    expect(titles()).toContain("Stop one");
+    await press("Try again");
+    expect(asked(world).at(-1)).toEqual(about("c2"));
+    expect(world.ai.of("POST", "/turns")).toHaveLength(0);
+  });
+
+  it("continues where a limit stopped it", async () => {
+    const world = await pushed();
+    await tell();
+    await world.ends("limit");
+    expect(side()).toContain("It stopped early. There was no new stop yet.");
+    await press("Continue");
+    expect(world.ai.of("POST", "conversations/c2/turns")).toHaveLength(1);
+    expect(asked(world)).toHaveLength(2);
+  });
+
+  it("shows what another window began, and begins nothing more", async () => {
+    const world = await pushed();
+    world.ai.next(
+      "conversations",
+      () => {
+        world.ai.conversations = [
+          ...world.ai.conversations,
+          {
+            ...world.ai.conversations[0]!,
+            id: "theirs",
+            subject: { ...about("c1"), line: ["c1"] },
+            usedAt: 99,
+            last: "done",
+          },
+        ];
+        return Response.json({ error: "It moved on.", code: "ai-view-changed" }, { status: 409 });
+      },
+      "POST",
+    );
+    await tell();
+    await walkSettled();
+    expect(side()).not.toContain("nothing was asked");
+    expect(has("Refresh")).toBe(false);
+    expect(world.written().map(({ id }) => id)).toEqual(["c1", "theirs"]);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it.each([
+    [409, "ai-turn-running", "Wait for the answer that is being written."],
+    [400, undefined, "Every changed line is in a stop already, so nothing is new."],
+  ])("says why it was refused: %s", async (status, code, error) => {
+    const world = await pushed();
+    world.ai.next("conversations", () => Response.json({ error, code }, { status }), "POST");
+    await tell();
+    expect(side()).toContain(error);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("says that the rest of one cannot be shown, and offers only a new one", async () => {
+    const world = await startWritten();
+    await world.becomes({ ...PUSHED, isOlder: true });
+    expect(side()).toContain("the rest of it cannot be shown here");
+    expect(has(TELL)).toBe(false);
+    expect(has("Continue")).toBe(false);
+    await press("Write a new one");
+    expect(asked(world).at(-1)).toEqual({ about: "all" });
+  });
+
+  it("counts what is new as not told", async () => {
+    const world = await pushed();
+    await tell();
+    await world.becomes({
+      parts: AFTER_TWO.parts,
+      last: [NEW],
+      push: { added: 4, gone: 0, old: 0 },
+    });
+    // 4 of the 8 lines.
+    expect(side()).toContain("2 stops so far, 50% of the change");
   });
 });

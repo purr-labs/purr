@@ -422,7 +422,8 @@ export const closeNotice = (conversation: string): void =>
   patchWalkAsk(useUi.getState().scope, { closed: conversation });
 
 /** Names what a push made of `walk`: it is told once. */
-const pushOf = ({ id, revs }: Walkthrough): string => [id, revs.left, revs.right].join("\0");
+const pushOf = ({ conversation, revs }: Walkthrough): string =>
+  [conversation, revs.left, revs.right].join("\0");
 
 /** Whether the reader has still to be told what a push did to `walk`, which they are in. */
 export const useIsPushNews = (walk: Walkthrough | null): boolean => {

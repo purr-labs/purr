@@ -112,7 +112,7 @@ export interface WalkAsk {
   readonly letGo: string | null;
   /** The conversation whose notice they closed, or went on from. */
   readonly closed: string | null;
-  /** The versions whose notice of a push they closed. */
+  /** The conversation and the versions whose notice of a push they closed, or went on from. */
   readonly told: string | null;
   /** The walkthrough they were in that purr does not show any more, until they were told. */
   readonly lost: string | null;
