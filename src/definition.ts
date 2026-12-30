@@ -11,6 +11,8 @@
 //    `proveModuleBinding` (module and import bindings)
 // 6. Fallback -> name-based candidates (`bareName`), labelled `match: "name"`.
 
+import { setImmediate } from "node:timers/promises";
+
 import type {
   DefinitionCandidate,
   DefinitionMatchKind,
@@ -1564,7 +1566,10 @@ export const findDefinitionsInLines = async (
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
 
   const diff = diffReadOnce(searchOnce(deps));
-  const lookUpUse = ({ line, column, resolved }: ScopeReference) => {
+  const lookUpUse = async ({ line, column, resolved }: ScopeReference) => {
+    // With all it reads in memory, one lookup would follow another with no turn
+    // for the requests a reader waits for.
+    await setImmediate();
     at.signal?.throwIfAborted();
     return lookUp({ ...at, line, column }, diff.deps, "background", resolved);
   };

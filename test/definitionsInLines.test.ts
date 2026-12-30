@@ -240,6 +240,33 @@ void test("a call is found in a language whose scopes are not read", async () =>
   assert.deepEqual(flat(answers), ["4:1 serve -> serve.go:3"]);
 });
 
+void test("other requests have their turn between the lookups of a block", async () => {
+  const { deps } = depsOver(SHOP_FILES);
+  // Everything in memory, as it is for the later uses in a block.
+  const files = new Map<string, ReturnType<typeof deps.outlineFor>>();
+  const kept: DefinitionLookupDeps = {
+    ...deps,
+    outlineFor: (commit, path, priority) => {
+      const outline = files.get(path) ?? deps.outlineFor(commit, path, priority);
+      files.set(path, outline);
+      return outline;
+    },
+  };
+  const block = { commit: "c", path: "src/shop.ts", from: 1, to: 7 };
+  await findDefinitionsInLines(block, kept);
+  let turns = 0;
+  let running = true;
+  const turn = (): void => {
+    turns++;
+    if (running) setImmediate(turn);
+  };
+  setImmediate(turn);
+  const { answers } = await findDefinitionsInLines(block, kept);
+  running = false;
+  const uses = answers.reduce((sum, { at }) => sum + at.length, 0);
+  assert.ok(turns >= uses, `${turns} turns for ${uses} uses`);
+});
+
 void test("lines that call many names search for the first of them", async () => {
   const count = MAX_NAMES_SEARCHED + 5;
   const text = Array.from({ length: count }, (_, i) => `gone${i}();`).join("\n");
