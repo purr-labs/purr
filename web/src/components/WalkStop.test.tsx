@@ -786,6 +786,21 @@ describe("nothing is marked but what is shown now", () => {
     },
   );
 
+  it("draws no line of a stop come back to by a walkthrough of another setting", async () => {
+    const key = walkKey("shown");
+    const answer = queryClient.getQueryData(key);
+    queryClient.removeQueries({ queryKey: key, exact: true });
+    show("one", { hideWhitespace: true });
+    act(() => setActivePanelLocation(SHARED, ""));
+    act(() => useUi.setState({ hideWhitespace: false }));
+    act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+    await settled();
+    // Line 30 is this stop's own once white space counts, and in none by the one from before.
+    expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
+    act(() => void queryClient.setQueryData(key, answer));
+    await waitFor(() => expect(rowsOf()).toContain("+30"));
+  });
+
   it("ticks no file by a walkthrough of another setting", async () => {
     queryClient.removeQueries({ queryKey: walkKey("shown"), exact: true });
     show("one", { hideWhitespace: true, path: WHOLE, panels: stopPanel("one", WHOLE) });

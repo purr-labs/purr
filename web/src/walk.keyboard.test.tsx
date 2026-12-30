@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { incarnationOf } from "./api.ts";
 import { sessionKey } from "./queries.ts";
-import { aiWalkthroughKey } from "./queries/keys.ts";
+import { aiWalkthroughKey, isAiWalkthroughKeyOf } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { dismissToast, setFileFilterQuery, useUi } from "./store.ts";
 import { fixtureRef, makeSession } from "./test/fixtures.tsx";
@@ -68,12 +68,22 @@ const focused = (): string => `${whereabouts()} ${useUi.getState().focusLine ?? 
 describe("the page around a walkthrough", () => {
   it("reads it in few places, however many parts of the page ask for it", async () => {
     await boot();
-    const readers = queryClient
-      .getQueryCache()
-      .findAll({ predicate: ({ queryKey }) => queryKey.includes("walkthrough") })
-      .map((query) => query.getObserversCount());
-    // The page's one, the panel's page and its header, what is said, and what was lost.
-    expect(Math.max(...readers)).toBeLessThanOrEqual(5);
+    /** By all of its keys: the reader's own, and that of the one the server picks. */
+    const readers = (): number =>
+      queryClient
+        .getQueryCache()
+        .findAll({ predicate: ({ queryKey }) => isAiWalkthroughKeyOf(fixtureRef, queryKey) })
+        .reduce((sum, query) => sum + query.getObserversCount(), 0);
+    const inStop = readers();
+    act(() => setSidebarMode("files"));
+    await walkSettled();
+    await press("j");
+    expect(whereabouts()).toBe("files src/b.ts");
+    const inFiles = readers();
+    // One for the page, one for what is said of it, and few more: not one for each part that asks.
+    expect(Math.min(inStop, inFiles)).toBeGreaterThan(0);
+    expect(inStop).toBeLessThanOrEqual(6);
+    expect(inFiles).toBeLessThanOrEqual(4);
   });
 });
 

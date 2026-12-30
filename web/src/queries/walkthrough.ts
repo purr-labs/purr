@@ -8,10 +8,11 @@ import {
   type WhitespaceMode,
 } from "@purr/api-types";
 import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useMemo } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef } from "react";
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
+import { modeOf } from "../lib/whitespaceMode.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useCanBeAsked, type AiOwner } from "./ai.ts";
@@ -136,6 +137,8 @@ export interface ShownWalk {
   readonly walk: Walkthrough | null;
   /** `Walkthrough.id`: null when there is none, undefined while that is not read. */
   readonly id: string | null | undefined;
+  /** The whitespace setting it was read with: what is a changed line, and so in a stop, is by it. */
+  readonly ws: WhitespaceMode;
   /** Whether it is the one from before, while another version or whitespace setting is read. */
   readonly isPlaceholder: boolean;
   /** Whether that is what there is now: it is read, and not being read again. */
@@ -147,13 +150,23 @@ export const useReadShownWalk = (): ShownWalk => {
   const held = useHeld();
   const { data, isPlaceholderData: isPlaceholder, isSuccess, isFetching } = useWalkthrough();
   const isSettled = isSuccess && !isPlaceholder && !isFetching;
+  const wanted = useUi(modeOf);
+  const readFor = useRef(wanted);
+  if (!isPlaceholder) readFor.current = wanted;
+  const ws = readFor.current;
   return useMemo(() => {
     const payload = data && asHeld(data, held);
-    return { walk: walkOf(payload), id: idOf(payload), isPlaceholder, isSettled };
-  }, [data, held, isPlaceholder, isSettled]);
+    return { walk: walkOf(payload), id: idOf(payload), ws, isPlaceholder, isSettled };
+  }, [data, held, ws, isPlaceholder, isSettled]);
 };
 
-const NONE_SHOWN: ShownWalk = { walk: null, id: undefined, isPlaceholder: false, isSettled: false };
+const NONE_SHOWN: ShownWalk = {
+  walk: null,
+  id: undefined,
+  ws: "shown",
+  isPlaceholder: false,
+  isSettled: false,
+};
 
 /**
  * The walkthrough of the scope on screen; provided once by the app (`WalkProvider`). Many parts of

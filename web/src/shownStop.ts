@@ -4,7 +4,7 @@
 // null: between a push, or a change of setting, and the walkthrough laid out over it, the lines of
 // a stop are not known for the rows there are.
 import type { FileView, MarkChange, Walkthrough, WalkStop } from "@purr/api-types";
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { compilePathFilter, filesInScope, type ActiveFileFilter } from "./lib/files.ts";
 import { sameMarksRevs } from "./lib/pendingReview.ts";
@@ -193,13 +193,9 @@ export const useDocumentStop = (
   read: ReturnType<typeof useWalkthrough>;
 } => {
   const read = useWalkthrough();
-  const { walk, isPlaceholder } = useShownWalk();
+  const { walk, ws, isPlaceholder } = useShownWalk();
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
-  const wanted = useUi(modeOf);
-  const readFor = useRef(wanted);
-  if (!isPlaceholder) readFor.current = wanted;
-  const ws = readFor.current;
   const stop = stopAt(walk, named);
   const isCurrent =
     !isPlaceholder && walk !== null && isOfSession(walk, session ?? undefined, scope);
