@@ -1133,18 +1133,19 @@ export const useKeptScope = (): string | null => {
   return useUi((state) => keptIn(state, conversation));
 };
 
-/** Whether the walkthrough over `scope` still is that of `conversation`, with the stop `at` is in, for all we know. */
+/**
+ * Whether `at` is in the walkthrough over `scope` still, for all we know: that of `conversation`,
+ * with that stop, and with that file in it.
+ */
 const isStillThere = (scope: string, conversation: string, at: Place): boolean => {
   const now = conversationNow(scope);
   if (now === undefined) return true;
+  if (now !== conversation) return false;
   const walk = walkthroughNow(scope);
-  return (
-    now === conversation &&
-    (walk === null ||
-      at.kind === "blob" ||
-      at.stop === undefined ||
-      stopsOf(walk).some(({ id }) => id === at.stop))
-  );
+  if (walk === null || at.kind === "blob" || at.stop === undefined) return true;
+  const stop = stopsOf(walk).find(({ id }) => id === at.stop);
+  // The page of a stop is of no file.
+  return stop?.files.some(({ path }) => at.kind === "page" || path === at.path) ?? false;
 };
 
 /** Back to the `place` kept in the walkthrough over `scope`, which is kept until that is done. */

@@ -434,6 +434,17 @@ describe("Escape off the path of a walkthrough", () => {
     });
 
     describe("from a commit", () => {
+      const withoutFile = (id: string, path: string): typeof WALK => ({
+        ...WALK,
+        parts: WALK.parts.map((part) => ({
+          ...part,
+          stops: part.stops.map((stop) =>
+            stop.id === id
+              ? { ...stop, files: stop.files.filter((file) => file.path !== path) }
+              : stop,
+          ),
+        })),
+      });
       const message = (): string | undefined => useUi.getState().toast?.message;
       // As the app has it: a scope that is no commit of the pull request goes back to all changes.
       const commit = makeSession().commits[0]!.oid;
@@ -450,6 +461,7 @@ describe("Escape off the path of a walkthrough", () => {
       it.each([
         ["walkthrough", newer],
         ["stop", { ...WALK, parts: WALK.parts.slice(1) }],
+        ["file, in a stop that stays,", withoutFile("one", "src/a.ts")],
       ])("does not offer it any more once its %s is not there", async (_, now) => {
         const run = await offerThere();
         act(() => write(now));
