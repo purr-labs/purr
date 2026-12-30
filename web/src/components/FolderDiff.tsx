@@ -231,7 +231,10 @@ const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
 // goes by the same height, and `leastOfCode` (lib/panels.ts) by the greatest of these.
 const filesClass = css({ containerType: "inline-size", containerName: "[stop-files]" });
 const linesRecipe = cva({
-  base: {},
+  base: {
+    "--file-section-toolbar-top":
+      "calc(var(--file-section-head-h) + var(--rendered-raw-toolbar-h))",
+  },
   variants: {
     lines: {
       1: {},

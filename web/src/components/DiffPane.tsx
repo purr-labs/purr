@@ -791,7 +791,8 @@ const renderedRawToolbarClass = css({
   borderBottomStyle: "solid",
   borderBottomColor: "border.muted",
   ".file-section &": {
-    top: "fileSectionHeadH",
+    // Not by its token, which has the height that a head has elsewhere.
+    top: "[var(--file-section-head-h)]",
   },
 });
 

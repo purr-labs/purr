@@ -167,6 +167,19 @@ describe("a picture that takes most of the page", () => {
       },
     );
 
+    it("leaves them under the choice of Rendered or Raw, which hides nothing of the head", async () => {
+      const files = [walkFile(GUIDE, linesFor("one"), [], { look: at(GUIDE, 306) })];
+      const panels = {
+        active: "main",
+        panels: [{ id: "main", path: GUIDE, dir: "", stop: "one" }],
+      };
+      const ui: Partial<UiState> = { path: GUIDE, panels, markdownDiffMode: "raw" };
+      await open(withFirst(walk, files), { panel: 380, height: 560, ui });
+      if ((await now()).name === null) await call("pressButton", "Show picture");
+      expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+      expect(await call("isLinkWhole", GUIDE)).toBe(true);
+    });
+
     it("leaves them where the picture is folded, under the title of the stop and the button", async () => {
       const said = world([pictureOf("path")]);
       await open(withFirst(withLongWords(said), [spoken(QUEUE)]), { panel: 380, height: 450 });
