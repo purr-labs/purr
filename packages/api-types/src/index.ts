@@ -6033,6 +6033,8 @@ export interface WalkFile {
    * another kind of file, such as a link that is a picture now: all of that is this stop's.
    */
   isLineless?: true;
+  /** Of a `same` or `near` stop: how many of its places are in this file. */
+  places?: number;
   /**
    * Of the `outstanding` stop: what is still open in it, each with the reviews that saw it. The
    * file can be gone from the diff (`headPath` is null).

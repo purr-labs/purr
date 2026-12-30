@@ -74,7 +74,7 @@ export const placesOf = (taken: Taken, editsAt: EditsAt, claim: Claim): Edit[] =
   return asked.filter((edit) => compareEdit(edit, swaps) === claim.kind);
 };
 
-/** `files` with the lines of `places`, without those that have none. */
+/** `files` with the lines of `places` and how many they are, without those that have none. */
 export const filesWith = (
   files: readonly ClaimedFile[],
   places: readonly Edit[],
@@ -82,7 +82,7 @@ export const filesWith = (
   const byPath = Map.groupBy(places, ({ path }) => path);
   return files.flatMap((file) => {
     const its = byPath.get(file.path);
-    return its ? [{ ...file, lines: linesOf(its) }] : [];
+    return its ? [{ ...file, lines: linesOf(its), places: its.length }] : [];
   });
 };
 

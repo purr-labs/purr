@@ -406,6 +406,11 @@ void test("an edit in many places has only the places that are that edit, and co
   });
   const [stop] = same.parts[0]?.stops ?? [];
   assert.deepEqual([stop?.swaps, stop?.places], [swaps, 2]);
+  // Both are in one file, which says so.
+  assert.deepEqual(
+    stop?.files.map(({ path, places }) => [path, places]),
+    [["a.ts", 2]],
+  );
 
   const near = laidOut(files, {
     claims: [claim("1", its, { kind: "near", swaps, places: 123 })],

@@ -591,7 +591,8 @@ void test("hiding whitespace makes no edit of a group out of a part of another",
     ["?ws=hide", two.hidden],
   ] as const) {
     const [stop, unplaced] = stopsOf(await walkOf(s.pr(), page, query));
-    assert.deepEqual([stop?.places, stop?.files], [1, [line1("one.ts")]], query);
+    const one = { ...line1("one.ts"), places: 1 };
+    assert.deepEqual([stop?.places, stop?.files], [1, [one]], query);
     assert.deepEqual(unplaced?.files, [{ path: "two.ts", lines: lines([...left], [...left]) }]);
   }
 });
