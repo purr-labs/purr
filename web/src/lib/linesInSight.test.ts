@@ -39,6 +39,18 @@ describe("the lines on screen", () => {
     expect(reads()).toBeLessThan(100);
   });
 
+  it("are read by their borders, however many are there", () => {
+    const lines = Array.from({ length: 3000 }, (_, index) => index + 1);
+    const readsAt = (height: number): number => {
+      const { page, section, reads } = paneAt(1000, lines);
+      vi.spyOn(page, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, height));
+      const rows = height / ROW;
+      expect(linesInSight(page, section)?.after).toMatchObject([{ from: 1001, to: 1000 + rows }]);
+      return reads();
+    };
+    expect(readsAt(10_000)).toBeLessThan(readsAt(500) + 20);
+  });
+
   it("leave out what a fold between them has", () => {
     const { page, section } = paneAt(0, [1, 2, 3, null, 40, 41]);
     expect(linesInSight(page, section)?.after).toMatchObject([

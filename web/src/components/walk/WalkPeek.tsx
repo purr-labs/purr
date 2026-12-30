@@ -8,8 +8,9 @@ import { Badge, Button, Text } from "@/ui";
 import { compilePathFilter } from "../../lib/files.ts";
 import { onReaderScroll } from "../../lib/readerScroll.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
-import { showInList } from "../../lib/showInList.ts";
+import { showRowsInList } from "../../lib/showInList.ts";
 import { lineHtml, useBlobHighlight } from "../../lib/useBlobHighlight.ts";
+import { lineWords } from "../../lib/walkPicture.ts";
 import type { WalkEnd } from "../../lib/walkState.ts";
 import { modeOf } from "../../lib/whitespaceMode.ts";
 import { useLinesAt } from "../../queries/lines.ts";
@@ -88,8 +89,9 @@ const useLinesInSight = (body: RefObject<HTMLElement | null>, isThere: boolean):
     const own = body.current;
     if (!isThere || !own || typeof ResizeObserver === "undefined") return undefined;
     const show = (): void => {
-      const rows = own.querySelectorAll<HTMLElement>("[data-excerpt-anchor]");
-      for (const row of [[...rows].at(-1), rows[0]]) if (row) showInList(own, row, false);
+      const rows = [...own.querySelectorAll<HTMLElement>("[data-excerpt-anchor]")];
+      const [first, last] = [rows[0], rows.at(-1)];
+      if (first && last) showRowsInList(own, first, last);
     };
     show();
     const observer = new ResizeObserver(show);
@@ -108,9 +110,6 @@ const NOTES = {
   notShown: "not shown while whitespace is hidden",
   hidden: "hidden by your filter",
 };
-
-const linesOf = ({ from, to }: WalkPlace): string =>
-  from === to ? `line ${String(from)}` : `lines ${String(from)} to ${String(to)}`;
 
 /** The lines of one place, with some around them. */
 export const WalkPeek = ({
@@ -151,7 +150,7 @@ export const WalkPeek = ({
           <bdi>{at.path}</bdi>
         </span>
         <span className={whichClass}>
-          {linesOf(at)}
+          {lineWords(at)}
           {at.side === "before" && ", before the change"}
         </span>
         {note !== null && <Badge>{NOTES[note]}</Badge>}

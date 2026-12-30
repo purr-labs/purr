@@ -5,6 +5,7 @@
 
 import { cssEscape } from "./cssEscape.ts";
 import { PLACEHOLDER_ATTRIBUTE } from "./placeKeeper.ts";
+import { HUNK_HEAD_HEIGHT, ROW_HEIGHT } from "./sectionVirtualizer.ts";
 
 import type { PrTab } from "./prRef.ts";
 export type PanelKind = "diff" | "blob";
@@ -619,8 +620,20 @@ const hunkHeadOver = (el: Element): Element | null => {
   return null;
 };
 
-/** The index of the first of `rows` that ends below `edge`; all of them when none does. */
-const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number): number => {
+/** The heads that stick over the rows of `section` once it is scrolled, and `rows` rows, in px. */
+export const heightWithRows = (section: HTMLElement | null, pane: DOMRect, rows: number): number =>
+  (section ? fileHeadsHeight(section, pane) : 0) +
+  (heightOf(section?.querySelector("tr[data-hunk-head]")) || HUNK_HEAD_HEIGHT) +
+  rows * ROW_HEIGHT;
+
+/**
+ * The index of the first of `rows` for which `isPast` says yes, where it does for all that come
+ * after one; all of them when it does for none.
+ */
+const firstRowThat = (
+  rows: HTMLCollectionOf<HTMLTableRowElement>,
+  isPast: (rect: DOMRect) => boolean,
+): number => {
   let low = 0;
   let high = rows.length - 1;
   let first = rows.length;
@@ -632,7 +645,7 @@ const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number
     // is not monotonic with its neighbours and can send the search the wrong
     // way. Step off it to the nearest ordinary row instead of probing it.
     const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
-    if (probe.getBoundingClientRect().bottom > edge) {
+    if (isPast(probe.getBoundingClientRect())) {
       first = mid;
       high = mid - 1;
     } else {
@@ -641,6 +654,10 @@ const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number
   }
   return first;
 };
+
+/** The index of the first of `rows` that ends below `edge`; all of them when none does. */
+const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number): number =>
+  firstRowThat(rows, ({ bottom }) => bottom > edge);
 
 /** The rows of a section that can be seen in a pane, and which is in the middle of it. */
 export interface RowsInSight {
@@ -657,29 +674,29 @@ const isRoomInSight = (section: HTMLElement, pane: DOMRect): boolean => {
   return room !== undefined && room.bottom > pane.top && room.top < pane.bottom;
 };
 
-/** The rows below the sticky heads of `section`; without a layout, the first ones. */
+/**
+ * The rows below the sticky heads of `section`; without a layout, the first ones. Only its borders
+ * are searched for: no row between them is measured.
+ */
 export const rowsInSight = (section: HTMLElement, pane: DOMRect): RowsInSight => {
   const all = section.getElementsByTagName("tr");
   if (pane.height <= 0) return { rows: [...all].slice(0, 50), middle: 0, isWhole: true };
   const headsBottom = pane.top + fileHeadsHeight(section, pane);
   const half = (headsBottom + pane.bottom) / 2;
+  const under = all[firstRowBelow(all, headsBottom)];
+  const top = headsBottom + (under ? heightOf(hunkHeadOver(under)) : 0);
+  const start = firstRowBelow(all, top + STICKY_TOLERANCE_PX);
+  const end = firstRowThat(all, (rect) => rect.top >= pane.bottom - STICKY_TOLERANCE_PX);
+  const past = firstRowThat(all, (rect) => rect.top > half);
   const rows: HTMLTableRowElement[] = [];
   let middle = 0;
   let isWhole = all.length > 0 || !isRoomInSight(section, pane);
-  let index = firstRowBelow(all, headsBottom);
-  const first = all[index];
-  let top = headsBottom + (first ? heightOf(hunkHeadOver(first)) : 0);
-  for (; index < all.length; index++) {
+  for (let index = start; index < end; index++) {
     const row = all[index]!;
-    const rect = row.getBoundingClientRect();
-    if (rect.top >= pane.bottom - STICKY_TOLERANCE_PX) break;
-    if (isHunkHead(row)) {
-      top = headsBottom + rect.height;
-    } else if (rect.bottom > top + STICKY_TOLERANCE_PX) {
-      if (row.hasAttribute(PLACEHOLDER_ATTRIBUTE)) isWhole = false;
-      if (rect.top <= half) middle = rows.length;
-      rows.push(row);
-    }
+    if (isHunkHead(row)) continue;
+    if (row.hasAttribute(PLACEHOLDER_ATTRIBUTE)) isWhole = false;
+    if (index < past) middle = rows.length;
+    rows.push(row);
   }
   return { rows, middle, isWhole };
 };

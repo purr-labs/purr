@@ -99,7 +99,7 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",
   },
   "lib/showInList.ts": {
-    writes: 3,
+    writes: 2,
     scrolls:
       "a list of its caller (search results, a walkthrough, lines over its page), to keep its row visible",
   },

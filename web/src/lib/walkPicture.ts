@@ -80,6 +80,29 @@ export const marksOf = ({ drawing }: WalkPicture): KeyedMark[] => {
   }
 };
 
+/** `picture` as it is drawn, with nothing in it that opens code. */
+export const withoutPlaces = (picture: WalkPicture): WalkPicture => {
+  const flat = <Mark extends PictureMark>(mark: Mark): Mark => ({ ...mark, at: undefined });
+  const { drawing } = picture;
+  switch (drawing.kind) {
+    case "timeline":
+      return { ...picture, drawing: { ...drawing, spans: drawing.spans.map(flat) } };
+    case "table":
+      return {
+        ...picture,
+        drawing: { ...drawing, rows: drawing.rows.map((row) => row.map(flat)) },
+      };
+    case "flow": {
+      const [boxes, arrows] = [drawing.boxes.map(flat), drawing.arrows.map(flat)];
+      return { ...picture, drawing: { ...drawing, boxes, arrows } };
+    }
+    default: {
+      const strips = drawing.strips.map((strip) => ({ ...strip, cells: strip.cells.map(flat) }));
+      return { ...picture, drawing: { ...drawing, strips } };
+    }
+  }
+};
+
 /* ------------------------------------------------------------- where the reader is */
 
 /** Lines on screen; `middle` is the one in the middle of it, where that is not theirs. */
@@ -225,6 +248,19 @@ export const wordsOf = (picture: WalkPicture, mark: PictureMark): string => {
   const nameOf = (id: string): string =>
     (drawing.kind === "flow" && drawing.boxes.find((box) => box.id === id)?.text) || id;
   return mark.text ?? `${nameOf(mark.from)} to ${nameOf(mark.to)}`;
+};
+
+export const lineWords = ({ from, to }: WalkPlace): string =>
+  from === to ? `line ${String(from)}` : `lines ${String(from)} to ${String(to)}`;
+
+/** `place` in words: its file, its lines, and the side they are on where that is not the present. */
+export const placeWords = (place: WalkPlace): string =>
+  `${place.path}, ${lineWords(place)}${place.side === "before" ? ", before the change" : ""}`;
+
+/** The only place that an arrow opens; null for one with both of its ends, or with none. */
+export const onlyPlaceOf = (mark: PictureMark): WalkPlace | null => {
+  const [place, other] = mark.at ?? [];
+  return "from" in mark && place !== undefined && other === undefined ? place : null;
 };
 
 /* ------------------------------------------------------------- room for words */
