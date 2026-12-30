@@ -32,6 +32,7 @@ const moreClass = css({
   color: "text",
   pointerEvents: "none",
   "[data-more] > &": { display: "flex" },
+  "[data-more]:has(:focus-visible) > &": { display: "none" },
 });
 
 /** Marks the frame while there is more of the picture to the right. No state: this runs in a scroll. */
@@ -48,7 +49,12 @@ const useMoreCue = (picture: WalkPicture) => {
     const scroller = ref.current;
     if (!scroller) return undefined;
     update();
-    const observer = new ResizeObserver(update);
+    // A narrower pane, or a layout made for it, can leave the keyboard's mark out of view.
+    const observer = new ResizeObserver(() => {
+      const focused = scroller.querySelector(":focus-visible");
+      if (focused) revealInPicture(focused);
+      update();
+    });
     observer.observe(scroller);
     if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
     return () => observer.disconnect();

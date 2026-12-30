@@ -181,9 +181,9 @@ export const placeNameOf = (
 
 /* ------------------------------------------------------------- room for words */
 
-/** Letters that take their own line break: Chinese, Japanese and Korean ones, and emoji. */
+/** Letters that take their own line break: Chinese, Japanese and Korean ones, emoji and signs. */
 const WIDE =
-  /[\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60\u{20000}-\u{3fffd}]|\ufe0f|\p{Emoji_Presentation}/u;
+  /[\u1100-\u11ff\u2190-\u2bff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60\u{20000}-\u{3fffd}]|\ufe0f|\p{Emoji_Presentation}/u;
 
 /** The room of a letter, in parts of the font's size: a little more than wide system fonts need. */
 const letterRoom = (letter: string): number => {

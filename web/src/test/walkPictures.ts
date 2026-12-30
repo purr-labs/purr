@@ -351,6 +351,29 @@ const emoji: WalkPicture = {
   },
 };
 
+/** Signs that are text, not emoji, one after the other: they take their own break too. */
+const signs: WalkPicture = {
+  id: "signs",
+  name: "What was tried",
+  drawing: {
+    kind: "flow",
+    lanes: ["Worker"],
+    boxes: ["☑".repeat(12) + "☐".repeat(12), "Step 1", "Step 2"].map((text, column): WalkBox => ({
+      id: String(column),
+      text,
+      lane: 0,
+      column,
+      when: "both",
+      tone: "good",
+      ...opens(),
+    })),
+    arrows: [
+      { from: "0", to: "1", text: "x", at: [placeIn("a.ts"), placeIn("b.ts")] },
+      { from: "1", to: "2" },
+    ],
+  },
+};
+
 /** Many lanes and few columns: where nothing fits, it is narrower across than turned. */
 const lanes: WalkPicture = {
   id: "lanes",
@@ -594,6 +617,7 @@ export const walkPictures: readonly WalkPicture[] = [
   short,
   letters,
   emoji,
+  signs,
   lanes,
   touching,
   uneven,

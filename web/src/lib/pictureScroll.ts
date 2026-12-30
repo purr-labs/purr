@@ -1,4 +1,7 @@
-/** How wide the cue over the right edge is, which is there while the picture goes on. */
+/**
+ * How wide the cue over the right edge is, which is there while the picture goes on, but not while
+ * the keyboard is in it: a mark can need the room.
+ */
 export const CUE_WIDTH = 34;
 /** What stands out beside a mark: the ring of the keyboard, and a tick. */
 const AROUND = 6;
@@ -15,7 +18,8 @@ export const revealInPicture = (mark: Element): void => {
   const names = scroller.querySelector("[data-stays]")?.getBoundingClientRect();
   const start = Math.max(left, names?.right ?? left) + AROUND;
   // At its end the picture cannot scroll by this much, and there is no cue either.
-  const end = left + scroller.clientWidth - CUE_WIDTH - AROUND;
+  const cue = mark.matches(":focus-visible") ? 0 : CUE_WIDTH;
+  const end = left + scroller.clientWidth - cue - AROUND;
   if (box.left < start || box.width > end - start) scroller.scrollLeft += box.left - start;
   else if (box.right > end) scroller.scrollLeft += box.right - end;
 };

@@ -129,7 +129,7 @@ const look = (): Look => {
   const flaws: string[] = [];
   // An emoji, however it is joined, a letter that takes its own break, or a word of others.
   const WORDS = new RegExp(
-    "\\p{RGI_Emoji}|[\\u2e80-\\uffef]|[[^\\s\\/\\u2e80-\\uffef]--\\p{Emoji_Presentation}]+",
+    "\\p{RGI_Emoji}|[\\u2190-\\u2bff\\u2e80-\\uffef]|[[^\\s\\/\\u2190-\\u2bff\\u2e80-\\uffef]--\\p{Emoji_Presentation}]+",
     "gv",
   );
   const boxOf = (el: Element): DOMRect => el.getBoundingClientRect();
@@ -330,8 +330,10 @@ const focused = (): Promise<Focused> =>
     const start = Math.max(room.left, names?.getBoundingClientRect().right ?? 0);
     const cue = document.querySelector("[data-cue]").getBoundingClientRect();
     const right = cue.width > 0 ? cue.left : room.right;
-    // A mark with no room for all of it shows its start.
-    const end = Math.min(box.right + around, box.left + right - start - around * 3);
+    // Only a mark that has no room for all of it, not even without the cue, shows its start alone.
+    const all = box.right + around;
+    const isTooWide = box.width + around * 2 > room.right - start;
+    const end = isTooWide ? Math.min(all, box.left + right - start - around * 3) : all;
     return {
       name: mark.getAttribute("aria-label") ?? mark.textContent,
       hidden: Math.round(Math.max(0, start - (box.left - around), end - right)),
@@ -342,9 +344,27 @@ const focused = (): Promise<Focused> =>
 const countOfMarks = (): Promise<number> =>
   evaluate(`document.querySelectorAll("[data-picture] button").length`);
 
+/** One of its marks has room beside the names only where the cue would be. */
+const snug: WalkPicture = {
+  id: "snug",
+  name: "Who may do what",
+  drawing: {
+    kind: "table",
+    columns: ["Who", "Mode", "Result", "Action"],
+    rows: [
+      [
+        { text: "John" },
+        { text: "OK", ...at(1) },
+        { text: "ConnectionAuthorizationRequest", ...at(2) },
+        { text: "Open", ...at(3) },
+      ],
+    ],
+  },
+};
+
 const TABBED = ["race", "path", "parallel", "crowded", "lanes", "full-table"];
 
-it.each([wide, ...walkPictures.filter(({ id }) => TABBED.includes(id))])(
+it.each([wide, snug, ...walkPictures.filter(({ id }) => TABBED.includes(id))])(
   "brings each mark of $id into view as the keyboard goes there and back",
   async (picture) => {
     await show(picture, 380, "none");
@@ -362,17 +382,32 @@ it.each([wide, ...walkPictures.filter(({ id }) => TABBED.includes(id))])(
   60_000,
 );
 
+const pictureOf = (id: string): WalkPicture => walkPictures.find((one) => one.id === id)!;
+
+/** `picture`, a flow, with its lanes the other way round. */
+const upsideDown = (picture: WalkPicture): WalkPicture => {
+  const { drawing } = picture;
+  if (drawing.kind !== "flow") throw new Error(`${picture.id} is no flow`);
+  const last = drawing.lanes.length - 1;
+  return {
+    ...picture,
+    id: `${picture.id} upside down`,
+    drawing: {
+      ...drawing,
+      lanes: drawing.lanes.toReversed(),
+      boxes: drawing.boxes.map((box) => ({ ...box, lane: last - box.lane })),
+    },
+  };
+};
+
 it.each([
-  ["path", true],
-  ["lanes", false],
+  { picture: pictureOf("path"), isTurned: true },
+  { picture: upsideDown(pictureOf("path")), isTurned: true },
+  { picture: pictureOf("lanes"), isTurned: false },
 ])(
-  "draws %s the way that sticks out least once the pane is narrow, and keeps the keyboard's place",
-  async (id, isTurned) => {
-    await show(
-      walkPictures.find((one) => one.id === id)!,
-      1100,
-      "none",
-    );
+  "draws $picture.id the way that sticks out least once the pane is narrow, and keeps the keyboard's place",
+  async ({ picture, isTurned }) => {
+    await show(picture, 1100, "none");
     const cue = (): Promise<string> =>
       evaluate(`getComputedStyle(document.querySelector("[data-cue]")).display`);
     expect(await cue()).toBe("none");
@@ -381,10 +416,15 @@ it.each([
     const { name } = await focused();
     await resize(380);
     await evaluate("purrPictureTest.frames(3)");
+    expect(await focused()).toEqual({ name, hidden: 0, pageAt: [0, 380] });
+    // The cue would be over what the keyboard is at; without the keyboard it is there.
+    expect(await cue()).toBe("none");
+    await evaluate("document.activeElement.blur()");
     expect(await cue()).toBe("flex");
+    await evaluate(`document.querySelector("main > button").focus()`);
+    await press("Tab", false);
     // The names of the lanes stay at the side only where the flow goes across.
     expect(await evaluate(`document.querySelector("[data-stays]") === null`)).toBe(isTurned);
-    expect((await focused()).name).toBe(name);
     const count = await countOfMarks();
     for (let step = 1; step < count; step += 1) {
       await press("Tab", false);

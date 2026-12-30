@@ -197,6 +197,7 @@ describe("room for words", () => {
     expect(breaksIn("🟢🔴a")).toEqual(["🟢", "🔴", "a"]);
     const joined = ["👩‍👩‍👧‍👦", "👍🏽", "🇫🇷", "🇩🇪", "❤️‍🔥", "1️⃣"];
     expect(breaksIn(joined.join(""))).toEqual(joined);
+    expect(breaksIn("☑☐ok")).toEqual(["☑", "☐", "ok"]);
     // Letters that need two units of a string are words like any other.
     expect(breaksIn("𝒳𝒴")).toEqual(["𝒳𝒴"]);
     expect(wrapped("🟢", 0).width).toBeGreaterThan(wrapped("停", 0).width);
