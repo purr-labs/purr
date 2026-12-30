@@ -66,7 +66,9 @@ const cut = async ({ dir, before, after, isWhole }: RepoSides): Promise<PiecedCh
   }
   const files = await shownDiffFiles(raw, { context: CONTEXT, dir });
   // Within a change, the attributes before a commit can be the author's own, and those before the
-  // change are not known here. So none are followed: a file too many is gone through, never skipped.
+  // change are not known here. So none are followed. A file that they call generated is one to place
+  // then. One whose name says that it is, and they say it is not, is set aside here, though the
+  // reader is shown it as unplaced.
   const rows = await restOf({ base: isWhole ? before : null, dir }, files);
   const rules = new Map(
     rows.flatMap(({ kind, paths }) => paths.map((path) => [path, REST_WORDS[kind].title])),
