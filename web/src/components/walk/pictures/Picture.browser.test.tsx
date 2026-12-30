@@ -344,7 +344,7 @@ const focused = (): Promise<Focused> =>
 const countOfMarks = (): Promise<number> =>
   evaluate(`document.querySelectorAll("[data-picture] button").length`);
 
-/** One of its marks has room beside the names only where the cue would be. */
+/** Marks that have room beside the names only where the cue would be, one of them just so. */
 const snug: WalkPicture = {
   id: "snug",
   name: "Who may do what",
@@ -357,6 +357,12 @@ const snug: WalkPicture = {
         { text: "OK", ...at(1) },
         { text: "ConnectionAuthorizationRequest", ...at(2) },
         { text: "Open", ...at(3) },
+      ],
+      [
+        { text: "Ada" },
+        { text: "OK", ...at(4) },
+        { text: "resolveAuthenticationMiddleware", ...at(5) },
+        { text: "Open", ...at(6) },
       ],
     ],
   },
