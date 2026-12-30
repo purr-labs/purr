@@ -7,8 +7,15 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { CodeMove, CodeMoveSymbolChange, DiffLine, MovedSinceReview } from "@purr/api-types";
-import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type {
+  CodeMove,
+  CodeMoveSymbolChange,
+  DiffLine,
+  MovedSinceReview,
+  MovesResponse,
+} from "@purr/api-types";
+import { ArrowRightLeft, Check, ChevronDown, Redo2, TriangleAlert } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
 import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
@@ -17,13 +24,15 @@ import { getMoveGroup, type FileMoves } from "../lib/movedCode.ts";
 import { PlaceRow } from "../lib/placeKeeper.ts";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import { scopeRevs } from "../lib/scope.ts";
-import { useConsumerSession } from "../queries.ts";
+import { useConsumerSession, useMoves } from "../queries.ts";
 import { FolderMovesContext } from "./DiffPane.tsx";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { useUi } from "../store.ts";
-import { Button } from "../ui/Button/Button.tsx";
+import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
+import { Popover } from "../ui/Popover/Popover.tsx";
+import { Tooltip } from "../ui/Tooltip/Tooltip.tsx";
 
 const markerRowRecipe = cva({
   variants: {
@@ -1525,17 +1534,13 @@ export const MoveIndexStatusBanner = ({
   return null;
 };
 
-/**
- * Scope-wide move status banner that automatically subscribes to useMoves query
- * and renders MoveIndexStatusBanner.
- */
-export const MoveStatusBanner = ({
-  enabled: _enabled = true,
-}: {
-  enabled?: boolean;
-} = {}): ReactNode => {
-  const folderMoves = useContext(FolderMovesContext);
-  const movesQuery = folderMoves.movesQuery;
+type MovesRead = Pick<
+  UseQueryResult<MovesResponse>,
+  "data" | "error" | "isError" | "isPending" | "refetch"
+>;
+
+/** What there is to say of the moves of the scope on screen. */
+const useMoveStatus = (movesQuery: MovesRead): MoveIndexStatusBannerProps => {
   const session = useConsumerSession();
   const scope = useUi((state) => state.scope);
   const revs = session ? scopeRevs(session, scope) : null;
@@ -1547,19 +1552,86 @@ export const MoveStatusBanner = ({
   );
   const currentMoves = isMovesDataCurrent ? movesQuery.data : undefined;
 
+  return {
+    isLoading: movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent),
+    isError: movesQuery.isError,
+    complete: currentMoves?.complete,
+    limited: currentMoves?.limited,
+    skippedFiles: currentMoves?.skippedFiles,
+    skippedPaths: currentMoves?.skippedPaths,
+    errorMessage: movesQuery.error?.message,
+    error: movesQuery.error,
+    onRetry: () => {
+      void movesQuery.refetch();
+    },
+  };
+};
+
+/**
+ * Scope-wide move status banner that automatically subscribes to useMoves query
+ * and renders MoveIndexStatusBanner.
+ */
+export const MoveStatusBanner = ({
+  enabled: _enabled = true,
+}: {
+  enabled?: boolean;
+} = {}): ReactNode => (
+  <MoveIndexStatusBanner {...useMoveStatus(useContext(FolderMovesContext).movesQuery)} />
+);
+
+const markClass = css({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  // There with nothing in it too: what comes and goes here moves nothing.
+  width: "iconXs",
+  height: "[20px]",
+});
+
+const markPopupClass = css({ maxWidth: "[360px]" });
+
+/**
+ * The same in the room of an icon, over a page whose lines nothing may push down: that it is being
+ * looked for, or a button for what went wrong or is missing.
+ */
+export const MoveStatusMark = (): ReactNode => {
+  const status = useMoveStatus(useMoves());
+  const isRunning = !status.isError && (status.isLoading || status.complete === false);
+  const words = "Checking for moved code…";
   return (
-    <MoveIndexStatusBanner
-      isLoading={movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent)}
-      isError={movesQuery.isError}
-      complete={currentMoves?.complete}
-      limited={currentMoves?.limited}
-      skippedFiles={currentMoves?.skippedFiles}
-      skippedPaths={currentMoves?.skippedPaths}
-      errorMessage={movesQuery.error?.message}
-      error={movesQuery.error}
-      onRetry={() => {
-        void movesQuery.refetch();
-      }}
-    />
+    <span className={markClass} data-move-mark="">
+      {isRunning ? (
+        <Tooltip content={words}>
+          <span role="status" aria-label={words}>
+            <Spinner />
+          </span>
+        </Tooltip>
+      ) : (
+        (status.isError || status.limited === true) && (
+          <Popover.Root>
+            <Popover.Trigger
+              render={
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<TriangleAlert size={14} aria-hidden="true" />}
+                  aria-label={
+                    status.isError ? "Moved code is not known" : "Some moved code may be missing"
+                  }
+                />
+              }
+            />
+            <Popover.Portal>
+              <Popover.Positioner side="bottom" align="end">
+                <Popover.Popup className={markPopupClass}>
+                  <MoveIndexStatusBanner {...status} />
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+        )
+      )}
+    </span>
   );
 };

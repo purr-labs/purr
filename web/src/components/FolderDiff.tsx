@@ -1221,9 +1221,12 @@ const FolderDiffSections = memo(function FolderDiffSections({
 
   return (
     <div className={at === null ? "folder-diff" : `folder-diff ${filesClass}`} ref={wrap}>
-      <PlaceBlock>
-        <MoveStatusBanner />
-      </PlaceBlock>
+      {/* Over a stop its header says it: here it would take a row of the code. */}
+      {at === null && (
+        <PlaceBlock>
+          <MoveStatusBanner />
+        </PlaceBlock>
+      )}
       {files.map((file) => {
         const gated = isGated(file, loadedLargeDiffs);
         // A real measurement for THESE display prefs first; failing that, the

@@ -24,6 +24,7 @@ import {
   resize,
   OVERALL,
   LONG_WORDS,
+  movesRead,
   NOTICE,
   QUEUE,
   REVS,
@@ -66,6 +67,36 @@ describe("the line a reader has before them", () => {
     }
     for (const [name, drift] of Object.entries(drifts))
       expect(drift, name).toBeLessThanOrEqual(0.5);
+  });
+
+  it("stays where it is while moved code is looked for, and once it was", async () => {
+    // With less room or more beside them, at least one of these has another number of lines.
+    const titles = [150, 155, 160, 165, 170, 175].map((count) => "a ".repeat(count).trim());
+    const titled = (title: string): Walkthrough => {
+      const own = world([]);
+      const [part, ...parts] = own.parts;
+      const [stop, ...stops] = part!.stops;
+      return { ...own, parts: [{ ...part!, stops: [{ ...stop!, title }, ...stops] }, ...parts] };
+    };
+    for (const title of ["Stop one", ...titles]) {
+      await open(titled(title), { panel: 380 });
+      const line = { path: QUEUE, key: "RIGHT:10" };
+      const looking = await call<number>("onScreen", line);
+      const { share } = await now();
+      expect(await call("moveMark")).toBe("Checking for moved code…");
+      expect((await now()).top).toBe(0);
+      await call("arrive", movesRead());
+      expect(await call("moveMark")).toBeNull();
+      expect(await call("onScreen", line)).toBe(looking);
+      expect((await now()).share).toBe(share);
+      await call("arrive", movesRead({ limited: true, skippedFiles: 2, skippedPaths: ["x.ts"] }));
+      expect(await call("moveMark")).toBe("Some moved code may be missing");
+      expect(await call("onScreen", line)).toBe(looking);
+      expect((await now()).share).toBe(share);
+      expect(await call("openMoveMark")).toContain("x.ts");
+      expect(await call("onScreen", line)).toBe(looking);
+      expect((await now()).share).toBe(share);
+    }
   });
 
   it("stays where it is where the heads over it are lower without the picture, too", async () => {

@@ -206,6 +206,25 @@ describe("a picture that takes most of the page", () => {
         [380, 560, "rendered"],
         [1100, 500, "rendered"],
       ] as const)(
+        "leaves three whole rows before the first scroll and after, in %d x %d px, %s",
+        async (panel, height, mode) => {
+          await openGuide(withFirst(walk, [spoken(GUIDE), plain]), panel, height, mode);
+          expect((await now()).name).toBe("Where it goes");
+          expect((await now()).top).toBe(0);
+          expect(await call("wordsOf", GUIDE)).toMatchObject({ isRead: true });
+          expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+          // What is said of the next one stays, over the same rows.
+          await call("scrollAsReader", { path: NOTICE, key: "RIGHT:10" });
+          expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+        },
+      );
+
+      it.each([
+        [380, 560, "raw"],
+        [1100, 500, "raw"],
+        [380, 560, "rendered"],
+        [1100, 500, "rendered"],
+      ] as const)(
         "has both in reach wherever it is scrolled to, in %d x %d px, %s",
         async (panel, height, mode) => {
           for (const file of [spoken(GUIDE), walkFile(GUIDE, linesFor("one"))]) {

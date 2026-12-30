@@ -640,8 +640,11 @@ const WORDS_HEIGHT = 36;
  *
  * Over the rows is the greatest head that a file can have: its name and what is said of it, which
  * lies over the head of the hunk that sticks there. Between them can be what is folded away and the
- * head of the next hunk, and two rows can be cut, which together are less than two. A file with the
- * choice of Rendered or Raw needs no more: it is in no other stop, so nothing of it is folded away.
+ * head of the next hunk, and two rows can be cut, which together are less than two.
+ *
+ * A file with the choice of Rendered or Raw has it, 36 px, and the head of the hunk under all of
+ * that until it is scrolled, but no row is cut there: that is less. Then what is said is gone, and
+ * nothing of such a file is folded away, as it is in no other stop.
  */
 export const leastOfCode = (page: HTMLElement, isWithOpen: boolean): number => {
   const isWide = page.clientWidth > WIDE_ABOVE;

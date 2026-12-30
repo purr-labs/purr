@@ -7,6 +7,7 @@ import { scopeWords } from "../../lib/scope.ts";
 import { partOfStop } from "../../lib/walkPath.ts";
 import { useUi } from "../../store.ts";
 import { useWalkSpot, useWalkView, type WalkView } from "../../walk.ts";
+import { MoveStatusMark } from "../MoveMarkers.tsx";
 import { ScrolledWords } from "./ScrolledWords.tsx";
 import { PictureToggle, StopPicture, usePicture, useStillCode } from "./StopPicture.tsx";
 
@@ -53,8 +54,11 @@ const titleClass = css({
   overflowWrap: "anywhere",
 });
 
+const stopRowClass = css({ flex: "none", display: "flex", gap: "4" });
+
 const stopTitleClass = css({
-  flex: "none",
+  flex: "1",
+  minWidth: "[0]",
   fontSize: "heading",
   fontWeight: "semibold",
   lineHeight: "[1.35]",
@@ -171,7 +175,10 @@ const StopHeader = ({
     >
       <div className={topRecipe({ has: part === null ? "title" : "part" })}>
         {part === null ? (
-          <h2 className={titleClass}>{own?.title}</h2>
+          <>
+            <h2 className={titleClass}>{own?.title}</h2>
+            {own?.kind !== "outstanding" && <MoveStatusMark />}
+          </>
         ) : (
           <ScrolledWords box={words} of="part" label="What this part is for">
             <PartWords view={view} part={part} title={titleOf(part, stop)} isCounted={isCounted} />
@@ -185,7 +192,12 @@ const StopHeader = ({
         </ScrolledWords>
       )}
       <StopPicture view={view} stop={id} panelId={panelId} over={over} />
-      {stop !== undefined && <h3 className={stopTitleClass}>{stop.title}</h3>}
+      {stop !== undefined && (
+        <div className={stopRowClass}>
+          <h3 className={stopTitleClass}>{stop.title}</h3>
+          <MoveStatusMark />
+        </div>
+      )}
     </header>
   );
 };
