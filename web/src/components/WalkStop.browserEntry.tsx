@@ -589,6 +589,9 @@ export const saidOf = (path: string): { text: string; isReadable: boolean } | nu
   return { text: words.textContent, isReadable };
 };
 
+/** What the app says in passing, for as long as it does. */
+export const toastNow = (): string | null => useUi.getState().toast?.message ?? null;
+
 /** The words on the button that shows the picture; null without one. */
 export const toggleWords = (): string | null =>
   [...document.querySelectorAll<HTMLElement>("[data-walk-header] button")].find((one) =>

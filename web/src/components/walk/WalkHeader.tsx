@@ -22,6 +22,7 @@ const headerRecipe = cva({
     display: "flex",
     flexDirection: "column",
     gap: "2",
+    overflow: "hidden",
   },
   variants: {
     // Never so much of the pane that the code has no room; the words are short by their own limits.
@@ -131,7 +132,7 @@ const StopHeader = ({
       ref={header}
       data-walk-header=""
       className={headerRecipe({ hasPicture: over.isOpen })}
-      style={over.cut === null ? undefined : { maxHeight: over.cut.header }}
+      style={{ maxHeight: over.most ?? undefined }}
     >
       <div className={topClass}>
         <div ref={words} className={partClass}>

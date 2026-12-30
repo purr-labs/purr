@@ -39,7 +39,6 @@ import { openWithTest } from "../../walkPictures.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
 import { DiffScrollerContext, FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
-import { useStillHeads } from "./StopPicture.tsx";
 import { usePathFollower } from "./usePathFollower.ts";
 import { WalkEnd } from "./WalkEnd.tsx";
 
@@ -185,7 +184,6 @@ const tailClass = css({ height: "[70vh]" });
 export const StopTail = ({ panelId }: { panelId: string | undefined }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   const scroller = useContext(DiffScrollerContext);
-  useStillHeads(ref, useContext(WalkStopContext), panelId ?? "main");
   // Not in a layout effect: the page around this has no ref yet in the commit that brings both.
   useEffect(() => {
     const [tail, page] = [ref.current, scroller?.current];

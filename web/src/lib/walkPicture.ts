@@ -80,29 +80,6 @@ export const marksOf = ({ drawing }: WalkPicture): KeyedMark[] => {
   }
 };
 
-/** `picture` as it is drawn, with nothing in it that opens code. */
-export const withoutPlaces = (picture: WalkPicture): WalkPicture => {
-  const flat = <Mark extends PictureMark>(mark: Mark): Mark => ({ ...mark, at: undefined });
-  const { drawing } = picture;
-  switch (drawing.kind) {
-    case "timeline":
-      return { ...picture, drawing: { ...drawing, spans: drawing.spans.map(flat) } };
-    case "table":
-      return {
-        ...picture,
-        drawing: { ...drawing, rows: drawing.rows.map((row) => row.map(flat)) },
-      };
-    case "flow": {
-      const [boxes, arrows] = [drawing.boxes.map(flat), drawing.arrows.map(flat)];
-      return { ...picture, drawing: { ...drawing, boxes, arrows } };
-    }
-    default: {
-      const strips = drawing.strips.map((strip) => ({ ...strip, cells: strip.cells.map(flat) }));
-      return { ...picture, drawing: { ...drawing, strips } };
-    }
-  }
-};
-
 /* ------------------------------------------------------------- where the reader is */
 
 /** Lines on screen; `middle` is the one in the middle of it, where that is not theirs. */

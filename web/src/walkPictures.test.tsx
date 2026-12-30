@@ -7,7 +7,7 @@ import type {
   WalkPlace,
   Walkthrough,
 } from "@purr/api-types";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { incarnationOf } from "./api.ts";
 import { QUIET_MS } from "./components/walk/usePathFollower.ts";
@@ -16,7 +16,7 @@ import { readGlobal } from "./lib/uiState.ts";
 import { diffKey, marksKey, sessionKey } from "./queries.ts";
 import { aiWalkthroughKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
-import { setFileFilterQuery, useUi } from "./store.ts";
+import { setFileFilterQuery, setShowWalkPicture, useUi } from "./store.ts";
 import { emptyMarks, fixtureRef, makeSession, seedSession } from "./test/fixtures.tsx";
 import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import {
@@ -282,6 +282,25 @@ describe("the picture over the code of a stop", () => {
     act(() => goToStop(1));
     await walkSettled();
     expect(screen.queryByRole("radio", { name: "Where the change went" })).toBeNull();
+  });
+
+  it("can be shown in the step it came late in, too, where pictures are hidden", async () => {
+    const parts = WALK.parts.map((part) => ({ ...part, pictures: [] }));
+    await start({ ...WALK, parts });
+    act(() => setShowWalkPicture(false));
+    expect(screen.queryByRole("button", { name: "Show picture" })).toBeNull();
+    act(() => {
+      const session = makeSession({ snapshotId: "snap-1" });
+      queryClient.setQueryData(
+        aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+        { revs: WALK_REVS, walkthrough: { ...WALK, parts, overall: OVERALL } },
+      );
+    });
+    await walkSettled();
+    expect(screen.queryByRole("group", { name: "Where the change went" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show picture" }));
+    await walkSettled();
+    expect(picture("Where the change went")).toBeDefined();
   });
 
   it("ticks what is reviewed, but not where the change went", async () => {
@@ -657,27 +676,13 @@ describe("the page of a stop, after a push", () => {
     expect(litRows()).toEqual([]);
   });
 
-  it("keeps the picture as it was, which leads nowhere, until the reader asks for a higher one", async () => {
-    const heights = vi
-      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
-      .mockImplementation(function (this: HTMLElement) {
-        return this.querySelectorAll("tr").length * 20;
-      });
-    onTestFinished(() => heights.mockRestore());
+  it("has the picture as it is drawn now, where it was, with its new places", async () => {
     await start(withTable({ text: "reads it too", at: [after("src/a.ts", 4, 5)] }));
     const { answer } = await push();
     await answer(
       withTable({ text: "reads it now", at: [after("src/a.ts", 4, 5)] }, { text: "and more" }),
     );
-    // The other one is there as well, unseen, to be measured.
-    const [drawn, next] = screen.getAllByRole("group", { name: "Case by case" });
-    expect(drawn!.textContent).toContain("reads it too");
-    expect(drawn!.querySelector("button")).toBeNull();
-    expect(next!.closest("[inert]")).not.toBeNull();
-    expect(document.querySelector("[data-in-picture]")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Picture ready" }));
-    await walkSettled();
-    expect(here()).toEqual(["Now: reads it now, you are here"]);
+    await vi.waitFor(() => expect(here()).toEqual(["Now: reads it now, you are here"]));
     expect(words("src/a.ts")).toBe("In the picture: reads it now");
     expect(screen.getByRole("button", { name: "Hide picture" })).toBeDefined();
   });

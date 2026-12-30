@@ -1,5 +1,5 @@
 // Where a reader is in the walkthrough of one view. What is reviewed is not here: marks say that.
-import type { WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
+import type { WalkPlace, Walkthrough } from "@purr/api-types";
 
 import type { Place } from "./visitList.ts";
 import type { ShownPlace } from "./walkPicture.ts";
@@ -26,21 +26,15 @@ export interface WalkSeen {
   readonly isLanded: boolean;
 }
 
-/**
- * The pictures a stop had when its reader came to the step they are at, as they were drawn then:
- * others wait for the next step, and so does another drawing of the same one.
- */
+/** The pictures a stop had when its reader came to the step they are at: others wait for the next. */
 export interface WalkOffer {
   /** The walkthrough of the stop: another one can have a stop of the same name. */
   readonly conversation: string;
   readonly stop: string;
-  readonly pictures: readonly OfferedPicture[];
-}
-
-export interface OfferedPicture {
-  readonly picture: WalkPicture;
-  /** The versions its places are of. */
-  readonly revs: Walkthrough["revs"];
+  /** Another one for each step, and each time the reader asks for a picture. */
+  readonly turn: number;
+  /** By their ids. One that went away is no more among them. */
+  readonly pictures: readonly string[];
 }
 
 /** Lines shown over the page of a panel, which stays as it is under them. */

@@ -306,7 +306,7 @@ describe("the line a reader has before them", () => {
       ),
     );
 
-  it("is still seen when the picture is drawn anew and higher, which waits as well", async () => {
+  it("is still seen when the picture is drawn anew and higher, in the room that it has", async () => {
     const [walk, next] = [world([redrawn(2, "old")]), world([redrawn(8, "new")])];
     for (const scrolled of [0, 1780]) {
       await open(walk);
@@ -315,31 +315,67 @@ describe("the line a reader has before them", () => {
       expect(await driftOf(() => call("arrive", seeded(next)))).toBeLessThanOrEqual(0.5);
       expect(await call("isRowSeen", line)).toBe(true);
       expect((await now()).share).toBe(before.share);
-      expect(await call("marksInPicture")).toBe(2);
-      expect(await call("toggleWords")).toBe("Picture ready");
-      if (scrolled > 0) await call("pressButton", "Picture ready");
-      else await call("walkTo", "one", 1);
       expect(await call("marksInPicture")).toBe(8);
       expect(await call("toggleWords")).toBe("Hide picture");
+      await call("walkTo", "one", 1);
+      expect((await now()).share).toBeGreaterThan(before.share);
     }
   });
 
-  it("stays where it is when a push leaves the picture as it was, with nothing said of files", async () => {
+  it("is still seen when a picture that has not all of its room yet is drawn anew and higher", async () => {
+    const world3 = (rows: number, word: string): Walkthrough => {
+      const walk = world([redrawn(rows, word)]);
+      const parts = walk.parts.map((one) => ({ ...one, title: LONG_WORDS, problem: LONG_WORDS }));
+      return { ...walk, parts };
+    };
+    for (const height of [505, 540, 600]) {
+      await open(world3(3, "old"), { width: 700 + SIDEBAR, height });
+      if ((await now()).name === null) await call("pressButton", "Show picture");
+      expect((await now()).name).toBe("Picture same");
+      expect(await call("inSight")).toMatchObject({ title: "Stop one" });
+      await call("drawnInScroll", 1593, 6);
+      const [before, line] = [await now(), await call<Place>("first")];
+      expect(await driftOf(() => call("arrive", seeded(world3(10, "new"))))).toBeLessThanOrEqual(
+        0.5,
+      );
+      expect(await call("isRowSeen", line), String(height)).toBe(true);
+      expect((await now()).share).toBe(before.share);
+      expect(await call("inSight")).toMatchObject({ title: "Stop one" });
+      expect(await call("marksInPicture")).toBe(10);
+    }
+  });
+
+  it("is still seen when a picture goes away and comes back, which is a late one then", async () => {
+    for (const width of [1360, 700 + SIDEBAR]) {
+      await open(world([pictureOf("cases")]), { width });
+      await call("scrollAsReader", { path: QUEUE, key: "RIGHT:345" });
+      // The heads of the files have a line less without the picture on a narrow page.
+      const line = { path: QUEUE, key: "RIGHT:347" };
+      const before = await seenAt(line);
+      await call("arrive", seeded(world([])));
+      expect(await now()).toMatchObject({ name: null, line: null });
+      expect(await call("saidOf", QUEUE)).toBeNull();
+      expect(Math.abs((await seenAt(line)) - before)).toBeLessThanOrEqual(0.5);
+      const first = await call<Place>("first");
+      const { share } = await now();
+      await call("arrive", seeded(world([pictureOf("cases")])));
+      expect(await now()).toMatchObject({ name: null, share });
+      expect(await call("isRowSeen", first)).toBe(true);
+      expect(Math.abs((await seenAt(line)) - before)).toBeLessThanOrEqual(0.5);
+      await call("pressButton", "Picture ready");
+      expect((await now()).name).toBe("Case by case");
+    }
+  });
+
+  it("stays where it is when a push draws the picture anew, with its new places", async () => {
     await open(world([redrawn(2, "old")]), { width: 700 + SIDEBAR });
-    await call("scrollAsReader", { path: QUEUE, key: "RIGHT:345" });
-    // So far down that the higher picture does not cover it.
-    const line = { path: QUEUE, key: "RIGHT:384" };
+    const line = { path: QUEUE, key: "RIGHT:345" };
+    await call("scrollAsReader", line);
     const before = await seenAt(line);
-    expect(await call("saidOf", QUEUE)).not.toBeNull();
     const pushed = { revs: { ...REVS, right: "pushed-sha" } };
     await call("arrive", seeded(world([redrawn(8, "new")], pushed)));
-    expect(await call("toggleWords")).toBe("Picture ready");
-    expect(await call("marksInPicture")).toBe(0);
-    expect(await call("saidOf", QUEUE)).toBeNull();
-    expect(Math.abs((await seenAt(line)) - before)).toBeLessThanOrEqual(0.5);
-    await call("pressButton", "Picture ready");
     expect(await call("marksInPicture")).toBe(8);
-    expect(await call("saidOf", QUEUE)).not.toBeNull();
+    expect(await call("saidOf", QUEUE)).toMatchObject({ isReadable: true });
     expect(Math.abs((await seenAt(line)) - before)).toBeLessThanOrEqual(0.5);
   });
 
@@ -431,41 +467,81 @@ describe("a picture that takes most of the page", () => {
     parts: walk.parts.map((part) => ({ ...part, title: LONG_WORDS, problem: LONG_WORDS })),
   });
 
-  it.each([900, 600, 450])("has room for its marks once it is opened, at %d px", async (height) => {
+  // On the lower one the code leaves it less than it would have.
+  it.each([
+    [900, 199],
+    [600, 180],
+  ])("has room for its marks once it is opened, at %d px", async (height, least) => {
     for (const picture of [TALL, pictureOf("path")]) {
       await open(withLongWords(world([picture])), { width: 700, height });
       expect((await now()).name).toBeNull();
       await call("pressButton", "Show picture");
       const { mark } = marksOf(picture).find((one) => one.mark.at !== undefined)!;
       const { height: room, mark: seen } = await call<RoomNow>("roomNow", mark.text);
-      expect(room).toBeGreaterThanOrEqual(height > 450 ? 199 : 64);
+      expect(room).toBeGreaterThanOrEqual(least);
       expect(seen.isReached).toBe(true);
     }
   });
 
-  it("leaves whole rows of code under the heads, on a small page too", async () => {
+  describe("on a small page", () => {
     const walk = withLongWords(world([pictureOf("path")]));
+    const title = "How a slow reader is told of the end";
     const parts = walk.parts.map((part) => ({
       ...part,
-      stops: part.stops.map((stop) => ({ ...stop, title: "How a slow reader is told of the end" })),
+      stops: part.stops.map((stop) => ({ ...stop, title })),
     }));
-    for (const height of [600, 450]) {
-      await open({ ...walk, parts }, { width: 380 + SIDEBAR, height });
+    const own = { ...walk, parts };
+    /** What `call` gives each time, all along the lines of a stop and what is between them. */
+    const allAlong = async (name: string): Promise<number[]> => {
+      const all: number[] = [];
+      for (let scrolled = 0; scrolled < 300; scrolled += 34) {
+        await call("drawnInScroll", 34, 1);
+        all.push(await call<number>(name));
+      }
+      return all;
+    };
+
+    it.each([380 + SIDEBAR, 1360])(
+      "leaves three whole rows of code under the heads, wherever it is scrolled to, at %d px",
+      async (width) => {
+        // The lowest window that has room for the picture, and one with room to spare.
+        await open(own, { width, height: 420 });
+        for (let height = 440; (await now()).name === null; height += 20) {
+          await page.resize(width, height);
+          await call("pressButton", "Show picture");
+          await call("frames", 10);
+          expect(height).toBeLessThanOrEqual(600);
+        }
+        expect(await call("inSight")).toMatchObject({ title });
+        expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+        await page.resize(width, 640);
+        await call("frames", 20);
+        expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+      },
+    );
+
+    // Of rows that wrap there are fewer: what is left for them is the height of three that do not.
+    it("leaves as much for rows that wrap, which are higher", async () => {
+      await open(own, { width: 380 + SIDEBAR, height: 600, words: LONG_WORDS, ui: { wrap: true } });
       await call("pressButton", "Show picture");
       expect((await now()).name).toBe("Where it goes");
-      for (const scrolled of [0, 130, 1700]) {
-        await call("drawnInScroll", scrolled, 2);
-        expect(await call("wholeRows"), `${String(height)} ${String(scrolled)}`).toBeGreaterThan(2);
-      }
-    }
-    // Where not even a mark would be seen, it is only said where the reader is.
-    await page.resize(380 + SIDEBAR, 330);
-    await call("frames", 20);
-    expect(await now()).toMatchObject({ name: null, line: "This file is not in the picture." });
-    expect(await call("toggleWords")).toBeNull();
-    await page.resize(380 + SIDEBAR, 600);
-    await call("frames", 20);
-    expect((await now()).name).toBe("Where it goes");
+      expect(Math.min(...(await allAlong("codeSeen")))).toBeGreaterThanOrEqual(60);
+    });
+
+    it("keeps the picture folded where that leaves nothing of use, and says why when asked", async () => {
+      const folded = { name: null, line: "This file is not in the picture." };
+      await open(own, { width: 380 + SIDEBAR, height: 450 });
+      expect(await now()).toMatchObject(folded);
+      expect(await call("toastNow")).toBeNull();
+      await call("pressButton", "Show picture");
+      expect(await now()).toMatchObject(folded);
+      expect(await call("toastNow")).toContain("no room for the picture");
+      expect(await call("toggleWords")).toBe("Show picture");
+      expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+      await page.resize(380 + SIDEBAR, 600);
+      await call("frames", 20);
+      expect((await now()).name).toBe("Where it goes");
+    });
   });
 
   it("shows all of the mark of the reader with its flag, up the page as down", async () => {

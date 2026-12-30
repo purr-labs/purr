@@ -627,6 +627,19 @@ export const heightWithRows = (section: HTMLElement | null, pane: DOMRect, rows:
   rows * ROW_HEIGHT;
 
 /**
+ * The least height of a page with three whole rows of the file at `path` on it wherever that is
+ * scrolled to, where its lines do not wrap. Over them are its head and that of a hunk; between them
+ * can be what is folded away and the head of the next hunk; and two rows can be cut, which together
+ * are less than two.
+ */
+export const leastOfCode = (page: HTMLElement, path: string | null): number => {
+  const section =
+    path === null ? null : page.querySelector(`[data-section-path="${cssEscape(path)}"]`);
+  const heads = section ? fileHeadsHeight(section, page.getBoundingClientRect()) : 0;
+  return heads + 3 * HUNK_HEAD_HEIGHT + 4 * ROW_HEIGHT;
+};
+
+/**
  * The index of the first of `rows` for which `isPast` says yes, where it does for all that come
  * after one; all of them when it does for none.
  */

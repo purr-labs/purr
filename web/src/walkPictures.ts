@@ -11,7 +11,6 @@ import {
   placeWords,
   relationOf,
   statesOf,
-  withoutPlaces,
   wordsOf,
   type MarkState,
   type PictureMark,
@@ -27,7 +26,6 @@ import {
   type BesideSource,
   type WalkBeside,
   type WalkEnd,
-  type OfferedPicture,
   type WalkOffer,
   type WalkSeen,
 } from "./lib/walkState.ts";
@@ -59,10 +57,10 @@ export const picturesOver = (walk: Walkthrough, stop: string): WalkPicture[] => 
 export interface PicturesOver {
   /** The one that is shown; null while there is none, or none that the reader was offered. */
   readonly picture: WalkPicture | null;
-  /** One that came since: it is shown once the reader asks for it, or is at the next step. */
+  /** One that came since, while none is shown: for once the reader asks for it, or the next step. */
   readonly waiting: WalkPicture | null;
-  /** `picture` is of other versions than those on screen. It is only drawn, and leads nowhere. */
-  readonly isOld: boolean;
+  /** Another one for each step, and each time the reader asked for a picture. */
+  readonly turn: number;
 }
 
 interface StopIn {
@@ -79,14 +77,9 @@ const offerIn = (
   return offer?.stop === stop && offer.conversation === walk.conversation ? offer : null;
 };
 
-const NO_PICTURES: PicturesOver = { picture: null, waiting: null, isOld: false };
-
-const isSameDrawing = (one: WalkPicture, other: WalkPicture): boolean =>
-  one === other || JSON.stringify(one) === JSON.stringify(other);
-
 /**
- * The pictures over `stop` in a panel. One that comes while the reader is in a step, or is drawn
- * anew, would lie over the lines they read, so what is shown stays as it is until they go on.
+ * The pictures over `stop` in a panel. One that comes while the reader is in a step would lie over
+ * the lines they read, so it waits until they go on.
  */
 export const usePicturesOver = (
   view: Pick<WalkView, "walk" | "scope"> | null,
@@ -101,65 +94,53 @@ export const usePicturesOver = (
   );
   const offer = useUi((state) => (walk && stop ? offerIn(state, { walk, stop, panelId }) : null));
   return useMemo(() => {
-    if (walk === undefined || stop === undefined) return NO_PICTURES;
-    const all = picturesOver(walk, stop);
-    const first = all[0] ?? null;
-    const isChosen = ({ id }: WalkPicture): boolean => id === chosen;
-    if (offer === null)
-      return { picture: all.find(isChosen) ?? first, waiting: null, isOld: false };
-    const offered = offer.pictures.find(({ picture }) => isChosen(picture)) ?? offer.pictures[0];
-    const now = all.find(({ id }) => id === offered?.picture.id);
-    if (offered === undefined || now === undefined) {
-      return { picture: null, waiting: first, isOld: false };
-    }
-    if (isSameDrawing(offered.picture, now)) return { picture: now, waiting: null, isOld: false };
-    const isOld = !isSameRevs(offered.revs, walk.revs);
-    const { picture } = offered;
-    return { picture: isOld ? withoutPlaces(picture) : picture, waiting: now, isOld };
+    const all = walk === undefined || stop === undefined ? [] : picturesOver(walk, stop);
+    const offered = offer === null ? all : all.filter(({ id }) => offer.pictures.includes(id));
+    const oneOf = (pictures: WalkPicture[]): WalkPicture | null =>
+      pictures.find(({ id }) => id === chosen) ?? pictures[0] ?? null;
+    const picture = oneOf(offered);
+    return { picture, waiting: picture === null ? oneOf(all) : null, turn: offer?.turn ?? 0 };
   }, [walk, stop, chosen, offer]);
 };
 
-const setOffer = ({ walk, stop, panelId }: StopIn, pictures: readonly OfferedPicture[]): void => {
-  const { conversation } = walk;
-  useUi.setState(({ walkOffers }) => ({
-    walkOffers: { ...walkOffers, [panelId]: { conversation, stop, pictures } },
-  }));
+let turns = 0;
+
+const setOffer = (
+  { walk, stop, panelId }: StopIn,
+  pictures: readonly string[],
+  turn: number,
+): void => {
+  const offer: WalkOffer = { conversation: walk.conversation, stop, turn, pictures };
+  useUi.setState(({ walkOffers }) => ({ walkOffers: { ...walkOffers, [panelId]: offer } }));
 };
 
+const idsOver = ({ walk, stop }: StopIn): string[] => picturesOver(walk, stop).map(({ id }) => id);
+
 /** The reader of a panel came to a step in `stop`: all the pictures there are by now are for it. */
-export const offerAll = (at: StopIn): void =>
-  setOffer(
-    at,
-    picturesOver(at.walk, at.stop).map((picture) => ({ picture, revs: at.walk.revs })),
-  );
+export const offerAll = (at: StopIn): void => setOffer(at, idsOver(at), ++turns);
 
 /** Whether a panel was offered pictures for `stop`: its reader is in a step there. */
 export const isOffered = (at: StopIn): boolean => offerIn(useUi.getState(), at) !== null;
 
-/** Offers the picture `id` as it is drawn in `walk`, also while the reader is in their step. */
-export const offerNow = (at: StopIn, id: string): void => {
-  const { walk, stop } = at;
-  const picture = picturesOver(walk, stop).find((one) => one.id === id);
+/** Pictures that `walk` no longer has are over: one that comes back comes late, like any other. */
+export const dropGone = (at: StopIn): void => {
   const offer = offerIn(useUi.getState(), at);
-  if (picture === undefined || offer === null) return;
-  const now = { picture, revs: walk.revs };
-  const isKnown = offer.pictures.some((one) => one.picture.id === id);
-  setOffer(
-    at,
-    isKnown
-      ? offer.pictures.map((one) => (one.picture.id === id ? now : one))
-      : [...offer.pictures, now],
-  );
+  if (offer === null) return;
+  const ids = idsOver(at);
+  const left = offer.pictures.filter((id) => ids.includes(id));
+  if (left.length < offer.pictures.length) setOffer(at, left, offer.turn);
 };
 
 /** The reader asked for the picture `id`: `isOpened` by the button that shows it, however tall. */
 export const showPicture = (
   view: WalkView,
-  at: { stop: string; panelId: string },
+  { stop, panelId }: { stop: string; panelId: string },
   id: string,
   isOpened = false,
 ): void => {
-  offerNow({ walk: view.walk, ...at }, id);
+  const at = { walk: view.walk, stop, panelId };
+  const offered = offerIn(useUi.getState(), at)?.pictures ?? [];
+  setOffer(at, [...offered.filter((one) => one !== id), id], ++turns);
   choosePicture(view, id, isOpened);
 };
 
