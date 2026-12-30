@@ -133,6 +133,13 @@ with the merge box at the foot of it.
   Split view's halves are always equal width; drag the divider to rebalance
   (double-click resets), and a Wrap toggle switches between wrapped lines and
   horizontal scrolling per side.
+- See which block you're in: point at a line of code and a thin line runs
+  down its block, from the opening line to the closing one, with both brackets
+  (or JSX tags) marked. In split view it is on the side you point at, and it
+  runs to the edge of the hunk when an end of the block is hidden. Off the diff,
+  it goes back to the focused line. It works in TypeScript, JavaScript, JSX,
+  Python and Go, and not in a part of a file that doesn't parse. "Show the
+  current block" in Settings turns it off.
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
   mode every directory has its own checkbox — checked, unchecked, or
   indeterminate — that marks or unmarks the whole visible subtree at once.
@@ -683,8 +690,8 @@ directory: the open PR tabs, which was active, and each one's identity snapshot
 makes a restored tab readable, and correctly grouped, before anything is
 fetched), and per PR the scope, the file,
 the folder view, and the split layout — plus the app-wide display prefs (theme,
-colour-vision palette, unified/split, wrap, whitespace, tree/flat, file sort,
-sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
+colour-vision palette, unified/split, wrap, whitespace, the current block's line,
+tree/flat, file sort, sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
 are back where you were. (It sits in its own subdirectory because the top level of
 the state dir is a namespace keyed `owner__repo__N.json`, and anything else there
 gets reverse-parsed into a phantom PR by the recents list.)

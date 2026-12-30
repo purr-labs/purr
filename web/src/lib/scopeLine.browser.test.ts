@@ -1,0 +1,336 @@
+// @vitest-environment node
+// Where the scope line and its bracket marks are painted, in a real browser (headless Chrome over
+// CDP): jsdom paints nothing, and a background's place comes from the font, tab stops and
+// scrolling. Each answer is the difference between two screenshots, without the line and with it,
+// over the real stylesheets, against where the browser puts the text itself.
+
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve as resolvePath } from "node:path";
+import type { CodeBlock, Side } from "@purr/api-types";
+import react from "@vitejs/plugin-react";
+import { build, type Rollup } from "vite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { ChromeClient } from "../../../.smoke/cdp.mjs";
+import type { Box, TestDocument, TestRow } from "./scopeLine.browserEntry.tsx";
+
+/** The web package; the suite runs from the repository root (`bun run test:web`). */
+const WEB = resolvePath("web");
+
+let chrome: ChromeClient;
+let server: Server | undefined;
+let sessionId = "";
+
+const evaluate = async <T>(expression: string): Promise<T> => {
+  const res = await chrome.send<{
+    result?: { value?: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (res.exceptionDetails) {
+    throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the expression's own value
+  return res.result?.value as T;
+};
+
+const call = <T>(name: string, ...args: unknown[]): Promise<T> =>
+  evaluate<T>(`purrScopeTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
+
+const screenshot = async (): Promise<string> =>
+  (await chrome.send<{ data: string }>("Page.captureScreenshot", {}, sessionId)).data;
+
+const both = (from: number, to: number): TestRow[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => ({ old: from + i, neu: from + i }));
+
+/** A block of `lines`, from the first `{` in them to the last `}`, each marked. */
+const blockOf = (lines: readonly string[]): CodeBlock => {
+  const start = lines.findIndex((line) => line.includes("{"));
+  const close = lines.findLastIndex((line) => line.includes("}"));
+  const open = lines[start]!.lastIndexOf("{");
+  return {
+    kind: "if",
+    start: { line: start + 1, column: /\S/.exec(lines[start]!)!.index },
+    openerEnd: { line: start + 1, column: open + 1 },
+    close: close + 1,
+    parent: null,
+    marks: [
+      { line: start + 1, column: open, length: 1 },
+      { line: close + 1, column: lines[close]!.indexOf("}"), length: 1 },
+    ],
+  };
+};
+
+const documentOf = (lines: readonly string[], over: Partial<TestDocument> = {}): TestDocument => ({
+  view: "unified",
+  wrap: true,
+  width: 900,
+  lines,
+  rows: both(1, lines.length),
+  block: blockOf(lines),
+  ...over,
+});
+
+const THEMES = ["light", "dark"] as const;
+type Theme = (typeof THEMES)[number];
+
+/** Mounts `doc`, and compares it with itself once `side`'s line `at` is pointed at. */
+const draw = async (
+  doc: TestDocument,
+  theme: Theme,
+  at: number,
+  { side = "RIGHT", scroll = 0 }: { side?: Side; scroll?: number } = {},
+): Promise<void> => {
+  await call("mount", doc, theme);
+  await call("scrollSideways", scroll);
+  const before = await screenshot();
+  await call("point", side, at);
+  await call("compare", before, await screenshot());
+};
+
+const changedIn = async (row: number, side: Side = "RIGHT"): Promise<[number, number][]> =>
+  call("changedColumns", await call<Box>("cellBox", row, side));
+
+/** The one column the line is painted in down `rows`, each from top to bottom but under text. */
+const lineColumn = async (
+  rows: readonly number[],
+  theme: Theme,
+  { side = "RIGHT", underText = [] }: { side?: Side; underText?: readonly number[] } = {},
+): Promise<number> => {
+  const muted = await call<string>("painted", "var(--text-muted)");
+  const seen = new Set<number>();
+  for (const row of rows) {
+    const box = await call<Box>("cellBox", row, side);
+    const columns = await changedIn(row, side);
+    expect(columns, `${theme}: row ${row} has one column of line`).toHaveLength(1);
+    const [x, count] = columns[0]!;
+    seen.add(x);
+    if (underText.includes(row)) continue;
+    expect(count, `${theme}: row ${row}, top to bottom`).toBe(Math.round(box.bottom - box.top));
+    expect(await call("coloursAt", x, box), `${theme}: row ${row}`).toEqual([muted]);
+  }
+  expect([...seen], "the rows share the column").toHaveLength(1);
+  return [...seen][0]!;
+};
+
+/** Expects the line half a character into the column where `opener` starts in `row`. */
+const expectInOpenerColumn = async (
+  x: number,
+  row: number,
+  opener: string,
+  side: Side = "RIGHT",
+): Promise<void> => {
+  const { left } = await call<Box>("textBox", row, side, opener);
+  const middle = left + (await call<number>("charWidth")) / 2;
+  expect(Math.abs(x - middle), `painted at ${x}, for ${middle}`).toBeLessThanOrEqual(1);
+};
+
+/** Expects the bracket's box, and nothing else in its row, to have changed. */
+const expectOnlyBracket = async (
+  row: number,
+  bracket: string,
+  side: Side = "RIGHT",
+): Promise<void> => {
+  const box = await call<Box>("textBox", row, side, bracket);
+  const columns = (await changedIn(row, side)).map(([x]) => x);
+  expect(columns.length, `the ${bracket} in row ${row} is marked`).toBeGreaterThan(0);
+  expect(Math.abs(columns[0]! - box.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(columns.at(-1)! + 1 - box.right)).toBeLessThanOrEqual(1);
+};
+
+beforeAll(async () => {
+  const res = await build({
+    configFile: false,
+    root: WEB,
+    publicDir: false,
+    logLevel: "silent",
+    plugins: [react()],
+    define: { "process.env.NODE_ENV": '"development"' },
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: join(WEB, "src/lib/scopeLine.browserEntry.tsx"),
+        formats: ["iife"],
+        name: "purrScopeTest",
+        fileName: () => "entry.js",
+      },
+      rollupOptions: { output: { codeSplitting: false } },
+    },
+  });
+  const result = Array.isArray(res) ? res[0] : res;
+  if (!result || !("output" in result)) throw new Error("Expected a RollupOutput");
+  const entry = result.output.find((item): item is Rollup.OutputChunk => item.type === "chunk")!;
+
+  const scratchRoot = process.env.PURR_TEST_SCRATCH ?? tmpdir();
+  mkdirSync(scratchRoot, { recursive: true });
+  chrome = await ChromeClient.launch(mkdtempSync(join(scratchRoot, "purr-scope-line-")));
+  ({ sessionId } = await chrome.createTarget());
+  await chrome.send("Page.enable", {}, sessionId);
+  await chrome.send("Runtime.enable", {}, sessionId);
+  const css = ["tokens.css", "families.css", "syntax.css", "diff-canvas.css"]
+    .map((name) => readFileSync(join(WEB, "src/styles", name), "utf8"))
+    .join("\n");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>${css}\nbody { margin: 0 }</style></head><body></body></html>`;
+  server = createServer((_, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end(html);
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("The page has no port");
+  const url = `http://127.0.0.1:${address.port}/`;
+  await chrome.send("Page.navigate", { url }, sessionId);
+  const start = Date.now();
+  while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
+    if (Date.now() - start > 15_000) throw new Error(`${url} did not load`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await evaluate(`${entry.code}\n;globalThis.purrScopeTest = purrScopeTest; 0`);
+}, 240_000);
+
+afterAll(async () => {
+  await chrome?.close();
+  server?.close();
+});
+
+describe.each(THEMES)("the scope line as painted, %s", (theme) => {
+  const INDENTS: [string, string][] = [
+    ["spaces", "      "],
+    ["tabs", "\t\t\t"],
+    ["a tab after spaces", "   \t"],
+  ];
+  const nested = (indent: string): string[] => [
+    "before();",
+    `${indent}if (ready) {`,
+    `${indent}\tgo();`,
+    "",
+    `${indent}\tdone();`,
+    `${indent}}`,
+    "after();",
+  ];
+
+  it.each(INDENTS)(
+    "indented with %s: in the opener's column, between its two ends",
+    async (_, indent) => {
+      for (const view of ["unified", "split"] as const) {
+        await draw(documentOf(nested(indent), { view }), theme, 4);
+        await expectInOpenerColumn(await lineColumn([2, 3, 4], theme), 1, "if");
+        await expectOnlyBracket(1, "{");
+        await expectOnlyBracket(5, "}");
+        for (const outside of [0, 6]) expect(await changedIn(outside)).toEqual([]);
+        if (view === "split") {
+          for (let row = 0; row < 7; row++) expect(await changedIn(row, "LEFT")).toEqual([]);
+        }
+      }
+    },
+    60_000,
+  );
+
+  it("wrapped rows: down all their lines, from an opener that wraps too", async () => {
+    const words = "a longer condition than fits here, ".repeat(4);
+    const lines = [`    if ("${words}") {`, "", `        go("${words}");`, "    }"];
+    for (const view of ["unified", "split"] as const) {
+      const doc = documentOf(lines, { view, width: view === "split" ? 1000 : 560 });
+      await draw(doc, theme, 2);
+      const { top, bottom } = await call<Box>("cellBox", 2, "RIGHT");
+      expect(bottom - top).toBeGreaterThanOrEqual(60);
+      await expectInOpenerColumn(await lineColumn([1, 2], theme, { underText: [2] }), 0, "if");
+      await expectOnlyBracket(0, "{");
+      await expectOnlyBracket(3, "}");
+    }
+  }, 60_000);
+
+  it.each(["unified", "split"] as const)(
+    "%s without wrapping: follows the code 200 px sideways",
+    async (view) => {
+      const indent = " ".repeat(48);
+      const long = `${indent}  go("${"long ".repeat(60)}");`;
+      const lines = [`${indent}if (ready) {`, "", long, `${indent}}`];
+      await draw(documentOf(lines, { view, wrap: false }), theme, 2, { scroll: 200 });
+      const { left } = await call<Box>("textBox", 0, "RIGHT", "if");
+      const x = await lineColumn([1, 2], theme);
+      await expectInOpenerColumn(x, 0, "if");
+      await call("scrollSideways", 0);
+      expect((await call<Box>("textBox", 0, "RIGHT", "if")).left).toBeCloseTo(left + 200, 0);
+    },
+    60_000,
+  );
+
+  it("split: through the blank cells beside the other side's lines", async () => {
+    const lines = nested("  ");
+    const rows = [...both(1, 2), { neu: 3 }, { neu: 4 }, { old: 3 }, { old: 4 }, ...both(5, 7)];
+    const doc = documentOf(lines, { view: "split", rows });
+    for (const side of ["LEFT", "RIGHT"] as const) {
+      await draw(doc, theme, 5, { side });
+      await expectInOpenerColumn(await lineColumn([2, 3, 4, 5, 6], theme, { side }), 1, "if", side);
+    }
+  }, 60_000);
+
+  it.each(["unified", "split"] as const)(
+    "%s: stops at a comment between the rows and goes on after it",
+    async (view) => {
+      const rows = [...both(1, 3), "comment" as const, ...both(4, 7)];
+      await draw(documentOf(nested("  "), { view, rows }), theme, 4);
+      await expectInOpenerColumn(await lineColumn([2, 4, 5], theme), 1, "if");
+      expect(await changedIn(3)).toEqual([]);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["an emoji of several code points", '  if ("👩‍💻") {'],
+    ["a tab inside the line", "  if (a)\t\t{"],
+  ])("the bracket after %s is the one marked", async (_, opener) => {
+    await draw(documentOf([opener, "    go();", "  }"]), theme, 2);
+    await expectOnlyBracket(0, "{");
+    await expectOnlyBracket(2, "}");
+  });
+
+  it("a moved block's frame stays over the line", async () => {
+    const [first, second, third, ...rest] = both(1, 7);
+    const rows: TestRow[] = [
+      first!,
+      second!,
+      { ...third!, frame: "top" },
+      { ...rest[0]!, frame: "bottom" },
+      ...rest.slice(1),
+    ];
+    await draw(documentOf(nested("  "), { rows }), theme, 4);
+    for (const [row, edge] of [
+      [2, "top"],
+      [3, "bottom"],
+    ] as const) {
+      const box = await call<Box>("cellBox", row, "RIGHT");
+      const onEdge =
+        edge === "top" ? { ...box, bottom: box.top + 1 } : { ...box, top: box.bottom - 1 };
+      expect(await call("changedColumns", onEdge), `the ${edge} edge`).toEqual([]);
+      const columns = await changedIn(row);
+      expect(columns).toHaveLength(1);
+      expect(columns[0]![1]).toBe(Math.round(box.bottom - box.top) - 1);
+    }
+  });
+
+  it.each(["find-match", "find-match find-current", "occurrence"])(
+    "text marked %s keeps its colours, over the line and on a bracket",
+    async (mark) => {
+      const marked = (text: string): string => `<mark class="${mark}">${text}</mark>`;
+      // The middle row starts left of the block, as in a template string, so the line is under it.
+      const lines = ["    if (ready) {", "textofline", "    }"];
+      const rows: TestRow[] = [
+        { old: 1, neu: 1, html: `    if (ready) ${marked("{")}` },
+        { old: 2, neu: 2, html: marked("textofline") },
+        { old: 3, neu: 3 },
+      ];
+      await draw(documentOf(lines, { rows }), theme, 2);
+      expect(await call("changedColumns", await call("textBox", 1, "RIGHT", "textofline"))).toEqual(
+        [],
+      );
+      // Above and below the mark the line is there.
+      expect(await changedIn(1)).toHaveLength(1);
+      expect(await changedIn(0)).toEqual([]);
+      await expectOnlyBracket(2, "}");
+    },
+  );
+});

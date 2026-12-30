@@ -6,15 +6,16 @@ adding a language never means editing engine code. If you find you
 need to, stop: the engine is missing a concept, and that is a design
 change, not language work.
 
-| Tier               | What the language gets                                                | Effort              |
-| ------------------ | --------------------------------------------------------------------- | ------------------- |
-| 0. Grammar         | Syntax highlighting                                                   | an hour             |
-| 1. Outline         | Hunk labels, changed-symbols menu, expand and fold, name-matched peek | half a day          |
-| 2. Proven peek     | Confident `local`/`import`/`member` answers                           | 1–2 days            |
-| 3. Moves           | Symbol-level move detection                                           | free with tier 1    |
-| 4. Formatting-only | The "formatting only" hunk note                                       | half a day to a day |
+| Tier               | What the language gets                                                | Effort                 |
+| ------------------ | --------------------------------------------------------------------- | ---------------------- |
+| 0. Grammar         | Syntax highlighting                                                   | an hour                |
+| 1. Outline         | Hunk labels, changed-symbols menu, expand and fold, name-matched peek | half a day             |
+| 2. Proven peek     | Confident `local`/`import`/`member` answers                           | 1–2 days               |
+| 3. Moves           | Symbol-level move detection                                           | free with tier 1       |
+| 4. Formatting-only | The "formatting only" hunk note                                       | half a day to a day    |
+| 5. Blocks          | The line down the block you point at                                  | depends on the grammar |
 
-Tiers 2 and 4 are optional and independent of each other. Each
+Tiers 2, 4 and 5 are optional and independent of each other. Each
 section below says what to add, which tests prove it, and when it
 is done.
 
@@ -209,3 +210,50 @@ entry's separator rule and the positive cases must fail.
 
 Done when: an adversarial review can't find a meaningful change that
 is classified as formatting only.
+
+## Tier 5: blocks
+
+The line down the current block needs every block of a file, `if`s and
+loops included, so it has queries of its own. Showing nothing is better
+than showing a wrong block.
+
+Supported today: TypeScript, TSX, JavaScript, JSX, Python and Go. A
+language without a query shows no line; there is no fallback to the
+outline.
+
+1. **Query.** Write `src/blocks/queries/<grammar>.scm` and register it in
+   `BLOCK_QUERIES` (`src/blocks/queries.ts`). Grammars that share node
+   types can share a file.
+   - `@block.<kind>` is the node the block starts at. Use the kinds of
+     `BlockKind` (`packages/api-types`).
+   - `@body` is the node that holds the brackets, or the body itself in
+     a language without them.
+   - `@name` is the name of a function or method. An element has
+     `@open.tag` and `@close.tag`, or `@self.tag`, in place of brackets.
+   - `@else.in` is the statement whose branches an `else` is one of.
+   - Of two patterns with the same body, the one that starts first wins,
+     then the one written later.
+   - **Don't nest one list of alternatives (`[…]`) inside another.**
+     Tree-sitter then misses some matches and reports no error. Write
+     the patterns out instead, and test each alternative.
+2. **Exemptions.** Blocks around a parse error are dropped. When the
+   grammar reports an error in code that is right, add a rule to
+   `EXEMPTIONS` (`src/blocks/exemptions.ts`). It goes by node types, never
+   by text, and matches that one shape only.
+3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
+   can differ, so cached ones are not served, and set
+   `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.
+
+Tests:
+
+- in `test/blocksExtract.test.ts`, every kind of block the query captures,
+  with its start, end and brackets, and the look-alikes that are none;
+- in `test/blocksParseErrors.test.ts`, for each exemption, the right code
+  that keeps its blocks, and near misses with a real error that lose them;
+- in `test/blocksDamage.test.ts`, the damage trial: add a fixture to
+  `test/fixtures/blocks/` that parses cleanly and nests at least five deep,
+  and an entry with the ways to break it. The trial breaks one place at a
+  time and fails if any block is shown that the whole file doesn't have.
+
+Done when: all three pass, and the line is right on a real diff in the
+language.

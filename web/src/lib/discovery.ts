@@ -191,6 +191,13 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     shortcutIds: ["pr.definitionPeek", "pr.changedSymbols", "pr.toggleBlameGutter"],
   },
   {
+    id: "current-block",
+    title: "See which block you're in",
+    summary: "A line down the block you point at.",
+    body: "Point at a line of code and a thin line runs from the start of its block to the end, with both brackets marked. It works in TypeScript, JavaScript, JSX, Python and Go. Show the current block in Settings turns it off.",
+    shortcutIds: ["global.settings"],
+  },
+  {
     id: "inbox-and-notes",
     title: "Review Inbox & private line notes",
     summary: "Clear feedback thread by thread and keep private reminders.",
@@ -226,6 +233,15 @@ export interface ReleaseHighlight {
 }
 
 export const RELEASES: readonly ReleaseHighlight[] = [
+  {
+    id: "release-current-block",
+    version: "0.10.0",
+    date: "Dec 2026",
+    title: "See which block you're in",
+    description:
+      "Point at a line in a diff and a thin line runs down the block it is in, from its opening line to its closing one. Turn it off with Show the current block in Settings.",
+    shortcutIds: ["global.settings"],
+  },
   {
     id: "release-discussion-search",
     version: "0.9.0",
