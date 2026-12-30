@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import type { WalkPicture, WalkPlace } from "@purr/api-types";
+import { walkPictures } from "../test/walkPictures.ts";
+import {
+  marksOf,
+  placeNameOf,
+  statesOf,
+  stripLayout,
+  timeLayout,
+  widthFor,
+  wrapped,
+  type StripDrawing,
+} from "./walkPicture.ts";
+
+const place = (path: string, from: number, to: number): WalkPlace => ({
+  path,
+  side: "after",
+  from,
+  to,
+});
+
+const pictureOf = (id: string): WalkPicture => walkPictures.find((one) => one.id === id)!;
+const textsOf = (id: string) => marksOf(pictureOf(id)).map(({ key, mark }) => mark.text ?? key);
+
+describe("marksOf", () => {
+  it("reads time as it goes by, and before ahead of now", () => {
+    expect(textsOf("race")).toEqual([
+      "takes the lock",
+      "marks the job as taken",
+      "listener fails, lock is dropped",
+      "listener fails, only logged",
+      "keeps the lock",
+      "two own one job",
+      "is refused",
+    ]);
+  });
+
+  it("reads a flow from left to right, each box with the arrows that leave it", () => {
+    expect(textsOf("swapped").slice(0, 5)).toEqual([
+      "Takes the payment",
+      "arrow:0",
+      "address",
+      "Checks only the length",
+      "arrow:4",
+    ]);
+  });
+
+  it("gives each mark a key of its own, the same each time", () => {
+    for (const picture of walkPictures) {
+      const keys = marksOf(picture).map(({ key }) => key);
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(marksOf(structuredClone(picture)).map(({ key }) => key)).toEqual(keys);
+    }
+  });
+});
+
+const picture: WalkPicture = {
+  id: "p",
+  name: "Where it goes",
+  drawing: {
+    kind: "flow",
+    lanes: ["Worker"],
+    boxes: [
+      {
+        id: "a",
+        text: "finds nothing",
+        lane: 0,
+        column: 0,
+        when: "both",
+        at: [place("a.ts", 1, 39)],
+      },
+      { id: "b", text: "stops", lane: 0, column: 1, when: "both", at: [place("a.ts", 18, 22)] },
+      { id: "c", text: "tells", lane: 0, column: 2, when: "both", at: [place("b.ts", 1, 9)] },
+      { id: "d", text: "shell exits", lane: 0, column: 3, when: "both" },
+    ],
+    arrows: [{ from: "b", to: "c", at: [place("a.ts", 60, 61), place("b.ts", 20, 21)] }],
+  },
+};
+const statesAt = (shown: WalkPlace[], reviewed: WalkPlace[] = []) => {
+  const states = statesOf(picture, shown, ({ path, from }) =>
+    reviewed.some((other) => other.path === path && other.from === from),
+  );
+  return Object.fromEntries(
+    marksOf(picture).map(({ key, mark }) => [key, states.get(mark) ?? "none"]),
+  );
+};
+
+describe("statesOf", () => {
+  it("says here of one mark only: the closest, and of two as close the one with fewer lines", () => {
+    expect(statesAt([place("a.ts", 10, 30)])).toEqual({
+      "box:a": "inFile",
+      "box:b": "here",
+      "arrow:0": "inFile",
+      "box:c": "none",
+      "box:d": "none",
+    });
+    expect(statesAt([place("a.ts", 1, 9)])["box:a"]).toBe("here");
+  });
+
+  it("knows an arrow by either of its ends", () => {
+    expect(statesAt([place("b.ts", 15, 30)])["arrow:0"]).toBe("here");
+  });
+
+  it("does not take lines of the other side for these", () => {
+    const states = statesAt([{ ...place("a.ts", 10, 30), side: "before" }]);
+    expect(Object.values(states)).not.toContain("here");
+  });
+
+  it("says done only when all lines of a mark are reviewed, and never of the mark here", () => {
+    const one = statesAt([place("a.ts", 18, 22)], [place("a.ts", 18, 22), place("a.ts", 60, 61)]);
+    expect(one["box:b"]).toBe("here");
+    expect(one["arrow:0"]).toBe("inFile");
+    const both = statesAt([], [place("a.ts", 60, 61), place("b.ts", 20, 21)]);
+    expect(both["arrow:0"]).toBe("done");
+  });
+});
+
+describe("placeNameOf", () => {
+  it("names the mark of the lines, else the first of their file, else nothing", () => {
+    expect(placeNameOf(picture, [place("a.ts", 18, 22)])).toBe("stops");
+    expect(placeNameOf(picture, [place("a.ts", 200, 210)])).toBe("finds nothing");
+    expect(placeNameOf(picture, [place("c.ts", 1, 9)])).toBeNull();
+  });
+
+  it("names an arrow without words by its ends", () => {
+    expect(placeNameOf(picture, [place("a.ts", 60, 60)])).toBe("stops to tells");
+  });
+});
+
+describe("room for words", () => {
+  it("wraps between words and in a path, and never makes less room than the longest word", () => {
+    expect(wrapped("one two three", 10_000).lines).toBe(1);
+    expect(wrapped("one two three", 0).lines).toBe(3);
+    expect(wrapped("aa/bb/cc", 0).lines).toBe(3);
+    expect(wrapped("acknowledge it", 0).width).toBe(wrapped("acknowledge", 0).width);
+  });
+
+  it("wraps text that has no spaces where its letters allow it", () => {
+    expect(wrapped("変更前の行を確認する", 30).lines).toBeGreaterThan(2);
+  });
+
+  it("finds the least width for a number of lines", () => {
+    const text = "waits until the other one lets go";
+    const width = widthFor(text, 2);
+    expect(wrapped(text, width).lines).toBe(2);
+    expect(wrapped(text, width - 5).lines).toBeGreaterThan(2);
+  });
+});
+
+describe("timeLayout", () => {
+  const { drawing } = pictureOf("race");
+  if (drawing.kind !== "timeline") throw new Error("expected time");
+  const layout = timeLayout(drawing);
+
+  it("gives a lane a row for before and one for now where they differ, and else one", () => {
+    expect(layout.rows).toEqual([
+      { name: "First worker", when: "before", lane: 0 },
+      { name: "", when: "now", lane: 0 },
+      { name: "Queue", when: null, lane: 1 },
+      { name: "Second worker", when: "before", lane: 2 },
+      { name: "", when: "now", lane: 2 },
+    ]);
+  });
+
+  it("draws what is so in both over both rows", () => {
+    const rowsOf = (text: string) => {
+      const { row, rows } = layout.marks.find(({ mark }) => mark.text === text)!;
+      return [row, rows];
+    };
+    expect(rowsOf("takes the lock")).toEqual([0, 2]);
+    expect(rowsOf("listener fails, only logged")).toEqual([1, 1]);
+    expect(rowsOf("marks the job as taken")).toEqual([2, 1]);
+  });
+
+  it("has an edge wherever something starts or ends", () => {
+    expect(layout.edges).toEqual([0, 2, 3.5, 4.6, 5.75, 6, 8]);
+  });
+});
+
+describe("stripLayout", () => {
+  it("puts what starts at the same size at the same edge, though fractions add up a little off", () => {
+    const cell = (size: number) => ({ text: "x", size });
+    const drawing: StripDrawing = {
+      kind: "strips",
+      unit: "bytes",
+      strips: [
+        { name: "Old", when: "before", cells: [cell(0.1), cell(0.2), cell(1)] },
+        { name: "New", when: "now", cells: [cell(0.3), cell(1)] },
+      ],
+    };
+    const { edges, marks } = stripLayout(drawing);
+    expect(edges).toHaveLength(4);
+    expect(marks.map(({ row, from, to }) => [row, from, to])).toEqual([
+      [0, 0, 1],
+      [0, 1, 2],
+      [0, 2, 3],
+      [1, 0, 2],
+      [1, 2, 3],
+    ]);
+  });
+});
