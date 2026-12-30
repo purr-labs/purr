@@ -33,6 +33,11 @@ export const prefetchable = (
 export interface PrefetchQueue<T extends PrefetchItem> {
   /** `owner`'s wanted items (replacing what it wanted before). */
   want: (owner: string, items: readonly T[]) => void;
+  /**
+   * `owner` is moving on: what it wants is not started until it says again, but
+   * a batch under way may finish.
+   */
+  dropWaiting: (owner: string) => void;
   /** `owner` wants nothing any more (its pane unmounted). */
   release: (owner: string) => void;
   /** A pane scrolled: nothing new starts until scrolling has paused. */
@@ -113,6 +118,16 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
       tried = new Set();
       if (joining || (!idle && timer === null)) arm();
       pump();
+    },
+    dropWaiting(owner) {
+      const underWay = new Set(running?.batch.map((item) => item.id));
+      const items = wantedBy.get(owner);
+      if (!items) return;
+      wantedBy.set(
+        owner,
+        items.filter((item) => underWay.has(item.id)),
+      );
+      recompute();
     },
     release(owner) {
       wantedBy.delete(owner);

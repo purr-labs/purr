@@ -88,6 +88,8 @@ export const DefinitionsInView = ({
       clearTimeout(timer);
       timer = undefined;
       rows.disconnect();
+      // Asked for again, if still in view, once looked at again.
+      queue.dropWaiting(owner);
       stopWaiting = onGestureIdle(() => {
         stopWaiting = undefined;
         watch();

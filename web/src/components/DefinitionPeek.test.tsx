@@ -2247,6 +2247,26 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(blocks()).toHaveLength(3);
     });
 
+    it("starts no block of the view a scroll has left, though one under way finishes", async () => {
+      const slow = Promise.withResolvers<Response>();
+      const signals: (AbortSignal | null | undefined)[] = [];
+      answer = (_url, init) => {
+        signals.push(init?.signal);
+        return slow.promise;
+      };
+      show();
+      scrollTo(96);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      scrollTo(250);
+      await settle(50);
+      expect(signals[0]?.aborted).toBe(false);
+      slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      // The queue is idle again 150ms after the scroll, before the pane is looked at.
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300"]);
+    });
+
     it("does not watch for rows during a scroll, and does again after it", async () => {
       const calls: string[] = [];
       const native = MutationObserver;

@@ -128,6 +128,22 @@ describe("createPrefetchQueue", () => {
     vi.useRealTimers();
   });
 
+  it("a pane that moves on keeps its batch under way, starts no other, and leaves others' alone", async () => {
+    const { queue, batches, item, finishNext } = setup(1);
+    queue.want("left", [item("a"), item("b")]);
+    queue.want("right", [item("c")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.dropWaiting("left");
+    await finishNext();
+    expect(batches).toEqual([["a"], ["c"]]);
+    await finishNext();
+    expect(batches).toEqual([["a"], ["c"]]);
+    queue.want("left", [item("a"), item("b")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches).toEqual([["a"], ["c"], ["b"]]);
+    vi.useRealTimers();
+  });
+
   it("aborts a batch once no pane wants any of it, then goes on to what is wanted", async () => {
     vi.useFakeTimers();
     const started: { ids: string[]; signal: AbortSignal }[] = [];
