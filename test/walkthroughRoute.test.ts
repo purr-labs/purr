@@ -41,6 +41,7 @@ import {
   type SavedStops,
 } from "../src/walkthrough/saved.ts";
 import { walkthroughFor } from "../src/walkthrough/service.ts";
+import { earlierOf, laterThan, walkthroughIdOf } from "../src/walkthrough/succession.ts";
 import { canMean } from "../src/changeConversations.ts";
 import { ok, pageOf, recordsOf, refusedAs } from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -2295,7 +2296,11 @@ void test("a walkthrough whose last versions are gone is shown as it was before 
     assert.deepEqual([id, conversation, isOlder], [first, first, true], query);
     assert.ok(parts.length > 0);
   }
-  // What there is of it is not all: nothing goes on from there.
+  // What there is of it is not all: nothing goes on from there, nor from what nobody can read.
+  const refused = await page.send("POST", page.at, page.asking(NEW(second)));
+  assert.equal(refused.status, 400);
+  assert.match(await refused.text(), /not here any more/);
+  assert.equal(s.ai.prompts.length, 2);
   await refusedAs(
     await page.send("POST", page.at, page.asking(NEW(first))),
     409,
@@ -2303,6 +2308,17 @@ void test("a walkthrough whose last versions are gone is shown as it was before 
   );
   await ok(await page.send("DELETE", `/${second}`));
   assert.equal((await walkOf(s.pr(), page)).isOlder, undefined);
+});
+
+void test("a conversation that names itself among those before it is still the last one", () => {
+  const first = { id: "first", subject: { about: "all" } };
+  const said = { about: "new", after: "first", line: ["first", "second"] };
+  const second = { id: "second", subject: said };
+  const all = [first, second];
+  assert.equal(laterThan(all, "first"), second);
+  assert.equal(laterThan(all, "second"), undefined);
+  assert.deepEqual(earlierOf(second), ["first"]);
+  assert.equal(walkthroughIdOf(second), "first");
 });
 
 void test("a start is of the scope its page meant, also once the commits are others", () => {

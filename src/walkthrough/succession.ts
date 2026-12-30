@@ -9,8 +9,9 @@ const whatIsNew = z.object({ about: z.literal("new"), line: z.array(z.string()) 
 type Spoken = Pick<AiConversationSummary, "id" | "subject">;
 
 /** The conversations that `one` goes on from, the first of them first. */
-export const earlierOf = ({ subject }: Pick<Spoken, "subject">): readonly string[] =>
-  whatIsNew.safeParse(subject).data?.line ?? [];
+export const earlierOf = ({ id, subject }: Spoken): readonly string[] =>
+  // A file that names itself would be taken for one that was gone on with.
+  whatIsNew.safeParse(subject).data?.line.filter((one) => one !== id) ?? [];
 
 /** `Walkthrough.id` of the one in conversation `one`: the conversation it began in. */
 export const walkthroughIdOf = (one: Spoken): string => earlierOf(one)[0] ?? one.id;

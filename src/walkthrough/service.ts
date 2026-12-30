@@ -134,6 +134,9 @@ const pushTo = async (
   return { push };
 };
 
+const VERSIONS_GONE =
+  "The commits this walkthrough was written for are not here any more, so nothing can be added to it. Write a new one.";
+
 /** Whether it goes on with a walkthrough in a way that only another purr reads. */
 export const isUnreadable = ({ turns }: AiConversation): boolean =>
   beforeIn(resultsIn(turns)).kind === "unreadable";
@@ -163,13 +166,12 @@ export const carriedTo = async (
   const saved = savedIn(results);
   const shown = await diffOf(session, { left, right }, "shown");
   const pushedTo = await pushTo(session, conversation, { left, right }, shown);
-  // Nothing of it can be found once its versions are not here any more.
+  // Nobody can say what of it still stands, and what was there before it is still shown.
+  if (pushedTo?.push === null) throw new BadRequest(VERSIONS_GONE);
   const { claims, parts } =
     pushedTo === null
       ? saved
-      : pushedTo.push === null
-        ? { claims: [], parts: [] }
-        : await pushed(session, pushedTo.push, saved, shown.files, conversation.id);
+      : await pushed(session, pushedTo.push, saved, shown.files, conversation.id);
   const stops = claims.filter(({ files }) => files.length > 0);
   const kept = new Set(stops.map(({ part }) => part));
   const walk: SavedWalk = {
