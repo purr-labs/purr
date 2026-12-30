@@ -9,8 +9,9 @@ import {
   type AiOutcome,
   type AiStarted,
   type Walkthrough,
+  type WalkStop,
 } from "@purr/api-types";
-import { useEffect, useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { openFolderView, refresh } from "./actions.ts";
 import { incarnationOf } from "./api.ts";
@@ -18,16 +19,18 @@ import { askForWalkthrough, keepGoing, WALKTHROUGH } from "./ask.ts";
 import { compilePathFilter, EMPTY_FILE_FILTER, type ActiveFileFilter } from "./lib/files.ts";
 import { sameScope } from "./lib/scope.ts";
 import { pageSecret } from "./lib/pageSecret.ts";
-import { endOf, knownOf, withKnown } from "./lib/walkKnown.ts";
-import { hasStop, leaveStops, type PanelState } from "./lib/panels.ts";
-import { stepsOf, type WalkStep } from "./lib/walkPath.ts";
-import { NOT_ASKED, type WalkAsk, type WalkState } from "./lib/walkState.ts";
+import { isClosed, turnKey, withClosed, type Told } from "./lib/walkKnown.ts";
+import { hasStop, leaveStops, type PanelState, type StopRef } from "./lib/panels.ts";
+import { stepsOf, stopAt, type WalkStep } from "./lib/walkPath.ts";
+import { NOT_ASKED, walkStateIn, type WalkAsk, type WalkState } from "./lib/walkState.ts";
 import { navMutate } from "./navTransaction.ts";
 import { cachedSession } from "./queries.ts";
 import {
   aiConversationsNow,
   aiErrorText,
+  dismissAiStart,
   isCommitsUnread,
+  isTurnRunning,
   isViewChanged,
   NotAskedError,
   rereadAiConversations,
@@ -43,26 +46,24 @@ import { useRoutedPr, useSessionIncarnation, useSnapshotId } from "./queries/ses
 import {
   idNow,
   keepReadOf,
-  NOT_READ,
   useLostWalkthrough,
   useShownWalk,
   useWalkRead,
   useWalkBeside,
-  useWalksBeside,
   walkthroughById,
   walkthroughNow,
   type WalkRead,
 } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
-import { stopNow, stopOfPanel } from "./shownStop.ts";
+import { NOT_IN_STOP, stopOfPanel } from "./shownStop.ts";
 import { leavePanelStops, patchWalk, patchWalkAsk, setSidebarOpen, toast, useUi } from "./store.ts";
 import {
   goToEnd,
   goToStep,
-  openNews,
   setSidebarMode,
   useIsWalking,
   useWalkView,
+  walkSpotNow,
   walkViewNow,
 } from "./walk.ts";
 
@@ -107,6 +108,12 @@ export type WalkSubject = typeof ALL | AboutNew;
 const isAboutNew = (subject: unknown): subject is Pick<AboutNew, "about"> =>
   typeof subject === "object" && subject !== null && "about" in subject && subject.about === "new";
 
+/** What to ask for to have told what is new in `walk`, after all that its reader has. */
+export const newIn = ({ conversation }: Walkthrough): WalkSubject => ({
+  about: "new",
+  after: conversation,
+});
+
 /** What to ask for once `its` ended with nothing of its own: the same, after what was there. */
 export const askedAgain = ({ id, subject }: AiConversationSummary): WalkSubject =>
   isAboutNew(subject) ? { about: "new", after: id } : ALL;
@@ -142,21 +149,13 @@ interface Written {
 
 /** How it goes with one walkthrough. */
 export type Writing =
-  /** None was asked for, or it was stopped before there was anything of it. */
+  /** None was asked for, or there is nothing to say of it any more. */
   | { kind: "none" }
-  /** Whether one was is still to be read, or could not be. */
-  | {
-      kind: "unread";
-      /** Whether the list of them was read, which then has none. */
-      isListed: boolean;
-      error: Error | null;
-      readAgain: () => void;
-    }
   | { kind: "asking" }
   /** It was not begun. */
   | { kind: "refused"; error: Error; subject: WalkSubject }
-  /** It was begun, and could not be read since. */
-  | { kind: "begun"; started: AiStarted; error: Error | null; readAgain: () => void }
+  /** It was begun, and no list has it yet. */
+  | { kind: "begun"; started: AiStarted }
   | (Written & {
       kind: "writing";
       turn: string;
@@ -172,6 +171,24 @@ export type Writing =
 export const isUnderWay = ({ kind }: Writing): boolean =>
   kind === "asking" || kind === "begun" || kind === "writing";
 
+/** What is not known yet of what there is: the list of walkthroughs, or what is in one. */
+export interface Unread {
+  /** Whether it could not be read, for `error`; else it is on its way. */
+  readonly isFailed: boolean;
+  readonly error: Error | null;
+  /** Whether the list was read, and what is in one is what is missing. */
+  readonly isListed: boolean;
+  readonly readAgain: () => void;
+}
+
+/** What has a walkthrough written. */
+export interface Writer {
+  /** Has one written about `subject`, of what is on screen. */
+  readonly write: (subject: WalkSubject) => Promise<void>;
+  /** Has the one in `conversation` go on where its `turn` ended early. */
+  readonly goOn: (conversation: string, turn: string) => Promise<void>;
+}
+
 export interface Writings {
   /** Of the walkthrough on screen. */
   own: Writing;
@@ -179,15 +196,18 @@ export interface Writings {
   other: Writing;
   /** Whether `other` is beside one on screen. */
   isBeside: boolean;
+  /** Null once all of it is read. */
+  unread: Unread | null;
+  /**
+   * The only way to have anything written: null while something is `unread`, as what there is says
+   * what can be asked for, and while one is written already.
+   */
+  writer: Writer | null;
 }
 
 /** What there is to look at, also when it is from before. */
 export const readableIn = (found: Found | WalkRead): Walkthrough | null =>
   found.state === "there" ? found.walk : found.state === "none" ? null : found.before;
-
-/** Whether nothing can be asked for yet, as what there is could not be read, or is still to be. */
-export const isUnsettled = (writing: Writing): boolean =>
-  writing.kind === "unread" || ("found" in writing && isUnread(writing.found));
 
 const NOBODY: AiOwner = { ref: { locator: "none" }, incarnation: null };
 const NONE: Writing = { kind: "none" };
@@ -244,78 +264,34 @@ const turnOf = (
   return its === null || its.running === null ? null : { conversation: its.id, turn: its.running };
 };
 
-const isUnread = ({ state }: Found | WalkRead): boolean =>
-  state === "pending" || state === "failed";
-
-/** That it is still to be read whether there is one, or could not be; null once it was. */
-const unreadIn = (
-  list: ReturnType<typeof useWalkConversations>,
-  read: WalkRead,
-): Extract<Writing, { kind: "unread" }> | null => {
-  const isListed = list.data !== undefined;
-  if (isListed && list.error === null && !isUnread(read)) return null;
-  return {
-    kind: "unread",
-    isListed,
-    error: list.error ?? (read.state === "failed" ? read.error : null),
-    readAgain: () => {
-      if (list.error !== null) void list.refetch();
-      if (read.state === "failed") read.readAgain();
-    },
-  };
-};
-
-/**
- * How it goes with the walkthrough in `its`, of which `read` is known. A read that is to come or that
- * failed goes before all that can be started: only a settled answer says that there is nothing yet.
- * `read` is null when nobody asks whether there is one.
- */
+/** How it goes with the walkthrough in `its`, of which `found` is known. */
 const useWritingOf = (
   its: AiConversationSummary | null,
-  read: WalkRead | null,
+  found: Found,
   asked: AskedState<AiStart> | null,
 ): Writing => {
-  const owner = useWalkOwner();
-  const filter = useUi((state) => state.filter);
-  const canBeAny = useCanBeAsked();
-  const list = useWalkConversations();
-  const turn = turnOf(its, asked);
-  const { doing, outcome, error, followAgain } = useTurnState(owner, turn);
-  if (asked?.started) {
-    const { error: why, refetch } = list;
-    const readAgain = (): void => void refetch();
-    return { kind: "begun", started: asked.started, error: why, readAgain };
-  }
+  const { doing, outcome, error, followAgain } = useTurnState(useWalkOwner(), turnOf(its, asked));
+  const isKnown = useIsKnown(its);
+  if (asked?.started) return { kind: "begun", started: asked.started };
   if (asked !== null && asked.error === null) return { kind: "asking" };
-  if (its === null) {
-    const unread = read === null || !canBeAny ? null : unreadIn(list, read);
-    if (unread !== null) return unread;
-    // What was asked of a conversation that is not there any more says nothing of what is.
-    return asked === null || isAboutNew(asked.asked.body.subject)
-      ? NONE
-      : { kind: "refused", error: asked.error!, subject: ALL };
-  }
-  const answer = foundIn(read ?? NOT_READ, its, filter);
-  // Of one that ended the list says so: what is not in one that was not read again can have come since.
-  const isStale = answer.state === "none" && list.error !== null && outcome === null;
-  const found: Found = isStale
-    ? { state: "failed", before: null, error: list.error, readAgain: () => void list.refetch() }
-    : answer;
-  if (its.running !== null && outcome === null) {
+  if (its !== null && its.running !== null && outcome === null) {
     return { kind: "writing", its, found, turn: its.running, doing, error, followAgain };
   }
-  if (asked?.error && !isUnread(found)) {
+  if (asked?.error) {
     const { subject } = asked.asked.body;
     if (!isAboutNew(subject)) return { kind: "refused", error: asked.error, subject: ALL };
     // Asked of a conversation that was gone on with meanwhile, it says nothing of what there is now.
-    if ("after" in subject && subject.after === its.id) {
+    if ("after" in subject && its !== null && subject.after === its.id) {
       return { kind: "refused", error: asked.error, subject: { about: "new", after: its.id } };
     }
   }
+  if (its === null) return NONE;
   const ended = outcome ?? its.last ?? "done";
-  if (ended === "done") return { kind: "done", its, found };
-  if (ended === "stopped" && found.state === "none") return NONE;
-  return { kind: "early", its, found, outcome: ended };
+  const isEmpty = found.state === "none";
+  if (isEmpty && (isKnown || ended === "stopped")) return NONE;
+  return ended === "done"
+    ? { kind: "done", its, found }
+    : { kind: "early", its, found, outcome: ended };
 };
 
 /** The last start of a walkthrough of what is on screen, of all of it or of what is new. */
@@ -332,72 +308,86 @@ const useWalkStart = (isNew: boolean): AskedState<AiStart> | null => {
   return start?.error && start.asked.snapshotId !== snapshotId ? null : start;
 };
 
-interface Beside {
-  its: AiConversationSummary | null;
-  read: WalkRead;
-}
+/** Whether the reader closed what they were told of how `its` ended, here or in another window. */
+const isKnownIn = (known: readonly string[], its: AiConversationSummary): boolean =>
+  isClosed(known, its, "ended") || (its.running === null && !its.isNew);
 
-const NO_ONE: Beside = { its: null, read: NOT_READ };
+export const useIsKnown = (its: AiConversationSummary | null): boolean =>
+  useUi(({ walkKnown }) => its !== null && isKnownIn(walkKnown, its));
 
 /**
- * The one of `newer`, the last used first, that is to be told of beside the walkthrough on screen.
- * The last one is told of until the reader knows how it ended. After that, and of those before it,
- * one says nothing more that ended with nothing to go to: the next one is told of, which can still
- * run, or have stops, or be one that could not be read.
+ * The one of `newer`, the last used first, that is told of beside the walkthrough on screen: the one
+ * that runs, or else the newest with something to go to, or whose end the reader does not know yet.
  */
-const useBeside = (newer: readonly AiConversationSummary[]): Beside => {
-  const known = useUi((state) => state.walkKnown);
-  const isOver = (one: AiConversationSummary): boolean =>
-    one.running === null && (one.id !== newer[0]?.id || !one.isNew || knownOf(known, one) !== null);
-  const [last = null, ...earlier] = newer.filter((one) => knownOf(known, one)?.isEmpty !== true);
-  const read = useWalkBeside(last === null ? null : walkthroughIdOf(last));
-  const isPassed = (one: AiConversationSummary, its: WalkRead | undefined): boolean =>
-    isOver(one) && its?.state === "none";
-  const more = last !== null && isPassed(last, read) ? earlier : NO_OTHERS;
-  const reads = useWalksBeside(more.map(walkthroughIdOf));
-  if (last === null) return NO_ONE;
-  const all: Beside[] = [
-    { its: last, read },
-    ...more.map((one, at) => ({ its: one, read: reads[at] ?? NOT_READ })),
-  ];
-  const next = all.find((one) => one.its !== null && !isPassed(one.its, one.read));
-  if (next === undefined || next.its === null) return NO_ONE;
-  // What is in it is known in a moment: there may be nothing to say.
-  const isToCome = next.read.state === "pending" && next.read.before === null;
-  return isOver(next.its) && isToCome ? NO_ONE : next;
-};
-
-const NO_OTHERS: readonly AiConversationSummary[] = [];
+const besideIn = (
+  newer: readonly AiConversationSummary[],
+  known: readonly string[],
+): AiConversationSummary | null =>
+  newer.find(({ running }) => running !== null) ??
+  newer.find((one) => one.hasStop === true || (one === newer[0] && !isKnownIn(known, one))) ??
+  null;
 
 export const useWritings = (): Writings => {
   const scope = useUi((state) => state.scope);
+  const filter = useUi((state) => state.filter);
+  const known = useUi((state) => state.walkKnown);
   const { held, since } = useWalkAsk();
-  const all = useWalkConversations().data?.conversations.filter(isOfScope(scope)) ?? [];
+  const list = useWalkConversations();
+  const canBeAny = useCanBeAsked();
+  const all = list.data?.conversations.filter(isOfScope(scope)) ?? [];
   const read = useWalkRead();
   const { walk: shown } = useShownWalk();
   const ownId = held ?? shown?.id ?? null;
+  const isBeside = ownId !== null;
   const its = lastOf(all, ownId);
   const seenAt = (held === null ? null : since) ?? its?.usedAt ?? null;
-  // Which one was used last says which is told of; where each is now, its line does.
-  const newer = all
-    .filter(
-      (one) =>
-        walkthroughIdOf(one) !== ownId &&
-        laterThan(all, one.id) === undefined &&
-        (seenAt === null || one.usedAt > seenAt),
-    )
-    .toReversed();
-  const isBeside = ownId !== null;
-  const beside = useBeside(isBeside ? newer : NO_OTHERS);
-  const own = useWritingOf(its, isBeside ? read : null, useWalkStart(true));
-  const other = useWritingOf(
-    isBeside ? beside.its : (newer[0] ?? null),
-    isBeside ? (beside.its === null ? null : beside.read) : read,
-    useWalkStart(false),
+  const others = all.filter(
+    (one) => walkthroughIdOf(one) !== ownId && laterThan(all, one.id) === undefined,
   );
-  // Another one is not begun either before it is known what there is of this one.
-  const isHeldBack = other.kind === "refused" && isUnsettled(own);
-  return { own, other: isHeldBack ? NONE : other, isBeside };
+  // Which one was used last says which is new to them. One that runs is told of all the same.
+  const newer = others.filter(
+    ({ usedAt, running }) => seenAt === null || usedAt > seenAt || running !== null,
+  );
+  const next = besideIn(newer.toReversed(), known);
+  const beside = useWalkBeside(isBeside && next !== null ? walkthroughIdOf(next) : null);
+  const ofOwn = foundIn(read, its, filter);
+  const ofNext = isBeside ? foundIn(beside, next, filter) : ofOwn;
+  const own = useWritingOf(its, ofOwn, useWalkStart(true));
+  const other = useWritingOf(next, ofNext, useWalkStart(false));
+  const isRunning = isUnderWay(own) || isUnderWay(other);
+  const reads = next === null ? [ofOwn] : [ofOwn, ofNext];
+  const unread = canBeAny ? unreadIn(list, reads) : null;
+  const isSettled = unread === null && !isRunning;
+  // What was refused is asked for again, which waits as every other start does.
+  const settled = (writing: Writing): Writing =>
+    writing.kind === "refused" && !isSettled ? NONE : writing;
+  return {
+    own: settled(own),
+    other: settled(other),
+    isBeside,
+    unread,
+    writer: isSettled ? WRITER : null,
+  };
+};
+
+/** What of the `list` and of `reads` is still to be read, or could not be; null once all of it is. */
+const unreadIn = (
+  list: ReturnType<typeof useWalkConversations>,
+  reads: readonly Found[],
+): Unread | null => {
+  const failed = reads.filter((read) => read.state === "failed");
+  const isFailed = list.error !== null || failed.length > 0;
+  const isPending = list.data === undefined || reads.some(({ state }) => state === "pending");
+  if (!isFailed && !isPending) return null;
+  return {
+    isFailed,
+    error: list.error ?? failed.find(({ error }) => error !== null)?.error ?? null,
+    isListed: list.data !== undefined && list.error === null,
+    readAgain: () => {
+      if (list.error !== null) void list.refetch();
+      for (const read of new Set(failed.map(({ readAgain }) => readAgain))) read();
+    },
+  };
 };
 
 /** What to do about a walkthrough that could not be read, for `error`: only then is more offered. */
@@ -464,15 +454,15 @@ export const pickSidebar = (mode: WalkState["mode"]): void => {
 
 /** Shows how it went with `its`, with the page left as it is. */
 export const showWriting = (its: AiConversationSummary): void => {
-  patchWalkAsk(useUi.getState().scope, { isListed: true, revealed: endOf(its) });
+  patchWalkAsk(useUi.getState().scope, { isListed: true, revealed: turnKey(its) });
   if (!useUi.getState().sidebarOpen) setSidebarOpen(true);
 };
 
 /* ------------------------------------------------------------ which one the reader is in */
 
-/** The conversations of what is on screen, as far as they are read. */
-const conversationsNow = (): AiConversationSummary[] => {
-  const { pr, scope } = useUi.getState();
+/** The conversations over `scope`, as far as they are read. */
+const conversationsNow = (scope: string): AiConversationSummary[] => {
+  const { pr } = useUi.getState();
   const session = pr === null ? undefined : cachedSession(queryClient, pr);
   if (pr === null || session === undefined) return [];
   const all = aiConversationsNow({ ref: pr, incarnation: incarnationOf(session) });
@@ -480,13 +470,20 @@ const conversationsNow = (): AiConversationSummary[] => {
 };
 
 /** When the walkthrough `id` was last asked for something, as far as that is read. */
-const usedAt = (id: string): number | null => lastOf(conversationsNow(), id)?.usedAt ?? null;
+const usedAt = (id: string): number | null =>
+  lastOf(conversationsNow(useUi.getState().scope), id)?.usedAt ?? null;
 
 /** The reader is in the walkthrough `id` from now on. */
 const stayIn = (id: string): void => {
   keepReadOf(id);
   patchWalkAsk(useUi.getState().scope, { held: id, since: usedAt(id), lost: null });
 };
+
+/** The stops that panels were seen at in the view `of`, with what each was then. */
+interface LiveStops {
+  readonly of: string;
+  readonly stops: WeakMap<StopRef, Pick<WalkStop, "kind"> & Pick<Walkthrough, "conversation">>;
+}
 
 /**
  * Keeps the reader in the walkthrough whose stop they came to, by whatever way, and takes them out
@@ -499,15 +496,39 @@ export const useStayInWalk = (): void => {
   const panels = useUi((state) => state.panels);
   const scope = useUi((state) => state.scope);
   const lost = useLostWalkthrough();
+  const isPast = useUi((state) => id !== null && walkStateIn(state, scope, id)?.isAtEnd === true);
+  const live = useRef<LiveStops>({ of: "", stops: new WeakMap() });
+  const of = `${useRoutedPr()?.locator ?? ""}\0${scope}`;
   // Before the page is drawn: what a panel or a scope kept can be of a walkthrough that is not this
-  // one, with a stop of the same name.
+  // one, with a stop of the same name, or of a stop that is there no more.
   useLayoutEffect(() => {
-    if (isPlaceholder) return;
-    const isOther = ({ path, stop }: PanelState): boolean =>
-      held === null ? stopNow({ scope, path, stop }) === undefined : stop?.walk !== held;
+    if (live.current.of !== of) live.current = { of, stops: new WeakMap() };
+    if (isPlaceholder || read === undefined) return;
+    const { stops } = live.current;
+    const isOther = ({ stop }: PanelState): boolean => stop?.walk !== (held ?? read);
+    const isGone = ({ id: panel, path, stop: at }: PanelState): boolean => {
+      const stop = stopAt(walk, at);
+      if (walk === null || at === undefined) return false;
+      const seen = stops.get(at);
+      if (stop !== null) {
+        const hasFile = path === null || stop.files.some((file) => file.path === path);
+        if (hasFile) stops.set(at, { kind: stop.kind, conversation: walk.conversation });
+        return !hasFile && seen === undefined;
+      }
+      // What was new is being told, or was: its page says how that goes.
+      if (seen?.kind === "new" && seen.conversation !== walk.conversation) return false;
+      // The page of the end is in place of the stop.
+      const view = panel === panels.active && isPast ? walkViewNow() : null;
+      return view === null || !walkSpotNow(view).isAtEnd;
+    };
+    const isLeft = (panel: PanelState): boolean => isOther(panel) || isGone(panel);
+    const isTold = panels.panels.some(
+      (panel) => panel.stop !== undefined && (isOther(panel) ? held === null : isGone(panel)),
+    );
     // A jump that is under way is not over with that.
-    if (leaveStops(panels, isOther) !== panels) navMutate(() => leavePanelStops(isOther));
-  }, [held, isPlaceholder, walk, read, scope, panels]);
+    if (leaveStops(panels, isLeft) !== panels) navMutate(() => leavePanelStops(isLeft));
+    if (isTold) toast(NOT_IN_STOP);
+  }, [held, isPlaceholder, walk, read, scope, panels, of, isPast]);
   useEffect(() => {
     // As the panels are after that.
     if (held === null && id !== null && hasStop(useUi.getState().panels)) stayIn(id);
@@ -548,37 +569,64 @@ const leaveUnplaced = (): void => {
   if (view?.walk.isWriting === true && view.walk.last.some(({ id }) => id === here)) goToEnd(view);
 };
 
-/** Has one written about `subject`, of what is on screen. The one there is stays until they go to the new one. */
-export const writeWalkthrough = async (subject: WalkSubject): Promise<void> => {
-  const { scope, walkAsks, pr } = useUi.getState();
-  leaveGoneWalk();
-  const shown = walkthroughNow();
-  if (shown !== null && (walkAsks[scope]?.held ?? null) === null) stayIn(shown.id);
-  patchWalkAsk(scope, { isListed: true, lost: null });
+/**
+ * Has `begin` done. Another window can have begun one, or gone on with what is here: then that is
+ * read, and nothing is begun twice.
+ */
+const beginning = async (begin: () => Promise<unknown>): Promise<void> => {
+  const { pr } = useUi.getState();
   try {
-    await askForWalkthrough(subject, scope);
+    await begin();
     leaveUnplaced();
   } catch (error) {
-    // Any other failure is of the start, which is shown (`useWritings`).
-    if (error instanceof NotAskedError) toast(error.message);
-    // Another window can have gone on with it: what it began is read, and nothing begun twice.
-    else if (error instanceof Error && isViewChanged(error))
-      void rereadAiConversations(pr?.locator);
+    if (error instanceof Error && (isViewChanged(error) || isTurnRunning(error))) {
+      await rereadAiConversations(pr?.locator);
+    }
+    throw error;
   }
 };
 
-/** Has it go on where it ended early. */
-export const continueWriting = async (conversation: string, turn: string): Promise<AiStarted> => {
-  const started = await keepGoing(conversation, turn);
-  leaveUnplaced();
-  return started;
+/** The one there is stays on screen until they go to the new one. */
+const write = async (subject: WalkSubject): Promise<void> => {
+  const { scope, walkAsks } = useUi.getState();
+  leaveGoneWalk();
+  const shown = walkthroughNow();
+  if (shown !== null && (walkAsks[scope]?.held ?? null) === null) stayIn(shown.id);
+  // Who asks for what is new needs not be told that there is something.
+  if (shown !== null && isAboutNew(subject)) closePush(shown);
+  patchWalkAsk(scope, { isListed: true, lost: null });
+  try {
+    await beginning(() => askForWalkthrough(subject, scope));
+  } catch (error) {
+    // Any other failure is of the start, which is shown (`useWritings`).
+    if (error instanceof NotAskedError) toast(error.message);
+    // The one that runs is shown in its place.
+    else if (conversationsNow(scope).some(({ running }) => running !== null)) dismissStart(scope);
+  }
+};
+
+/** Forgets that the last start over `scope` was refused. */
+export const dismissStart = (scope: string): void => {
+  const { pr } = useUi.getState();
+  const session = pr === null ? undefined : cachedSession(queryClient, pr);
+  if (pr === null || session === undefined) return;
+  dismissAiStart({ ref: pr, incarnation: incarnationOf(session) }, "walkthrough", ({ body }) =>
+    sameScope(body.scope, scope),
+  );
+};
+
+const WRITER: Writer = {
+  write,
+  goOn: async (conversation, turn) => {
+    await beginning(() => keepGoing(conversation, turn));
+  },
 };
 
 /**
  * Goes to the first stop of `walk`, from whichever walkthrough is on screen. Nothing is left before
  * there is one to go to.
  */
-export const goToFirstStop = ({ id, conversation }: Walkthrough): void => {
+export const goToFirstStop = ({ id }: Walkthrough): void => {
   const { scope, filter, walkAsks } = useUi.getState();
   const walk = walkthroughById(id);
   const first = walk === null ? undefined : stepsOf(walk, compilePathFilter(filter).test)[0];
@@ -590,39 +638,29 @@ export const goToFirstStop = ({ id, conversation }: Walkthrough): void => {
     }));
   }
   stayIn(id);
-  const its = conversationsNow().find((one) => one.id === conversation);
-  if (its !== undefined) closeNotice(its);
   goToStep(first.id);
 };
 
 /** Shows the files that the filter leaves out, with the reader where they are. */
 export const clearFilter = (): void => useUi.setState({ filter: EMPTY_FILE_FILTER });
 
-/**
- * The reader knows how it goes in `its`: they are not told of it again, and purr is told once it
- * ended (`useUntoldEnds`). With nothing to go to in it (`isEmpty`), it says nothing any more either.
- */
-export const closeNotice = (its: AiConversationSummary, isEmpty = false): void =>
-  useUi.setState(({ walkKnown }) => ({ walkKnown: withKnown(walkKnown, its, isEmpty) }));
-
-/** Whether the reader knows how it goes in `its`. */
-export const useIsKnown = (its: AiConversationSummary): boolean =>
-  useUi(({ walkKnown }) => knownOf(walkKnown, its) !== null);
+/** The reader closed what they were told of `its`: that turn is not told of again. */
+export const closeNotice = (its: AiConversationSummary, told: Told): void => {
+  const { scope, walkAsks } = useUi.getState();
+  useUi.setState(({ walkKnown }) => ({ walkKnown: withClosed(walkKnown, its, told) }));
+  if (told === "ended" && walkAsks[scope]?.revealed === turnKey(its)) {
+    patchWalkAsk(scope, { revealed: null });
+  }
+};
 
 /** Those that ended as the reader knows, and purr does not yet. */
 export const useUntoldEnds = (): AiConversationSummary[] => {
   const known = useUi((state) => state.walkKnown);
-  const { data, error } = useWalkConversations();
-  // A list that could not be read again may still have it as one that runs.
+  const { data } = useWalkConversations();
+  // A list from before may still have it as one that runs.
   const isUntold = ({ isNew, running }: AiConversationSummary): boolean =>
-    isNew || (error !== null && running !== null);
-  return data?.conversations.filter((one) => isUntold(one) && knownOf(known, one) !== null) ?? [];
-};
-
-/** Goes to what a push brought, once it is told: a jump, that keeps the place it left. */
-export const goToNews = (its: AiConversationSummary): void => {
-  closeNotice(its);
-  openNews();
+    isNew || running !== null;
+  return data?.conversations.filter((one) => isUntold(one) && isClosed(known, one, "ended")) ?? [];
 };
 
 /** Names what a push made of `walk`: it is told once. */
@@ -639,12 +677,6 @@ export const useIsPushNews = (walk: Walkthrough | null): boolean => {
 
 export const closePush = (walk: Walkthrough): void =>
   patchWalkAsk(useUi.getState().scope, { told: pushOf(walk) });
-
-/** Has what is new in `walk` told, after all that the reader has: they stay where they are. */
-export const writeWhatIsNew = (walk: Walkthrough): void => {
-  closePush(walk);
-  void writeWalkthrough({ about: "new", after: walk.conversation });
-};
 
 /** The reader knows that the walkthrough they were in is not there. */
 export const closeLost = (): void => patchWalkAsk(useUi.getState().scope, { lost: null });

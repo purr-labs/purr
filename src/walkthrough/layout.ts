@@ -1,6 +1,5 @@
 // A walkthrough over a diff: every changed line of it, and every file that changed without one, is
 // in one stop, whatever was claimed. What no stop has is unplaced, or in The rest by purr's rules.
-import { newsStopOf } from "@purr/api-types";
 import type {
   ChangedSinceReviewEntry,
   WalkFile,
@@ -73,7 +72,7 @@ const isIn = (
 /** What the reader sees of a stop: the lines it has that are on screen; null for none. */
 const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | null => {
   const { claim } = settled;
-  const { id, title, kind, isNew, wasIn } = claim;
+  const { id, title, kind, isNew } = claim;
   const places = seenOf(onScreen, settled.places);
   const its = kind === "story" ? settled.files : filesWith(settled.files, places);
   const placesIn = Map.groupBy(places, ({ path }) => path);
@@ -93,7 +92,7 @@ const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | nul
     ];
   });
   if (files.length === 0) return null;
-  const news = { ...(isNew ? { isNew } : {}), ...(wasIn ? { wasIn } : {}) };
+  const news = isNew ? { isNew } : {};
   return { id, title, kind, ...news, ...(kind === "story" ? {} : toldOf(claim, places)), files };
 };
 
@@ -159,7 +158,8 @@ export const layOut = ({
       files: openIn(onScreen, outstanding),
     },
     {
-      id: newsStopOf(conversation),
+      // All that came since that wrote its stops: what comes after the next one is another stop.
+      id: `new-${conversation}`,
       kind: "new",
       title: "New since this walkthrough",
       files: cut.flatMap(({ added }) => added),

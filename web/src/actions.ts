@@ -323,6 +323,7 @@ import {
   isShowingRowsOf,
   isStopStillShown,
   shownStop,
+  NOT_IN_STOP,
   stopNow,
 } from "./shownStop.ts";
 import { bringOnPage, goToStop, goToUndone, isWalking, markStep } from "./walk.ts";
@@ -1611,10 +1612,14 @@ const applyScopeMemory = (
 ): void => {
   const state = useUi.getState();
   const { scope } = state;
+  const kept = resolvePanels(state.locations[scope], state.panels, currentVisible(), prefer);
   const resolved = leaveStops(
-    resolvePanels(state.locations[scope], state.panels, currentVisible(), prefer),
-    ({ path, stop }) => stopNow({ scope, path, stop }) === undefined,
+    kept,
+    ({ id, path, stop }) =>
+      !(keepActivePanel && id === state.panels.active) &&
+      stopNow({ scope, path, stop }) === undefined,
   );
+  if (resolved !== kept) toast(NOT_IN_STOP);
   if (keepActivePanel) {
     // An explicit jump or restore already claimed the active panel: resolve
     // only inactive split panels from scope memory, inside `navMutate` so the

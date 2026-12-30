@@ -7,13 +7,7 @@ import {
   type WalkthroughPayload,
   type WhitespaceMode,
 } from "@purr/api-types";
-import {
-  hashKey,
-  useQueries,
-  useQuery,
-  type DefaultError,
-  type UseQueryResult,
-} from "@tanstack/react-query";
+import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { incarnationOf } from "../api.ts";
@@ -85,8 +79,8 @@ interface Asked {
   enabled: boolean;
 }
 
-/** The view on screen, with each of the walkthroughs `ofs`. */
-const useAskedViews = (ofs: readonly (string | null)[]): Asked[] => {
+/** The view on screen, with the walkthrough `of`. */
+const useAskedView = (of: string | null): Asked => {
   const pr = useRoutedPr();
   const snapshotId = useSnapshotId(pr);
   const incarnation = useSessionIncarnation(pr);
@@ -96,15 +90,13 @@ const useAskedViews = (ofs: readonly (string | null)[]): Asked[] => {
   // Where its lines went with a push is not known before all commits are.
   const isWaiting = useCommitsLoading(pr);
   const isKnown = pr !== null && snapshotId !== undefined && incarnation !== undefined;
-  return ofs.map((of) => ({
+  return {
     asked: isKnown
       ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws, of })
       : NO_WALKTHROUGH,
     enabled: isKnown && canBeAny && !isWaiting,
-  }));
+  };
 };
-
-const useAskedView = (of: string | null): Asked => useAskedViews([of])[0]!;
 
 /**
  * While another version or whitespace setting of the same scope is read, the one before stays: the
@@ -194,7 +186,7 @@ export type WalkRead =
     };
 
 /** Nobody asked. */
-export const NOT_READ: WalkRead = { state: "pending", before: null };
+const NOT_READ: WalkRead = { state: "pending", before: null };
 
 type Answer = Pick<
   UseQueryResult<WalkthroughPayload>,
@@ -229,12 +221,6 @@ export const useWalkBeside = (id: string | null): WalkRead => {
     enabled: enabled && id !== null,
   });
   return id === null ? NOT_READ : readIn(answer, id);
-};
-
-/** The same of each of `ids`, with nothing from before while another version of them is read. */
-export const useWalksBeside = (ids: readonly string[]): readonly WalkRead[] => {
-  const queries = useAskedViews(ids).map(({ asked, enabled }) => ({ ...asked, enabled }));
-  return useQueries({ queries }).map((answer, at) => readIn(answer, ids[at] ?? null));
 };
 
 /** What there is to walk through: nothing when its lines are of other versions than the view. */

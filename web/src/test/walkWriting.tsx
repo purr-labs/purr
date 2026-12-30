@@ -1,6 +1,6 @@
 // A page on which a walkthrough is written: a purr that answers the AI routes, with the stops a
 // test gives it when it likes, laid out as the server does.
-import { earlierOf, newsStopOf, walkthroughIdOf } from "@purr/api-types";
+import { earlierOf, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiPart,
   AiConversation,
@@ -95,27 +95,23 @@ export const writingWorld = (
   const shownIn = (one: AiConversation): Shown | undefined =>
     [one.id, ...earlierOf(one).toReversed()].map((id) => walks.get(id)).find(Boolean);
 
+  ai.hasStop = (one) => shownIn(one) !== undefined;
+
   /** What `one` shows by now. What a push brought has no stop of its own once it is being told. */
   const laidOut = (one: AiConversation): Shown => {
     const { parts, last, ...shown } = shownIn(one)!;
     const line = [...earlierOf(one), one.id];
     const has = (id: string, stop: WalkStop): boolean =>
       walks.get(id)?.parts.some(({ stops }) => stops.map(idOf).includes(stop.id)) === true;
-    /** With where its lines were before the conversation that told it. */
-    const told = (stop: WalkStop): WalkStop => {
-      const before = line.slice(
-        0,
-        line.findIndex((id) => has(id, stop)),
-      );
-      if (before.length === 0) return stop;
-      const untold = before.slice(before.findLastIndex((id) => walks.has(id)));
-      const news = line[before.length] === one.id ? { isNew: true as const } : {};
-      return { ...stop, ...news, wasIn: untold.map(newsStopOf) };
-    };
+    /** Only what this one wrote is new. */
+    const told = (stop: WalkStop): WalkStop =>
+      line.length > 1 && line.findIndex((id) => has(id, stop)) === line.length - 1
+        ? { ...stop, isNew: true }
+        : stop;
     const its = parts.map((part) => ({ ...part, stops: part.stops.map(told) }));
     if (!walks.has(one.id)) return { ...shown, parts: its, last: unplaced(last), push: null };
     const named = last.map((stop) =>
-      stop.kind === "new" ? { ...stop, id: newsStopOf(one.id) } : stop,
+      stop.kind === "new" ? { ...stop, id: `new-${one.id}` } : stop,
     );
     return { ...shown, parts: its, last: named };
   };

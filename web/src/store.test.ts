@@ -1140,7 +1140,7 @@ describe("durable comment collapse", () => {
   });
 
   it("a tab opens with what its reader knows of walkthroughs that ended", () => {
-    const walkKnown = [{ end: "3:c1", isEmpty: true }];
+    const walkKnown = ["ended:c1:t1"];
     persistPr(prA, { walkKnown });
     openTab(prA);
     expect(useUi.getState().walkKnown).toEqual(walkKnown);

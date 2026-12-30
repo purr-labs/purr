@@ -1,47 +1,31 @@
-// How walkthroughs ended, as far as the reader knows it: what they closed, went on from or let go is
-// not told to them again. It outlives the page, so that purr is told later when it could not be now.
+// What a reader closed of what they were told of walkthroughs: it is not told to them again. It
+// outlives the page, so that purr can still be told at the next load when it could not be now.
 import type { AiConversationSummary } from "@purr/api-types";
 
-/** One asking of a conversation. The list says of it when it was asked, and not which turn that is. */
-type Asked = Pick<AiConversationSummary, "id" | "usedAt">;
+/** One turn of a conversation, as the list of them has it. */
+type Turn = Pick<AiConversationSummary, "id" | "turn">;
 
-export interface KnownEnd {
-  /** `endOf` what ended. */
-  readonly end: string;
-  /** There was nothing to go to in it, so it says nothing any more. */
-  readonly isEmpty: boolean;
-}
+/** What a notice says of a turn: that there is something to go to, or how it ended. */
+export type Told = "ready" | "ended";
 
 /** More than anyone has written of one change while purr cannot be told. */
 const MOST = 50;
 
-export const endOf = ({ id, usedAt }: Asked): string => `${String(usedAt)}:${id}`;
+/** The turn's name among those of every conversation. */
+export const turnKey = ({ id, turn }: Turn): string => `${id}:${turn}`;
 
-export const knownOf = (known: readonly KnownEnd[], its: Asked): KnownEnd | null =>
-  known.find(({ end }) => end === endOf(its)) ?? null;
+const nameOf = (its: Turn, told: Told): string => `${told}:${turnKey(its)}`;
 
-/** `known` with how `its` ended; the same one when it is there already. */
-export const withKnown = (
-  known: readonly KnownEnd[],
-  its: Asked,
-  isEmpty: boolean,
-): readonly KnownEnd[] => {
-  const before = knownOf(known, its);
-  if (before !== null && (before.isEmpty || !isEmpty)) return known;
-  return [...known.filter((one) => one !== before), { end: endOf(its), isEmpty }].slice(-MOST);
-};
+/** Whether that was closed. Who knows how it ended is told no more that it can be gone to. */
+export const isClosed = (closed: readonly string[], its: Turn, told: Told): boolean =>
+  closed.includes(nameOf(its, "ended")) || closed.includes(nameOf(its, told));
+
+/** `closed` with that; the same one when it is there already. */
+export const withClosed = (closed: readonly string[], its: Turn, told: Told): readonly string[] =>
+  isClosed(closed, its, told) ? closed : [...closed, nameOf(its, told)].slice(-MOST);
 
 /** What was saved, without what is not of this form. */
-export const parseKnown = (value: unknown): readonly KnownEnd[] | undefined =>
+export const parseClosed = (value: unknown): readonly string[] | undefined =>
   Array.isArray(value)
-    ? value.flatMap((one: unknown) =>
-        typeof one === "object" &&
-        one !== null &&
-        "end" in one &&
-        typeof one.end === "string" &&
-        "isEmpty" in one &&
-        typeof one.isEmpty === "boolean"
-          ? [{ end: one.end, isEmpty: one.isEmpty }]
-          : [],
-      )
+    ? value.filter((one: unknown): one is string => typeof one === "string")
     : undefined;

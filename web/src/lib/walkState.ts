@@ -110,7 +110,7 @@ export interface WalkAsk {
   readonly since: number | null;
   /** The one they are in and had deleted, until it is gone. */
   readonly letGo: string | null;
-  /** The one that ended (`endOf`) whose reason they asked to see: the sidebar has it. */
+  /** The turn that ended (`turnKey`) whose reason they asked to see: the sidebar has it. */
   readonly revealed: string | null;
   /** The conversation and the versions whose notice of a push they closed, or went on from. */
   readonly told: string | null;

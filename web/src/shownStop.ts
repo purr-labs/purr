@@ -82,6 +82,9 @@ export const stopNow = ({
     : undefined;
 };
 
+/** What is said where `stopNow` left a stop for its file. */
+export const NOT_IN_STOP = "This file is not in that stop any more, so it is shown on its own";
+
 /** Whether `at`, which something was drawn or begun for, is still what there is to act on. */
 export const isStopStillShown = (at: Pick<ShownStop, "walk" | "ws">): boolean =>
   at.ws === modeOf(useUi.getState()) && at.walk === walkNow();

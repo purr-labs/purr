@@ -103,6 +103,13 @@ const NewsRead = (): ReactNode => {
   );
 };
 
+/** Nothing can be gone to before what there is in the versions that are read now is known. */
+const BackToLast = (): ReactNode => (
+  <Button variant="ghost" disabled={useWalkView()?.isCurrent !== true} onClick={goToPreviousStep}>
+    Back to the last stop
+  </Button>
+);
+
 const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
   <div data-walk-end="" className={endClass}>
     <h2 className={titleClass}>
@@ -110,9 +117,7 @@ const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
     </h2>
     <p className={wordsClass}>The next stop shows up here as soon as it is ready.</p>
     <HStack gap="3">
-      <Button variant="ghost" onClick={goToPreviousStep}>
-        Back to the last stop
-      </Button>
+      <BackToLast />
     </HStack>
   </div>
 );
@@ -173,11 +178,7 @@ const AllReviewed = ({ view }: { view: WalkView }): ReactNode => {
             Submit review
           </Button>
         )}
-        {view.steps.length > 0 && (
-          <Button variant="ghost" onClick={goToPreviousStep}>
-            Back to the last stop
-          </Button>
-        )}
+        {view.steps.length > 0 && <BackToLast />}
       </HStack>
     </div>
   );

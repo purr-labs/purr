@@ -83,7 +83,7 @@ import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
 import { isCommentsMode, type CollapseOverrides, type CommentsMode } from "./threadCollapse.ts";
-import { parseKnown, type KnownEnd } from "./walkKnown.ts";
+import { parseClosed } from "./walkKnown.ts";
 import { isTabGroupColor, type TabGroupRecord } from "./tabGroups.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
 import {
@@ -358,8 +358,8 @@ export interface PrUiState {
   commentsMode: CommentsMode;
   /** Per-thread collapse choices by thread id, pruned to the review's threads. */
   collapsedThreads: CollapseOverrides;
-  /** How walkthroughs ended that the reader knows of, also while purr could not be told. */
-  walkKnown: readonly KnownEnd[];
+  /** What the reader closed of what they were told of walkthroughs (`isClosed`). */
+  walkKnown: readonly string[];
   /** Unsent composer text keyed by `lineDraftKey` / `fileDraftKey` / `replyDraftKey` / `editDraftKey` / `conversationDraftKey`. */
   drafts?: Readonly<Record<string, string>>;
   /** Companion blob/scope anchor metadata for entries in `drafts`. */
@@ -895,7 +895,7 @@ export const readPr = (key: string): Partial<PrUiState> => {
   set(out, "lastSeen", asLastSeenMark(raw.lastSeen));
   set(out, "commentsMode", isCommentsMode(raw.commentsMode) ? raw.commentsMode : undefined);
   set(out, "collapsedThreads", asCollapseOverrides(raw.collapsedThreads));
-  set(out, "walkKnown", parseKnown(raw.walkKnown));
+  set(out, "walkKnown", parseClosed(raw.walkKnown));
   const drafts = asDrafts(raw.drafts);
   set(out, "drafts", drafts);
   set(out, "draftMeta", asDraftMetaMap(raw.draftMeta, drafts));

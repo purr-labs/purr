@@ -1,11 +1,10 @@
-// The page of a stop that the walkthrough does not have any more. What a push brought is in one stop
-// until it is told: its reader is there while the lines are put into stops of their own.
+// The page of a stop that the walkthrough does not have any more: what a push brought is in one stop
+// until it is told, and its reader is there while the lines are put into stops of their own.
 import type { ReactNode } from "react";
 
 import { Button, EmptyState, HStack } from "@/ui";
 import { openFolderView } from "../../actions.ts";
 import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
-import { useUi } from "../../store.ts";
 import {
   backToPath,
   goInstead,
@@ -16,67 +15,58 @@ import {
   type Instead,
   type WalkView,
 } from "../../walk.ts";
-import { WithKey } from "./GuideBar.tsx";
+import { showWriting, useWritings } from "../../walkWriting.ts";
+import { KrakenLoadingLine } from "../KrakenLoader.tsx";
+import { BackToPlace, WithKey } from "./GuideBar.tsx";
 
 const WORDS: Readonly<Record<Instead["kind"], string>> = {
-  told: "What is new here has its stops now",
-  hidden: "What is new here has its stops now, but your filter hides them",
-  coming: "What is new here is being put into stops…",
-  left: "What is new here got no stop of its own",
-  gone: "This stop is not in the walkthrough any more",
+  told: "What is new has its stops now",
+  hidden: "What is new has its stops now, but your filter hides all of them",
+  coming: "What is new is being put into stops…",
+  none: "What is new got no stops",
 };
 
-export const GoneStop = ({
-  view,
-  stop,
-  panelId,
-}: {
-  view: WalkView;
-  stop: string;
-  panelId: string | undefined;
-}): ReactNode => {
-  const path = useUi(
-    ({ panels }) => panels.panels.find(({ id }) => id === (panelId ?? panels.active))?.path ?? null,
-  );
-  const instead = insteadOf(view, stop, path);
+export const GoneStop = ({ view }: { view: WalkView }): ReactNode => {
+  const { kind } = insteadOf(view);
   const { place } = useWalkSpot(view).state;
   const hasPathBack = useHasPathBack(view);
+  const { own } = useWritings();
   const isCurrent = useWalkView()?.isCurrent === true;
   const isLoading = useCommitsLoading(useRoutedPr());
-  // Where the lines are in the versions that are read now is not known yet.
+  // What there is in the versions that are read now is not known yet.
   if (!isCurrent) {
     return (
       <EmptyState>
-        <span role="status" data-walk-gone="loading">
-          {isLoading ? "The change is still loading…" : "Loading…"}
-        </span>
+        <div data-walk-gone="loading">
+          <KrakenLoadingLine text={isLoading ? "The change is still loading…" : "Loading…"} />
+        </div>
       </EmptyState>
     );
   }
-  const { kind } = instead;
-  const isNowhere = kind === "gone" && !hasPathBack;
   return (
     <EmptyState>
-      <span role="status" data-walk-gone={kind}>
-        {WORDS[kind]}
-      </span>
+      <div data-walk-gone={kind}>
+        {kind === "coming" ? (
+          <KrakenLoadingLine text={WORDS[kind]} />
+        ) : (
+          <span role="status">{WORDS[kind]}</span>
+        )}
+      </div>
       <HStack gap="3">
-        {"step" in instead && (
+        {(kind === "told" || kind === "hidden") && (
           <Button variant="primary" onClick={goInstead}>
-            <WithKey words={kind === "told" ? "Go to it" : `Go to ${instead.step.stop.title}`} />
+            <WithKey words={kind === "told" ? "Go to it" : "Show all files"} />
           </Button>
         )}
-        {kind === "hidden" && (
-          <Button variant="primary" onClick={goInstead}>
-            <WithKey words="Show all files" />
-          </Button>
+        {kind === "none" && own.kind === "early" && (
+          <Button onClick={() => showWriting(own.its)}>See why</Button>
         )}
-        {/* To a place that is kept the bar leads, to its line. */}
-        {place === null && hasPathBack && (
+        {place !== null ? (
+          <BackToPlace />
+        ) : hasPathBack ? (
           <Button onClick={backToPath}>Back to the walkthrough</Button>
-        )}
-        {place === null && isNowhere && (
-          <Button onClick={() => openFolderView("")}>Show all files</Button>
+        ) : (
+          kind !== "hidden" && <Button onClick={() => openFolderView("")}>Show all files</Button>
         )}
       </HStack>
     </EmptyState>

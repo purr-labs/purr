@@ -1328,7 +1328,7 @@ const StopDocument = ({
   if (at === null) {
     return view !== null && walk !== null && stopsOf(walk).length > 0 ? (
       <StopPage panelId={props.panelId}>
-        <GoneStop view={view} stop={wanted.id} panelId={props.panelId} />
+        <GoneStop view={view} />
       </StopPage>
     ) : (
       <EmptyState>

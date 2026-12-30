@@ -38,7 +38,7 @@ export interface SavedPart {
 /** Said again for the same number, it takes the place of the earlier one. */
 const savedPart: z.ZodType<SavedPart> = z.object({ part, title: words, problem: z.string() });
 
-export type SavedStop = Omit<Claim, "part" | "id" | "isNew" | "wasIn">;
+export type SavedStop = Omit<Claim, "part" | "id" | "isNew">;
 
 export interface SavedStops {
   part: number;
@@ -141,12 +141,11 @@ export interface SavedPicture {
 const canBeDrawn = (drawn: WalkDrawing): boolean => shapeProblems(drawn).length === 0;
 
 /**
- * A walkthrough as it stood after a push, which another one begins with: `CarriedWalk`, with the
+ * A walkthrough as it stood after a push, which another one begins with: `SavedWalk`, with the
  * ids that its stops and pictures had.
  */
-const carried: z.ZodType<CarriedWalk> = z.object({
-  untold: z.array(words).default([]),
-  claims: z.array(savedStop.and(z.object({ id: words, part, wasIn: z.array(words).optional() }))),
+const carried: z.ZodType<SavedWalk> = z.object({
+  claims: z.array(savedStop.and(z.object({ id: words, part }))),
   parts: z.array(
     z.object({
       part,
@@ -179,17 +178,8 @@ export interface SavedWalk {
   parts: PartSaid[];
 }
 
-/** What another walkthrough begins with. */
-export interface CarriedWalk extends SavedWalk {
-  /** The `new` stops that nobody told yet, by their `id`: what is written next is out of these. */
-  untold: string[];
-}
-
 /** What of an earlier walkthrough a conversation with these `results` begins with, or nothing. */
-export type Before =
-  | { kind: "none" }
-  | { kind: "read"; walk: CarriedWalk }
-  | { kind: "unreadable" };
+export type Before = { kind: "none" } | { kind: "read"; walk: SavedWalk } | { kind: "unreadable" };
 
 /**
  * What stands for all the stops there were before `results`. When another purr wrote it in a way
@@ -210,7 +200,7 @@ export const beforeIn = (results: readonly ResultRecord[]): Before => {
  */
 export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
   const claims: Claim[] = [];
-  let news: Pick<Claim, "isNew" | "wasIn"> = {};
+  let news: Pick<Claim, "isNew"> = {};
   const titled = new Map<number, SavedPart>();
   const pictures = new Map<number, Map<string, WalkPicture>>();
   for (const { id, type, version, data } of results) {
@@ -233,7 +223,7 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
     } else if (type === CARRIED) {
       const walk = read(SAVED[CARRIED]);
       if (walk === undefined) continue;
-      news = { isNew: true, ...(walk.untold.length > 0 ? { wasIn: walk.untold } : {}) };
+      news = { isNew: true };
       claims.push(...walk.claims);
       for (const { part: of, title, problem, pictures: its } of walk.parts) {
         if (title !== null) titled.set(of, { part: of, title, problem });

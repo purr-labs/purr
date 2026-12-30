@@ -1,7 +1,6 @@
 // Walking through a pull request: which step the reader is at, what its button marks, and where
 // that leads. The server says what is in the walkthrough and the marks what is reviewed; here is
 // only the way through it. What is on the page of a stop is `shownStop.ts`'s.
-import { isNewsStop } from "@purr/api-types";
 import type {
   MarksPayload,
   Side,
@@ -1071,7 +1070,6 @@ export const nextNews = (
 export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
   const spot = useWalkSpot(view);
   const at = useUi(({ panels }) => activePanelStopRef(panels));
-  const path = useUi((ui) => ui.path);
   if (spot.isAtEnd) {
     if (spot.state.place !== null) return "at";
     const next = openAtEnd(view, spot);
@@ -1079,16 +1077,14 @@ export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
   }
   if (spot.step !== null) return isNews(spot.step) ? "at" : null;
   if (at === undefined || stopAt(view.walk, at) !== null) return null;
-  return ["told", "hidden"].includes(insteadOf(view, at.id, path).kind) ? "offered" : null;
+  return ["told", "hidden"].includes(insteadOf(view).kind) ? "offered" : null;
 };
 
 /** To what a push brought, for one who asks for it: a jump, that keeps the place it left. */
 export const openNews = (): void => {
   const view = walkViewNow();
   if (view === null) return;
-  const id = goneStop(view);
-  const instead = id === null ? null : insteadOf(view, id, useUi.getState().path);
-  if (instead?.kind === "told") goInstead();
+  if (isAtGoneStop(view)) goInstead();
   else openSteps(isNews);
 };
 
@@ -1141,7 +1137,7 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
     void markAndGoOn(view, spot, step);
     return;
   }
-  if (goneStop(view) !== null) {
+  if (isAtGoneStop(view)) {
     goInstead();
     return;
   }
@@ -1358,37 +1354,26 @@ export const goToNextOpen = (): void => {
   goOnFrom(view, state.path, state.skipped);
 };
 
-/** What a page offers in place of a stop that is there no more. */
+/**
+ * What the page offers a reader who was at the stop of what a push brought, once that is being told.
+ * It goes by the conversation that the walkthrough is in now, and says nothing of where lines went.
+ */
 export type Instead =
-  /** Its lines have stops of their own by now: `step` is in the first of those. */
+  /** That wrote stops: `step` is the first open one of these, or the first. */
   | { kind: "told"; step: WalkStep }
-  /** They have, and the filter shows none of these. */
+  /** It did, and the filter shows none of them. */
   | { kind: "hidden" }
-  /** They are being put into stops. */
+  /** It has none yet. */
   | { kind: "coming" }
-  /** Whoever wrote the stops left them out. */
-  | { kind: "left"; step: WalkStep }
-  | { kind: "gone" };
+  /** It ended without one. */
+  | { kind: "none" };
 
-/** What became of the stop `id`, for a reader who was in it at the file `path`. */
-export const insteadOf = ({ walk, steps }: WalkView, id: string, path: string | null): Instead => {
-  if (!isNewsStop(id)) return { kind: "gone" };
-  const isOf = ({ wasIn }: WalkStop): boolean => wasIn?.includes(id) === true;
-  const isTheirs = ({ stop }: WalkStep): boolean => stop.files.some((file) => file.path === path);
-  const isAt = (one: WalkStep): boolean =>
-    one.path === path || (one.path === null && isTheirs(one));
-  const told = steps.filter(({ stop }) => isOf(stop));
-  const step = told.find(isAt);
-  if (step !== undefined) return { kind: "told", step };
-  const all = stopsOf(walk).filter(isOf);
-  // What is told now can be of another push: of this one all is told once that began.
-  if (walk.isWriting === true && all.every(({ isNew }) => isNew)) return { kind: "coming" };
-  const left = steps.filter(({ stop }) => stop.kind === "unplaced" || stop.kind === "new");
-  const leftHere = left.find(isAt);
-  if (leftHere !== undefined) return { kind: "left", step: leftHere };
-  if (told[0] !== undefined) return { kind: "told", step: told[0] };
-  if (all.length > 0) return { kind: "hidden" };
-  return left[0] === undefined ? { kind: "gone" } : { kind: "left", step: left[0] };
+export const insteadOf = (view: WalkView): Instead => {
+  const { walk, steps } = view;
+  const step = entryOf(view, steps.filter(isNews));
+  if (step !== null) return { kind: "told", step };
+  if (stopsOf(walk).some(({ isNew }) => isNew)) return { kind: "hidden" };
+  return { kind: walk.isWriting === true ? "coming" : "none" };
 };
 
 /** Where the path leads a reader whose stop is there no more; null when no step is shown at all. */
@@ -1418,27 +1403,26 @@ export const backToPath = (): void => {
   if (step !== null) goToStep(step.id);
 };
 
-/** The stop the active panel is on, while the walkthrough does not have it. */
-const goneStop = ({ walk }: WalkView): string | null => {
+/** Whether the active panel is on a stop that the walkthrough does not have. */
+const isAtGoneStop = ({ walk }: WalkView): boolean => {
   const at = stopOfPanel();
-  return at === undefined || stopAt(walk, at) !== null ? null : at.id;
+  return at !== undefined && stopAt(walk, at) === null;
 };
 
 /** Does what the page in place of a stop that is there no more offers first; nothing while it waits. */
 export const goInstead = (): void => {
   const view = walkViewNow();
-  const id = view === null ? null : goneStop(view);
-  if (view === null || id === null) return;
-  const instead = insteadOf(view, id, useUi.getState().path);
+  if (view === null || !isAtGoneStop(view)) return;
+  const instead = insteadOf(view);
   const hasPlace = walkSpotNow(view).state.place !== null;
   if (instead.kind === "hidden") showAllFiles();
-  else if (instead.kind === "gone") {
+  else if (instead.kind === "none") {
     if (hasPlace) backToPlace();
     else backToPath();
-  } else if (instead.kind !== "coming") {
-    const { id: to } = instead.step;
-    if (hasPlace) openSteps((one) => one.id === to);
-    else goToStep(to);
+  } else if (instead.kind === "told") {
+    const { id } = instead.step;
+    if (hasPlace) openSteps((one) => one.id === id);
+    else goToStep(id);
   }
 };
 

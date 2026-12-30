@@ -18,17 +18,6 @@ export const earlierOf = ({ id, subject }: Spoken): readonly string[] =>
 /** `Walkthrough.id` of the one in conversation `one`: the conversation it began in. */
 export const walkthroughIdOf = (one: Spoken): string => earlierOf(one)[0] ?? one.id;
 
-const NEWS = "new-";
-
-/**
- * The name of the stop with what a push brought since conversation `id`. What the next push brings
- * is under the name of the conversation that told this, so neither is ever taken for the other.
- */
-export const newsStopOf = (id: string): string => `${NEWS}${id}`;
-
-/** Whether a stop of this name has what a push brought. */
-export const isNewsStop = (stop: string): boolean => stop.startsWith(NEWS);
-
 /** The last of `all` that the walkthrough in conversation `id` went on in, if it did. */
 export const laterThan = <T extends Spoken>(all: readonly T[], id: string): T | undefined =>
   all

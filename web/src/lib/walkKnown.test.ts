@@ -1,39 +1,40 @@
 import { describe, expect, it } from "vitest";
 
-import { knownOf, parseKnown, withKnown, type KnownEnd } from "./walkKnown.ts";
+import { isClosed, parseClosed, withClosed } from "./walkKnown.ts";
 
-const ONE = { id: "c1", usedAt: 3 };
+const ONE = { id: "c1", turn: "t1" };
 
-describe("how walkthroughs ended that the reader knows of", () => {
-  it("is of one asking: one that was gone on with since is not known", () => {
-    const known = withKnown([], ONE, false);
-    expect(knownOf(known, ONE)).not.toBeNull();
-    expect(knownOf(known, { ...ONE, usedAt: 4 })).toBeNull();
-    expect(knownOf(known, { ...ONE, id: "c2" })).toBeNull();
+describe("what a reader closed of what they were told of walkthroughs", () => {
+  it("is of one turn, and no other of that conversation", () => {
+    const closed = withClosed([], ONE, "ended");
+    expect(isClosed(closed, ONE, "ended")).toBe(true);
+    expect(isClosed(closed, { ...ONE, turn: "t2" }, "ended")).toBe(false);
+    expect(isClosed(closed, { ...ONE, id: "c2" }, "ended")).toBe(false);
   });
 
-  it("is said once, and stays empty once it was let go", () => {
-    const closed = withKnown([], ONE, false);
-    expect(withKnown(closed, ONE, false)).toBe(closed);
-    const letGo = withKnown(closed, ONE, true);
-    expect(letGo).toHaveLength(1);
-    expect(knownOf(letGo, ONE)?.isEmpty).toBe(true);
-    expect(withKnown(letGo, ONE, false)).toBe(letGo);
+  it("says nothing of how it ended when only its first stop was told", () => {
+    const ready = withClosed([], ONE, "ready");
+    expect(isClosed(ready, ONE, "ready")).toBe(true);
+    expect(isClosed(ready, ONE, "ended")).toBe(false);
+    const ended = withClosed(ready, ONE, "ended");
+    expect(isClosed(ended, ONE, "ended")).toBe(true);
+    expect(isClosed(withClosed([], ONE, "ended"), ONE, "ready")).toBe(true);
+    expect(withClosed(ended, ONE, "ended")).toBe(ended);
   });
 
   it("keeps the last fifty", () => {
-    let known: readonly KnownEnd[] = [];
-    for (let usedAt = 0; usedAt < 60; usedAt++) known = withKnown(known, { id: "c", usedAt }, true);
-    expect(known).toHaveLength(50);
-    expect(knownOf(known, { id: "c", usedAt: 59 })).not.toBeNull();
+    let closed: readonly string[] = [];
+    for (let nth = 0; nth < 60; nth++) {
+      closed = withClosed(closed, { id: "c", turn: String(nth) }, "ended");
+    }
+    expect(closed).toHaveLength(50);
+    expect(isClosed(closed, { id: "c", turn: "59" }, "ended")).toBe(true);
   });
 
   it("is read back without what is not of this form", () => {
-    const known = withKnown([], ONE, true);
-    expect(parseKnown([...known, null, "3:c1", { end: 3, isEmpty: true }, { end: "x" }])).toEqual(
-      known,
-    );
-    expect(parseKnown({})).toBeUndefined();
-    expect(parseKnown(undefined)).toBeUndefined();
+    const closed = withClosed([], ONE, "ended");
+    expect(parseClosed([...closed, null, { end: "3:c1", isEmpty: true }])).toEqual(closed);
+    expect(parseClosed({})).toBeUndefined();
+    expect(parseClosed(undefined)).toBeUndefined();
   });
 });

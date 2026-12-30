@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { earlierOf, laterThan, newsStopOf, walkthroughIdOf } from "@purr/api-types";
+import { earlierOf, laterThan, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
   AiConversationsPayload,
@@ -1382,7 +1382,7 @@ void test("after a push, lines stay in their stops with their marks, wherever th
   assert.equal(after.last[0]?.kind, "outstanding");
   assert.deepEqual(after.last.slice(1), [
     {
-      id: newsStopOf(after.conversation),
+      id: `new-${after.conversation}`,
       kind: "new",
       title: "New since this walkthrough",
       files: [
@@ -1479,11 +1479,8 @@ void test("what is new after a push gets stops of its own, and nothing else is a
   assert.deepEqual(
     stopsOf(after)
       .filter(({ isNew }) => isNew)
-      .map(({ title, wasIn }) => [title, wasIn]),
-    [
-      ["Fresh is called", [newsStopOf(first)]],
-      ["Other is called", [newsStopOf(first)]],
-    ],
+      .map(({ title }) => title),
+    ["Fresh is called", "Other is called"],
   );
   assert.match(refusals.join(), /Part 1 was there before the push, and keeps its title/);
   await isAllThatIsReviewed(s, page, [one]);
@@ -2054,8 +2051,6 @@ void test("a model that fails at what is new loses nothing, and can be asked aga
   assert.equal(id, first, "it is the same one still");
   assert.deepEqual(parts[0]?.stops.slice(0, 2), pushed.parts[0]?.stops);
   assert.equal(parts[0]?.stops[2]?.title, "Fresh");
-  const asked = [newsStopOf(first), newsStopOf(failed)];
-  assert.deepEqual(parts[0]?.stops[2]?.wasIn, asked, "it is what both were asked about");
 });
 
 void test("only a walkthrough of the view on screen is gone on with, and only when lines are new", async (t) => {
@@ -2487,7 +2482,7 @@ void test("a place of a group that is edited after a push stays beside the group
     ]);
     assert.deepEqual(after.last, [
       {
-        id: newsStopOf(after.conversation),
+        id: `new-${after.conversation}`,
         kind: "new",
         title: "New since this walkthrough",
         files: [{ path: "two.ts", lines: lines([], [range(2)]) }],
@@ -3137,7 +3132,7 @@ void test("a picture a push carried that cannot be drawn is left out, and nothin
   } as const;
   const walk = { claims: [claim], parts: [{ ...thePart.data, pictures: [picture] }] };
   assert.deepEqual(savedIn([record]), walk);
-  assert.deepEqual(beforeIn([record]), { kind: "read", walk: { ...walk, untold: [] } });
+  assert.deepEqual(beforeIn([record]), { kind: "read", walk });
 });
 
 void test("a saved picture with more in it than a model may give is left out, and its stops stay", () => {

@@ -12,9 +12,10 @@ import { walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import { readPr } from "./lib/uiState.ts";
 import { setFileFilterQuery, useUi, type UiState } from "./store.ts";
-import { NOBODY } from "./test/aiFixtures.ts";
+import { NOBODY, ONE_RUNS } from "./test/aiFixtures.ts";
 import { fixtureRef } from "./test/fixtures.tsx";
 import { atStop, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
+import { NOT_IN_STOP } from "./shownStop.ts";
 import { walkSettled, whereabouts } from "./test/walkWorld.tsx";
 import {
   openWalkTab,
@@ -201,9 +202,11 @@ describe("before there is one", () => {
   it("says that there is nothing to walk through, and offers no second try", async () => {
     const world = await open();
     const nothing = "Nothing changed here, so there is nothing to walk through.";
-    world.ai.next("conversations", () => Response.json({ error: nothing }, { status: 400 }));
-    // The list is read first.
-    world.ai.next("conversations", () => Response.json({ error: nothing }, { status: 400 }));
+    world.ai.next(
+      "conversations",
+      () => Response.json({ error: nothing }, { status: 400 }),
+      "POST",
+    );
     await press("Walk me through it");
     expect(side()).toContain(nothing);
     expect(has("Try again")).toBe(false);
@@ -589,7 +592,8 @@ describe("a read that fails", () => {
     const world = await open();
     world.ai.next("conversations", broken, "GET");
     await press("Walk me through it");
-    expect(side()).toContain("how far it is could not be read. It is broken.");
+    expect(side()).toContain("The walkthrough could not be read. It is broken.");
+    expect(side()).toContain("Your walkthrough is being written");
     expect(has("Walk me through it")).toBe(false);
     expect(has("Stop")).toBe(true);
     await press("Try again");
@@ -740,7 +744,8 @@ describe("when it ends early", () => {
     await press("See why");
     expect(notice()).toBeNull();
     expect(document.activeElement?.textContent).toContain("There is no credit left.");
-    expect(seen(world)).toEqual(["conversations/c1/seen"]);
+    // They have read why once they close that.
+    expect(seen(world)).toEqual([]);
     await press("Try again");
     expect(world.ai.of("POST", "conversations")).toHaveLength(2);
     expect(side()).toContain("is writing your walkthrough");
@@ -912,17 +917,63 @@ describe("one that is written", () => {
     expect(world.ai.of("POST", "conversations/c2/turns")).toHaveLength(1);
   });
 
-  it("has the Stop of one that has nothing yet, once a later one came to nothing", async () => {
+  it("is told of one other at a time: the newest there is something to know of", async () => {
     const world = await startWritten();
+    await world.beginsElsewhere({ parts: [walkPart("n", [THREE])], last: [] });
+    await world.ends("limit");
+    await world.beginsElsewhere({ parts: [walkPart("m", [TWO])], last: [] });
+    // One that runs goes before one that ended, and there is no other then.
+    expect(side()).toContain("is writing a new walkthrough");
+    expect(side()).not.toContain("stopped early");
+    await world.ends("done");
+    // Whoever asked for that one gave up the one before it.
+    expect(side()).toContain("The new walkthrough is ready.");
+    expect(side()).not.toContain("stopped early");
+    await press("Show the new one");
+    expect(whereabouts()).toBe("two src/b.ts");
+  });
+
+  it("has the Stop of one that runs, whichever was used last", async () => {
+    const world = await startWritten();
+    await world.beginsElsewhere({ parts: [walkPart("n", [THREE])], last: [] });
+    await world.ends("limit");
     const running = await world.beginsElsewhere();
-    await world.beginsElsewhere();
-    await world.ends("failed", { kind: "error", message: "It broke." });
-    await press("Keep the old one");
+    const [own, ended, last] = world.written();
+    world.ai.conversations = [{ ...last!, usedAt: 0 }, own!, { ...ended!, usedAt: 99 }];
+    await world.heard();
     expect(side()).toContain("is writing a new walkthrough");
     await press("Stop");
     expect(world.ai.of("POST", "/stop").map(({ path }) => path)).toEqual([
       `conversations/${running}/turns/t1/stop`,
     ]);
+  });
+
+  it("shows the one that runs in the place of one that was refused for it", async () => {
+    const world = await startWritten();
+    // This page has not heard of it.
+    world.ai.next(
+      "conversations",
+      () => {
+        void fetch("/api/pr/x/ai/conversations", {
+          method: "POST",
+          body: JSON.stringify({ feature: "walkthrough", subject: { about: "all" } }),
+        });
+        return Response.json({ error: ONE_RUNS, code: "ai-turn-running" }, { status: 409 });
+      },
+      "POST",
+    );
+    await pick("Write a new one");
+    await walkSettled();
+    expect(side()).toContain("is writing a new walkthrough");
+    expect(side()).not.toContain(ONE_RUNS);
+    expect(has("Try again")).toBe(false);
+    fireEvent.click(button("More about this walkthrough"));
+    const item = await screen.findByRole("menuitem", { name: "Write a new one" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(item, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menuitem")).toBeNull());
+    await world.ends("stopped");
+    expect(side()).not.toContain(ONE_RUNS);
   });
 
   /** The page as it opens at its first stop, with what is saved of the change. */
@@ -948,27 +999,58 @@ describe("one that is written", () => {
     expect(deleted(world)).toBe(0);
   });
 
-  it.each(["now", "at the next load"])(
-    "says again that they let go of a new one when purr did not hear it: %s",
-    async (when) => {
-      const world = await startWritten();
-      await pick("Write a new one");
-      await world.ends("failed", { kind: "error", message: "It broke." });
-      world.ai.next("conversations/c2/seen", broken);
-      await press("Keep the old one");
-      const told = (): number => seen(world).filter((path) => path.includes("c2")).length;
-      expect(told()).toBe(1);
-      expect(side()).not.toContain("broke");
-      expect(world.written().at(-1)?.isNew).toBe(true);
-      if (when === "now") await waitFor(() => expect(told()).toBe(2), { timeout: 4000 });
-      else await openAgain();
-      expect(side()).not.toContain("It broke.");
-      expect(notice()).toBeNull();
-      expect(told()).toBe(2);
-      expect(world.written().at(-1)?.isNew).toBe(false);
-      expect(paid(world)).toEqual([2, 0]);
-    },
-  );
+  it("says at the next load that they let go of a new one, when purr did not hear it", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    await world.ends("failed", { kind: "error", message: "It broke." });
+    world.ai.next("conversations/c2/seen", broken);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await press("Keep the old one");
+    const told = (): number => seen(world).filter((path) => path.includes("c2")).length;
+    // It is not sent again by itself: by then another account can be the one that asks.
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    vi.useRealTimers();
+    expect(told()).toBe(1);
+    expect(side()).not.toContain("broke");
+    expect(world.written().at(-1)?.isNew).toBe(true);
+    await openAgain();
+    expect(side()).not.toContain("It broke.");
+    expect(notice()).toBeNull();
+    expect(told()).toBe(2);
+    expect(world.written().at(-1)?.isNew).toBe(false);
+    expect(paid(world)).toEqual([2, 0]);
+  });
+
+  it("names the end that was closed, and no later one that nobody saw", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    fireEvent.click(screen.getByRole("radio", { name: "Files" }));
+    await world.ends("failed", { kind: "error", message: "It broke." });
+    // Another window had it go on, and this page has not heard of that.
+    const last = world.written().at(-1)!;
+    last.turns = [...last.turns, { ...last.turns[0]!, id: "t2" }];
+    await queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey.includes("c2") });
+    await walkSettled();
+    closeNotice();
+    await walkSettled();
+    const sent = world.ai.of("POST", "conversations/c2/seen").map(({ body }) => body["turn"]);
+    expect(sent).toEqual(["t1"]);
+  });
+
+  it("offers a start once the only one there was, which came to nothing, is closed", async () => {
+    const world = await start();
+    await world.ends("failed", { kind: "error", message: "It broke." });
+    expect(side()).toContain("It broke.");
+    expect(has("Walk me through it")).toBe(false);
+    closeNotice();
+    await walkSettled();
+    expect(seen(world)).toEqual(["conversations/c1/seen"]);
+    expect(side()).not.toContain("It broke.");
+    expect(has("Walk me through it")).toBe(true);
+    await reload({ walkKnown: readPr(fixtureRef.locator).walkKnown ?? [] });
+    await openWalkTab();
+    expect(has("Walk me through it")).toBe(true);
+  });
 
   it("is kept beside one that failed until the reader lets go of that, also asked why", async () => {
     const world = await startWritten();
@@ -985,17 +1067,36 @@ describe("one that is written", () => {
     expect(side()).not.toContain("It broke.");
   });
 
-  it("lets go of what came to nothing while the list of them cannot be read", async () => {
+  it.each([
+    ["Continue", "limit"],
+    ["Try again", "failed"],
+  ] as const)("offers no %s while the list of them cannot be read", async (label, outcome) => {
+    const world = await start(...(label === "Continue" ? [AFTER_ONE] : []));
+    if (label === "Continue") await press("Go to stop 1");
+    await world.ends(outcome);
+    expect(has(label)).toBe(true);
+    const before = paid(world);
+    for (let nth = 0; nth < 2; nth++) world.ai.next("conversations", broken, "GET");
+    await world.heard();
+    expect(side()).toContain("The walkthrough could not be read. It is broken.");
+    expect(has("Continue")).toBe(false);
+    if (label === "Continue") expect(whereabouts()).toBe("one src/a.ts");
+    // What is offered is to read it, and that is all it does.
+    await press("Try again");
+    expect(paid(world)).toEqual(before);
+    await press("Try again");
+    expect(side()).not.toContain("It is broken.");
+    expect(has(label)).toBe(true);
+  });
+
+  it("has the Stop of the one that runs while the list of them cannot be read", async () => {
     const world = await startWritten();
     await pick("Write a new one");
-    // The page still has the list in which it runs.
-    for (let nth = 0; nth < 3; nth++) world.ai.next("conversations", broken, "GET");
-    await world.ends("failed", { kind: "error", message: "It broke." });
-    expect(side()).toContain("It broke.");
-    await press("Keep the old one");
-    expect(seen(world)).toContain("conversations/c2/seen");
-    expect(side()).not.toContain("It broke.");
-    expect(has("Keep the old one")).toBe(false);
+    world.ai.next("conversations", broken, "GET");
+    await world.heard();
+    expect(side()).toContain("The walkthrough could not be read. It is broken.");
+    await press("Stop");
+    expect(world.ai.of("POST", "/stop")).toHaveLength(1);
   });
 
   it("is deleted with one request, also what this page had not heard of, and nothing else", async () => {
@@ -1160,6 +1261,37 @@ describe("the walkthrough the reader is in", () => {
     await walkSettled();
     expect(whereabouts()).toBe(there);
     expect(useUi.getState().dir).toBe(dir);
+    expect(useUi.getState().toast?.message).toBe(dir === null ? NOT_IN_STOP : undefined);
+  });
+
+  /** The page is opened again, with what it kept of the walkthrough its reader was in. */
+  const back = async (stop: StopRef): Promise<void> => {
+    const { walks, walkAsks } = useUi.getState();
+    await reload({ ...at(stop), walks, walkAsks });
+  };
+
+  it.each([
+    ["whose file went to another stop", [walkStop("one", THREE.files), TWO]],
+    ["that is gone", [TWO]],
+  ])("shows the file of a panel that comes back at a stop of it %s", async (_, stops) => {
+    const world = await startWritten();
+    cleanup();
+    await world.becomes({ parts: [walkPart("p", stops)], last: [REST] });
+    await back(atStop("one"));
+    expect(whereabouts()).toBe("files src/a.ts");
+    expect(useUi.getState().toast?.message).toBe(NOT_IN_STOP);
+    expect(useUi.getState().walkAsks["head"]?.held).toBe("c1");
+  });
+
+  it("leaves a reader at a stop whose file went out of it, and not at one that is gone", async () => {
+    const world = await startWritten();
+    const parts = [walkPart("p", [walkStop("one", THREE.files), TWO])];
+    await world.becomes({ parts, last: [REST] });
+    expect(whereabouts()).toContain("one ");
+    expect(useUi.getState().toast).toBeNull();
+    await world.becomes({ parts: [walkPart("p", [TWO])], last: [REST] });
+    expect(whereabouts()).toMatch(/^files /);
+    expect(useUi.getState().toast?.message).toBe(NOT_IN_STOP);
   });
 
   it("goes back to the file of a stop that was another one's", async () => {
@@ -1203,6 +1335,8 @@ describe("the walkthrough the reader is in", () => {
     const world = await startWritten();
     const other = await world.beginsElsewhere(OTHER);
     await world.ends("done");
+    // It has stops in the versions it was written for.
+    world.ai.hasStop = () => true;
     await world.becomes(null, other);
     expect(whereabouts()).toBe("one src/a.ts");
     expect(side()).toContain("cannot be shown for this version any more");
@@ -1255,24 +1389,15 @@ describe("the walkthrough the reader is in", () => {
     expect(notice()).toContain("The walkthrough you were in cannot be shown any more");
   });
 
-  it("is followed while it goes on, and so is the new one beside it", async () => {
+  it("offers no start of its own while another one is written", async () => {
     const world = await start(AFTER_ONE);
     await press("Go to stop 1");
     await world.ends("limit");
+    expect(has("Continue")).toBe(true);
     await world.beginsElsewhere(OTHER);
-    await press("Continue");
-    expect(side()).toContain("Claude Code is writing your walkthrough");
-    expect(side()).toContain("Claude Code is writing a new walkthrough");
-    await world.brings(AFTER_TWO, "c1");
-    expect(titles()).toEqual(["Part p", "Stop one", "Stop two"]);
-    expect(side()).toContain("2 stops so far");
+    expect(has("Continue")).toBe(false);
     expect(side()).toContain("1 stop so far, 100% of the change");
-    const [, stopNew] = screen.getAllByRole("button", { name: "Stop" });
-    fireEvent.click(stopNew!);
-    await walkSettled();
-    expect(world.ai.of("POST", "/stop").map(({ path }) => path)).toEqual([
-      "conversations/c2/turns/t1/stop",
-    ]);
+    expect(screen.getAllByRole("button", { name: "Stop" })).toHaveLength(1);
   });
 });
 
@@ -1436,7 +1561,26 @@ describe("after a push", () => {
     expect(notice()).toBeNull();
     expect(document.activeElement?.textContent).toContain("There is no credit left.");
     expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("says why it could not be told also when another push waits, until that is closed", async () => {
+    const world = await pushed();
+    await tell();
+    await world.becomes({ ...PUSHED, push: { added: 3, gone: 0, old: 0 } });
+    await world.ends("failed", { kind: "error", message: "There is no credit left." });
+    await press("See why");
+    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    // It is over what is offered next, which is one thing.
+    expect(side()).toMatch(/There is no credit left\..*3 lines are new since/);
+    expect(has("Try again")).toBe(false);
+    expect(seen(world)).not.toContain("conversations/c2/seen");
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>("[data-walk-early]")!).getByText("Close"),
+    );
+    await walkSettled();
     expect(seen(world)).toContain("conversations/c2/seen");
+    expect(side()).not.toContain("There is no credit left.");
+    expect(side()).toContain(TELL);
   });
 
   it("opens the sidebar for who asks why while it is closed", async () => {
@@ -1503,11 +1647,11 @@ describe("after a push", () => {
 
   it("has a reader of the new lines wait for their stop, with the way back", async () => {
     const world = await askedAtNew();
-    expect(page()).toBe("What is new here is being put into stops…");
+    expect(page()).toBe("What is new is being put into stops…");
     // It is no filter that hides them.
     expect(document.querySelector("[data-guide-bar]")).toBeNull();
     await world.brings(TOLD);
-    expect(page()).toBe("What is new here has its stops now");
+    expect(page()).toBe("What is new has its stops now");
     expect(notice()).toBeNull();
     await press(/^Go to it/);
     expect(whereabouts()).toBe("first src/c.ts");
@@ -1522,7 +1666,7 @@ describe("after a push", () => {
     await openRow("New since this walkthrough");
     expect(whereabouts()).toBe("new-c1 src/c.ts");
     await tell();
-    expect(page()).toBe("What is new here is being put into stops…");
+    expect(page()).toBe("What is new is being put into stops…");
     expect(has("Back to the walkthrough")).toBe(false);
     expect(has(/^Back to your place/)).toBe(true);
     await markHere();
@@ -1548,14 +1692,14 @@ describe("after a push", () => {
     expect(whereabouts()).toBe("first src/c.ts");
   });
 
-  it("has them wait for the lines they asked about, whatever another push brings", async () => {
+  it("leads to what was told of theirs, and never to what a later push brought", async () => {
     const world = await askedAtNew();
     await world.brings(TOLD);
     await world.ends("done");
     const added = walkStop("new", [restOfA], { kind: "new", title: "New since this walkthrough" });
     await world.becomes({ ...TOLD, last: [added], push: { added: 3, gone: 0, old: 0 } });
     expect(titles()).toContain("New since this walkthrough");
-    expect(page()).toBe("What is new here has its stops now");
+    expect(page()).toBe("What is new has its stops now");
     expect(whereabouts()).toBe("new-c1 src/c.ts");
     await markHere();
     expect(whereabouts()).toBe("first src/c.ts");
@@ -1566,7 +1710,7 @@ describe("after a push", () => {
     act(() => setFileFilterQuery("a.ts"));
     await world.brings(TOLD);
     await world.ends("done");
-    expect(page()).toBe("What is new here has its stops now, but your filter hides them");
+    expect(page()).toBe("What is new has its stops now, but your filter hides all of them");
     await press(/^Show all files/);
     await press(/^Go to it/);
     expect(whereabouts()).toBe("first src/c.ts");
@@ -1622,6 +1766,10 @@ describe("after a push", () => {
     expect(endPage()).toContain("You are through what is new so far");
     await world.ends("failed", { kind: "error", message: "There is no credit left." });
     expect(endPage()).toContain("Not all that is new could be told");
+    // Another push does not take the reason from who asks for it.
+    const added = walkStop("new", [restOfA], { kind: "new", title: "New since this walkthrough" });
+    const parts = [...AFTER_TWO.parts, walkPart("q", [FIRST])];
+    await world.becomes({ parts, last: [added], push: { added: 3, gone: 0, old: 0 } });
     await press("See why");
     expect(document.activeElement?.textContent).toContain("There is no credit left.");
     await press(/^Back to your place/);
@@ -1638,7 +1786,7 @@ describe("after a push", () => {
     const world = await askedAtNew();
     act(() => setFileFilterQuery("c/c.ts"));
     await walkSettled();
-    expect(page()).toBe("What is new here is being put into stops…");
+    expect(page()).toBe("What is new is being put into stops…");
     expect(has("Back to the walkthrough")).toBe(false);
     await world.brings(TOLD);
     await world.ends("done");
@@ -1646,12 +1794,58 @@ describe("after a push", () => {
     expect(whereabouts()).toBe("first src/c.ts");
   });
 
-  it("takes them to what no stop has, when theirs came to nothing", async () => {
-    const world = await askedAtNew();
-    await world.ends("failed", { kind: "error", message: "There is no credit left." });
-    expect(page()).toBe("What is new here got no stop of its own");
-    await press(/^Go to Unplaced changes/);
-    expect(whereabouts()).toBe("unplaced src/c.ts");
+  it.each([false, true])(
+    "says that theirs got no stops, and why, with another push waiting: %s",
+    async (isPushed) => {
+      const world = await askedAtNew();
+      if (isPushed) {
+        const added = { ...NEW, files: [restOfA] };
+        await world.becomes({ ...PUSHED, last: [added], push: { added: 3, gone: 0, old: 0 } });
+      }
+      await world.ends("failed", { kind: "error", message: "There is no credit left." });
+      expect(page()).toBe("What is new got no stops");
+      fireEvent.click(
+        within(document.querySelector("[data-walk-gone]")!.parentElement!).getByRole("button", {
+          name: "See why",
+        }),
+      );
+      await walkSettled();
+      expect(document.activeElement?.textContent).toContain("There is no credit left.");
+      expect(whereabouts()).toBe("new-c1 src/c.ts");
+      await markHere();
+      expect(whereabouts()).toBe("one src/a.ts");
+    },
+  );
+
+  it("has the way back to their place there, whatever the filter shows", async () => {
+    await pushed();
+    await openRow("New since this walkthrough");
+    await tell();
+    act(() => setFileFilterQuery("nothing"));
+    await walkSettled();
+    expect(page()).toBe("What is new is being put into stops…");
+    expect(has(/^Back to your place/)).toBe(true);
+    expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    await change(LOADING);
+    expect(page()).toBe("The change is still loading…");
+    expect(has(/^Back to/)).toBe(false);
+    await change({ commitsLoading: false });
+    act(() => setFileFilterQuery(""));
+    await press(/^Back to your place/);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("leads to the first of theirs that is not reviewed yet", async () => {
+    const world = await pushed();
+    await markHere();
+    act(() => goToStep("new-c1\0src/c.ts"));
+    await walkSettled();
+    await tell();
+    const again = walkStop("again", ONE.files);
+    const parts = [walkPart("p", [TWO]), walkPart("q", [again, SECOND])];
+    await world.brings({ parts, last: [], push: null });
+    await press(/^Go to it/);
+    expect(whereabouts()).toBe("second src/c.ts");
   });
 
   it("says of one that comes while what is new is told, and tells that after it", async () => {
@@ -1778,4 +1972,107 @@ describe("after a push", () => {
     // 4 of the 8 lines.
     expect(side()).toContain("2 stops so far, 50% of the change");
   });
+});
+
+describe("what is offered under the list", () => {
+  const KINDS = [
+    "none",
+    "running",
+    "at a limit with stops",
+    "failed empty",
+    "failed empty and closed",
+  ] as const;
+  type Other = (typeof KINDS)[number];
+  const TELL = "Walk me through what's new";
+  const NEW = walkStop("new", THREE.files, { kind: "new", title: "New since this walkthrough" });
+  const PUSHED = { parts: AFTER_TWO.parts, last: [NEW], push: { added: 4, gone: 0, old: 0 } };
+  const OTHERS: Record<Other, (world: WritingWorld) => Promise<void>> = {
+    none: async () => {},
+    running: async (world) => void (await world.beginsElsewhere()),
+    "at a limit with stops": async (world) => {
+      await world.beginsElsewhere(AFTER_TWO);
+      await world.ends("limit");
+    },
+    "failed empty": async (world) => {
+      await world.beginsElsewhere();
+      await world.ends("failed", { kind: "error", message: "It broke." });
+    },
+    "failed empty and closed": async (world) => {
+      await world.beginsElsewhere();
+      await world.ends("failed", { kind: "error", message: "It broke." });
+      closeNotice();
+      await walkSettled();
+    },
+  };
+
+  /** What can be pressed there; the main one with a star. */
+  const offered = (): string[] =>
+    [...document.querySelectorAll<HTMLButtonElement>("[data-walk-next] button:enabled")].map(
+      (one) => `${one.textContent}${one.dataset["variant"] === "primary" ? "*" : ""}`,
+    );
+
+  /** With no walkthrough and with one that is done; for each without a push, and with one. */
+  const OFFERS: Record<Other, { nothing: [string[], string[]]; done: [string[], string[]] }> = {
+    none: {
+      nothing: [["Walk me through it*"], ["Walk me through it*"]],
+      done: [[], [`${TELL}*`]],
+    },
+    running: { nothing: [["Stop"], ["Stop"]], done: [["Stop"], ["Stop"]] },
+    // Without another one, it is the one on screen.
+    "at a limit with stops": {
+      nothing: [["Continue*"], ["Close", `${TELL}*`]],
+      done: [["Show the new one*"], [TELL, "Show the new one*"]],
+    },
+    "failed empty": {
+      nothing: [
+        ["Try again*", "Close"],
+        ["Try again*", "Close"],
+      ],
+      done: [
+        ["Try again*", "Keep the old one"],
+        ["Keep the old one", `${TELL}*`],
+      ],
+    },
+    "failed empty and closed": {
+      nothing: [["Walk me through it*"], ["Walk me through it*"]],
+      done: [[], [`${TELL}*`]],
+    },
+  };
+
+  const CASES = (["nothing", "done"] as const).flatMap((own) =>
+    KINDS.flatMap((other) =>
+      [false, true].flatMap((isPushed) =>
+        [false, true].map((isFailed) => ({ own, other, isPushed, isFailed })),
+      ),
+    ),
+  );
+
+  it.each(CASES)(
+    "own $own, another $other, a push waiting $isPushed, the list failed $isFailed",
+    async ({ own, other, isPushed, isFailed }) => {
+      const world = own === "done" ? await startWritten() : await open();
+      await OTHERS[other](world);
+      const shown = own === "done" || other === "at a limit with stops";
+      if (isPushed && shown) await world.becomes(PUSHED, "c1");
+      if (isFailed) {
+        world.ai.next("conversations", broken, "GET");
+        await world.heard();
+      }
+      const isRunning = other === "running";
+      const expected = isFailed
+        ? ["Try again*", ...(isRunning ? ["Stop"] : [])]
+        : OFFERS[other][own][isPushed ? 1 : 0];
+      expect(offered()).toEqual(expected);
+      // One thing to do next: there, or by the bar of the walkthrough, or it is waited for.
+      const main = offered().filter((one) => one.endsWith("*"));
+      const bar = document.querySelector("[data-guide-bar] [data-variant=primary]");
+      expect(main.length === 1 || (main.length === 0 && (isRunning || bar !== null))).toBe(true);
+      expect(offered().includes("Stop")).toBe(isRunning);
+      if (!isFailed) return;
+      const before = paid(world);
+      expect(notice() ?? "").not.toContain(TELL);
+      await press("Try again");
+      expect(paid(world)).toEqual(before);
+    },
+  );
 });

@@ -446,11 +446,11 @@ export const isConversationGone = (error: Error | null): boolean =>
 export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
 
-/** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
 /** Whether purr stopped reading the commits of the change, which only a refresh begins again. */
 export const isCommitsUnread = (error: Error | null): boolean =>
   error instanceof ApiError && error.code === "ai-commits-unread";
 
+/** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
 export const aiErrorText = (error: Error): string => {
   if (isViewChanged(error))
     return "The pull request was refreshed meanwhile, so nothing was asked.";
@@ -850,6 +850,10 @@ export const replyToAi = (reply: AiReply): Promise<AiStarted> => {
   );
 };
 
+/** Whether it was refused while something else is being written. */
+export const isTurnRunning = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-turn-running";
+
 /** Whether a start was refused because the page showed another view than the one served by now. */
 export const isViewChanged = (error: Error | null): boolean =>
   isSnapshotChangedError(error) || (error instanceof ApiError && error.code === "ai-view-changed");
@@ -930,10 +934,7 @@ export const useStopAiTurn = (
       ),
   });
 
-/**
- * Says that the reader saw how a turn ended. They have gone on by then: a purr that did not hear it
- * is told again a few times, and nothing is said of that.
- */
+/** Says that the reader saw how a turn ended. */
 export const useSeenAi = ({
   ref,
   incarnation,
@@ -947,7 +948,6 @@ export const useSeenAi = ({
         { turn } satisfies AiSeenBody,
         captureWriteBinding(prKey(ref)),
       ),
-    retry: (failures, error) => failures < 3 && !isConversationGone(error),
     onSuccess: () =>
       client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
   });

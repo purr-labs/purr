@@ -138,8 +138,8 @@ const Bar = ({
   </div>
 );
 
-const BackToPlace = (): ReactNode => (
-  <Button onClick={backToPlace}>
+export const BackToPlace = ({ disabled = false }: { disabled?: boolean }): ReactNode => (
+  <Button disabled={disabled} onClick={backToPlace}>
     Back to your place <Kbd variant="subtle">{shortcutText("pr.backToPlace")}</Kbd>
   </Button>
 );
@@ -194,6 +194,9 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
       </Bar>
     );
   }
+  const at = stopOfPanel();
+  // The page of a stop that is there no more says what became of it, with all there is to do.
+  if (!isAtEnd && at !== undefined && stopAt(view.walk, at) === null) return null;
   // Past the last new stop, the place they came from is still kept.
   if (view.steps.length === 0 || (isAtEnd && state.place === null)) return null;
   const kept = view.steps.find(({ id }) => id === state.place?.step);
@@ -218,7 +221,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         {state.place === null ? (
           <Button onClick={backToPlace}>Back to the walkthrough</Button>
         ) : (
-          <BackToPlace />
+          <BackToPlace disabled={isAtEnd && !isCurrent} />
         )}
         <Spacer />
         {mark !== null && to !== null && (
@@ -235,10 +238,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
 
   // The filter hides the file the reader was at, or more is written and this may get a stop.
   if (step === null || guide === null) {
-    const stop = stopOfPanel();
-    // Its page says what became of it, and where to go.
-    if (stop !== undefined && stopAt(view.walk, stop) === null) return null;
-    const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop.id);
+    const isYetToCome = at !== undefined && isYetToBePlaced(view.walk, at.id);
     return (
       <Bar>
         <span className={placeClass}>

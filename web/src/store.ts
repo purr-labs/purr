@@ -172,7 +172,6 @@ import {
   type WalkSeen,
   type WalkState,
 } from "./lib/walkState.ts";
-import type { KnownEnd } from "./lib/walkKnown.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -426,8 +425,8 @@ export interface PrSnapshot {
   walks: Readonly<Record<string, WalkState>>;
   /** What they did about having one written, by scope. Session only: the server has the rest. */
   walkAsks: Readonly<Record<string, WalkAsk>>;
-  /** How walkthroughs of any scope ended that the reader knows of (`closeNotice`). */
-  walkKnown: readonly KnownEnd[];
+  /** What they closed of what they were told of them, in any scope (`isClosed`). */
+  walkKnown: readonly string[];
   /** What each panel on a stop has on screen, noted at rest and only for a picture that says it. */
   walkSeen: Readonly<Record<string, WalkSeen>>;
   /** The pictures each panel on a stop offers for the step it is at. */

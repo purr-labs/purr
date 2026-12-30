@@ -263,6 +263,14 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
+      const isRunning = server.conversations.some(
+        (one) =>
+          one.feature === "walkthrough" &&
+          one.feature === body["feature"] &&
+          sameScope(one.scope, typeof body["scope"] === "string" ? body["scope"] : null) &&
+          runs(one),
+      );
+      if (isRunning) return json({ error: ONE_RUNS, code: "ai-turn-running" }, 409);
       begun = Math.max(begun, server.conversations.length) + 1;
       const id = `c${String(begun)}`;
       const question = body.question ?? null;
