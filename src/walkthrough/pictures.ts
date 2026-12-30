@@ -45,9 +45,9 @@ export const MOST = {
  */
 export const plainText = z
   .string()
-  .trim()
+  .overwrite((text) => text.replace(/\s+/g, " ").trim())
   .refine(
-    (text) => !/[^\P{Cc}\s]|[\u202a-\u202e\u2066-\u2069]/u.test(text),
+    (text) => !/[\p{Cc}\p{Bidi_Control}]|^[\p{Default_Ignorable_Code_Point} ]+$/u.test(text),
     "It has characters that cannot be seen. Write it without them.",
   );
 
