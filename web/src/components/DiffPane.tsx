@@ -10407,10 +10407,22 @@ const BaselineMarker = ({
   );
 };
 
-export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
+/**
+ * What a narrower scope shows. In a stop of a walkthrough only when its lines may be more than its
+ * own: the list of scopes says the rest, and the room is the code's.
+ */
+export const ScopeContextBanner = ({
+  scope,
+  isStop = false,
+}: {
+  scope: string;
+  isStop?: boolean;
+}): ReactNode => {
   const session = useSession().data;
   const parsed = parseScope(scope);
   const baseRefName = session?.pr.baseRefName ?? "the base branch";
+  const isLeftOut = (baseline: ScopeBaseline | undefined): boolean =>
+    isStop && baseline !== "approximate";
   const since = parsed?.kind === "since" ? parsed.oid : null;
   if (since !== null) {
     const commit = session?.commits.find((c) => c.oid === since);
@@ -10424,6 +10436,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
       (session?.lastReview?.reviewedOid === since
         ? session?.lastReview?.baselineReason
         : undefined);
+    if (isLeftOut(baseline)) return null;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
@@ -10444,6 +10457,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
     const fromShort = fromCommit?.short ?? parsed.from.slice(0, 7);
     const toShort = toCommit?.short ?? parsed.to.slice(0, 7);
     const rangeView = rangeViewOf(session, scope);
+    if (isLeftOut(rangeView?.baseline)) return null;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
@@ -10476,6 +10490,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
     (c) => c.oid === scope || (parsed?.kind === "commit" && c.oid === parsed.oid),
   );
   if (commit) {
+    if (isLeftOut(commit.baseline)) return null;
     const isHeadCommit = commit.oid === session?.head;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
@@ -11488,7 +11503,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           return (
             <>
               <PlaceBlock>
-                <ScopeContextBanner scope={scope} />
+                <ScopeContextBanner scope={scope} isStop={stop !== undefined} />
               </PlaceBlock>
               <FolderDiff dir={dir} stop={stop} active={active} panelId={panelId} />
             </>

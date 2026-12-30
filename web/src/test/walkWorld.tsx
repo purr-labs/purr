@@ -178,6 +178,7 @@ export const walkWorld = (
       : {
           commits: [
             makeCommit({
+              baseline: over.session?.commits?.[0]?.baseline ?? "exact",
               oid: ofCommit.revs.right,
               left: ofCommit.revs.left,
               files: commitFiles(),
