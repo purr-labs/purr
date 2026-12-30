@@ -4,6 +4,7 @@
 // compares the medians to perf/budgets.json (`check`) or to another ref (`--base`).
 //   bun perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
 //   bun perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
+//   bun perf/perf.mjs gate --base <ref> [--shard <n>]   (the Perf workflow's check)
 //   bun perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
 import cp from "node:child_process";
 import crypto from "node:crypto";
@@ -17,6 +18,7 @@ import { distMatchesSources } from "../grammars/inputs.ts";
 import { verifyGrammars } from "../grammars/verify.ts";
 import { bootFixture, isolatedEnv } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
+import { SHARDS } from "./shards.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -157,7 +159,7 @@ export const measure = async ({ root, runs, only, budgets }) => {
   });
   const samples = {};
   try {
-    for (const scenario of SCENARIOS.filter((s) => !only || s.name === only)) {
+    for (const scenario of scenariosNamed(only)) {
       samples[scenario.name] = {};
       const started = Date.now();
       let run = 0;
@@ -251,6 +253,75 @@ export const samplePair = async ({ head, base, runs, only }) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   return samples;
+};
+
+/**
+ * Metrics that depend on how fast the machine is. The rest (drift, counts of
+ * rows and requests, memory, estimates) read the same on any.
+ */
+export const isTiming = (metric) =>
+  metric.endsWith("Ms") ||
+  ["taskMsPerPress", "longFrames", "droppedFrames", "maxGapFrames"].includes(metric);
+
+/** How often a run of `head` is worse than a run of `base`, over every pair of them; a tie is half. */
+export const shareWorse = (head, base) => {
+  let worse = 0;
+  for (const h of head) for (const b of base) worse += h > b ? 1 : h === b ? 0.5 : 0;
+  return worse / (head.length * base.length);
+};
+
+/**
+ * Whether `head` is slower than `base`, measured side by side, rather than on
+ * a slow or busy machine: its median by more than 5%, and in at least 85% of
+ * the pairs of runs. For ten runs a side of the same code, chance reaches
+ * that share about once in 200. Without base runs nothing excuses the head.
+ */
+export const isSlower = (head, base) =>
+  base.length === 0 || (median(head) > 1.05 * median(base) && shareWorse(head, base) >= 0.85);
+
+const PAIRED_RUNS = 10;
+
+/**
+ * The gate for a machine whose speed is not known, as CI's runners. First the
+ * plain check: every median against its budget. A metric that is not a timing
+ * must hold there. A timing over its budget may only mean a slow runner, so
+ * its scenario is measured again beside `baseRef` on this machine, and fails
+ * if it is over the budget again and slower than the base.
+ */
+const gate = async ({ baseRef, only, budgets }) => {
+  const names = scenariosNamed(only).map((scenario) => scenario.name);
+  const own = Object.fromEntries(
+    names.filter((name) => budgets[name]).map((name) => [name, budgets[name]]),
+  );
+  const head = await measure({ root: ROOT, runs: 5, only, budgets });
+  const rows = compareToBudgets(medians(head), own);
+  printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
+  const over = rows.filter((row) => !row.ok);
+  const retried = over.filter((row) => isTiming(row.metric) && !Number.isNaN(row.value));
+  let ok = retried.length === over.length;
+  if (!ok || retried.length === 0) return ok;
+
+  console.log(`\nOver budget, maybe for a slow runner: measuring again beside ${baseRef}`);
+  const again = [...new Set(retried.map((row) => row.scenario))].join(",");
+  const pairs = await withBaseCheckout(baseRef, (dir) =>
+    samplePair({ head: ROOT, base: dir, runs: PAIRED_RUNS, only: again }),
+  );
+  console.log(`PERF-SAMPLES ${JSON.stringify(pairs)}`);
+  for (const { scenario, metric, budget } of retried) {
+    const [headRuns, baseRuns] = ["head", "base"].map((side) =>
+      pairs[scenario][side].map((run) => run[metric]).filter((value) => value !== undefined),
+    );
+    const threw = headRuns.length < PAIRED_RUNS;
+    const slower = threw || (median(headRuns) > budget && isSlower(headRuns, baseRuns));
+    const baseText = baseRuns.length > 0 ? median(baseRuns).toFixed(1) : "nothing";
+    printRows([{ ok: !slower, scenario, metric }], () =>
+      threw
+        ? "threw"
+        : `${median(headRuns).toFixed(1)} beside ${baseText} for the base (budget ${budget}), worse in ${(100 * (baseRuns.length > 0 ? shareWorse(headRuns, baseRuns) : 1)).toFixed(0)}%`,
+    );
+    ok &&= !slower;
+  }
+  return ok;
 };
 
 const medians = (samples) =>
@@ -508,6 +579,20 @@ const main = async () => {
     return;
   }
   const baseRef = arg("--base", undefined);
+  if (command === "gate") {
+    const shard = arg("--shard", undefined);
+    if (!baseRef || (shard !== undefined && !SHARDS[shard - 1])) {
+      throw new Error(`usage: perf.mjs gate --base <ref> [--shard 1-${SHARDS.length}]`);
+    }
+    await takeMachineLock();
+    const ok = await gate({
+      baseRef,
+      only: shard === undefined ? only : SHARDS[shard - 1].join(","),
+      budgets: JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8")),
+    });
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
   const jsonOut = arg("--json", undefined);
   // A plain check of content that passed before is not run again (unless
   // --fresh); a plain check that passes is recorded either way.
@@ -561,7 +646,7 @@ const main = async () => {
   }
   if (command !== "check")
     throw new Error(
-      "usage: perf.mjs run|check [--runs N (5)] [--only s] [--base ref] [--heap s] [--fresh]",
+      "usage: perf.mjs run|check|gate [--runs N (5)] [--only s] [--base ref] [--heap s] [--fresh]",
     );
   const scenarioBudgets = only ? (budgets[only] ? { [only]: budgets[only] } : {}) : budgets;
   const rows = compareToBudgets(result, scenarioBudgets);

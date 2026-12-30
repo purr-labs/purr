@@ -1,4 +1,4 @@
-# TEMPORARY: measures the runners' noise for the perf gate. Removed before merge.
+# TEMPORARY: the perf gate's false alarms and catches. Removed before merge.
 name: Perf calibration
 on:
   push:
@@ -12,69 +12,65 @@ defaults:
   run:
     shell: bash
 jobs:
-  sample:
-    name: ${{ matrix.group.name }} (${{ matrix.rep }})
+  same:
+    name: same code, shard ${{ matrix.shard }} (${{ matrix.rep }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 11
       matrix:
-        rep: [1, 2]
-        group:
-          - { name: scroll-a, only: "single-full-scroll,markdown-scroll,find-scroll,hover-scroll" }
-          - { name: scroll-b, only: "folder-full-scroll,artifacts-large-markdown,hold-next" }
-          - {
-              name: switch,
-              only: "context-switch,prefetch-full,time-to-colour,artifacts-initial-load",
-            }
-          - {
-              name: step,
-              only: "artifacts-commit-stepping,artifacts-commit-stepping-control,request-focus",
-            }
-          - {
-              name: exact-a,
-              only: "folder-unmeasured-scroll,single-unmeasured-scroll,folder-estimate,single-estimate,folder-gate-above",
-            }
-          - {
-              name: exact-b,
-              only: "memory-tabs,artifacts-inspector-drift,search-dock-drift,conversation-drift",
-            }
-    steps:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps: &steps
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: $/.github/actions/setup
-      - id: grammars-cache
-        uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: grammars/dist
+          fail-on-cache-miss: true
           key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
-      - if: steps.grammars-cache.outputs.cache-hit != 'true'
-        run: bun run build:grammars
-      - run: bun run build:web:perf
-      - run: lscpu | grep -E 'Model name|^CPU\(s\)'; google-chrome --version
-      - run: bun perf/perf.mjs sample --runs 5 --only "$ONLY"
+      - if: matrix.slow
+        run: bun perf/slowRows.ts "$SLOW"
         env:
-          ONLY: ${{ matrix.group.only }}
+          SLOW: ${{ matrix.slow }}
+      - run: bun run build:web:perf
+      - run: lscpu | grep 'Model name'
+      - run: bun perf/perf.mjs gate --base HEAD --shard "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+  slowed:
+    name: rows ${{ matrix.slow }} ms slower, shard ${{ matrix.shard }} (${{ matrix.rep }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        rep: [1, 2]
+        slow: ["0.3", "1"]
+        shard: [2, 5, 6, 7]
+    steps: *steps
   server:
     name: server budgets (${{ matrix.rep }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        rep: [1, 2]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
-      - id: grammars-cache
-        uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: grammars/dist
+          fail-on-cache-miss: true
           key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
-      - if: steps.grammars-cache.outputs.cache-hit != 'true'
-        run: bun run build:grammars
       - run: bun run test:perf

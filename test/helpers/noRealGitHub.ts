@@ -9,10 +9,9 @@ import { processTmpDir } from "./tmp.ts";
 import { installCurrentClient } from "./currentClient.ts";
 
 // 0. Git exports its repository-location and config variables to hooks, and
-// `-C` does not override them: a suite run from a hook (pre-push runs
-// test:perf) would point every fixture's git at the repository being
-// pushed, and commit, reset and rebase there, or run the caller's hooks
-// inside fixtures. Tests never mean an enclosing repository. The list is
+// `-C` does not override them: a suite run from a hook would point every
+// fixture's git at the hook's repository, and commit, reset and rebase there,
+// or run the caller's hooks inside fixtures. Tests never mean an enclosing repository. The list is
 // `git rev-parse --local-env-vars` (git 2.43) plus what hooks also get
 // (`GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`) and the numbered config pairs.
 for (const key of [

@@ -1,0 +1,127 @@
+# Measures a pull request against the performance budgets (perf/budgets.json,
+# test/*.perf.ts), split over parallel runners. It runs on a pull request with
+# the `perf` label that has none above it in its stack: the top holds every
+# layer, so one run answers for the whole stack. To measure another one (the
+# highest layer of a partial merge, say), start it by hand on its branch:
+#
+#   gh workflow run perf.yml --ref <branch>
+#
+# Nothing here decides a merge. The required `perf` status is written by
+# perf-gate.yml, from the `perf verdict` job below; a run that measured nothing
+# leaves that status pending.
+name: Perf
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# A push replaces the run it outdates. Another label changes nothing, so its
+# event gets a group of its own rather than cancelling a measurement.
+concurrency:
+  group: >-
+    perf-${{ github.event.action == 'labeled' && github.event.label.name != 'perf'
+    && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: whether to measure
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (contains(github.event.pull_request.labels.*.name, 'perf')
+      && (github.event.action != 'labeled' || github.event.label.name == 'perf'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      measure: ${{ steps.plan.outputs.measure }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The head itself, which the status is for, not its merge into the base.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: $/.github/actions/setup
+      - id: plan
+        run: bun scripts/perfGate.ts plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  scenarios:
+    name: scenarios (${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.measure == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # SHARDS in perf/shards.mjs names each one's scenarios.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The head itself, which the status is for, not its merge into the base.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The commit the branch left main at is measured beside its head.
+          fetch-depth: 0
+      - uses: $/.github/actions/setup
+      - id: grammars-cache
+        uses: actions/cache@v6
+        with:
+          path: grammars/dist
+          key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
+      - if: steps.grammars-cache.outputs.cache-hit != 'true'
+        run: bun run build:grammars
+      - run: bun run build:web:perf
+      - run: bun perf/perf.mjs gate --base "$(git merge-base HEAD origin/main)" --shard "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+
+  server:
+    name: server CPU budgets
+    needs: plan
+    if: needs.plan.outputs.measure == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The head itself, which the status is for, not its merge into the base.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: $/.github/actions/setup
+      - id: grammars-cache
+        uses: actions/cache@v6
+        with:
+          path: grammars/dist
+          key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
+      - if: steps.grammars-cache.outputs.cache-hit != 'true'
+        run: bun run build:grammars
+      - run: bun run test:perf
+
+  # perf-gate.yml reads this job by its name (VERDICT_JOB in scripts/perfGate.ts).
+  verdict:
+    name: perf verdict
+    needs: [plan, scenarios, server]
+    if: always() && !cancelled() && needs.plan.outputs.measure == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every measurement passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
