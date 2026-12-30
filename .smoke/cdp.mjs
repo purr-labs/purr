@@ -21,6 +21,14 @@ export async function getFreePort() {
 // Chrome need a longer timeout than this.
 const LAUNCH_TIMEOUT_MS = 30_000;
 
+/** Chrome ended, or dropped the connection, while it was being driven. */
+export class ChromeGoneError extends Error {
+  constructor() {
+    super("Chrome went away");
+    this.name = "ChromeGoneError";
+  }
+}
+
 export class ChromeClient {
   static async launch(chromeProfileDir, options = {}) {
     fs.mkdirSync(chromeProfileDir, { recursive: true });
@@ -109,7 +117,14 @@ export class ChromeClient {
     this.nextId = 1;
     this.pending = new Map();
     this.eventListeners = new Set();
+    this.gone = false;
 
+    // Without this a command Chrome never answers, having crashed, waits forever.
+    this.ws.addEventListener("close", () => {
+      this.gone = true;
+      for (const { reject } of this.pending.values()) reject(new ChromeGoneError());
+      this.pending.clear();
+    });
     this.ws.addEventListener("message", (evt) => {
       const msg = JSON.parse(evt.data);
       if (msg.id && this.pending.has(msg.id)) {
@@ -126,6 +141,10 @@ export class ChromeClient {
 
   send(method, params = {}, sessionId) {
     return new Promise((resolve, reject) => {
+      if (this.gone) {
+        reject(new ChromeGoneError());
+        return;
+      }
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
       const payload = { id, method, params };
@@ -142,8 +161,11 @@ export class ChromeClient {
 
   async close() {
     this.ws.close();
-    this.proc.kill("SIGTERM");
-    await new Promise((resolve) => this.proc.on("exit", resolve));
+    if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      const exited = new Promise((resolve) => this.proc.once("exit", resolve));
+      this.proc.kill("SIGTERM");
+      await exited;
+    }
     try {
       fs.rmSync(this.profileDir, { recursive: true, force: true });
     } catch {}

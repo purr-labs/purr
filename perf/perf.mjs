@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
+import { ChromeClient, ChromeGoneError, getFreePort } from "../.smoke/cdp.mjs";
 import { distMatchesSources } from "../grammars/inputs.ts";
 import { verifyGrammars } from "../grammars/verify.ts";
 import { bootFixture, isolatedEnv } from "./fixture.mjs";
@@ -240,6 +240,7 @@ export const samplePair = async ({ head, base, runs, only, enough }) => {
             delete metrics.heapProfile;
             kept[side].push(metrics);
           } catch (error) {
+            if (error instanceof ChromeGoneError) throw error;
             console.error(`perf: ${scenario.name} (${side}) threw: ${error.message}`);
             kept[side].push({ error: error.message });
           }
@@ -289,9 +290,26 @@ const PAIRED_RUNS = 10;
 const valuesOf = (runs, metric) =>
   runs.map((run) => run[metric]).filter((value) => value !== undefined);
 
-/** Whether six pairs already show `head` no slower: far from the share `isSlower` needs. */
-export const isClearlyNotSlower = (head, base) =>
-  head.length >= 6 && base.length >= 6 && shareWorse(head, base) < 0.6;
+/**
+ * Whether six pairs already settle it: `head` is far from the share `isSlower`
+ * needs, or slower in every one of them (about 1 in 900 by chance).
+ */
+export const isSettled = (head, base) => {
+  if (head.length < 6 || base.length < 6) return false;
+  const share = shareWorse(head, base);
+  return share < 0.6 || (share === 1 && isSlower(head, base));
+};
+
+/** `measuring`, once more if Chrome crashed in it: about one job in 400 on CI's runners. */
+export const againIfChromeGoes = async (measuring) => {
+  try {
+    return await measuring();
+  } catch (error) {
+    if (!(error instanceof ChromeGoneError)) throw error;
+    console.error("perf: Chrome went away; measuring once more");
+    return await measuring();
+  }
+};
 
 /**
  * The gate for a machine whose speed is not known, as CI's runners. First the
@@ -305,7 +323,7 @@ const gate = async ({ baseRef, only, budgets }) => {
   const own = Object.fromEntries(
     names.filter((name) => budgets[name]).map((name) => [name, budgets[name]]),
   );
-  const head = await measure({ root: ROOT, runs: 5, only, budgets });
+  const head = await againIfChromeGoes(() => measure({ root: ROOT, runs: 5, only, budgets }));
   const rows = compareToBudgets(medians(head), own);
   printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
   const over = rows.filter((row) => !row.ok);
@@ -316,19 +334,21 @@ const gate = async ({ baseRef, only, budgets }) => {
   console.log(`\nOver budget, maybe for a slow runner: measuring again beside ${baseRef}`);
   const again = [...new Set(retried.map((row) => row.scenario))].join(",");
   const pairs = await withBaseCheckout(baseRef, (dir) =>
-    samplePair({
-      head: ROOT,
-      base: dir,
-      runs: PAIRED_RUNS,
-      only: again,
-      enough: (scenario, kept) =>
-        !kept.head.some((run) => run.error) &&
-        retried
-          .filter((row) => row.scenario === scenario)
-          .every(({ metric }) =>
-            isClearlyNotSlower(valuesOf(kept.head, metric), valuesOf(kept.base, metric)),
-          ),
-    }),
+    againIfChromeGoes(() =>
+      samplePair({
+        head: ROOT,
+        base: dir,
+        runs: PAIRED_RUNS,
+        only: again,
+        enough: (scenario, kept) =>
+          !kept.head.some((run) => run.error) &&
+          retried
+            .filter((row) => row.scenario === scenario)
+            .every(({ metric }) =>
+              isSettled(valuesOf(kept.head, metric), valuesOf(kept.base, metric)),
+            ),
+      }),
+    ),
   );
   console.log(`PERF-SAMPLES ${JSON.stringify(pairs)}`);
   for (const { scenario, metric, budget } of retried) {

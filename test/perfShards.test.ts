@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { ChromeClient, ChromeGoneError } from "../.smoke/cdp.mjs";
 import {
-  isClearlyNotSlower,
+  againIfChromeGoes,
+  isSettled,
   isSlower,
   isTiming,
   scenariosNamed,
@@ -82,9 +84,44 @@ void test("without base runs a timing over its budget has no excuse", () => {
   assert.equal(shareWorse([1, 2], [1, 2]), 0.5);
 });
 
-void test("the second look stops early only when the head is clearly no slower", () => {
+void test("the second look stops early only when the outcome is clear", () => {
   const base = [100, 102, 98, 101, 99, 100];
-  assert.equal(isClearlyNotSlower([101, 99, 100, 98, 102, 100], base), true);
-  assert.equal(isClearlyNotSlower([101, 99, 100, 98, 102], base), false);
-  assert.equal(isClearlyNotSlower([103, 104, 99, 105, 101, 106], base), false);
+  assert.equal(isSettled([101, 99, 100, 98, 102, 100], base), true);
+  assert.equal(isSettled([101, 99, 100, 98, 102], base), false);
+  assert.equal(isSettled([103, 104, 99, 105, 101, 106], base), false);
+  assert.equal(isSettled([201, 220, 190, 240, 199, 230], base), true);
+  // Worse in every pair, but by less than counts as slower: not settled.
+  assert.equal(isSettled([103, 104, 103, 104, 103, 104], base), false);
+});
+
+void test("a crashed Chrome fails every waiting command, and is measured once more", async () => {
+  const ws = Object.assign(new EventTarget(), { send: () => {}, close: () => {} });
+  const chrome = new ChromeClient({ exitCode: 1, signalCode: null }, ws, 0, {}, "/nonexistent", []);
+  const waiting = chrome.send("Runtime.evaluate");
+  ws.dispatchEvent(new Event("close"));
+  await assert.rejects(waiting, ChromeGoneError);
+  await assert.rejects(chrome.send("Page.enable"), ChromeGoneError);
+  await chrome.close();
+
+  let tries = 0;
+  const crash = async () => {
+    if (++tries === 1) throw new ChromeGoneError();
+    return "measured";
+  };
+  assert.equal(await againIfChromeGoes(crash), "measured");
+  await assert.rejects(
+    againIfChromeGoes(async () => {
+      throw new ChromeGoneError();
+    }),
+    ChromeGoneError,
+  );
+  tries = 0;
+  await assert.rejects(
+    againIfChromeGoes(async () => {
+      tries++;
+      throw new Error("a scenario threw");
+    }),
+    /a scenario threw/,
+  );
+  assert.equal(tries, 1);
 });

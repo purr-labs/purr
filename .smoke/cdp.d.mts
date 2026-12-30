@@ -8,7 +8,18 @@ export interface CdpMessage {
   sessionId?: string;
 }
 
+/** Chrome ended, or dropped the connection, while it was being driven. */
+export class ChromeGoneError extends Error {}
+
 export class ChromeClient {
+  constructor(
+    proc: unknown,
+    ws: unknown,
+    port: number,
+    versionData: unknown,
+    profileDir: string,
+    args: string[],
+  );
   /** Called with every message Chrome sends, events from every session included. */
   eventListeners: Set<(message: CdpMessage) => void>;
   static launch(
