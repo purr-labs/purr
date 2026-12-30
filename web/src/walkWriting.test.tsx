@@ -629,6 +629,62 @@ describe("one that is written", () => {
     expect(whereabouts()).toBe("one src/a.ts");
   });
 
+  it("is back after one choice, however many new ones came to nothing", async () => {
+    const world = await startWritten();
+    for (const message of ["The first broke.", "The second broke."]) {
+      await pick("Write a new one");
+      await world.ends("failed", { kind: "error", message });
+    }
+    expect(side()).toContain("The second broke.");
+    await press("Keep the old one");
+    expect(side()).not.toContain("broke");
+    expect(has("Keep the old one")).toBe(false);
+    expect(world.written().map(({ id }) => id)).toEqual(["c1"]);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("says when what came to nothing could not be let go", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    await world.ends("failed", { kind: "error", message: "It broke." });
+    world.ai.next("conversations/c2", broken, "DELETE");
+    await press("Keep the old one");
+    expect(useUi.getState().toast?.message).toContain("Couldn't let go of the new walkthrough");
+    expect(side()).toContain("It broke.");
+    expect(has("Keep the old one")).toBe(true);
+  });
+
+  it("is deleted with one request, also what this page had not heard of, and nothing else", async () => {
+    const world = await startWritten();
+    const commit = "c".repeat(40);
+    // Begun elsewhere since the list was read; one of a commit is another view's.
+    const all = world.ai.conversations;
+    world.ai.conversations = [
+      ...all,
+      { ...all[0]!, id: "late" },
+      { ...all[0]!, id: "of-commit", scope: commit },
+      { ...all[0]!, id: "question", feature: "ask" },
+    ];
+    await pick("Delete");
+    expect(world.ai.asked.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    expect(world.ai.conversations.map(({ id }) => id)).toEqual(["of-commit", "question"]);
+    expect(has("Walk me through it")).toBe(true);
+    expect(notice()).toBeNull();
+  });
+
+  it("stays when it could not be deleted, which is said", async () => {
+    const world = await startWritten();
+    world.ai.next("conversations", broken, "DELETE");
+    await pick("Delete");
+    expect(useUi.getState().toast?.message).toContain("Couldn't delete the walkthrough");
+    expect(world.written()).toHaveLength(1);
+    await openWalkTab();
+    expect(whereabouts()).toBe("one src/a.ts");
+    // Deleted by another window after that, it is news.
+    await world.deletedElsewhere("c1");
+    expect(notice()).toContain("The walkthrough you were in was deleted");
+  });
+
   it("is deleted with all that were written before it, at the line the reader is at", async () => {
     const world = await startWritten();
     await pick("Write a new one");
