@@ -99,6 +99,7 @@ jobs:
           persist-credentials: false
           # The head itself, which the status is for, not its merge into the base.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: $/.github/actions/setup
       - id: grammars-cache
         uses: actions/cache@v6
@@ -107,7 +108,15 @@ jobs:
           key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
       - if: steps.grammars-cache.outputs.cache-hit != 'true'
         run: bun run build:grammars
-      - run: bun run test:perf
+      # Over a bound, maybe for a slow runner: again, with the commit the
+      # branch left main at beside it to compare the highlight pool with.
+      - run: |
+          bun run test:perf && exit
+          base="$RUNNER_TEMP/base"
+          git worktree add --detach "$base" "$(git merge-base HEAD origin/main)"
+          (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
+          cp -r grammars/dist "$base/grammars/dist"
+          PURR_PERF_BASE="$base" bun run test:perf
 
   # perf-gate.yml reads this job by its name (VERDICT_JOB in scripts/perfGate.ts).
   verdict:

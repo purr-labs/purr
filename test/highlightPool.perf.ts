@@ -3,16 +3,27 @@
 // TS, TSX, JS, Markdown, and JSON files of various sizes.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
 
 import { createDisposerScope } from "../src/cache.ts";
 import { HighlightService } from "../src/highlightService.ts";
+// @ts-expect-error — a plain .mjs module without types
+import { isSlower } from "../perf/perf.mjs";
 import { tmpDir } from "./helpers/tmp.ts";
 
 // Bounds from spec §9, measured on one machine on 2026-11-04 (medians of five
 // runs). highlight.js, the baseline, ran this corpus in ~800 ms and kept
 // 176 MB settled RSS; tree-sitter runs it in ~900 ms and keeps ~257 MB.
 const WALL_TIME_BOUND_MS = 1_500;
+
+/**
+ * CI's runners differ in speed by more than the bound's headroom. There, over the bound, the Perf
+ * workflow names a checkout of the base here, and the pool must not be slower than the base's,
+ * the two taking turns on this machine (`isSlower`, as for the diff-rendering timings).
+ */
+const BASE_ROOT = process.env.PURR_PERF_BASE;
+const PAIRED_RUNS = 10;
 
 // Settled RSS at most 150 MB above highlight.js's median (176 MB).
 const RSS_BOUND_BYTES = 326 * 1024 * 1024;
@@ -204,64 +215,87 @@ const settledRss = async (): Promise<number> => {
 /** RSS settles noisily (about ±50 MB per run on one machine), so bounds apply to medians. */
 const RUNS = 3;
 
+interface PoolRun {
+  wallMs: number;
+  peakRssBytes: number;
+  settledRssBytes: number;
+}
+
+/** Highlights the corpus cold: a fresh pool and cache. */
+const runPool = async (
+  t: TestContext,
+  Service: typeof HighlightService,
+  corpus: readonly CorpusItem[],
+): Promise<PoolRun> => {
+  const scope = createDisposerScope();
+  const service = new Service({ cacheDir: tmpDir(t, "purr-highlight-pool-perf-"), scope });
+  try {
+    // Peak RSS while the pool works (sampled); the settled figure is what it keeps.
+    let peakRssBytes = process.memoryUsage().rss;
+    const sampler = setInterval(() => {
+      peakRssBytes = Math.max(peakRssBytes, process.memoryUsage().rss);
+    }, 10);
+    const t0 = performance.now();
+    const results = await Promise.all(
+      corpus.map((item) => service.highlight(item.blob, item.language, async () => item.content)),
+    );
+    const wallMs = performance.now() - t0;
+    clearInterval(sampler);
+
+    for (const [i, item] of corpus.entries()) {
+      const lines = results[i];
+      assert.ok(
+        lines !== undefined && lines !== null,
+        `expected highlighted lines for ${item.blob}`,
+      );
+      assert.ok(lines.length > 0, `expected non-empty lines for ${item.blob}`);
+    }
+    results.length = 0;
+    return { wallMs, peakRssBytes, settledRssBytes: await settledRss() };
+  } finally {
+    await service.stop();
+    scope.dispose();
+  }
+};
+
 void test("highlight pool processes fixed corpus within time and memory bounds", async (t) => {
   const corpus = buildCorpus();
   const hasOver512Kb = corpus.some((item) => Buffer.byteLength(item.content, "utf8") > 512 * 1024);
   assert.ok(hasOver512Kb, "corpus must include at least one file > 512 KB");
 
-  const wallTimes: number[] = [];
-  const peaks: number[] = [];
-  const settled: number[] = [];
-  for (let run = 0; run < RUNS; run++) {
-    // A fresh pool and cache per run, so every run highlights cold.
-    const scope = createDisposerScope();
-    const service = new HighlightService({
-      cacheDir: tmpDir(t, "purr-highlight-pool-perf-"),
-      scope,
-    });
-    try {
-      // Peak RSS while the pool works (sampled); the settled figure is what it keeps.
-      let peakRssBytes = process.memoryUsage().rss;
-      const sampler = setInterval(() => {
-        peakRssBytes = Math.max(peakRssBytes, process.memoryUsage().rss);
-      }, 10);
-      const t0 = performance.now();
-      const results = await Promise.all(
-        corpus.map((item) => service.highlight(item.blob, item.language, async () => item.content)),
-      );
-      wallTimes.push(performance.now() - t0);
-      clearInterval(sampler);
-      peaks.push(peakRssBytes);
+  const runs: PoolRun[] = [];
+  for (let run = 0; run < RUNS; run++) runs.push(await runPool(t, HighlightService, corpus));
 
-      for (let i = 0; i < corpus.length; i++) {
-        const lines = results[i];
-        const item = corpus[i]!;
-        assert.ok(
-          lines !== undefined && lines !== null,
-          `expected highlighted lines for ${item.blob}`,
-        );
-        assert.ok(lines.length > 0, `expected non-empty lines for ${item.blob}`);
-      }
-      results.length = 0;
-      settled.push(await settledRss());
-    } finally {
-      await service.stop();
-      scope.dispose();
-    }
-  }
-
-  const wallTimeMs = median(wallTimes);
-  const rssBytes = median(settled);
+  const wallTimeMs = median(runs.map((run) => run.wallMs));
+  const rssBytes = median(runs.map((run) => run.settledRssBytes));
   t.diagnostic(
-    `corpus=${corpus.length} files runs=${RUNS} medians: wallTime=${wallTimeMs.toFixed(0)}ms peakRss=${mb(median(peaks))}MB settledRss=${mb(rssBytes)}MB`,
-  );
-
-  assert.ok(
-    wallTimeMs < WALL_TIME_BOUND_MS,
-    `median wall time ${wallTimeMs.toFixed(0)}ms exceeded bound ${WALL_TIME_BOUND_MS}ms`,
+    `corpus=${corpus.length} files runs=${RUNS} medians: wallTime=${wallTimeMs.toFixed(0)}ms peakRss=${mb(median(runs.map((run) => run.peakRssBytes)))}MB settledRss=${mb(rssBytes)}MB`,
   );
   assert.ok(
     rssBytes < RSS_BOUND_BYTES,
     `median settled process RSS ${mb(rssBytes)}MB exceeded bound ${mb(RSS_BOUND_BYTES)}MB`,
+  );
+
+  if (wallTimeMs >= WALL_TIME_BOUND_MS && BASE_ROOT !== undefined) {
+    const base: { HighlightService: typeof HighlightService } = await import(
+      join(BASE_ROOT, "src", "highlightService.ts")
+    );
+    const headMs: number[] = [];
+    const baseMs: number[] = [];
+    for (let run = 0; run < PAIRED_RUNS; run++) {
+      const turns = [
+        async () => headMs.push((await runPool(t, HighlightService, corpus)).wallMs),
+        async () => baseMs.push((await runPool(t, base.HighlightService, corpus)).wallMs),
+      ];
+      for (const turn of run % 2 === 0 ? turns : turns.toReversed()) await turn();
+    }
+    const text = `median wall time ${median(headMs).toFixed(0)}ms beside ${median(baseMs).toFixed(0)}ms for the base`;
+    t.diagnostic(text);
+    assert.ok(!isSlower(headMs, baseMs), `${text}: slower, and over ${WALL_TIME_BOUND_MS}ms`);
+    return;
+  }
+  assert.ok(
+    wallTimeMs < WALL_TIME_BOUND_MS,
+    `median wall time ${wallTimeMs.toFixed(0)}ms exceeded bound ${WALL_TIME_BOUND_MS}ms`,
   );
 });
