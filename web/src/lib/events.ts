@@ -56,7 +56,7 @@ import {
   rereadUnansweredGuesses,
   staleActingOnceRead,
 } from "../queries/acting.ts";
-import { rereadAiConversations, rereadAiPlaces } from "../queries/ai.ts";
+import { rereadAiConversations, rereadAiPlaces, rereadWalkthroughs } from "../queries/ai.ts";
 import { processAnnounced, severalAccounts } from "./hostRevisions.ts";
 import { rereadHostAfterChange, rereadHosts } from "../queries/hosts.ts";
 import { launchIsOf, rereadLaunch } from "../queries/launch.ts";
@@ -259,6 +259,8 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
           queryKey: symbolsPrefix(targetPr, snapshotId, targetScope),
         });
       }
+      // A walkthrough tells where the change went, moved code with it.
+      void rereadWalkthroughs(queryClient, targetPr);
     });
   }
 
@@ -877,6 +879,7 @@ export const handleEventsOpen = (reconnect = true): void => {
       queryKey: movesQuery(pr, snapshotId, scope, ws).queryKey,
       exact: true,
     });
+    void rereadWalkthroughs(queryClient, pr);
     if (queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined) {
       void queryClient.invalidateQueries({
         queryKey: movedSinceReviewQuery(pr, snapshotId).queryKey,
