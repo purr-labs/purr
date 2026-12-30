@@ -1040,6 +1040,43 @@ void test("every place that does more is seen before the first that is marked wi
   ]);
 });
 
+void test("swaps whose places that do more are in two parts are asked for one part at a time", async (t) => {
+  const folder = Array.from({ length: 15 }, () => "a".repeat(200)).join("/");
+  const all = (user: string, name: string, more: string): Files => ({
+    "a.ts": calls(user, 3),
+    "b.ts": `${calls(name, 2)}${name}(${more});\n`,
+    ...Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [
+        `${folder}/${String(index).padStart(3, "0")}.ts`,
+        `${user}(${more});\n`,
+      ]),
+    ),
+  });
+  const repo = changeOf(t, all("getUser", "oldName", ""), all("getAccount", "otherName", "5"));
+  const other = { from: "oldName", to: "otherName" };
+  const { value, records } = await whileWriting(t, repo, async (call) => {
+    const first = await call("add_stop", { part: 1, title: "Names", swaps: [other] });
+    // Not all of them fit, so the others come in a later call.
+    const users = await call("add_stop", { ...RENAME, part: 2 });
+    const both = { ...RENAME, swaps: [other, ...RENAME.swaps] };
+    const refused = [await call("add_stop", both), await call("add_stop", { ...both, part: 2 })];
+    return { saved: [first, users, await call("add_stop", { ...RENAME, part: 2 })], refused };
+  });
+  value.saved.map(taken);
+  for (const one of value.refused) {
+    refusedWith(one, /by themselves: getUser for part 2; oldName for part 1\./);
+  }
+  const { parts, stops } = await laidOut(repo, [{ records }]);
+  await coversAll(repo, stops);
+  assert.deepEqual(
+    parts.map((part) => part.stops.map(({ kind }) => kind)),
+    [
+      ["near", "same"],
+      ["near", "near", "same"],
+    ],
+  );
+});
+
 void test("the places of one edit are counted after those that are taken", async (t) => {
   const repo = changeOf(
     t,

@@ -466,8 +466,6 @@ const settleSwaps = async (
     if (kind !== null) found[kind].push(edit);
   }
   const list = swapList(swaps);
-  const isAsked = ({ swaps: its = [] }: Claim): boolean =>
-    its.some(({ from, to }) => list.some((one) => one.from === from && one.to === to));
   return (saved) => {
     const { claims } = savedIn(saved);
     const taken = takenBy(change, claims);
@@ -480,10 +478,28 @@ const settleSwaps = async (
     }
     // The reader is to see every place that does more before others are marked in one go: so they
     // stay in one part, whichever call has them.
-    const before = claims.find((claim) => claim.kind === "near" && isAsked(claim));
-    if (before !== undefined && before.part !== of) {
+    const nearBy = Map.groupBy(
+      list.flatMap(({ from, to }) => {
+        const before = claims.find(
+          ({ kind, swaps: its = [] }) =>
+            kind === "near" && its.some((one) => one.from === from && one.to === to),
+        );
+        return before === undefined ? [] : [{ from, part: before.part }];
+      }),
+      (one) => one.part,
+    );
+    const [first, ...others] = nearBy.keys();
+    if (others.length > 0) {
+      const each = [...nearBy].map(
+        ([number, its]) => `${its.map(({ from }) => from).join(", ")} for part ${String(number)}`,
+      );
       return refusedFor([
-        `The places that do more than swap these names are in part ${String(before.part)}. Give the same swaps again for that part.`,
+        `The places that do more than swap these names are in more than one part. Give the swaps of each part by themselves: ${each.join("; ")}.`,
+      ]);
+    }
+    if (first !== undefined && first !== of) {
+      return refusedFor([
+        `The places that do more than swap these names are in part ${String(first)}. Give the same swaps again for that part.`,
       ]);
     }
     const near = fitting(allNear, MAX_STOP_CHARS);
