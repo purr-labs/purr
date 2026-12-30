@@ -332,8 +332,8 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
   };
 };
 
-/** Two for each of the places one edit was made in (`MAX_SAME_EDITS`). */
-const MAX_MARK_CHANGES = 20_000;
+/** The most changes of one write. */
+export const MAX_MARK_CHANGES = 20_000;
 
 export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   const prefix = index !== undefined ? `changes[${index}].` : "";

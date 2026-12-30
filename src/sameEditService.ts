@@ -29,14 +29,15 @@ import {
 } from "./sameEdit.ts";
 import { BadRequest } from "./scope.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
+import { MAX_MARK_CHANGES } from "./writeBodies.ts";
 
 /** Lines on one side of a file. */
 export interface SideRange extends LineRange {
   side: Side;
 }
 
-/** Few enough for one write to mark (`MAX_MARK_CHANGES`), which takes two changes for each. */
-export const MAX_SAME_EDITS = 10_000;
+/** Few enough for one write to mark, which takes two changes for each. */
+export const MAX_SAME_EDITS = MAX_MARK_CHANGES / 2;
 /** How many files are compared before other requests get their turn. */
 const FILES_AT_ONCE = 50;
 

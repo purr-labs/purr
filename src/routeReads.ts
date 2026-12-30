@@ -185,13 +185,14 @@ export const requireIgnoreRevs = (raw: string | null): boolean => {
   throw new BadRequest(`ignoreRevs must be 0 or 1, got: ${raw}`);
 };
 
-/** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
+/** A line number in a query param, from 1. */
 export const requireLine = (raw: string | undefined, field: string): number => {
   const line = requirePositiveInteger(Number(raw), field);
   if (line > MAX_LINE_NUMBER) throw new BadRequest(`${field} must be ${MAX_LINE_NUMBER} or less`);
   return line;
 };
 
+/** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
 export const requireLineRange = (
   fromRaw: string | null,
   toRaw: string | null,
