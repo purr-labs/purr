@@ -43,6 +43,13 @@ export interface WalkCoverage {
 /** Whether `stop` is marked in one go, whatever files are in it. */
 export const isGroup = (stop: WalkStop): boolean => stop.kind === "same" || stop.kind === "rest";
 
+/**
+ * Whether the stop `id` stands for changes that no stop has yet. Purr's own stops come after all
+ * that is written, and what is in them changes until then.
+ */
+export const isYetToBePlaced = ({ isWriting, last }: Walkthrough, id: string): boolean =>
+  isWriting === true && last.some((stop) => stop.id === id);
+
 /** The stops in their order, each with its part. */
 const placedStops = (walk: Walkthrough): { stop: WalkStop; part: WalkPart | null }[] => [
   ...walk.parts.flatMap((part) => part.stops.map((stop) => ({ stop, part }))),
@@ -66,6 +73,7 @@ export const stepId = (stop: WalkStop, path: string): string =>
 
 export const stepsOf = (walk: Walkthrough, isShown: (path: string) => boolean): WalkStep[] =>
   placedStops(walk).flatMap(({ stop: whole, part }): WalkStep[] => {
+    if (isYetToBePlaced(walk, whole.id)) return [];
     const files = whole.files.filter(({ path }) => isShown(path));
     if (files.length === 0) return [];
     const stop = files.length === whole.files.length ? whole : { ...whole, files };
@@ -173,15 +181,16 @@ export const guideOf = (
 ): WalkGuide => {
   const index = steps.findIndex(({ id }) => id === at.id);
   const next = nextStep(steps, at.id, (step) => step.id === at.id || isDone(step), skipped);
-  let leads: string | null = null;
-  if (next !== null) {
+  const isWriting = walk.isWriting === true;
+  let leads: string | null = isWriting ? "Next: the stop that is being written" : null;
+  if (next !== null && !(isWriting && skipped.has(next.id))) {
     const name = nameFrom(next, at, walk);
     if (skipped.has(next.id)) leads = `Next: ${name}, which you skipped`;
     else if (steps.indexOf(next) < index) leads = `Next: back to ${name}`;
     else leads = `Next: ${name}`;
   }
   return {
-    position: `${String(index + 1)} of ${String(steps.length)}`,
+    position: `${String(index + 1)} of ${String(steps.length)}${isWriting ? " so far" : ""}`,
     mark: isDone(at) ? null : markText(at, walk),
     next: leads,
   };

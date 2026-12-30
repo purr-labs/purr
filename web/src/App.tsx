@@ -107,6 +107,7 @@ const LazyRabbitHolePeek = lazy(() =>
 // more) into separate chunks, which every tab then loads at a higher heap cost than its own code.
 import { DemoTour } from "./components/DemoTour.tsx";
 import { SameEditOffer } from "./components/SameEditOffer.tsx";
+import { WalkNotice } from "./components/walk/WalkNotice.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -1859,6 +1860,7 @@ const AppView = (): ReactNode => {
         </Suspense>
       )}
       <SameEditOffer />
+      {pr !== null && activeCommit === null && <WalkNotice />}
       <Toast />
       <BusyAnnouncer />
       <Help />

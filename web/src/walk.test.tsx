@@ -214,7 +214,7 @@ describe("the list of a walkthrough", () => {
     expect(barText()).toContain("1 of 7");
   });
 
-  it("is not there without a walkthrough", () => {
+  it("is not there without a walkthrough, and says how to get one", async () => {
     walkWorld(WALK, FILES);
     const session = makeSession({ snapshotId: "snap-1" });
     queryClient.setQueryData(
@@ -222,8 +222,21 @@ describe("the list of a walkthrough", () => {
       { revs: WALK_REVS, walkthrough: null },
     );
     showWalkPage("src/a.ts");
-    expect(screen.queryByRole("radio", { name: "Walkthrough" })).toBeNull();
     expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Walkthrough" }));
+    await walkSettled();
+    expect(screen.queryByRole("navigation", { name: "Walkthrough" })).toBeNull();
+    // Nothing of it is on the path of `r`, and the page is what it was.
+    expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    expect(whereabouts()).toBe("files src/a.ts");
+  });
+
+  it("is not offered by a page that may not ask", () => {
+    walkWorld(WALK, FILES);
+    localStorage.clear();
+    queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[4] === "walkthrough" });
+    showWalkPage("src/a.ts");
+    expect(screen.queryByRole("radio", { name: "Walkthrough" })).toBeNull();
   });
 });
 

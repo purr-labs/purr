@@ -33,6 +33,18 @@ export interface WalkState {
   readonly light: WalkLight | null;
 }
 
+/** What a reader did about having a walkthrough of one view written. Without it they did nothing. */
+export interface WalkAsk {
+  /** The sidebar is the walkthrough's while the reader is in no stop of it. */
+  readonly isListed: boolean;
+  /** The conversation of the walkthrough they stay with while another one is written. */
+  readonly held: string | null;
+  /** The conversation whose notice they closed, or went on from. */
+  readonly closed: string | null;
+}
+
+export const NOT_ASKED: WalkAsk = { isListed: false, held: null, closed: null };
+
 export const freshWalk = (conversation: string): WalkState => ({
   conversation,
   mode: "files",

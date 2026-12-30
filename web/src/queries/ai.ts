@@ -23,9 +23,11 @@ import {
   type AiChosenPayload,
   type AiConversation,
   type AiConversationsPayload,
+  type AiConversationSummary,
   type AiDeletedPayload,
   type AiFollowed,
   type AiKeyBody,
+  type AiOutcome,
   type AiOptionsBody,
   type AiOptionsPayload,
   type AiPlacesBody,
@@ -62,6 +64,7 @@ import {
   EMPTY_TRANSCRIPT,
   transcriptOf,
   withRecord,
+  type AiActivity,
   type AiTranscript,
 } from "../lib/aiTranscript.ts";
 import { viewStateOf } from "../lib/aiPlaces.ts";
@@ -492,6 +495,44 @@ export const useAiTurn = (owner: AiOwner, conversation: string, turn: AiTurn): F
   };
 };
 
+/** What a page that shows only how far a turn is follows of it. */
+export interface TurnState {
+  /** What the model looks at now; null while it writes. */
+  doing: AiActivity | null;
+  outcome: AiOutcome | null;
+}
+
+const turnStateOf = ({ entries, outcome }: AiTranscript): TurnState => {
+  const last = entries.at(-1);
+  return { doing: last?.kind === "activity" ? last : null, outcome };
+};
+
+// oxlint-disable-next-line purr/query-definitions -- the observer of no turn: never fetches
+const NO_TURN = {
+  queryKey: aiTurnKey({ locator: "none" }, null, "none", "none"),
+  subscribed: false,
+  queryFn: (): Promise<AiTranscript> => Promise.reject(new Error("no turn")),
+};
+
+/** Follows a turn from the list of conversations alone, without all that is said in it. */
+export const useTurnState = (
+  owner: AiOwner | null,
+  started: AiStarted | null,
+): TurnState & Pick<FollowedTurn, "error" | "followAgain"> => {
+  const { data, error, refetch } = useQuery({
+    ...(owner === null || started === null ? NO_TURN : aiTurnQuery(owner, started)),
+    enabled: owner !== null && started !== null,
+    select: turnStateOf,
+  });
+  const { doing = null, outcome = null } = data ?? {};
+  return {
+    doing,
+    outcome,
+    error: outcome === null && !isConversationGone(error) ? error : null,
+    followAgain: () => void refetch(),
+  };
+};
+
 /**
  * Whether the turn still runs: following it can have shown its end already when reading the
  * conversation again is still to come, or failed.
@@ -690,7 +731,7 @@ export interface AiStart {
   snapshotId: string;
   body: AiStartBody;
   /** What it was asked with, which is what shows how it goes. */
-  from: "explain" | "question" | "comment" | "again";
+  from: "explain" | "question" | "comment" | "again" | "walkthrough";
   /** What was in the box it was asked from (`askedBy`). */
   draft?: string;
 }
@@ -749,7 +790,7 @@ const startMutation = ({
       body,
       binding,
     ),
-  onSuccess: async ({ conversation }) => {
+  onSuccess: async ({ conversation }, { from }) => {
     const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
     // One being read may be from before this start.
     await queryClient.cancelQueries(list);
@@ -759,7 +800,9 @@ const startMutation = ({
       if (read === undefined || joined === undefined) return read;
       return { conversations: [...read.conversations.filter((one) => one !== joined), joined] };
     });
-    void queryClient.invalidateQueries(list);
+    const read = queryClient.invalidateQueries(list);
+    // Nothing but the list shows that one: until it is read, it is still being asked for.
+    if (from === "walkthrough") await read;
   },
 });
 
@@ -861,20 +904,46 @@ export const useSeenAi = ({
   });
 };
 
-/** Takes conversations `are` true of out of the list, at once and then as it is read again. */
+/** Takes the conversations `isGone` is true of out of the list, at once and then as it is read again. */
 const forget = async (
   client: QueryClient,
   { ref, incarnation }: AiOwner,
-  are: (id: string) => boolean,
+  isGone: (one: AiConversationSummary) => boolean,
 ): Promise<void> => {
   const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
   // One being read may be from before.
   await client.cancelQueries(list);
   client.setQueryData<AiConversationsPayload>(
     list.queryKey,
-    (read) => read && { conversations: read.conversations.filter(({ id }) => !are(id)) },
+    (read) => read && { conversations: read.conversations.filter((one) => !isGone(one)) },
   );
   void client.invalidateQueries(list);
+};
+
+/** Deletes conversations of the change, one after the other, stopping what runs in them. */
+export const useDeleteAiConversations = (
+  owner: AiOwner,
+): UseMutationResult<unknown, Error, readonly string[]> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: async (ids) => {
+      for (const id of ids) {
+        await send(
+          "DELETE",
+          `${conversationsPath(owner.ref)}/${id}`,
+          {},
+          captureWriteBinding(prKey(owner.ref)),
+        );
+      }
+    },
+    onSuccess: async (_, deleted) => {
+      await forget(client, owner, ({ id }) => deleted.includes(id));
+      await rereadWalkthroughs(client, owner.ref);
+    },
+    // Some of them can be gone.
+    onError: () => void rereadAiConversations(prKey(owner.ref)),
+  });
 };
 
 /** Deletes a conversation of the change, stopping what runs in it. */
@@ -891,18 +960,26 @@ export const useDeleteAiConversation = (
         {},
         captureWriteBinding(prKey(owner.ref)),
       ),
-    onSuccess: (_, deleted) => forget(client, owner, (id) => id === deleted),
+    onSuccess: (_, deleted) => forget(client, owner, ({ id }) => id === deleted),
   });
 };
 
-/** Deletes all of the change's. */
-export const useDeleteAllAi = (owner: AiOwner): UseMutationResult<unknown, Error, void> => {
+/** Deletes all of `feature` that the change has. */
+export const useDeleteAllAi = (
+  owner: AiOwner,
+  feature: string,
+): UseMutationResult<unknown, Error, void> => {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",
     mutationFn: () =>
-      send("DELETE", conversationsPath(owner.ref), {}, captureWriteBinding(prKey(owner.ref))),
-    onSuccess: () => forget(client, owner, () => true),
+      send(
+        "DELETE",
+        `${conversationsPath(owner.ref)}?feature=${encodeURIComponent(feature)}`,
+        {},
+        captureWriteBinding(prKey(owner.ref)),
+      ),
+    onSuccess: () => forget(client, owner, (one) => one.feature === feature),
   });
 };
 

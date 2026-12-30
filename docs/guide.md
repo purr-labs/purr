@@ -575,6 +575,13 @@ The tab lists the questions you asked in the pull request, with a mark on those
 whose answer you have not seen. An answer goes on while you look at something
 else, and up to four can be written at the same time.
 
+**A walkthrough** leads you through the whole change one small step at a time, in
+the order that makes sense. Choose **Walkthrough** above the files and then
+**Walk me through it**. You can start at the first stop while the rest is being
+written, and what comes later never moves what you read. **Stop** ends the
+writing and keeps the stops there are, and **Continue** goes on from there. A
+commit or a range of commits has a walkthrough of its own.
+
 It is off until you set it up in Settings → AI, with one of:
 
 - **An agent you have installed:** Claude Code, Codex, GitHub Copilot,
@@ -612,12 +619,12 @@ purr's address, so AI works only on a page opened by the app, by `purr` itself,
 or from the link it prints in the terminal. A page opened at the bare address
 does everything else.
 
-Questions and answers are saved on your computer, in `ai/conversations/` under
+Questions, answers and walkthroughs are saved on your computer, in `ai/conversations/` under
 the folder described in [State](#state), so they are there after a restart. purr
 deletes them about a week after the pull request was last open in one of its
 tabs, and it keeps the latest 100 of each pull request and 100 MB in all. You can
-delete one, or all of a pull request, in the Ask AI tab, and every saved one in
-Settings → AI. That last one leaves those of a pull request that is open in
+delete one question, or all of a pull request, in the Ask AI tab, a walkthrough in
+its own menu, and everything saved in Settings → AI. That last one leaves those of a pull request that is open in
 another running purr, and says so.
 Closing the pull request in every window stops an answer that is still being
 written.

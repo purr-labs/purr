@@ -1,5 +1,5 @@
 import type { Walkthrough, WalkPart, WalkStop } from "@purr/api-types";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { css } from "styled-system/css";
 
 import { scopeWords } from "../../lib/scope.ts";
@@ -78,17 +78,23 @@ const partOfStop = ({ parts }: Walkthrough, id: string): WalkPart | null =>
 const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode => {
   const { walk } = view;
   const { isAtEnd } = useWalkSpot(view);
+  // How many there are is known once all is written. Said from then on only, or the code would be
+  // pushed down under whoever reads it.
+  const [isCounted] = useState(
+    walk.isWriting !== true &&
+      walk.parts.length > 1 &&
+      walk.parts[0]?.stops.some((one) => one.id === id),
+  );
   const part = partOfStop(walk, id);
   const own = walk.last.find((stop) => stop.id === id);
   if (isAtEnd || (part === null && own === undefined)) return null;
-  const isFirst = part !== null && walk.parts.length > 1 && walk.parts[0] === part;
   const stop = part?.stops.find((one) => one.id === id);
   const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
   return (
     <header data-walk-header="" className={headerClass}>
       <div className={partClass}>
         <h2 className={titleClass}>
-          {isFirst &&
+          {isCounted &&
             `${DOES[scopeWords(view.scope)]} ${String(walk.parts.length)} separate things. First: `}
           {part?.title ?? own?.title}
         </h2>
@@ -110,5 +116,7 @@ export const WalkHeader = ({ panelId }: { panelId: string }): ReactNode => {
 
 const HeaderOf = ({ stop }: { stop: string }): ReactNode => {
   const walk = useWalkView();
-  return walk === null ? null : <Header view={walk.view} stop={stop} />;
+  return walk === null ? null : (
+    <Header key={`${walk.view.walk.conversation}\0${stop}`} view={walk.view} stop={stop} />
+  );
 };

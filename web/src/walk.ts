@@ -206,7 +206,7 @@ export interface WalkSpot {
   readonly step: WalkStep | null;
   /** Whether the active panel shows a stop. */
   readonly isOnStop: boolean;
-  /** They went past the last step, and all of it is reviewed that can be here. */
+  /** They went past the last step there was. */
   readonly isAtEnd: boolean;
   /** They jumped to another stop, or out of all of them. */
   readonly isOffPath: boolean;
@@ -225,11 +225,17 @@ const spotIn = (
       : view.steps.find((one) => one.stop.id === id && (one.path === null || one.path === path))) ??
     null;
   const from = view.steps.find((one) => one.id === state.place?.step);
+  const left = view.steps.find((one) => one.id === state.path);
   return {
     state,
     step,
     isOnStop: id !== null,
-    isAtEnd: state.isAtEnd && id !== null && view.steps.every((one) => isOver(view, state, one)),
+    // Also once something else opens: that is said there, and the reader goes when they like. Not
+    // when the step they went on from is open after all, as its mark did not hold.
+    isAtEnd:
+      state.isAtEnd &&
+      id !== null &&
+      (left === undefined || state.skipped.includes(left.id) || isOver(view, state, left)),
     isOffPath:
       id === null ||
       (state.place !== null &&
@@ -758,7 +764,7 @@ export const goToUndone = (path: string, at: { side: Side; line: number } | null
   return true;
 };
 
-const goToEnd = (view: WalkView): void => {
+export const goToEnd = (view: WalkView): void => {
   patch(view, { mode: "walk", place: null, isAtEnd: true, light: null });
   const last = view.steps.at(-1);
   // The end is a page of the walkthrough, in place of a stop.
@@ -786,6 +792,22 @@ const goOnFrom = (view: WalkView, at: string | null, skipped: readonly string[])
   );
   if (next !== null) goToStep(next.id);
   else goToEnd(view);
+};
+
+/**
+ * What is open for a reader at the end: a stop written since they came there, or one that opened
+ * again. What they skipped comes after all that is still being written.
+ */
+export const openAtEnd = (view: WalkView, state: WalkState): WalkStep | null => {
+  const isSkipped = new Set(state.skipped);
+  const next = nextStep(view.steps, state.path, (step) => isOver(view, state, step), isSkipped);
+  return view.walk.isWriting === true && next !== null && isSkipped.has(next.id) ? null : next;
+};
+
+/** From the end, to what is open. */
+export const goToOpenAtEnd = (view: WalkView): void => {
+  const next = openAtEnd(view, walkSpotNow(view).state);
+  if (next !== null) goToStep(next.id);
 };
 
 export const skipStep = (): void => {
@@ -1031,7 +1053,10 @@ const markAndGoOn = async (
 };
 
 const markAt = (view: WalkView, spot: WalkSpot): void => {
-  if (spot.isAtEnd) return;
+  if (spot.isAtEnd) {
+    goToOpenAtEnd(view);
+    return;
+  }
   const { step } = spot;
   if (step !== null) {
     void markAndGoOn(view, spot, step);

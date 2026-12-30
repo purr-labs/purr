@@ -7,7 +7,7 @@ import type { AiConversationSummary, AiOutcome } from "@purr/api-types";
 
 import { Button, Flex, IconButton, ListRow, Text, Tooltip, type TextTone } from "@/ui";
 import { failureToast } from "../../actions.ts";
-import { openQuestion } from "../../ask.ts";
+import { ASK, openQuestion } from "../../ask.ts";
 import { askedPlacesOf, placeName } from "../../lib/aiPlaces.ts";
 import { useDismissible } from "../../lib/dismissStack.ts";
 import {
@@ -189,7 +189,7 @@ const DeleteAll = ({
   count: number;
   onClose: () => void;
 }): ReactNode => {
-  const remove = useDeleteAllAi(owner);
+  const remove = useDeleteAllAi(owner, ASK);
   useDismissible(true, onClose);
   return (
     <div className={classes.confirm}>

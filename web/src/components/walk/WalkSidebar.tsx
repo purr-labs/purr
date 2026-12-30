@@ -4,7 +4,7 @@ import type { WalkFile } from "@purr/api-types";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
-import { Button, EmptyState, ListRow, Segmented } from "@/ui";
+import { Button, EmptyState, ListRow } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
 import { activePanelStop } from "../../lib/panels.ts";
 import { baseName, splitName } from "../../lib/fileName.ts";
@@ -14,7 +14,6 @@ import { showInList } from "../../lib/showInList.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
 import type { WalkStep } from "../../lib/walkPath.ts";
-import type { WalkState } from "../../lib/walkState.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -27,7 +26,6 @@ import {
   planFor,
   saidOfItems,
   saidOfPlan,
-  setSidebarMode,
   showAllFiles,
   tickItems,
   useWalkSpot,
@@ -41,32 +39,6 @@ import { TriStateTick } from "../FilePane.tsx";
 
 /** A stop with more files than anyone reads in a list shows the first of them. */
 const FILES_SHOWN = 100;
-
-const switchClass = css({
-  flex: "none",
-  display: "flex",
-  "& > *": { flex: "[1]" },
-  paddingBlock: "3",
-  paddingInline: "4",
-});
-
-const SIDEBAR_MODES = [
-  { value: "files", label: "Files" },
-  { value: "walk", label: "Walkthrough" },
-] as const satisfies readonly { value: WalkState["mode"]; label: string }[];
-
-/** Which list the sidebar has. */
-export const SidebarSwitch = ({ mode }: { mode: WalkState["mode"] }): ReactNode => (
-  <div className={switchClass} onMouseDown={keepFocus}>
-    <Segmented
-      aria-label="Sidebar"
-      fullWidth
-      value={mode}
-      options={SIDEBAR_MODES}
-      onValueChange={setSidebarMode}
-    />
-  </div>
-);
 
 const listClass = css({
   flex: "[1]",
@@ -586,8 +558,16 @@ export const WalkSidebar = ({
   });
 
   const list = { view, spot, canMark, asked, setAsked, askRef };
-  const { parts } = view.walk;
-  const all = view.progressOf(filesOf(view.steps));
+  const { parts, isWriting = false, last } = view.walk;
+  const all = view.progressOf([
+    ...filesOf(view.steps),
+    ...(isWriting ? last.flatMap(({ files: its }) => its) : []),
+  ]);
+  // A part that is alone needs no title. When another one comes while the reader is in it, a title
+  // above their stops would push them down.
+  const [isAlone, setIsAlone] = useState(parts.length === 1 && !isWriting);
+  const isInFirst = at === null || at.part === null || at.part.id === parts[0]?.id;
+  if (isAlone && parts.length > 1 && !isInFirst) setIsAlone(false);
   const { files: hidden, left: hiddenLeft } = view.hidden;
   return (
     <>
@@ -599,37 +579,36 @@ export const WalkSidebar = ({
         role="navigation"
         aria-label="Walkthrough"
       >
-        {parts.length === 1 ? (
-          <Stops {...list} steps={view.steps.filter(({ part }) => part !== null)} at={at} />
-        ) : (
-          parts.map((part) => {
-            const steps = view.steps.filter((step) => step.part?.id === part.id);
-            if (steps.length === 0) return null;
-            const isOpen = at?.part?.id === part.id;
-            return (
-              <div key={part.id} className={groupClass}>
-                <Row
-                  id={part.id}
-                  label={part.title}
-                  files={filesOf(steps)}
-                  items={itemsOf(steps)}
-                  view={view}
-                  canMark={canMark}
-                  asked={asked}
-                  setAsked={setAsked}
-                  askRef={askRef}
-                  isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
-                  onOpen={() => openSteps((step) => step.part?.id === part.id)}
-                />
-                {isOpen && (
-                  <div className={stopsClass}>
-                    <Stops {...list} steps={steps} at={at} />
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+        {parts.map((part, index) => {
+          const steps = view.steps.filter((step) => step.part?.id === part.id);
+          if (steps.length === 0) return null;
+          if (isAlone && index === 0)
+            return <Stops key={part.id} {...list} steps={steps} at={at} />;
+          // The first is open for a reader who is in none yet: it is where they will begin.
+          const isOpen = at === null ? index === 0 && !spot.state.isAtEnd : at.part?.id === part.id;
+          return (
+            <div key={part.id} className={groupClass}>
+              <Row
+                id={part.id}
+                label={part.title}
+                files={filesOf(steps)}
+                items={itemsOf(steps)}
+                view={view}
+                canMark={canMark}
+                asked={asked}
+                setAsked={setAsked}
+                askRef={askRef}
+                isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
+                onOpen={() => openSteps((step) => step.part?.id === part.id)}
+              />
+              {isOpen && (
+                <div className={stopsClass}>
+                  <Stops {...list} steps={steps} at={at} />
+                </div>
+              )}
+            </div>
+          );
+        })}
         <Stops {...list} steps={view.steps.filter(({ part }) => part === null)} at={at} />
         {view.steps.length === 0 && <EmptyState compact title="No file matches the filter" />}
         {hidden > 0 && (

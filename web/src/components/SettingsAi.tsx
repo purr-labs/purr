@@ -632,11 +632,11 @@ const Providers = (): ReactNode => {
 };
 
 const changes = (count: number): string =>
-  `Questions of ${String(count)} pull request${count === 1 ? "" : "s"}`;
+  `Those of ${String(count)} pull request${count === 1 ? "" : "s"}`;
 
 /** What came of deleting every saved question. */
 const deletedText = ({ left, unread }: AiDeletedPayload): string => {
-  if (left === 0 && unread === 0) return "All saved questions were deleted.";
+  if (left === 0 && unread === 0) return "All saved questions and walkthroughs were deleted.";
   const kept = ["The others were deleted."];
   if (left > 0) kept.push(`${changes(left)} open in another purr were kept.`);
   if (unread > 0) {
@@ -654,13 +654,13 @@ const SavedQuestions = (): ReactNode => {
   return (
     <div className={fieldClass}>
       <Text as="div" size="caption" tone="muted">
-        Questions and answers are kept on this computer until about a week after you close their
-        pull request.
+        Questions, answers and walkthroughs are kept on this computer until about a week after you
+        close their pull request.
       </Text>
       <div className={rowClass}>
         {isAsking ? (
           <>
-            <Text size="caption">Delete the questions of every pull request?</Text>
+            <Text size="caption">Delete the questions and walkthroughs of every pull request?</Text>
             <Button variant="ghost" onClick={() => setIsAsking(false)}>
               Cancel
             </Button>
@@ -677,7 +677,7 @@ const SavedQuestions = (): ReactNode => {
             </Button>
           </>
         ) : (
-          <Button onClick={() => setIsAsking(true)}>Delete all saved questions</Button>
+          <Button onClick={() => setIsAsking(true)}>Delete all questions and walkthroughs</Button>
         )}
       </div>
       {remove.data && !isAsking && (
@@ -698,9 +698,9 @@ export const SettingsAi = (): ReactNode => {
           AI
         </div>
         <Text as="div" size="caption" tone="muted">
-          Ask about lines of a pull request, answered by an agent you have installed or over an API
-          with your own key. Off until you choose one. A conversation goes on with the one it
-          started with, whatever you choose later.
+          Ask about lines of a pull request, or have a walkthrough of all of it written, by an agent
+          you have installed or over an API with your own key. Off until you choose one. A
+          conversation goes on with the one it started with, whatever you choose later.
         </Text>
         {pageSecret() === null ? (
           <Text as="div" size="caption" tone="muted">

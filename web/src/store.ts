@@ -160,7 +160,7 @@ import {
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
-import { freshWalk, type WalkState } from "./lib/walkState.ts";
+import { freshWalk, NOT_ASKED, type WalkAsk, type WalkState } from "./lib/walkState.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -412,6 +412,8 @@ export interface PrSnapshot {
   openedFolds: Readonly<Record<string, readonly string[]>>;
   /** Where the reader is in the walkthrough of each scope. Session only: marks keep what is done. */
   walks: Readonly<Record<string, WalkState>>;
+  /** What they did about having one written, by scope. Session only: the server has the rest. */
+  walkAsks: Readonly<Record<string, WalkAsk>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -544,6 +546,7 @@ export const freshSnapshot = (): PrSnapshot => {
     symbolView: {},
     openedFolds: {},
     walks: {},
+    walkAsks: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -592,6 +595,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   symbolView: state.symbolView,
   openedFolds: state.openedFolds,
   walks: state.walks,
+  walkAsks: state.walkAsks,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -4698,6 +4702,11 @@ export const patchWalk = (
     return { walks: { ...walks, [scope]: { ...before, ...patch } } };
   });
 };
+
+export const patchWalkAsk = (scope: string, patch: Partial<WalkAsk>): void =>
+  useUi.setState(({ walkAsks }) => ({
+    walkAsks: { ...walkAsks, [scope]: { ...(walkAsks[scope] ?? NOT_ASKED), ...patch } },
+  }));
 
 /** Opens a trace. In the bottom dock it takes the slot from this tab's search, which keeps its query. */
 export const openRabbitHole = (seed: RabbitHoleSeed): void => {
