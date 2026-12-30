@@ -148,7 +148,7 @@ export interface Follower {
 /** What there can be several conversations of: a feature, asked on a view. */
 export interface ConversationKind {
   feature: string;
-  /** As `AiView.scope`: of one that has not begun, as its page wrote it. */
+  /** As `AiView.scope`: as its page wrote it, until that was looked up. */
   scope: string | null;
 }
 
@@ -1214,11 +1214,12 @@ export const createAiConversations = (options: {
     const { subject: given, begin: beginFeature } = feature.read(request.subject);
     const question = request.question ?? null;
     let provider: AiProvider | null = null;
+    const kind: ConversationKind = { feature: feature.id, scope: request.view.scope };
     return await whenPrepared(
       {
         owner,
         conversation: null,
-        begins: { feature: feature.id, scope: request.view.scope },
+        begins: kind,
         stands: () => provider === null || provider.stands(),
       },
       async (signal) => {
@@ -1240,6 +1241,7 @@ export const createAiConversations = (options: {
         signal.throwIfAborted();
         const { scope = request.view.scope, ...context } = await request.prepare(signal);
         const view: AiView = { ...request.view, scope };
+        kind.scope = scope;
         const { find } = context;
         const repo = sidesOf(view, context.repo);
         const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));

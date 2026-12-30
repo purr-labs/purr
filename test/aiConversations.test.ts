@@ -2452,6 +2452,34 @@ void test("deleting what was asked of one kind ends what is prepared of it, and 
   }
 });
 
+void test("what is prepared is of the scope that was found for it, once it was", async (t) => {
+  const found = Promise.withResolvers<void>();
+  const opening = Promise.withResolvers<void>();
+  const slow = defineFeature({
+    id: "slow",
+    subject: z.null(),
+    begin: async () => {
+      found.resolve();
+      await opening.promise;
+      return { instructions: "Say hello.", prompt: "Hello?" };
+    },
+    unwatched: "runs-on",
+  });
+  const { conversations, owner, repo, request } = world(t, [hello], { features: [slow] });
+  const prepare = async () => ({ repo, title: "", description: "", find, scope: "full" });
+  const asked = request({ feature: "slow", subject: null, prepare });
+  const started = conversations.start({ ...asked, view: { ...asked.view, scope: "short" } });
+  await found.promise;
+  const seen: (string | null)[] = [];
+  conversations.removeAll(owner, ({ scope }) => {
+    seen.push(scope);
+    return false;
+  });
+  assert.deepEqual(seen, ["full"]);
+  opening.resolve();
+  assert.equal(conversations.read(owner, (await started).conversation).scope, "full");
+});
+
 void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {
   const { askMore, conversations, dir, owner, repo, request } = world(t, [
     hello,
