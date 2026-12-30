@@ -2,10 +2,12 @@ import type { WalkPart, WalkStop } from "@purr/api-types";
 import { useRef, useState, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
+import { Text } from "@/ui";
 import { scopeWords } from "../../lib/scope.ts";
 import { partOfStop } from "../../lib/walkPath.ts";
 import { useUi } from "../../store.ts";
 import { useWalkSpot, useWalkView, type WalkView } from "../../walk.ts";
+import { ScrolledWords } from "./ScrolledWords.tsx";
 import { PictureToggle, StopPicture, usePicture, useStillCode } from "./StopPicture.tsx";
 
 const headerRecipe = cva({
@@ -30,20 +32,20 @@ const headerRecipe = cva({
   },
 });
 
-/** Never lower than the button that can come into it. */
-const topClass = css({ display: "flex", minHeight: "[28px]", gap: "4" });
-
-/** What the part is for. It gives way to the title of the stop, which is always in sight. */
-const partClass = css({
-  flex: "1",
-  minWidth: "[0]",
-  overflowY: "auto",
-  display: "flex",
-  flexDirection: "column",
-  gap: "1",
+const topRecipe = cva({
+  // Never lower than the button that can come into it.
+  base: { display: "flex", minHeight: "[28px]", gap: "4" },
+  variants: {
+    // The title of the stop is always in sight. All other words give way to it, and scroll.
+    has: { part: {}, title: { flex: "none" } },
+  },
 });
 
+const partClass = css({ display: "flex", flexDirection: "column", gap: "1" });
+
 const titleClass = css({
+  flex: "1",
+  minWidth: "[0]",
   fontSize: "heading",
   fontWeight: "semibold",
   lineHeight: "[1.35]",
@@ -106,6 +108,39 @@ const Header = ({
   );
 };
 
+/** The title of `part`; null while it has none, and is called what its first stop is. */
+const titleOf = (part: WalkPart, stop: WalkStop | undefined): string | null =>
+  part.title === stop?.title ? null : part.title;
+
+const PartWords = ({
+  view: { scope, walk },
+  part: { problem },
+  title,
+  isCounted,
+}: {
+  view: WalkView;
+  part: WalkPart;
+  title: string | null;
+  isCounted: boolean | undefined;
+}): ReactNode => (
+  <div className={partClass}>
+    {(isCounted || title !== null) && (
+      <h2 className={titleClass}>
+        {isCounted &&
+          `${DOES[scopeWords(scope)]} ${String(walk.parts.length)} separate things.${title === null ? "" : " First: "}`}
+        {title}
+      </h2>
+    )}
+    {problem !== "" && <p className={problemClass}>{problem}</p>}
+    {/* What it says later takes this room. */}
+    {title === null && problem === "" && walk.isWriting === true && (
+      <Text as="p" tone="muted">
+        What this part is for is still being written
+      </Text>
+    )}
+  </div>
+);
+
 const StopHeader = ({
   view,
   id,
@@ -122,7 +157,7 @@ const StopHeader = ({
   panelId: string;
 }): ReactNode => {
   const stop = part?.stops.find((one) => one.id === id);
-  const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
+  const about = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : undefined;
   const header = useRef<HTMLElement>(null);
   const words = useRef<HTMLDivElement>(null);
   const over = usePicture(view, id, panelId, header, words);
@@ -134,21 +169,23 @@ const StopHeader = ({
       className={headerRecipe({ hasPicture: over.isOpen })}
       style={{ maxHeight: over.most ?? undefined }}
     >
-      <div className={topClass}>
-        <div ref={words} className={partClass}>
-          <h2 className={titleClass}>
-            {isCounted &&
-              `${DOES[scopeWords(view.scope)]} ${String(view.walk.parts.length)} separate things. First: `}
-            {part?.title ?? own?.title}
-          </h2>
-          {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
-        </div>
+      <div className={topRecipe({ has: part === null ? "title" : "part" })}>
+        {part === null ? (
+          <h2 className={titleClass}>{own?.title}</h2>
+        ) : (
+          <ScrolledWords box={words} of="part" label="What this part is for">
+            <PartWords view={view} part={part} title={titleOf(part, stop)} isCounted={isCounted} />
+          </ScrolledWords>
+        )}
         <PictureToggle {...over} />
       </div>
-      <StopPicture view={view} stop={id} panelId={panelId} over={over} />
-      {stop !== undefined && stop.title !== part?.title && (
-        <h3 className={stopTitleClass}>{stop.title}</h3>
+      {about !== undefined && (
+        <ScrolledWords box={words} of="stop" label="What this stop is about">
+          <p className={problemClass}>{about}</p>
+        </ScrolledWords>
       )}
+      <StopPicture view={view} stop={id} panelId={panelId} over={over} />
+      {stop !== undefined && <h3 className={stopTitleClass}>{stop.title}</h3>}
     </header>
   );
 };

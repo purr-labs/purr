@@ -174,6 +174,44 @@ describe("the line a reader has before them", () => {
     }
   });
 
+  /** The first part as it is before it has words of its own: it is called what its stop is. */
+  const untitled = (walk: Walkthrough): Walkthrough => {
+    const [part, ...parts] = walk.parts;
+    return { ...walk, parts: [{ ...part!, title: "Stop one", problem: "" }, ...parts] };
+  };
+  const titled = (walk: Walkthrough): Walkthrough => {
+    const [part, ...parts] = walk.parts;
+    return { ...walk, parts: [{ ...part!, title: LONG_WORDS, problem: LONG_WORDS }, ...parts] };
+  };
+
+  it.each([
+    ["no picture", [], true],
+    ["no picture, once all is written", [], false],
+    ["a folded picture", [redrawn(10, "row")], true],
+  ] as const)(
+    "is still seen when the words of the part come late, under the title of the stop, with %s",
+    async (_name, pictures, isWriting) => {
+      const walk = world(pictures, isWriting ? { isWriting } : {});
+      await open(untitled(walk), { width: 700 + SIDEBAR, height: 700 });
+      expect((await now()).name).toBeNull();
+      const titles = (): Promise<{ text: string; isSeen: boolean }[]> => call("titlesNow");
+      expect((await titles()).at(-1)).toEqual({ text: "Stop one", isSeen: true });
+      const [before, line] = [await now(), await call<Place>("first")];
+      const drift = await driftOf(() => call("arrive", seeded(titled(walk))));
+      expect(drift).toBeLessThanOrEqual(0.5);
+      expect(await call("isRowSeen", line)).toBe(true);
+      expect((await now()).share).toBe(before.share);
+      const [late, last] = await titles();
+      expect(late!.text).toContain(LONG_WORDS);
+      expect(last).toEqual({ text: "Stop one", isSeen: true });
+      expect(await call("isWordCut")).toBe(true);
+      // All that there is to say has its room at the next step.
+      await call("walkTo", "one", 1);
+      expect((await now()).share).toBeGreaterThan(before.share);
+      expect(await call("inSight")).toMatchObject({ title: "Stop one" });
+    },
+  );
+
   it("is still seen when a picture goes away and comes back, which is a late one then", async () => {
     for (const width of [1360, 700 + SIDEBAR]) {
       await open(world([pictureOf("cases")]), { width });
