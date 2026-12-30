@@ -139,17 +139,19 @@ bun run lint
 
 # 4. Formatter check
 bun run fmt:check
-
-# 5. Performance gate (headless Chrome; also runs on pre-push)
-bun run perf:check
-
-# 6. Server CPU budgets (test/*.perf.ts; also runs on pre-push)
-bun run test:perf
 ```
+
+Performance is measured in CI, not locally (below).
 
 - To automatically format: `bun run fmt`
 - GitHub Actions are referenced by major version only (`actions/checkout@v7`; the lockfile's own verify action, which has no major tag, is the one exact tag) and locked to commits in `.github/workflows/actions.lock`, which satisfies the repository's "require full-length commit SHA" policy. After changing any `uses:`, run `gh actions-lock --no-narrow` (the `github/gh-actions-lock` extension; without `--no-narrow` it rewrites `@v7` to `@v7.x.y`) and commit the lockfile; never edit it by hand. CI's `actions lockfile` job (part of the required `ci` check) runs `--verify` on every pull request. Same-repo actions use `$/…`, not `./…`, so the lockfile covers what they call. See `docs/development.md`.
-- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `bun perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
+- **Performance gate:** the `perf` status, required on `main`, comes from the Perf workflow (`.github/workflows/perf.yml`), which measures the budgets in `perf/budgets.json` and `test/*.perf.ts` on parallel runners. A change that exceeds one fails; fix the regression, never raise the budget to pass.
+  - Add the `perf` label when a pull request is ready to be measured. In a stack, label only the top, once the whole stack is open: it is measured against `main`, and its pass covers the layers below. With the label on, every push measures again.
+  - `perf` stays pending, and blocks the merge, until a measurement passes. A pull request that changes nothing measured (`MEASURED` in `scripts/perfGate.ts`) passes at once.
+  - To merge only the lower part of a stack, measure its highest layer by hand: `gh workflow run perf.yml --ref <branch>`.
+  - Runners differ in speed, so a _timing_ over its budget is measured again beside the commit the branch left `main` at, on the same runner, and fails only if it is also slower than that. Every other metric (drift, counts, memory) must hold its budget outright.
+  - `bun run perf:check` and `bun run test:perf` are for debugging a failure: `bun perf/perf.mjs run --only <scenario>`, `--heap <scenario>`, `check --base main`. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
+  - A new scenario goes in a shard of `perf/shards.mjs`.
 
 ### 4.3 Live Browser Verification
 

@@ -5,6 +5,8 @@
 //
 //   bun scripts/perfGate.ts plan      in perf.yml: is this pull request measured now?
 //   bun scripts/perfGate.ts update    in perf-gate.yml: set the statuses an event calls for
+//   bun scripts/perfGate.ts pull <n>  in release-please.yml: the same for a pull request
+//                                     opened with the workflow token, which starts no workflows
 //
 // The rule is fail closed. Only a finished measurement of a commit, or a diff
 // that cannot move one, turns `perf` green; a missing label, a skipped run or
@@ -301,7 +303,12 @@ const main = async (): Promise<void> => {
     }
     return;
   }
-  throw new Error("usage: perfGate.ts plan|update");
+  if (command === "pull" && /^[1-9]\d*$/.test(process.argv[3] ?? "")) {
+    const pull = await getJson(gh, `repos/${repo}/pulls/${process.argv[3]}`);
+    await onPullRequest(gh, repo, "synchronize", pull);
+    return;
+  }
+  throw new Error("usage: perfGate.ts plan|update|pull <number>");
 };
 
 if (import.meta.main) await main();

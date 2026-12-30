@@ -32,6 +32,7 @@
 # GITHUB_TOKEN opens and updates the release pull request, and pull request
 # events from GITHUB_TOKEN start no workflows, so the checks job dispatches
 # CI and Licenses on the release branch; their checks attach to its head commit.
+# It sets the perf status there too.
 name: Release app
 
 on:
@@ -89,6 +90,10 @@ jobs:
     permissions:
       # gh workflow run
       actions: write
+      # The rest is for the perf status.
+      contents: read
+      pull-requests: read
+      statuses: write
     steps:
       - name: Run CI and Licenses on the release branch
         env:
@@ -98,6 +103,21 @@ jobs:
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           gh workflow run licenses.yml --ref "$BRANCH"
+
+      # perf-gate.yml does not hear of this pull request either.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Set the perf status
+        run: bun scripts/perfGate.ts pull "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ fromJSON(needs.release-please.outputs.pr).number }}
 
   # Runs even when release-please failed after creating the draft.
   resolve:
