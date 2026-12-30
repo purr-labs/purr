@@ -31,8 +31,10 @@ import {
   fileOfGroup,
   hunksOfGroup,
   lineInRows,
+  readyDiff,
   type Excerpt,
 } from "../lib/stillOpen.ts";
+import { usePlaceBlock } from "../lib/placeKeeper.ts";
 import { usePress } from "../lib/usePress.ts";
 import { walkStateIn } from "../lib/walkState.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
@@ -745,32 +747,33 @@ const SinceGroup = ({
     );
   }
 
-  const file = fileOfGroup(diff.data, group);
+  const shown = isPage ? readyDiff(diff.data, session) : diff.data;
+  const file = fileOfGroup(shown, group);
   // The since view lists a renamed file under its new path: Mark reviewed and Open use that.
   const fileKey = file ? (file.path ?? file.oldPath ?? viewPath) : viewPath;
   const hunks = hunksOfGroup(file, group);
 
   let body: ReactNode;
-  if (diff.isPending) body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;
-  else if (diff.isError) {
-    body = (
-      <div className={classes.note}>
-        Couldn't load this change{" "}
-        {isPage && (
-          <Button size="sm" onClick={() => void diff.refetch()}>
-            Retry
-          </Button>
-        )}
-      </div>
-    );
+  const retry = isPage && (
+    <Button size="sm" onClick={() => void diff.refetch()}>
+      Retry
+    </Button>
+  );
+  if (diff.isError && !(isPage && shown !== undefined)) {
+    body = <div className={classes.note}>Couldn't load this change {retry}</div>;
+  } else if (shown === undefined) {
+    body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;
   } else if (hunks.length === 0) body = <div className={classes.note}>Open shows this change</div>;
   else if (isPage) {
     body = (
-      <PageExcerpts
-        group={group}
-        diff={diff.data}
-        code={{ file: file ?? null, revs: diff.data.revs, session, scope: group.since }}
-      />
+      <>
+        {diff.isError && <PageNote>Couldn't refresh this {retry}</PageNote>}
+        <PageExcerpts
+          group={group}
+          diff={shown}
+          code={{ file: file ?? null, revs: shown.revs, session, scope: group.since }}
+        />
+      </>
     );
   } else {
     body = hunks.map((hunk) => (
@@ -779,7 +782,7 @@ const SinceGroup = ({
         since={group.since}
         path={fileKey}
         file={file ?? null}
-        revs={diff.data?.revs ?? null}
+        revs={shown.revs}
         session={session}
         hunk={hunk}
         rows={group.viewRows}
@@ -802,6 +805,19 @@ const SinceGroup = ({
     </section>
   );
 };
+
+/** Comes over lines that are on the page, so the page keeps the reader's place. */
+const PageNote = ({ children }: { children: ReactNode }): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, NOTE_BLOCK);
+  return (
+    <div ref={ref} role="status" className={sinceRecipe().note}>
+      {children}
+    </div>
+  );
+};
+
+const NOTE_BLOCK = { kind: "block" } as const;
 
 type ExcerptCode = Omit<ComponentProps<typeof ExcerptTable>, "excerpt">;
 

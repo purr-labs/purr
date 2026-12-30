@@ -154,6 +154,17 @@ export const lineInRows = (line: DiffLine, rows: SinceGroup["viewRows"]): boolea
   });
 };
 
+/**
+ * The change a group is about, as the page draws it and a mark covers it: both go by this. Undefined
+ * while it is not there, or is of other versions than `session`. One that could not be read again
+ * is still there.
+ */
+export const readyDiff = (
+  diff: DiffResponse | undefined,
+  session: Pick<SessionWithRanges, "head"> | undefined,
+): DiffResponse | undefined =>
+  diff !== undefined && diff.revs.right === session?.head ? diff : undefined;
+
 /** The file of `diff` that `group` is about. */
 export const fileOfGroup = (
   diff: DiffResponse | undefined,

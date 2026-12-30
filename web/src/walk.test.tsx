@@ -1284,6 +1284,90 @@ describe("what is still open since the last review", () => {
     });
   });
 
+  describe("whose lines are read again", () => {
+    const key = diffKey(fixtureRef, "snap-1", "since:aaaa11", "src/a.ts", SNIPPET_CONTEXT, false);
+    const again = async (): Promise<void> => {
+      await act(async () => {
+        await queryClient.cancelQueries({ queryKey: key });
+        await queryClient.refetchQueries({ queryKey: key });
+      });
+      await walkSettled();
+    };
+    const failing = (): (() => void) => {
+      const answer = fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        url.includes("aaaa11") && init?.method !== "POST"
+          ? Promise.resolve(Response.json({ error: "No" }, { status: 400 }))
+          : answer(url, init),
+      );
+      return () => vi.stubGlobal("fetch", answer);
+    };
+    const long = { ...FILES, "src/a.ts": ["+802"] };
+    const rowsShown = (): number => page().querySelectorAll("tr").length;
+    const button = (name: string): HTMLButtonElement | null =>
+      within(page()).queryByRole<HTMLButtonElement>("button", { name });
+
+    it("keeps them on the page when that fails, and marks only what is there", async () => {
+      const world = await show([entry([group("aaaa11", [added(1, 801)])])], { files: long });
+      failing();
+      await again();
+      expect(page().textContent).toContain("Couldn't refresh this");
+      expect(button("Retry")).not.toBeNull();
+      expect(rowsShown()).toBe(800);
+      expect(main().textContent).toBe("Show 2 more lines r");
+      await r();
+      expect(world.bodies()).toEqual([]);
+      expect(rowsShown()).toBe(802);
+      expect(page().textContent).toContain("Couldn't refresh this");
+      await r();
+      expect(world.bodies()).toMatchObject([{ changes: [{ start: 1, end: 801 }] }]);
+    });
+
+    it("offers neither to show nor to mark while they are not there", async () => {
+      const world = await show([entry([group("aaaa11", [added(1, 801)])])], {
+        files: long,
+        isRead: false,
+      });
+      const stopFailing = failing();
+      await again();
+      expect(page().textContent).toContain("Couldn't load this change");
+      const isOff = async (): Promise<void> => {
+        expect(rowsShown()).toBe(0);
+        expect(main().textContent).not.toContain("Show");
+        expect(main().disabled).toBe(true);
+        expect(within(page()).getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+        expect(button("Mark reviewed")).toBeNull();
+        await r();
+        await r();
+        expect(world.bodies()).toEqual([]);
+        expect(Object.values(useUi.getState().walks).flatMap(({ whole }) => whole)).toEqual([]);
+      };
+      await isOff();
+      // Those of other versions are not these.
+      const lines = diffOf("src/a.ts", hunksAt(fileRows(long["src/a.ts"]), 3));
+      const other = { ...lines, revs: { ...lines.revs, right: "other-head" } };
+      act(() => void queryClient.setQueryData(key, other));
+      await walkSettled();
+      await isOff();
+      stopFailing();
+      act(() => void queryClient.setQueryData(key, lines));
+      await walkSettled();
+      expect(rowsShown()).toBe(800);
+      expect(main().textContent).toBe("Show 2 more lines r");
+    });
+
+    it("says what a mark would do by the lines that came", async () => {
+      await show([entry([group("aaaa11", [added(1, 3)])])], {
+        files: { ...FILES, "src/a.ts": ["+3"] },
+      });
+      expect(main().textContent).toContain("Mark a.ts reviewed");
+      act(() => void queryClient.setQueryData(key, diffOf("src/a.ts", [])));
+      await walkSettled();
+      expect(rowsShown()).toBe(0);
+      expect(main().disabled).toBe(true);
+    });
+  });
+
   describe("in more lines than the page begins with", () => {
     const long = (count: number): Record<string, string[]> => ({
       ...FILES,

@@ -312,6 +312,7 @@ import {
   isAmong,
   isStillOpenIn,
   openChanges,
+  readyDiff,
   type OpenNext,
   type SinceGroup,
 } from "./lib/stillOpen.ts";
@@ -3119,9 +3120,8 @@ export const openDiffNow = ({ since, viewPath }: SinceGroup): DiffResponse | und
   const { pr } = useUi.getState();
   const session = pr === null ? undefined : getSessionFor(pr);
   if (pr === null || session === undefined || viewPath === null) return undefined;
-  return queryClient.getQueryData(
-    diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath).queryKey,
-  );
+  const { queryKey } = diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath);
+  return readyDiff(queryClient.getQueryData(queryKey), session);
 };
 
 /**

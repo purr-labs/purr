@@ -426,12 +426,12 @@ export const useScopeDiff = (scope: string, path: string): UseQueryResult<DiffRe
 };
 
 /**
- * How many of the snippets of `groups` are read, for what can be done only once their page has all
- * of them. It reads nothing by itself that the page does not.
+ * The snippets of `groups` as they are read, for what can be done only once their page has all of
+ * them. It reads nothing by itself that the page does not.
  */
 export const useSnippetsRead = (
   groups: readonly { since: string; viewPath: string | null }[],
-): number => {
+): (DiffResponse | undefined)[] => {
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr);
   return useQueries({
@@ -440,7 +440,7 @@ export const useSnippetsRead = (
         ? []
         : [{ ...diffSnippetQuery(pr, snapshotId, since, viewPath), enabled: false }],
     ),
-    combine: (results) => results.filter(({ data }) => data !== undefined).length,
+    combine: (results) => results.map(({ data }) => data),
   });
 };
 
