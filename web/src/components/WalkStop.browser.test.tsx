@@ -33,6 +33,7 @@ import {
 import { openStopPage, type StopPage } from "../test/stopPage.ts";
 import type { headParts, Place } from "./WalkStop.browserEntry.tsx";
 import {
+  atStop,
   makeWalkthrough,
   walkFile,
   walkPart,
@@ -191,7 +192,7 @@ const UI: Partial<UiState> = {
   routeSettled: true,
   path: FIRST,
   dir: "",
-  panels: { active: "main", panels: [{ id: "main", path: FIRST, dir: "", stop: "one" }] },
+  panels: { active: "main", panels: [{ id: "main", path: FIRST, dir: "", stop: atStop("one") }] },
   hideWhitespace: false,
   view: "unified",
   wrap: false,
@@ -334,7 +335,7 @@ describe("the page of a walkthrough", () => {
   );
   const at = (path: string, stop: string): UiState["panels"] => ({
     active: "main",
-    panels: [{ id: "main", path, dir: "", stop }],
+    panels: [{ id: "main", path, dir: "", stop: atStop(stop) }],
   });
   const AT_LONG: Partial<UiState> = { ...UI, path: LONG, panels: at(LONG, "one") };
   const widen = (width: number): Promise<unknown> => page.resize(width, 800);

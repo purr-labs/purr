@@ -1,3 +1,4 @@
+import { atStop } from "../test/walkFixtures.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -675,7 +676,9 @@ describe("SameEditOffer", () => {
     const { offer } = useUi.getState().sameEdits;
     const files = useUi.getState().panels;
     const [main] = files.panels;
-    act(() => useUi.setState({ panels: { ...files, panels: [{ ...main!, stop: "one" }] } }));
+    act(() =>
+      useUi.setState({ panels: { ...files, panels: [{ ...main!, stop: atStop("one") }] } }),
+    );
     expect(panel()).toBeNull();
     await act(() => markSameEdits(offer!));
     expect(sent("/marks/batch")).toEqual([]);

@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import type { SessionPayload, WalkPart, WalkStop, Walkthrough } from "@purr/api-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { toggleReviewed } from "./actions.ts";
+import { switchScope, toggleReviewed } from "./actions.ts";
+import { activePanelStopRef, type StopRef } from "./lib/panels.ts";
+import { currentNav } from "./navTransaction.ts";
+import { goBack } from "./reviewNavigation.ts";
 import { freshWalk } from "./lib/walkState.ts";
 import { isArea, sessionKey } from "./queries/keys.ts";
 import { walkthroughNow } from "./queries/walkthrough.ts";
@@ -10,7 +13,7 @@ import { queryClient } from "./queryClient.ts";
 import { setFileFilterQuery, useUi, type UiState } from "./store.ts";
 import { NOBODY } from "./test/aiFixtures.ts";
 import { fixtureRef } from "./test/fixtures.tsx";
-import { walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
+import { atStop, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import { walkSettled, whereabouts } from "./test/walkWorld.tsx";
 import {
   openWalkTab,
@@ -18,7 +21,7 @@ import {
   writingWorld,
   type WritingWorld,
 } from "./test/walkWriting.tsx";
-import { goToStep } from "./walk.ts";
+import { goToStep, goToStop } from "./walk.ts";
 
 const FILES = {
   "src/a.ts": [" 3", "+2", " 10", "+3", " 3"],
@@ -85,7 +88,10 @@ const markHere = async (): Promise<void> => {
 /** The page as it opens at the first stop of one that was read before. */
 const AT_ONE: Partial<UiState> = {
   walks: { head: { ...freshWalk("before"), mode: "walk" } },
-  panels: { active: "main", panels: [{ id: "main", path: "src/a.ts", dir: "", stop: "one" }] },
+  panels: {
+    active: "main",
+    panels: [{ id: "main", path: "src/a.ts", dir: "", stop: atStop("one") }],
+  },
 };
 /** The session changes under the page. */
 const change = async (over: Partial<SessionPayload>): Promise<void> => {
@@ -273,13 +279,8 @@ describe("while it is written", () => {
   it("does not take a page that opens at a stop of a deleted one to a new one", async () => {
     const world = writingWorld(FILES);
     await showWritingPage("src/a.ts", AT_ONE);
-    await openWalkTab();
-    expect(whereabouts()).toMatch(/^one/);
-    fireEvent.click(screen.getByRole("radio", { name: "Files" }));
-    await walkSettled();
-    expect(whereabouts()).toMatch(/^files/);
-    cleanup();
-    await showWritingPage("src/a.ts", AT_ONE);
+    expect(whereabouts()).toBe("files src/a.ts");
+    expect(useUi.getState().dir).toBeNull();
     await openWalkTab();
     await press("Walk me through it");
     fireEvent.click(screen.getByRole("radio", { name: "Files" }));
@@ -911,7 +912,7 @@ describe("the walkthrough the reader is in", () => {
     expect(whereabouts()).toBe("one src/c.ts");
     const [main, beside] = useUi.getState().panels.panels;
     expect([main?.path, main?.stop, main?.dir]).toEqual(["src/a.ts", undefined, null]);
-    expect(beside?.stop).toBe("one");
+    expect(beside?.stop).toEqual(atStop("one", "c2"));
   });
 
   it("is that of a stop in any panel, whichever the reader is in", async () => {
@@ -926,6 +927,63 @@ describe("the walkthrough the reader is in", () => {
     });
     await world.beginsElsewhere(OTHER);
     expect(walkthroughNow()?.id).toBe("c1");
+  });
+
+  const at = (stop: StopRef): Partial<UiState> => ({
+    ...AT_ONE,
+    panels: { active: "main", panels: [{ id: "main", path: "src/a.ts", dir: "", stop }] },
+  });
+  it.each([
+    ["is of another walkthrough", atStop("one", "gone")],
+    ["is not in it any more", atStop("four")],
+  ])("shows the file of a panel that was saved at a stop that %s", async (_, stop) => {
+    await written();
+    await showWritingPage("src/a.ts", at(stop));
+    expect(whereabouts()).toBe("files src/a.ts");
+    expect(useUi.getState()).toMatchObject({ dir: null, path: "src/a.ts" });
+    expect(useUi.getState().walkAsks["head"]?.held ?? null).toBeNull();
+    cleanup();
+    await showWritingPage("src/a.ts", at(atStop("one")));
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it.each([
+    ["gone", "files src/a.ts", null],
+    ["c1", "one src/a.ts", ""],
+  ])("comes back to a scope left at a stop of %s as %s", async (walk, there, dir) => {
+    await written();
+    const panels = { main: { path: "src/a.ts", dir: "", stop: atStop("one", walk) } };
+    await showWritingPage("src/a.ts", { locations: { head: { active: "main", panels } } });
+    act(() => switchScope("c1oid0000000000"));
+    await walkSettled();
+    act(() => useUi.setState({ locations: { head: { active: "main", panels } } }));
+    act(() => switchScope("head"));
+    await walkSettled();
+    expect(whereabouts()).toBe(there);
+    expect(useUi.getState().dir).toBe(dir);
+  });
+
+  it("goes back to the file of a stop that was another one's", async () => {
+    const world = await startWritten();
+    act(() => goToStop(1));
+    await walkSettled();
+    await world.beginsElsewhere(OTHER);
+    await press("Go to stop 1");
+    expect(whereabouts()).toBe("one src/c.ts");
+    const visits = useUi.getState().visits;
+    expect(visits.stack.map((one) => one.kind !== "blob" && one.stop)).toContainEqual(
+      atStop("one"),
+    );
+    const been: string[] = [];
+    for (let step = 0; step < 3; step++) {
+      act(() => void goBack());
+      await waitFor(() => expect(currentNav()).toBeNull());
+      been.push(whereabouts());
+      const stop = activePanelStopRef(useUi.getState().panels);
+      expect(stop === undefined || stop.walk === "c2").toBe(true);
+    }
+    expect(been).toContain("files src/b.ts");
+    expect(useUi.getState().dir).toBeNull();
   });
 
   it("has the other one's Stop, also when what that was began from was used last", async () => {
@@ -1178,7 +1236,7 @@ describe("after a push", () => {
     await tell();
     await world.brings(TOLD);
     await press("Go to it");
-    expect(useUi.getState().panels.panels.map(({ stop }) => stop)).toEqual(["one", "first"]);
+    expect(useUi.getState().panels.panels.map(({ stop }) => stop?.id)).toEqual(["one", "first"]);
   });
 
   it("offers no start from before what was told while that cannot be read", async () => {

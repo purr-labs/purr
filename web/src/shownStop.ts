@@ -13,11 +13,12 @@ import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { stopFiles } from "./lib/sectionOrder.ts";
 import { filesOnPage } from "./lib/walkGroup.ts";
 import { isOfRevs, isSameStop, type ShownStop, type StopView } from "./lib/walkPart.ts";
-import { ownerOf, stopById } from "./lib/walkPath.ts";
+import { ownerOf, stopAt } from "./lib/walkPath.ts";
 import { walkStateIn } from "./lib/walkState.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, useConsumerSession } from "./queries.ts";
-import { useShownWalk, useWalkthrough, walkthroughNow } from "./queries/walkthrough.ts";
+import type { StopRef } from "./lib/panels.ts";
+import { idNow, useShownWalk, useWalkthrough, walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi, type UiState } from "./store.ts";
 
@@ -41,8 +42,8 @@ export const walkNow = (): Walkthrough | null => {
     : null;
 };
 
-/** The id of the stop a panel (the active one, unless named) is on, shown or still loading. */
-export const stopOfPanel = (panelId?: string): string | undefined => {
+/** The stop a panel (the active one, unless named) is on, shown or still loading. */
+export const stopOfPanel = (panelId?: string): StopRef | undefined => {
   const { panels } = useUi.getState();
   return panels.panels.find(({ id }) => id === (panelId ?? panels.active))?.stop;
 };
@@ -51,10 +52,34 @@ export const isOnStop = (panelId?: string): boolean => stopOfPanel(panelId) !== 
 
 /** The stop a panel (the active one, unless named) shows; null when it shows none now. */
 export const shownStop = (panelId?: string): ShownStop | null => {
-  const id = stopOfPanel(panelId);
-  const walk = id === undefined ? null : walkNow();
-  const stop = walk === null || id === undefined ? null : stopById(walk, id);
+  const at = stopOfPanel(panelId);
+  const walk = at === undefined ? null : walkNow();
+  const stop = stopAt(walk, at);
   return walk === null || stop === null ? null : { walk, stop, ws: modeOf(useUi.getState()) };
+};
+
+/**
+ * The stop that something kept is at, for whoever goes back there: a panel, a place, a scope. It is
+ * there for as long as the walkthrough it is of has it, with that file in it, and else undefined:
+ * then its file is shown alone. What is not read yet can still be there.
+ */
+export const stopNow = ({
+  scope,
+  path,
+  stop: at,
+}: {
+  scope: string;
+  path: string | null;
+  stop?: StopRef | undefined;
+}): StopRef | undefined => {
+  const id = idNow(scope);
+  if (at === undefined || id === undefined) return at;
+  const walk = walkthroughNow(scope);
+  if (id === at.walk && walk === null) return at;
+  const stop = stopAt(walk, at);
+  return stop !== null && (path === null || stop.files.some((file) => file.path === path))
+    ? at
+    : undefined;
 };
 
 /** Whether `at`, which something was drawn or begun for, is still what there is to act on. */
@@ -147,11 +172,11 @@ export interface DocumentStop extends ShownStop {
 }
 
 /**
- * The stop `id` for the document that shows it, with the read it comes from. While another version
+ * The stop that `named` is for the document that shows it, with the read it comes from. While another version
  * or setting is read, it is the one before, which goes with the rows from before.
  */
 export const useDocumentStop = (
-  id: string,
+  named: StopRef,
 ): {
   at: DocumentStop | null;
   walk: Walkthrough | null;
@@ -165,7 +190,7 @@ export const useDocumentStop = (
   const readFor = useRef(wanted);
   if (!isPlaceholder) readFor.current = wanted;
   const ws = readFor.current;
-  const stop = walk === null ? null : stopById(walk, id);
+  const stop = stopAt(walk, named);
   const isCurrent =
     !isPlaceholder && walk !== null && isOfSession(walk, session ?? undefined, scope);
   const at = useMemo(

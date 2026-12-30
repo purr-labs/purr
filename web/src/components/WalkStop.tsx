@@ -162,7 +162,7 @@ const StopLink = ({
       title={stopById(walk, id)?.title}
       onClick={(event) => {
         event.stopPropagation();
-        openStop(id, { path, at: { side, line } }, panelId);
+        openStop({ walk: walk.id, id }, { path, at: { side, line } }, panelId);
       }}
     >
       stop {number}

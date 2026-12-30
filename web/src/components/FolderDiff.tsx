@@ -57,7 +57,7 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
-import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
+import { queryLineElement, SECTION_HEAD_ATTRIBUTE, type StopRef } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePress } from "../lib/usePress.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
@@ -1277,7 +1277,7 @@ export const FolderDiff = memo(function FolderDiff({
 }: {
   dir: string;
   /** The stop of a walkthrough to show in place of a folder. */
-  stop?: string;
+  stop?: StopRef;
   active: boolean;
   panelId?: string;
 }): ReactNode {
@@ -1299,10 +1299,10 @@ const FolderDocument = (props: ComponentProps<typeof FolderDiffInner>): ReactNod
 
 /** The files of one stop as a document, each cut to the lines that are the stop's. */
 const StopDocument = ({
-  stop: id,
+  stop: wanted,
   ...props
-}: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
-  const { at, walk, read } = useDocumentStop(id);
+}: ComponentProps<typeof FolderDiffInner> & { stop: StopRef }): ReactNode => {
+  const { at, walk, read } = useDocumentStop(wanted);
   const view = useWalkView()?.view ?? null;
   const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
@@ -1328,7 +1328,7 @@ const StopDocument = ({
   if (at === null) {
     return view !== null && walk !== null && stopsOf(walk).length > 0 ? (
       <StopPage panelId={props.panelId}>
-        <GoneStop view={view} stop={id} panelId={props.panelId} />
+        <GoneStop view={view} stop={wanted.id} panelId={props.panelId} />
       </StopPage>
     ) : (
       <EmptyState>

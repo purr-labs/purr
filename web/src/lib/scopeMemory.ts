@@ -14,13 +14,13 @@
 import type { FileView } from "@purr/api-types";
 
 import { underDir } from "./folderView.ts";
-import type { PanelLayout } from "./panels.ts";
+import { parseShown, type PanelLayout, type StopRef } from "./panels.ts";
 
 /** One panel's contents: its file, its folder-view root (null = single file), and its stop. */
 export interface PanelLocation {
   readonly path: string | null;
   readonly dir: string | null;
-  readonly stop?: string;
+  readonly stop?: StopRef;
 }
 
 /** Where one scope was left: the panel contents at the moment we left it. */
@@ -219,8 +219,7 @@ export const parseLocations = (
       const dir = "dir" in panel ? panel.dir : null;
       if (path !== null && typeof path !== "string") continue;
       if (dir !== null && typeof dir !== "string") continue;
-      const stop = "stop" in panel && typeof panel.stop === "string" ? panel.stop : undefined;
-      panels[id] = { path, dir, ...(stop === undefined ? {} : { stop }) };
+      panels[id] = { path, ...parseShown(dir, "stop" in panel ? panel.stop : undefined) };
     }
     if (Object.keys(panels).length > 0) out[scope] = { active: entry.active, panels };
   }

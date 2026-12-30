@@ -170,7 +170,7 @@ export const noteSeen = (
 ): void => {
   const view = walkViewNow();
   const { panels, walkSeen } = useUi.getState();
-  const stop = panels.panels.find(({ id }) => id === panelId)?.stop;
+  const stop = panels.panels.find(({ id }) => id === panelId)?.stop?.id;
   if (view === null || stop === undefined) return;
   const old = fileInScope(view.session, view.scope, path)?.oldPath ?? path;
   const at = (["before", "after"] as const).flatMap((side) =>

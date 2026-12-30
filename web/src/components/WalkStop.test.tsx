@@ -82,6 +82,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import {
+  atStop,
   makeWalkthrough,
   walkFile,
   walkPart,
@@ -172,7 +173,7 @@ const session = makeSession({
 
 const stopPanel = (stop: string, path = SHARED): PanelLayout => ({
   active: "main",
-  panels: [{ id: "main", path, dir: "", stop }],
+  panels: [{ id: "main", path, dir: "", stop: atStop(stop) }],
 });
 
 /** Every write of marks, and what the server's marks are after them. */
@@ -403,7 +404,7 @@ describe("a stop in the real diff", () => {
     fireEvent.click(within(section()).getAllByRole("button", { name: "stop 2" })[0]!);
     await settled();
     const { panels, focusLine } = useUi.getState();
-    expect(panels.panels[0]).toMatchObject({ stop: "two", dir: "", path: SHARED });
+    expect(panels.panels[0]).toMatchObject({ stop: atStop("two"), dir: "", path: SHARED });
     expect(focusLine).toBe("LEFT:13");
     expect(rowsOf()).toContain("+22");
     expect(document.querySelector(`[data-section-path="${WHOLE}"]`)).toBeNull();
@@ -413,7 +414,7 @@ describe("a stop in the real diff", () => {
     show("one");
     act(() => goToFileLine(SHARED, 22));
     await settled();
-    expect(useUi.getState().panels.panels[0]).toMatchObject({ stop: "one", path: SHARED });
+    expect(useUi.getState().panels.panels[0]).toMatchObject({ stop: atStop("one"), path: SHARED });
     expect(useUi.getState().focusLine).toBe("RIGHT:22");
     expect(rowsOf()).toContain("~+22");
   });
@@ -629,7 +630,7 @@ describe("getting around in a stop", () => {
       // The stop has no more: on into the next one, at the first line it has left.
       [SHARED, "LEFT:13"],
     ]);
-    expect(useUi.getState().panels.panels[0]?.stop).toBe("two");
+    expect(useUi.getState().panels.panels[0]?.stop).toEqual(atStop("two"));
   });
 
   it("finds words in the rows it shows, not in those folded away", () => {
@@ -944,9 +945,18 @@ describe("a file check that something still blocks", () => {
     [
       "comes back to it",
       () => useUi.setState({ panels: stopPanel("one", WHOLE), path: WHOLE }),
-      { stop: "one", panelId: "main" },
+      { stop: atStop("one"), panelId: "main" },
     ],
     ["is at another stop", () => {}, null],
+    [
+      "is at the stop of another walkthrough with that name",
+      () => {
+        const { panels, active } = stopPanel("one", WHOLE);
+        const at = { ...panels[0]!, stop: atStop("one", "c2") };
+        useUi.setState({ panels: { active, panels: [at] }, path: WHOLE });
+      },
+      null,
+    ],
     ["goes to the files", () => setActivePanelLocation(SHARED, ""), null],
     ["goes to a commit", () => switchScope("c1oid0000000000"), null],
   ])("opens the notice for its stop, when the reader %s", async (_, leave, from) => {
@@ -1285,7 +1295,7 @@ describe("going from one stop to another in the same file", () => {
 
   it.each([
     ["by the panel", () => useUi.setState({ panels: stopPanel("two") })],
-    ["by a link", () => setActivePanelLocation(SHARED, "", "two")],
+    ["by a link", () => setActivePanelLocation(SHARED, "", atStop("two"))],
   ])("marks nothing by a drag that began in the stop before, left %s", async (_, leave) => {
     show("one");
     act(() =>

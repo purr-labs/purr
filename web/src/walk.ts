@@ -32,7 +32,7 @@ import {
   fileInScope,
   type ActiveFileFilter,
 } from "./lib/files.ts";
-import { activePanelStop, type PanelLayout } from "./lib/panels.ts";
+import { activePanelStopRef, type PanelLayout } from "./lib/panels.ts";
 import { countsForReview } from "./lib/reviewProgress.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import {
@@ -54,8 +54,9 @@ import {
   nextStep,
   onwardFrom,
   ownerOf,
+  refOf,
   stepsOf,
-  stopById,
+  stopAt,
   stopsOf,
   type WalkCoverage,
   type WalkGuide,
@@ -69,7 +70,7 @@ import { sideOf, wayTo, type Way } from "./lib/wayTo.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, composedMarks, useConsumerSession, useMarks } from "./queries.ts";
 import { useSnippetsRead } from "./queries/diff.ts";
-import { idNow, useShownWalk, walkthroughNow } from "./queries/walkthrough.ts";
+import { idNow, useShownWalk } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   firstUnreviewed,
@@ -84,6 +85,7 @@ import {
   isStopOpened,
   isStopStillShown,
   pathsOnPage,
+  stopNow,
   stopOfPanel,
   walkNow,
 } from "./shownStop.ts";
@@ -218,26 +220,27 @@ const spotIn = (
   { panels, path }: { panels: PanelLayout; path: string | null },
 ): WalkSpot => {
   const state = known ?? freshWalk(view.walk.id);
-  const id = activePanelStop(panels);
+  const at = activePanelStopRef(panels);
   const step =
-    (id === null
-      ? undefined
-      : view.steps.find((one) => one.stop.id === id && (one.path === null || one.path === path))) ??
-    null;
+    (at?.walk === view.walk.id
+      ? view.steps.find(
+          ({ stop, path: its }) => stop.id === at.id && (its === null || its === path),
+        )
+      : undefined) ?? null;
   const from = view.steps.find((one) => one.id === state.place?.step);
   const left = view.steps.find((one) => one.id === state.path);
   return {
     state,
     step,
-    isOnStop: id !== null,
+    isOnStop: at !== undefined,
     // Also once something else opens: that is said there, and the reader goes when they like. Not
     // when the step they went on from is open after all, as its mark did not hold.
     isAtEnd:
       state.isAtEnd &&
-      id !== null &&
+      at !== undefined &&
       (left === undefined || state.skipped.includes(left.id) || isOver(view, state, left)),
     isOffPath:
-      id === null ||
+      at === undefined ||
       (state.place !== null &&
         (step === null || from === undefined || from.stop.id !== step.stop.id)),
   };
@@ -257,7 +260,7 @@ const stateOnScreen = (
 
 /** Whether the sidebar is the walkthrough's: on a stop, or away from one. */
 const isWalkMode = (ui: UiState, id: string | null | undefined): boolean =>
-  activePanelStop(ui.panels) !== null || stateOnScreen(ui, id)?.mode === "walk";
+  activePanelStopRef(ui.panels) !== undefined || stateOnScreen(ui, id)?.mode === "walk";
 
 /** Whether `r` goes along the path: off it, there is one to come back to. */
 export const isWalking = (): boolean =>
@@ -697,7 +700,7 @@ const showStep = (view: WalkView, step: WalkStep, isOnPath: boolean): void => {
   const to = (first: { side: Side; line: number } | null): JumpDestination => ({
     kind: "diff",
     path,
-    stop: step.stop.id,
+    stop: refOf(view.walk, step.stop),
     loadGated: false,
     target:
       first !== null
@@ -880,7 +883,7 @@ export const openBeyond = (from: WalkStop, direction: 1 | -1): OpenBeyond | null
     isWrapped: after === undefined,
     enter: () => {
       patch(view, { mode: "walk", path: step.id, place: null, isAtEnd: false, light: null });
-      setActivePanelLocation(path, "", step.stop.id);
+      setActivePanelLocation(path, "", refOf(view.walk, step.stop));
     },
   };
 };
@@ -982,7 +985,7 @@ export interface MarkPlan {
 }
 
 export const planFor = (view: WalkView, wanted: readonly StopFiles[]): MarkPlan => {
-  const onPage = stopOfPanel();
+  const onPage = stopOfPanel()?.id;
   const withOpen: string[] = [];
   const leftOut: StopFiles[] = [];
   const items = wanted.flatMap(({ stop, paths }) => {
@@ -1035,12 +1038,12 @@ export const nextNews = (view: WalkView, { state, step, isOffPath }: WalkSpot): 
 /** Whether the reader is at what a push brought, or on a page that offers to go there. */
 export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
   const { step, isAtEnd, state } = useWalkSpot(view);
-  const gone = useUi(({ panels }) => activePanelStop(panels));
+  const at = useUi(({ panels }) => activePanelStopRef(panels));
   const path = useUi((ui) => ui.path);
   if (isAtEnd) return openAtEnd(view, state)?.stop.isNew === true ? "offered" : null;
   if (step !== null) return step.stop.isNew === true ? "at" : null;
-  if (gone === null || stopById(view.walk, gone) !== null) return null;
-  return insteadOf(view, gone, path).kind === "told" ? "offered" : null;
+  if (at === undefined || stopAt(view.walk, at) !== null) return null;
+  return insteadOf(view, at.id, path).kind === "told" ? "offered" : null;
 };
 
 /** Through what is new, then back to the kept place, or along the path when there is none. */
@@ -1191,22 +1194,17 @@ export const useKeptScope = (): string | null => {
   return useUi((state) => keptIn(state, id));
 };
 
-/**
- * Whether `at` is in the walkthrough over `scope` still, for all we know: in the one named `id`,
- * with that stop, and with that file in it.
- */
+/** Whether `at` is in the walkthrough over `scope` still, for all we know, which is the one named `id`. */
 const isStillThere = (scope: string, id: string, at: Place): boolean => {
   const now = idNow(scope);
-  if (now === undefined) return true;
-  if (now !== id) return false;
-  const walk = walkthroughNow(scope);
-  if (walk === null || at.kind === "blob" || at.stop === undefined) return true;
-  const stop = stopsOf(walk).find((one) => one.id === at.stop);
-  // The page of a stop is of no file.
-  return stop?.files.some(({ path }) => at.kind === "page" || path === at.path) ?? false;
+  const isSame = now === undefined || now === id;
+  return isSame && (at.kind === "blob" || at.stop === undefined || stopNow(at) !== undefined);
 };
 
-/** Back to the `place` kept in the walkthrough `id` over `scope`, which is kept until that is done. */
+/**
+ * Back to the `place` kept in the walkthrough `id` over `scope`, which is kept until that is done.
+ * Without its stop, it is that line in its file.
+ */
 const returnToKept = async (
   scope: string,
   id: string,
@@ -1217,14 +1215,13 @@ const returnToKept = async (
   const keep = (change: Partial<Omit<WalkState, "id">>): void => {
     if (isActivePr(pr)) patchWalk(scope, id, change);
   };
-  if (!isStillThere(scope, id, place.at)) {
-    keep({ place: null });
-    toast("The place you left is not in the walkthrough any more");
-    return;
-  }
+  const isThere = isStillThere(scope, id, place.at);
   const outcome = await returnTo(place.at, () =>
     keep({ mode: "walk", place: null, isAtEnd: false, light: null }),
   );
+  if (outcome === "ok" && !isThere) {
+    toast("The stop you left is not in the walkthrough any more. This is its file");
+  }
   if (outcome === "gone") keep({ place: null });
   if (outcome === "failed" && keptIn(useUi.getState(), idNow()) === null) keep({ place });
   if (outcome === "hidden") {
@@ -1237,7 +1234,7 @@ const returnToKept = async (
         keptIn(state, idNow()) === scope &&
         state.walks[scope]?.id === id &&
         state.walks[scope].place === place &&
-        isStillThere(scope, id, place.at)
+        isStillThere(scope, id, place.at) === isThere
       );
     };
     offerWhile(isKept, `${baseName(place.at.path)} is hidden by your filter`, {
@@ -1297,7 +1294,7 @@ export const backToPlace = (): void => {
   const { state: spot } = walkSpotNow(view);
   const step = view.steps.find(({ id }) => id === spot.path);
   const panel = state.panels.panels.find(
-    ({ stop }) => stop !== undefined && stop === step?.stop.id,
+    ({ stop }) => stop !== undefined && stop.id === step?.stop.id,
   );
   if (panel !== undefined && panel.id !== state.panels.active) {
     patch(view, { mode: "walk" });
@@ -1372,8 +1369,8 @@ export const backToPath = (): void => {
 
 /** The stop the active panel is on, while the walkthrough does not have it. */
 const goneStop = ({ walk }: WalkView): string | null => {
-  const id = stopOfPanel();
-  return id === undefined || stopById(walk, id) !== null ? null : id;
+  const at = stopOfPanel();
+  return at === undefined || stopAt(walk, at) !== null ? null : at.id;
 };
 
 /** Does what the page in place of a stop that is there no more offers first; nothing while it waits. */
@@ -1387,14 +1384,6 @@ export const goInstead = (): void => {
   if (walkSpotNow(view).state.place === null) goToStep(instead.step.id);
   else openSteps(({ id: one }) => one === instead.step.id);
 };
-
-/** `at` in the document of all files, not in its stop. */
-const asFile = (at: Exclude<Place, { kind: "blob" }>): Place => ({
-  ...at,
-  ...(at.kind === "page" ? { kind: "file-start" } : {}),
-  dir: "",
-  stop: undefined,
-});
 
 /** `Files | Walkthrough`: both keep the line the reader is at. */
 export const setSidebarMode = (mode: WalkState["mode"]): void => {
@@ -1415,7 +1404,7 @@ export const setSidebarMode = (mode: WalkState["mode"]): void => {
     light: null,
     ...(left === null || state.place !== null ? {} : { place: { step: left.step, at: left.at } }),
   });
-  if (activePanelStop(useUi.getState().panels) === null) return;
+  if (!isOnStop()) return;
   // Every file of the pull request, at the line the stop was at: or at another file, when that one
   // is gone, or hidden.
   const isListed =
@@ -1423,8 +1412,10 @@ export const setSidebarMode = (mode: WalkState["mode"]): void => {
     at.kind !== "blob" &&
     fileInScope(view.session, view.scope, at.path) !== null &&
     compilePathFilter(useUi.getState().filter).test(at.path);
-  if (isListed) void returnTo(asFile(at));
-  else openFolderView("");
+  if (isListed) {
+    const { stop: _, ...place } = at.kind === "page" ? { ...at, kind: "file-start" as const } : at;
+    void returnTo({ ...place, dir: "" });
+  } else openFolderView("");
 };
 
 /* ------------------------------------------------------------ what the page shows */
@@ -1474,7 +1465,7 @@ const lightIn = (
   void jump(async () => ({
     kind: "diff",
     path,
-    stop: stop.id,
+    stop: refOf(walk, stop),
     widenContext: !(await isLineDrawn(walk, stop, path, line)),
     target: { kind: "line", ...line },
   }));

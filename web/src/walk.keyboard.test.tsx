@@ -479,9 +479,15 @@ describe("Escape off the path of a walkthrough", () => {
           filter: { query: "!a.ts" },
           scope: commit,
         });
-        // The key says so too, once.
+        // The key leads to that line in the file alone, and says so.
         await press("Escape");
-        expect(message()).toBe("The place you left is not in the walkthrough any more");
+        expect(message()).toBe("a.ts is hidden by your filter");
+        act(useUi.getState().toast!.action!.run);
+        await walkSettled();
+        const gone = "The stop you left is not in the walkthrough any more. This is its file";
+        await waitFor(() => expect(message()).toBe(gone));
+        expect(focused()).toBe("files src/a.ts RIGHT:4");
+        expect(useUi.getState()).toMatchObject({ scope: "head", dir: null });
         expect(walks()["head"]?.place ?? null).toBeNull();
       });
     });

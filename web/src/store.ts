@@ -121,7 +121,9 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
+  leaveStops,
   cleanPanelMemory,
   closePanel,
   copyPanelScrollMemory,
@@ -138,6 +140,7 @@ import {
   setActivePath,
   setSection,
   type PanelLayout,
+  type StopRef,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
 import {
@@ -2652,7 +2655,7 @@ export const effectiveContext = (state: UiState): number => state.contextOverrid
  */
 const selectionIn = (state: UiState, panels: PanelLayout): LineSelection | null =>
   activePanelPath(panels) === state.path &&
-  activePanelStop(panels) === activePanelStop(state.panels)
+  isSameStopRef(activePanelStopRef(panels), activePanelStopRef(state.panels))
     ? state.lineSelection
     : null;
 
@@ -2674,6 +2677,14 @@ export const setActivePanelPath = (path: string | null): void => {
   });
 };
 
+/** Every panel at a stop that `isOne` says shows its file alone after this. */
+export const leavePanelStops = (isOne: (panel: PanelState) => boolean): void =>
+  useUi.setState((state) => {
+    const panels = leaveStops(state.panels, isOne);
+    if (panels === state.panels) return state;
+    return { panels, dir: activePanelDir(panels), lineSelection: selectionIn(state, panels) };
+  });
+
 /**
  * Points the active panel at a full location: `path` plus the folder-view
  * root (`dir` non-null keeps/enters folder view; null is single-file view),
@@ -2684,7 +2695,7 @@ export const setActivePanelPath = (path: string | null): void => {
 export const setActivePanelLocation = (
   path: string | null,
   dir: string | null,
-  stop?: string,
+  stop?: StopRef,
 ): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
@@ -3643,14 +3654,14 @@ export const setIdentityMenuOpenFor = (prKey: string | null): void =>
 
 /** The stop of a walkthrough the changed-since-review panel was opened from, and the panel showing it. */
 export interface SinceNoticeStop {
-  readonly stop: string;
+  readonly stop: StopRef;
   readonly panelId: string;
 }
 
 /** Where something was asked for: a panel, and the stop it was on, if any. */
 export interface AskedAt {
   readonly panelId: string;
-  readonly stop: string | undefined;
+  readonly stop: StopRef | undefined;
 }
 
 /** What is asked for now is asked from here: the active panel, unless one is named. */
@@ -3662,7 +3673,7 @@ export const askedNow = (panelId?: string): AskedAt => {
 
 /** Whether the panel something was asked from is still there, on the stop, or off one, it was. */
 export const isStillAt = ({ panels }: UiState, { stop, panelId }: AskedAt): boolean =>
-  panels.panels.some((panel) => panel.id === panelId && panel.stop === stop);
+  panels.panels.some((panel) => panel.id === panelId && isSameStopRef(panel.stop, stop));
 
 /**
  * Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head

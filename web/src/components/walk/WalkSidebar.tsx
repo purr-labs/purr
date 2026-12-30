@@ -6,14 +6,14 @@ import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
-import { activePanelStop } from "../../lib/panels.ts";
+import { activePanelStop, type StopRef } from "../../lib/panels.ts";
 import { splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
 import { showInList } from "../../lib/showInList.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import { nameIn, stepsOf, type WalkStep } from "../../lib/walkPath.ts";
+import { nameIn, refOf, stepsOf, type WalkStep } from "../../lib/walkPath.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -273,7 +273,7 @@ const Ask = ({
             onClick={() => {
               onClose();
               openFileOfStop(
-                stop.id,
+                refOf(walk, stop),
                 stop.files.find(({ path }) => path === paths[0])!,
               );
             }}
@@ -430,6 +430,7 @@ const FilesOfStop = ({
   steps,
   current,
   spot,
+  view,
   ...list
 }: ListProps & { steps: readonly WalkStep[]; current: string | null }): ReactNode => {
   const [isAllShown, setIsAllShown] = useState(false);
@@ -446,6 +447,7 @@ const FilesOfStop = ({
         return (
           <Row
             {...list}
+            view={view}
             key={file.path}
             id={`${stop.id}\0${file.path}`}
             label={file.path}
@@ -456,7 +458,7 @@ const FilesOfStop = ({
             isSkipped={step !== undefined && spot.state.skipped.includes(step.id)}
             onOpen={() => {
               if (step !== undefined) openSteps(({ id }) => id === step.id);
-              else openFileOfStop(stop.id, file);
+              else openFileOfStop(refOf(view.walk, stop), file);
             }}
           />
         );
@@ -471,7 +473,7 @@ const FilesOfStop = ({
 };
 
 /** At its first changed line; at its start when it has none. */
-const openFileOfStop = (stop: string, { path, lines }: WalkFile): void => {
+const openFileOfStop = (stop: StopRef, { path, lines }: WalkFile): void => {
   const [added] = lines.after;
   const [removed] = lines.before;
   openStop(stop, {

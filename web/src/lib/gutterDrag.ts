@@ -125,7 +125,7 @@ export const handleGutterDragEnd = (): void => {
   const isSameDocument =
     source === "mark"
       ? isStillStop(gutterDragStop, panelId)
-      : gutterDragStop?.stop.id === stopOfPanel(panelId);
+      : gutterDragStop?.stop.id === stopOfPanel(panelId)?.id;
   const hadMoved = endGutterDrag();
   if (!isSameDocument) {
     // The lines were dragged over in rows of which others would be marked now.

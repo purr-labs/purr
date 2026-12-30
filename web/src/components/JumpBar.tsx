@@ -18,7 +18,7 @@ import {
 import { leavePathFor } from "../walk.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
-import { activePanelStop } from "../lib/panels.ts";
+import { activePanelStopRef } from "../lib/panels.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { cachedSession, fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -418,8 +418,8 @@ export const JumpBar = (): ReactNode => {
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
   const dir = useUi((state) => state.dir);
-  const stop = useUi((state) => activePanelStop(state.panels));
-  const isStop = stop !== null;
+  const stop = useUi((state) => activePanelStopRef(state.panels));
+  const isStop = stop !== undefined;
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -451,7 +451,7 @@ export const JumpBar = (): ReactNode => {
 
   // Folder label & sibling folders
   const currentFolder =
-    stop !== null
+    stop !== undefined
       ? "Walkthrough"
       : dir !== null
         ? folderViewLabel(dir)
@@ -633,7 +633,7 @@ export const JumpBar = (): ReactNode => {
               path={path}
               file={file}
               fallbackAnchorRef={fileTriggerRef}
-              {...(stop === null ? {} : { stop })}
+              {...(stop === undefined ? {} : { stop })}
             />
           )}
           {dir === null && file?.status === "renamed" && (

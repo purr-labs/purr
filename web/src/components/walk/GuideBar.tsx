@@ -7,7 +7,7 @@ import { Button, Kbd, Spacer } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
-import { isYetToBePlaced, nameIn, stopById, type WalkStep } from "../../lib/walkPath.ts";
+import { isYetToBePlaced, nameIn, stopAt, type WalkStep } from "../../lib/walkPath.ts";
 import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
 import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
@@ -235,8 +235,8 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   if (step === null || guide === null) {
     const stop = stopOfPanel();
     // Its page says what became of it, and where to go.
-    if (stop !== undefined && stopById(view.walk, stop) === null) return null;
-    const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop);
+    if (stop !== undefined && stopAt(view.walk, stop) === null) return null;
+    const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop.id);
     return (
       <Bar>
         <span className={placeClass}>

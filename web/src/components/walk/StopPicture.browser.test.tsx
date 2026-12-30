@@ -6,7 +6,7 @@ import type { MarkChange, WalkFile, WalkPicture, WalkPlace, Walkthrough } from "
 
 import { marksOf } from "../../lib/walkPicture.ts";
 import type { UiState } from "../../store.ts";
-import { walkFile } from "../../test/walkFixtures.ts";
+import { atStop, walkFile } from "../../test/walkFixtures.ts";
 import type { MarkAt, PeekHead, Place, WordsNow } from "../WalkStop.browserEntry.tsx";
 import {
   EDITOR,
@@ -169,7 +169,7 @@ describe("a picture that takes most of the page", () => {
       const files = [walkFile(GUIDE, linesFor("one"), [], { look: at(GUIDE, 306) })];
       const panels = {
         active: "main",
-        panels: [{ id: "main", path: GUIDE, dir: "", stop: "one" }],
+        panels: [{ id: "main", path: GUIDE, dir: "", stop: atStop("one") }],
       };
       const ui: Partial<UiState> = { path: GUIDE, panels, markdownDiffMode: "raw" };
       await open(withFirst(walk, files), { panel: 380, height: 560, ui });
@@ -444,7 +444,10 @@ describe("the lines on screen", () => {
     ]);
   const EDITOR_AT: Partial<UiState> = {
     path: EDITOR,
-    panels: { active: "main", panels: [{ id: "main", path: EDITOR, dir: "", stop: "one" }] },
+    panels: {
+      active: "main",
+      panels: [{ id: "main", path: EDITOR, dir: "", stop: atStop("one") }],
+    },
   };
 
   it.each([

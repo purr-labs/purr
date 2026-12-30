@@ -467,7 +467,7 @@ describe("record: bounded, least-recently-left first", () => {
 describe("a stop of a walkthrough", () => {
   const inStop = {
     active: "p1",
-    panels: [{ id: "p1", path: "src/two.ts", dir: "", stop: "one" }],
+    panels: [{ id: "p1", path: "src/two.ts", dir: "", stop: { walk: "c1", id: "one" } }],
   };
 
   it("comes back with its scope, after a reload too", () => {
@@ -478,7 +478,18 @@ describe("a stop of a walkthrough", () => {
       FILES,
       "remembered",
     );
-    expect(panels[0]).toMatchObject({ path: "src/two.ts", dir: "", stop: "one" });
+    expect(panels[0]).toMatchObject({
+      path: "src/two.ts",
+      dir: "",
+      stop: { walk: "c1", id: "one" },
+    });
+  });
+
+  it("is only its file when it was saved without its walkthrough", () => {
+    const saved = { active: "p1", panels: { p1: { path: "src/two.ts", dir: "", stop: "one" } } };
+    expect(parseLocations({ head: saved })).toEqual({
+      head: { active: "p1", panels: { p1: { path: "src/two.ts", dir: null } } },
+    });
   });
 
   it("is not kept where its file is not shown", () => {

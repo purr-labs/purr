@@ -19,6 +19,7 @@ import {
 import { compilePathFilter, filesInScope } from "./lib/files.ts";
 import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
+  asFile,
   commitStep,
   dropAt,
   samePlace,
@@ -30,7 +31,7 @@ import { FULL_CONTEXT, whitespaceMarks } from "./lib/diff.ts";
 import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
-import { placeRows } from "./lib/panels.ts";
+import { placeRows, type StopRef } from "./lib/panels.ts";
 import {
   nextTarget,
   type FileData,
@@ -62,8 +63,8 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { isOnStop, isStopStillShown, pathsOfStop, shownStop } from "./shownStop.ts";
-import { stopById } from "./lib/walkPath.ts";
+import { isOnStop, isStopStillShown, pathsOfStop, shownStop, stopNow } from "./shownStop.ts";
+import { stopAt } from "./lib/walkPath.ts";
 import { walkthroughNow } from "./queries/walkthrough.ts";
 import { bringOnPage, openBeyond, openHere } from "./walk.ts";
 import { leavingFrom, noteJump } from "./walkPlace.ts";
@@ -410,7 +411,7 @@ export type JumpDestination =
       /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
       widenContext?: boolean;
       /** The stop of a walkthrough to show the file in; else the panel keeps what it shows. */
-      stop?: string;
+      stop?: StopRef;
       /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
       folderMode?: "keep" | "single-file";
       /** Open a new split panel beside the active one and land in it. */
@@ -835,8 +836,7 @@ const placeValid = async (place: Place): Promise<Validity> => {
   const composed = getSessionNow();
   if (!composed) return "failed";
   const { test } = compilePathFilter(useUi.getState().filter);
-  const walk = place.stop === undefined ? null : walkthroughNow(place.scope);
-  const stop = walk === null || place.stop === undefined ? null : stopById(walk, place.stop);
+  const stop = stopAt(walkthroughNow(place.scope), stopNow(place));
   // The page of a stop with no file on it is there while the filter shows one of them.
   if (place.kind === "page" && stop !== null) {
     return stop.files.some((file) => test(file.path)) ? "ok" : "hidden";
@@ -850,15 +850,16 @@ const placeValid = async (place: Place): Promise<Validity> => {
 };
 
 /** Puts the reader back at `place` (switching view and panel first), acknowledged by the pane. */
-const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
+const restorePlace = async (tx: NavTx, kept: Place): Promise<AckOutcome> => {
   const state = useUi.getState();
   if (!state.pr || !isCurrent(tx)) return "cancelled";
-  if (place.kind === "blob") {
+  if (kept.kind === "blob") {
     navMutate(() => {
-      openBlobPanel(place.path, place.rev, place.line);
+      openBlobPanel(kept.path, kept.rev, kept.line);
     });
     return "ok";
   }
+  const place = kept.stop !== undefined && stopNow(kept) === undefined ? asFile(kept) : kept;
   const prTab = state.pr.locator;
   const diffPanel =
     state.panels.panels.find((panel) => panel.id === place.panelId && panel.kind !== "blob") ??
@@ -883,7 +884,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     if (place.dir !== null) setActivePanelLocation(place.path, place.dir, place.stop);
     else setActivePanelPath(place.path);
     // Of a group that was closed since, or of which another file stands for all now.
-    if (place.stop !== undefined && place.kind !== "page") bringOnPage(place.stop, place.path);
+    if (place.stop !== undefined && place.kind !== "page") bringOnPage(place.stop.id, place.path);
   });
   if (place.kind === "page") {
     const at = shownStop();

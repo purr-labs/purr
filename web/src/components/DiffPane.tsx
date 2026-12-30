@@ -1137,7 +1137,8 @@ import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
 import {
   activePanelPath,
   activatePanel,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
   placeRows,
   setSection,
 } from "../lib/panels.ts";
@@ -11349,7 +11350,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const stop = useUi((state) =>
     panelId
       ? state.panels.panels.find((panel) => panel.id === panelId)?.stop
-      : (activePanelStop(state.panels) ?? undefined),
+      : activePanelStopRef(state.panels),
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const pane = panelId ?? "main";
@@ -11428,10 +11429,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const drawsHidden = drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode);
-  const viewedKey = stop !== undefined ? `stop:${stop}` : dir === null ? path : `dir:${dir}`;
+  const viewedKey = stop !== undefined ? `stop:${stop.id}` : dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
-  const findDoc = docIdOf(pr, scope, path, dir, stop);
+  const findDoc = docIdOf(pr, scope, path, dir, stop?.id);
   const findReady =
     dir !== null
       ? session.data !== undefined &&
@@ -11446,9 +11447,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       if (consumedRestoreRef.current === restoreIntent.id) return;
       const { place } = restoreIntent;
       const state = useUi.getState();
-      if (!state.pr || place.scope !== state.scope || place.dir !== dir || place.stop !== stop) {
-        return;
-      }
+      if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
+      if (!isSameStopRef(place.stop, stop)) return;
       if (dir === null && place.path !== path) return;
       const shown = queryClient.getQueryData(
         diffQuery(

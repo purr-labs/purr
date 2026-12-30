@@ -2,6 +2,7 @@
 // over the data the test gives, which is all there is: nothing more is ever read.
 
 import type { MarkChange } from "@purr/api-types";
+import { walkNow } from "../shownStop.ts";
 import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/react-query";
 import { Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -255,7 +256,8 @@ export const setting = (): Pick<UiState, "context" | "view" | "wrap"> => {
 
 /** Shows `path` on its own, or in a stop of the walkthrough. */
 export const go = async (path: string, stop?: string): Promise<void> => {
-  setActivePanelLocation(path, stop === undefined ? null : "", stop);
+  const at = stop === undefined ? undefined : { walk: walkNow()!.id, id: stop };
+  setActivePanelLocation(path, at === undefined ? null : "", at);
   await frames(12);
 };
 

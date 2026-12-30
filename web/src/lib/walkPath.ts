@@ -12,6 +12,8 @@ import type {
 import { baseName, namesApart } from "./fileName.ts";
 import { fileCoverage, symbolProgress } from "./reviewProgress.ts";
 
+import type { StopRef } from "./panels.ts";
+
 /** What one press of the main button marks: a file of a stop, or all of a group. */
 export interface WalkStep {
   id: string;
@@ -60,6 +62,19 @@ export const stopsOf = (walk: Walkthrough): WalkStop[] => placedStops(walk).map(
 
 export const stopById = (walk: Walkthrough, id: string): WalkStop | null =>
   placedStops(walk).find(({ stop }) => stop.id === id)?.stop ?? null;
+
+/** The name of `stop` outside of its walkthrough. */
+export const refOf = (walk: Pick<Walkthrough, "id">, { id }: Pick<WalkStop, "id">): StopRef => ({
+  walk: walk.id,
+  id,
+});
+
+/**
+ * The stop that `at` names in `walk`, for whoever goes back to one: null when it is of another
+ * walkthrough, which can have a stop of the same name, or is there no more.
+ */
+export const stopAt = (walk: Walkthrough | null, at: StopRef | undefined): WalkStop | null =>
+  walk === null || at === undefined || at.walk !== walk.id ? null : stopById(walk, at.id);
 
 /** The part `id` is a stop of; null for purr's own stops, which are of none. */
 export const partOfStop = (walk: Walkthrough, id: string): WalkPart | null =>

@@ -1,16 +1,15 @@
 // The place a reader left the path of a walkthrough at, kept to the line until they are back.
 import { stopOfPanel, walkNow } from "./shownStop.ts";
 import { patchWalk, useUi } from "./store.ts";
-import { stepId, stopById } from "./lib/walkPath.ts";
+import { stepId, stopAt } from "./lib/walkPath.ts";
 import { walkStateIn } from "./lib/walkState.ts";
 import type { Place } from "./lib/visitList.ts";
 
 /** The step the reader is at in the active panel (`WalkStep.id`); null when it shows no stop. */
 export const stepHere = (): string | null => {
-  const id = stopOfPanel();
+  const at = stopOfPanel();
   const { path } = useUi.getState();
-  const walk = id === undefined ? null : walkNow();
-  const stop = walk === null || id === undefined ? null : stopById(walk, id);
+  const stop = at === undefined ? null : stopAt(walkNow(), at);
   return stop === null || path === null ? null : stepId(stop, path);
 };
 

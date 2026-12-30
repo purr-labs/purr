@@ -10,7 +10,7 @@ import {
   type AiStarted,
   type Walkthrough,
 } from "@purr/api-types";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 
 import { openFolderView, refresh } from "./actions.ts";
 import { incarnationOf } from "./api.ts";
@@ -18,9 +18,10 @@ import { askForWalkthrough, keepGoing, WALKTHROUGH } from "./ask.ts";
 import { compilePathFilter, EMPTY_FILE_FILTER, type ActiveFileFilter } from "./lib/files.ts";
 import { sameScope } from "./lib/scope.ts";
 import { pageSecret } from "./lib/pageSecret.ts";
-import { hasStop, leaveStops } from "./lib/panels.ts";
+import { hasStop, leaveStops, type PanelState } from "./lib/panels.ts";
 import { stepsOf, type WalkStep } from "./lib/walkPath.ts";
 import { NOT_ASKED, type WalkAsk, type WalkState } from "./lib/walkState.ts";
+import { navMutate } from "./navTransaction.ts";
 import { cachedSession } from "./queries.ts";
 import {
   aiConversationsNow,
@@ -51,8 +52,8 @@ import {
   type WalkRead,
 } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
-import { stopOfPanel } from "./shownStop.ts";
-import { patchWalk, patchWalkAsk, toast, useUi } from "./store.ts";
+import { stopNow, stopOfPanel } from "./shownStop.ts";
+import { leavePanelStops, patchWalk, patchWalkAsk, toast, useUi } from "./store.ts";
 import {
   goToEnd,
   goToStep,
@@ -439,18 +440,29 @@ const stayIn = (id: string): void => {
  */
 export const useStayInWalk = (): void => {
   const { held, letGo } = useWalkAsk();
-  const { walk, isPlaceholder } = useShownWalk();
+  const { walk, id: read, isPlaceholder } = useShownWalk();
   const id = isPlaceholder ? null : (walk?.id ?? null);
-  const isAtStop = useUi(({ panels }) => hasStop(panels));
+  const panels = useUi((state) => state.panels);
+  const scope = useUi((state) => state.scope);
   const lost = useLostWalkthrough();
+  // Before the page is drawn: what a panel or a scope kept can be of a walkthrough that is not this
+  // one, with a stop of the same name.
+  useLayoutEffect(() => {
+    if (isPlaceholder) return;
+    const isOther = ({ path, stop }: PanelState): boolean =>
+      held === null ? stopNow({ scope, path, stop }) === undefined : stop?.walk !== held;
+    // A jump that is under way is not over with that.
+    if (leaveStops(panels, isOther) !== panels) navMutate(() => leavePanelStops(isOther));
+  }, [held, isPlaceholder, walk, read, scope, panels]);
   useEffect(() => {
-    if (held === null && isAtStop && id !== null) stayIn(id);
-  }, [held, isAtStop, id]);
+    // As the panels are after that.
+    if (held === null && id !== null && hasStop(useUi.getState().panels)) stayIn(id);
+  }, [held, panels, id]);
   useEffect(() => {
     if (lost === null) return;
-    const { scope } = useUi.getState();
-    leaveStop(scope);
-    patchWalkAsk(scope, {
+    const now = useUi.getState().scope;
+    leaveStop(now);
+    patchWalkAsk(now, {
       held: null,
       since: null,
       letGo: null,
@@ -478,7 +490,7 @@ export const useHasEntered = (id: string): boolean => {
 /** What is in none of the stops may get one now: that is no place to be at. */
 const leaveUnplaced = (): void => {
   const view = walkViewNow();
-  const here = stopOfPanel();
+  const here = stopOfPanel()?.id;
   if (view?.walk.isWriting === true && view.walk.last.some(({ id }) => id === here)) goToEnd(view);
 };
 
@@ -519,7 +531,9 @@ export const goToFirstStop = ({ id, conversation }: Walkthrough): void => {
   if (first === undefined) return;
   // A stop's name says nothing in another walkthrough: there, other lines can have it.
   if (id !== (walkAsks[scope]?.held ?? idNow())) {
-    useUi.setState(({ panels }) => ({ panels: leaveStops(panels, panels.active) }));
+    useUi.setState(({ panels }) => ({
+      panels: leaveStops(panels, ({ id: panel }) => panel !== panels.active),
+    }));
   }
   stayIn(id);
   closeNotice(conversation);

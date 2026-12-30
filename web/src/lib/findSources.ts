@@ -77,7 +77,7 @@ export const panelPlace = (
     return { path: state.activeCommit.blob.path, dir: null };
   }
   const panel = state.panels.panels.find((entry) => entry.id === panelId);
-  if (panel) return { path: panel.path, dir: panel.dir, stop: panel.stop };
+  if (panel) return { path: panel.path, dir: panel.dir, stop: panel.stop?.id };
   return panelId === "main" ? { path: state.path, dir: state.dir } : { path: null, dir: null };
 };
 

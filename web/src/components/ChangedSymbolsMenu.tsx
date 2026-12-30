@@ -1,3 +1,4 @@
+import type { StopRef } from "../lib/panels.ts";
 import {
   useCallback,
   useContext,
@@ -536,7 +537,7 @@ export interface ChangedSymbolsMenuProps {
   /** Visible element to anchor the popover to when the `x changed` trigger is hidden in narrow viewports. */
   fallbackAnchorRef?: React.RefObject<HTMLElement | null>;
   /** The stop of a walkthrough the file is shown in: only its lines are counted and gone to. */
-  stop?: string;
+  stop?: StopRef;
 }
 
 export const ChangedSymbolsMenu = ({ stop, ...props }: ChangedSymbolsMenuProps): ReactNode => {
@@ -554,7 +555,7 @@ export const ChangedSymbolsMenu = ({ stop, ...props }: ChangedSymbolsMenuProps):
 const ChangedSymbolsMenuInStop = ({
   stop,
   ...props
-}: Omit<ChangedSymbolsMenuProps, "stop"> & { stop: string }): ReactNode => {
+}: Omit<ChangedSymbolsMenuProps, "stop"> & { stop: StopRef }): ReactNode => {
   const { at } = useDocumentStop(stop);
   return at?.isCurrent === true ? <ChangedSymbolsMenuActive {...props} at={at} /> : null;
 };

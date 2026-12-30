@@ -25,7 +25,14 @@ import {
   makeSession,
 } from "./fixtures.tsx";
 import { openStopPage, type StopPage } from "./stopPage.ts";
-import { makeWalkthrough, walkFile, walkPart, walkPayload, walkStop } from "./walkFixtures.ts";
+import {
+  atStop,
+  makeWalkthrough,
+  walkFile,
+  walkPart,
+  walkPayload,
+  walkStop,
+} from "./walkFixtures.ts";
 import { walkPictures } from "./walkPictures.ts";
 import type { PictureNow } from "../components/WalkStop.browserEntry.tsx";
 
@@ -192,7 +199,7 @@ export const UI: Partial<UiState> = {
   routeSettled: true,
   path: QUEUE,
   dir: "",
-  panels: { active: "main", panels: [{ id: "main", path: QUEUE, dir: "", stop: "one" }] },
+  panels: { active: "main", panels: [{ id: "main", path: QUEUE, dir: "", stop: atStop("one") }] },
   hideWhitespace: false,
   view: "unified",
   wrap: false,

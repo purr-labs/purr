@@ -306,7 +306,7 @@ import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import { isSameStop, stopFile, stopMarks, type ShownStop } from "./lib/walkPart.ts";
-import { stopsOf } from "./lib/walkPath.ts";
+import { refOf, stopsOf } from "./lib/walkPath.ts";
 import {
   closingOf,
   fileOfGroup,
@@ -323,17 +323,20 @@ import {
   isShowingRowsOf,
   isStopStillShown,
   shownStop,
+  stopNow,
 } from "./shownStop.ts";
 import { bringOnPage, goToStop, goToUndone, isWalking, markStep } from "./walk.ts";
 import {
   activatePanel,
   activePanelDir,
   activePanelPath,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
   leaveStops,
   panelAnchors,
   setSection,
   type PanelLayout,
+  type StopRef,
   placeRowIn,
 } from "./lib/panels.ts";
 import {
@@ -1096,7 +1099,7 @@ export const selectFile = (path: string | null): void => {
   flushOpenDiffDrafts();
   const { dir, panels } = useUi.getState();
   if (path !== null && hasSection(path)) {
-    setActivePanelLocation(path, dir, activePanelStop(panels) ?? undefined);
+    setActivePanelLocation(path, dir, activePanelStopRef(panels));
   } else {
     setActivePanelPath(path);
   }
@@ -1607,11 +1610,10 @@ const applyScopeMemory = (
   { keepActivePanel = false }: { keepActivePanel?: boolean } = {},
 ): void => {
   const state = useUi.getState();
-  const resolved = resolvePanels(
-    state.locations[state.scope],
-    state.panels,
-    currentVisible(),
-    prefer,
+  const { scope } = state;
+  const resolved = leaveStops(
+    resolvePanels(state.locations[scope], state.panels, currentVisible(), prefer),
+    ({ path, stop }) => stopNow({ scope, path, stop }) === undefined,
   );
   if (keepActivePanel) {
     // An explicit jump or restore already claimed the active panel: resolve
@@ -2025,17 +2027,17 @@ export const openFolderView = (dir: string): void => {
   }
 };
 
-/** Shows stop `id` of the walkthrough in the panel, at a line of one of its files or its start. */
+/** Shows `stop` of a walkthrough in the panel, at a line of one of its files or its start. */
 export const openStop = (
-  id: string,
+  stop: StopRef,
   { path, at = null }: { path: string; at?: { side: Side; line: number } | null },
   panelId?: string,
 ): void => {
-  bringOnPage(id, path);
+  bringOnPage(stop.id, path);
   void jump(() => ({
     kind: "diff",
     path,
-    stop: id,
+    stop,
     ...(panelId === undefined ? {} : { panelId }),
     target: at === null ? { kind: "file-start" } : { kind: "line", ...at },
   }));
@@ -3036,7 +3038,8 @@ export const hasRowsOf = (
     .panels.panels.every(({ id, stop: shown }) =>
       items.every(
         ({ stop, paths }) =>
-          stop.id !== shown || paths.every((path) => isShowingRowsOf({ ...at, stop }, path, id)),
+          !isSameStopRef(refOf(at.walk, stop), shown) ||
+          paths.every((path) => isShowingRowsOf({ ...at, stop }, path, id)),
       ),
     );
 
@@ -3094,7 +3097,9 @@ export const setStopFilesReviewed = (
   flushActiveDrafts();
   const here = askedNow(panelId);
   // Of a stop that is not there, or of several: nothing opens by itself for it.
-  const asked = items.every(({ stop }) => stop.id === here.stop) ? here : null;
+  const asked = items.every(({ stop }) => isSameStopRef(refOf(at.walk, stop), here.stop))
+    ? here
+    : null;
   const written =
     changes.length > 0
       ? batchSetMarks(changes, {
