@@ -290,6 +290,20 @@ describe("the scope line in the diff", () => {
     expect(blank.children).toHaveLength(0);
   });
 
+  it("goes back to the focused line over a blank cell", async () => {
+    show("split");
+    await blocksIn();
+    point(cell("RIGHT:4"));
+    expect(marked()).toEqual(["3|3:RIGHT", "|4:RIGHT"]);
+    const row = cell("RIGHT:4").closest("tr")!;
+    point(row.querySelector("[data-blank-cell]")!);
+    expect(marked()).toEqual([]);
+    act(() => useUi.setState({ focusLine: "RIGHT:1" }));
+    point(cell("RIGHT:4"));
+    point(row.querySelector('td[data-side="LEFT"]')!);
+    expect(marked()).toEqual(["2|2:RIGHT", "3|3:RIGHT", "|4:RIGHT", "4|5:RIGHT"]);
+  });
+
   it("builds the blocks' tables when they arrive, not when a line is pointed at", async () => {
     show("unified");
     const arrived = () =>

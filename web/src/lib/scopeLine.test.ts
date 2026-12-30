@@ -7,7 +7,13 @@ import crlf from "../../../test/fixtures/crlfBlocks.json";
 import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { blockTable } from "./blockTable.ts";
 import { decodeHtmlText } from "./markRanges.ts";
-import { createScopeLine, spotAt, type ScopeLineController, type ScopeSpot } from "./scopeLine.ts";
+import {
+  createScopeLine,
+  pointedAt,
+  spotAt,
+  type ScopeLineController,
+  type ScopeSpot,
+} from "./scopeLine.ts";
 
 const PATH = 'src/"odd".ts';
 
@@ -407,6 +413,44 @@ describe("which line the scope line follows", () => {
   });
 });
 
+describe("the pointer off the code", () => {
+  beforeEach(() => {
+    show(chunk(both(1, 8)));
+    line.focusOn(at(6));
+    line.pointAt(at(3));
+  });
+
+  it("goes back to the focused line over a cell with no line, and stays between lines", () => {
+    line.pointAt("between");
+    expect(marked()).toEqual(rows(3, 4));
+    line.pointAt(null);
+    expect(marked()).toEqual(rows(2, 6));
+  });
+
+  it("follows the same rule once a scroll settles", () => {
+    line.scrollStarted();
+    line.scrollSettled("between");
+    expect(marked()).toEqual(rows(3, 4));
+    line.scrollStarted();
+    line.scrollSettled(null);
+    expect(marked()).toEqual(rows(2, 6));
+  });
+
+  it("goes back to the focused line when its row is replaced by others", () => {
+    show(chunk([...both(1, 2), ...both(4, 8)]));
+    line.repaint();
+    expect(marked()).toEqual(["2|2", "4|4", "5|5", "6|6"]);
+  });
+
+  it("goes back when a scroll left its row behind and settles over a comment", () => {
+    line.scrollStarted();
+    show(chunk([...both(1, 2), "comment", ...both(4, 8)]));
+    line.repaint();
+    line.scrollSettled("between");
+    expect(marked()).toEqual(["2|2", "4|4", "5|5", "6|6"]);
+  });
+});
+
 describe("a file of many hunks", () => {
   const HUNKS = 2000;
   /** Ten lines apart. Those around the block have a deleted line's own chunk in the middle. */
@@ -628,6 +672,23 @@ describe("the scope line's brackets", () => {
     layout.frame("resized");
     expect(root.querySelector("[data-scope-bracket]")).toBeNull();
     expect(cell.style.getPropertyValue("--bracket-x")).toBe("");
+  });
+});
+
+describe("pointedAt", () => {
+  const under = (selector: string) => pointedAt(root.querySelector(selector)!);
+
+  it("is between lines on a comment, and no line on a cell without one", () => {
+    show(
+      chunk(["head", ...both(1, 1), "comment", "gap"]),
+      chunk([{ old: 2 }], splitRow({ old: 2 })),
+    );
+    expect(under('[data-right-key="RIGHT:1"] [data-code-cell]')).toEqual(at(1));
+    expect(under("tr:nth-child(3) td")).toBe("between");
+    expect(under("[data-hunk-head] td")).toBeNull();
+    expect(under("[data-place-placeholder] td")).toBeNull();
+    expect(under("[data-blank-cell]")).toBeNull();
+    expect(pointedAt(root)).toBe("between");
   });
 });
 

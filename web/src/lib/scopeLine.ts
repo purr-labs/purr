@@ -8,6 +8,7 @@ import type { BlockMark, CodeBlock, Side } from "@purr/api-types";
 import type { BlockTable } from "./blockTable.ts";
 import { cssEscape } from "./cssEscape.ts";
 import { firstChunkReaching, parseRangeAttr } from "./panels.ts";
+import { PLACEHOLDER_ATTRIBUTE } from "./placeKeeper.ts";
 import { collectCodeTextNodes } from "./selectionOccurrences.ts";
 import { indentColumns } from "./wrapEstimate.ts";
 
@@ -17,12 +18,14 @@ export interface ScopeSpot {
   line: number;
 }
 
+/** What the pointer is over: a line, no line (null), or something between lines, which says nothing. */
+export type Pointed = ScopeSpot | "between" | null;
+
 export interface ScopeLineController {
-  pointAt(spot: ScopeSpot | null): void;
+  pointAt(pointed: Pointed): void;
   focusOn(spot: ScopeSpot | null): void;
   scrollStarted(): void;
-  /** `under`: what the pointer is over now. */
-  scrollSettled(under: ScopeSpot | null): void;
+  scrollSettled(under: Pointed): void;
   /** Rows were mounted or their HTML was replaced: paint the current block on them. */
   repaint(): void;
   /** The blocks or rows of `path` changed: repaints if that is the file the line is in. */
@@ -87,6 +90,22 @@ const rowOf = (table: HTMLTableElement, { side, line }: ScopeSpot): Element | nu
   table.tBodies[firstChunkReaching(table, side, line)]?.querySelector(
     `tr[${ROW_KEY[side]}="${side}:${line}"]`,
   ) ?? null;
+
+/**
+ * What an element of the diff means for the pointer over it. A comment is between lines, as are
+ * the line actions outside the table; a cell where its side has no line is not.
+ */
+export const pointedAt = (element: Element): Pointed => {
+  const spot = spotAt(element);
+  if (spot) return spot;
+  const row = element.closest("tr");
+  const isBare =
+    row !== null &&
+    [ROW_KEY.LEFT, ROW_KEY.RIGHT, "data-hunk-head", PLACEHOLDER_ATTRIBUTE].some((name) =>
+      row.hasAttribute(name),
+    );
+  return isBare ? null : "between";
+};
 
 /**
  * The block's mounted code cells, its ends' too, with their lines on its side. A row that has no
@@ -357,18 +376,25 @@ export const createScopeLine = (
     paint();
   };
 
+  const dropLostPointer = (): void => {
+    const under = pointer && fileTable(pointer.path);
+    if (pointer && !(under && rowOf(under, pointer))) pointer = null;
+  };
+
   const repaint = (): void => {
-    // The rows may be another view's now.
+    // The rows may be another view's now, or gone from under the pointer.
     pointer &&= asShown(pointer);
+    if (!scrolling) dropLostPointer();
     shown = find();
     paint();
   };
 
   return {
-    pointAt: (spot) => {
+    pointAt: (pointed) => {
+      if (pointed === "between") return;
       // Rows sliding under a still pointer; where it is after the scroll is what counts.
-      if (scrolling || (last === "pointer" && sameSpot(spot, pointer))) return;
-      pointer = spot;
+      if (scrolling || (last === "pointer" && sameSpot(pointed, pointer))) return;
+      pointer = pointed;
       last = "pointer";
       update();
     },
@@ -382,7 +408,8 @@ export const createScopeLine = (
     },
     scrollSettled: (under) => {
       scrolling = false;
-      pointer = under;
+      if (under === "between") dropLostPointer();
+      else pointer = under;
       update();
       if (unmeasured) measure();
       unmeasured = false;

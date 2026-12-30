@@ -15,7 +15,7 @@ import { useUi, type UiState } from "../store.ts";
 import { blockTable, builtBlockTable, type BlockTable } from "./blockTable.ts";
 import { onGestureIdle } from "./gesture.ts";
 import { decodeHtmlText } from "./markRanges.ts";
-import { createScopeLine, spotAt, type ScopeSpot } from "./scopeLine.ts";
+import { createScopeLine, pointedAt, type ScopeSpot } from "./scopeLine.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
 import { useFileBlocks } from "./useFileBlocks.ts";
 
@@ -186,9 +186,7 @@ export const useScopeLine = (
       pointer = { x: clientX, y: clientY };
       if (resting && !moved) return;
       resting = false;
-      // Between lines (a comment, a hunk header) the last one stays pointed at.
-      const spot = target instanceof Element ? spotAt(target) : null;
-      if (spot) line.pointAt(spot);
+      if (target instanceof Element) line.pointAt(pointedAt(target));
     };
     // Only where it is, except for the first move after a rest, which may be within one element.
     const onMove = (event: PointerEvent): void => {
@@ -210,10 +208,10 @@ export const useScopeLine = (
           pointer && typeof document.elementFromPoint === "function"
             ? document.elementFromPoint(pointer.x, pointer.y)
             : null;
-        const spot = under && root.contains(under) ? spotAt(under) : null;
-        line.scrollSettled(spot);
+        const pointed = under && root.contains(under) ? pointedAt(under) : null;
+        line.scrollSettled(pointed);
         // Moved during a scroll that began with the focused line in charge.
-        if (spot && !resting) line.pointAt(spot);
+        if (pointed && !resting) line.pointAt(pointed);
       });
     };
 
