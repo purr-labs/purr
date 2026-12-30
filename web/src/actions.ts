@@ -3014,6 +3014,7 @@ export const setStopFilesReviewed = (
     return false;
   }
   const pr = activePr();
+  const { scope } = useUi.getState();
   const session = getSessionFor(pr);
   const byPath = new Map<string, WalkStop[]>();
   for (const { stop, paths } of items) {
@@ -3027,7 +3028,7 @@ export const setStopFilesReviewed = (
   for (const [path, stops] of byPath) {
     const lines = stops.flatMap((stop) => stopMarks({ walk: at.walk, stop }, path, reviewed));
     const isLineless = stops.some((stop) => isLinelessIn(stop, path));
-    const isOpen = isStillOpenIn(session, path);
+    const isOpen = isStillOpenIn(session, path, scope);
     if (reviewed && isLineless && isOpen && !withOpen.includes(path)) return false;
     // Taken back line by line, the lines show it at once; without lines there is only the check.
     const isAsFile = reviewed || lines.length === 0 || isLineless;

@@ -1,4 +1,6 @@
-// What is still open since the last review, and which of it can be marked as seen from here.
+// What is still open since the last review, and which of it can be marked as seen from here. The
+// server says it of all changes only, and only a check there closes it: in a commit or a range
+// nothing of it is open.
 import type {
   ChangedSinceReviewEntry,
   DiffFile,
@@ -19,14 +21,17 @@ export type OpenItem =
   | { kind: "name"; headPath: string }
   | { kind: "lines"; group: SinceGroup; viewPath: string };
 
-/** What is open now in the file a walkthrough calls `path`, as the server lists it. */
+/** What is open now in the file a walkthrough of `scope` calls `path`, as the server lists it. */
 export const openEntries = (
   session: SessionWithRanges | undefined,
   path: string,
+  scope: string,
 ): ChangedSinceReviewEntry[] =>
-  (session?.summary.changedSinceReview ?? []).filter(
-    (entry) => (entry.headPath ?? entry.path) === path,
-  );
+  scope === HEAD_SCOPE
+    ? (session?.summary.changedSinceReview ?? []).filter(
+        (entry) => (entry.headPath ?? entry.path) === path,
+      )
+    : [];
 
 /** What of `entries` can be marked. Lines that no view of today lists can only be opened. */
 export const openItems = (entries: readonly ChangedSinceReviewEntry[]): OpenItem[] =>
@@ -46,11 +51,16 @@ const headFile = (session: SessionWithRanges, path: string): FileView | undefine
  * Whether something in the file at `path` is still open, as the server has it in the file's row:
  * also what no view of today can show. One without a row is open while it is listed.
  */
-export const isStillOpenIn = (session: SessionWithRanges | undefined, path: string): boolean => {
+export const isStillOpenIn = (
+  session: SessionWithRanges | undefined,
+  path: string,
+  scope: string,
+): boolean => {
+  if (scope !== HEAD_SCOPE) return false;
   if (session === undefined) return true;
   const file = headFile(session, path);
   return file === undefined
-    ? openEntries(session, path).length > 0
+    ? openEntries(session, path, scope).length > 0
     : (file.coverage?.outstanding ?? 0) > 0;
 };
 
@@ -118,7 +128,7 @@ export const openNextIn = (
     isLineless,
   }: { isRead: (item: Extract<OpenItem, { kind: "lines" }>) => boolean; isLineless: boolean },
 ): OpenNext => {
-  const entries = openEntries(session, path);
+  const entries = openEntries(session, path, HEAD_SCOPE);
   if (session === undefined || entries.length === 0) return { kind: "unread" };
   const items = openItems(entries);
   const file = headFile(session, path);

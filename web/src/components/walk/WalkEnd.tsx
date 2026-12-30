@@ -5,6 +5,7 @@ import { Button, HStack } from "@/ui";
 import { COMMAND_HANDLERS } from "../../lib/commandPalette.ts";
 import { sessionOffers } from "../../actions.ts";
 import { baseName } from "../../lib/fileName.ts";
+import { scopeWords } from "../../lib/scope.ts";
 import { goToPreviousStep, goToStep, showAllFiles, type WalkView } from "../../walk.ts";
 
 const endClass = css({
@@ -50,7 +51,7 @@ export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
       {(first === undefined || !isAll) && (
         <p className={wordsClass}>
           {isAll
-            ? "You have been through every change of this pull request."
+            ? `You have been through every change of ${scopeWords(view.scope)}.`
             : left === 1
               ? "1 file is hidden by your filter, and not reviewed."
               : `${String(left)} files are hidden by your filter, and not reviewed.`}

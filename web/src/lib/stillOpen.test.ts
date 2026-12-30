@@ -45,10 +45,10 @@ describe("what is still open in a file", () => {
     const renamed = entry({ path: "old.ts", headPath: "a.ts" });
     const gone = entry({ path: "gone.ts", headPath: null, status: "removed" });
     const session = sessionOf([renamed, gone]);
-    expect(openEntries(session, "a.ts")).toEqual([renamed]);
-    expect(openEntries(session, "gone.ts")).toEqual([gone]);
-    expect(openEntries(session, "old.ts")).toEqual([]);
-    expect(openEntries(undefined, "a.ts")).toEqual([]);
+    expect(openEntries(session, "a.ts", "head")).toEqual([renamed]);
+    expect(openEntries(session, "gone.ts", "head")).toEqual([gone]);
+    expect(openEntries(session, "old.ts", "head")).toEqual([]);
+    expect(openEntries(undefined, "a.ts", "head")).toEqual([]);
   });
 
   it("is a new name or mode first, then each group that a view lists", () => {
@@ -62,17 +62,17 @@ describe("what is still open in a file", () => {
   });
 
   it("is over once the file's row says so, and not because nothing of it can be marked", () => {
-    expect(isStillOpenIn(sessionOf([entry()]), "a.ts")).toBe(true);
+    expect(isStillOpenIn(sessionOf([entry()]), "a.ts", "head")).toBe(true);
     const checked = sessionOf([entry()], { covered: 4, total: 4, outstanding: 0 });
-    expect(isStillOpenIn(checked, "a.ts")).toBe(false);
+    expect(isStillOpenIn(checked, "a.ts", "head")).toBe(false);
     const unlisted = sessionOf([entry({ groups: [group({ viewPath: null })] })]);
-    expect(isStillOpenIn(unlisted, "a.ts")).toBe(true);
+    expect(isStillOpenIn(unlisted, "a.ts", "head")).toBe(true);
     // A file that is gone has no row: it is open while it is listed.
     const gone = entry({ path: "gone.ts", headPath: null, status: "removed" });
-    expect(isStillOpenIn(sessionOf([gone]), "gone.ts")).toBe(true);
-    expect(isStillOpenIn(sessionOf([]), "gone.ts")).toBe(false);
+    expect(isStillOpenIn(sessionOf([gone]), "gone.ts", "head")).toBe(true);
+    expect(isStillOpenIn(sessionOf([]), "gone.ts", "head")).toBe(false);
     // Nothing is known yet: not "done".
-    expect(isStillOpenIn(undefined, "a.ts")).toBe(true);
+    expect(isStillOpenIn(undefined, "a.ts", "head")).toBe(true);
   });
 
   describe("the next mark", () => {
@@ -124,6 +124,14 @@ describe("what is still open in a file", () => {
         why: "no-file",
       });
     });
+  });
+
+  it("is nothing of a commit, or of some: the server says it of all changes", () => {
+    const session = sessionOf([entry()]);
+    for (const scope of ["abc123def", "aaaa..bbbb"]) {
+      expect(openEntries(session, "a.ts", scope)).toEqual([]);
+      expect(isStillOpenIn(session, "a.ts", scope)).toBe(false);
+    }
   });
 
   it("is marked by the changed lines the server named, and none beside them", () => {

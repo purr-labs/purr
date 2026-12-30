@@ -34,6 +34,7 @@ import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeCommit,
   makeFile,
   makeSession,
   resetUi,
@@ -56,12 +57,15 @@ export interface WalkWorld {
   readonly writes: () => readonly { on: string[]; off: string[] }[];
   /** What each of them asked for, as it was sent. */
   readonly bodies: () => readonly WriteBody[];
+  /** Another page checks files, or takes that back: this one is told, and is yet to be drawn. */
+  readonly checkElsewhere: (paths: readonly string[], reviewed: boolean) => void;
   /** Holds what is on screen in its own app, instead of the parts of a page. */
   readonly client: typeof queryClient;
 }
 
 export interface WriteBody {
   path: string;
+  commit?: string;
   scope?: string;
   paths: string[];
   reviewed: boolean;
@@ -108,7 +112,12 @@ const changedIn = (runs: readonly string[]): Lines => {
 export const walkWorld = (
   walk: Walkthrough,
   files: Runs,
-  over: { session?: Partial<SessionPayload>; review?: ReviewPayload } = {},
+  over: {
+    session?: Partial<SessionPayload>;
+    review?: ReviewPayload;
+    /** The walkthrough of one commit, whose oid is its right side: of files without lines. */
+    ofCommit?: Walkthrough;
+  } = {},
 ): WalkWorld => {
   openedByPurr();
   queryClient.clear();
@@ -144,8 +153,32 @@ export const walkWorld = (
       coverage: { covered: done, total, ...(outstanding > 0 ? { outstanding } : {}) },
     };
   };
+  const { ofCommit } = over;
+  const checkedInCommit = new Set<string>();
+  const commitFiles = (): FileView[] =>
+    [...new Set(ofCommit?.parts.flatMap(({ stops }) => stops.flatMap(({ files: its }) => its)))]
+      .map(({ path }) => path)
+      .map((path) => ({
+        ...makeFile(path),
+        additions: 0,
+        deletions: 0,
+        lineless: true,
+        reviewed: checkedInCommit.has(path),
+        coverage: { covered: 0, total: 0 },
+      }));
   const session = (): SessionPayload => ({
     ...base,
+    ...(ofCommit === undefined
+      ? {}
+      : {
+          commits: [
+            makeCommit({
+              oid: ofCommit.revs.right,
+              left: ofCommit.revs.left,
+              files: commitFiles(),
+            }),
+          ],
+        }),
     headFiles: Object.keys(files).map(viewOf),
     summary: { ...base.summary, changedSinceReview: open },
     stamp: { epoch: 1, revision },
@@ -193,6 +226,7 @@ export const walkWorld = (
     revision++;
     const { headFiles } = session();
     const written = headFiles.filter(({ path }) => paths.includes(path));
+    const inCommit = commitFiles().filter(({ path }) => paths.includes(path));
     return Response.json({
       ...marksOf(ws),
       files: written,
@@ -201,12 +235,10 @@ export const walkWorld = (
       blocked: [],
       removedLines: 0,
       syncPaths: [],
-      views: written.map(({ path, reviewed, coverage }) => ({
-        scope: "head",
-        path,
-        reviewed,
-        coverage,
-      })),
+      views: [
+        ...written.map((file) => ({ ...file, scope: "head" })),
+        ...inCommit.map((file) => ({ ...file, scope: ofCommit!.revs.right })),
+      ].map(({ scope, path, reviewed, coverage }) => ({ scope, path, reviewed, coverage })),
       summary: {
         ...base.summary,
         changedSinceReview: open,
@@ -234,7 +266,11 @@ export const walkWorld = (
           : null;
     if (verdicts === null) return null;
     const changes = url.includes("/marks/batch") ? body.changes : [];
-    for (const { path, reviewed } of verdicts) check(path, reviewed);
+    for (const { path, reviewed } of verdicts) {
+      if (body.commit === undefined || body.commit === "head") check(path, reviewed);
+      else if (reviewed) checkedInCommit.add(path);
+      else checkedInCommit.delete(path);
+    }
     const seen = body.names?.map(({ path }) => path) ?? [];
     open = open.map(({ renamedFrom, modeFrom, ...entry }) =>
       entry.headPath !== null && seen.includes(entry.headPath)
@@ -293,6 +329,23 @@ export const walkWorld = (
       queryClient.setQueryData(key, diffOf(path, hunks, ws === "hidden" ? { whitespace: ws } : {}));
     }
   }
+  if (ofCommit !== undefined) {
+    const oid = ofCommit.revs.right;
+    queryClient.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session()), "snap-1", oid, "shown"),
+      { revs: ofCommit.revs, walkthrough: ofCommit },
+    );
+    queryClient.setQueryData(marksKey(fixtureRef, "snap-1", oid, "shown"), {
+      ...marksOf("shown"),
+      base: ofCommit.revs.left,
+      head: oid,
+      coverage: {},
+    });
+    for (const { path } of commitFiles()) {
+      const diff = { ...diffOf(path, []), revs: ofCommit.revs };
+      queryClient.setQueryData(diffKey(fixtureRef, "snap-1", oid, path, 3, false), diff);
+    }
+  }
   vi.stubGlobal(
     "fetch",
     vi.fn((input: string, init?: RequestInit) => {
@@ -311,6 +364,12 @@ export const walkWorld = (
     client: queryClient,
     writes: () => writes,
     bodies: () => bodies,
+    checkElsewhere: (paths, reviewed) => {
+      for (const path of paths) check(path, reviewed);
+      revision++;
+      seedSession(queryClient, fixtureRef, session());
+      queryClient.setQueryData(marksKey(fixtureRef, "snap-1", "head", "shown"), marksOf("shown"));
+    },
     marked: () =>
       Object.fromEntries(
         [...covered]

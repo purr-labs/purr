@@ -115,7 +115,7 @@ const makeView = ({ walk, scope, session, marks, filter }: ViewInputs): WalkView
       const file = fileInScope(session, scope, path);
       return file !== null && (file.reviewed || !countsForReview(file));
     },
-    isStillOpen: (path) => isStillOpenIn(session, path),
+    isStillOpen: (path) => isStillOpenIn(session, path, scope),
   };
   const compiled = compilePathFilter(filter);
   const steps = stepsOf(walk, compiled.test);
@@ -297,13 +297,13 @@ const settledView = (): WalkView | null => {
 /* ------------------------------------------------------------ the words of the bar */
 
 /** The groups of what is open in the file at `path` that some view of today shows. */
-const openGroups = ({ session }: WalkView, path: string): SinceGroup[] =>
-  openEntries(session, path)
+const openGroups = ({ session, scope }: WalkView, path: string): SinceGroup[] =>
+  openEntries(session, path, scope)
     .flatMap(({ groups }) => groups)
     .filter(({ viewPath }) => viewPath !== null);
 
 const isOpenRead = (view: WalkView, path: string): boolean =>
-  openEntries(view.session, path).length > 0 &&
+  openEntries(view.session, path, view.scope).length > 0 &&
   openGroups(view, path).every((group) => openDiffNow(group) !== undefined);
 
 /** What the next mark covers of what is open since the last review in the file at `path`. */
@@ -326,7 +326,7 @@ export const alsoOpenIn = (
   stop: WalkStop,
   paths: readonly string[] = stop.files.map(({ path }) => path),
 ): string[] =>
-  paths.filter((path) => isLinelessIn(stop, path) && isStillOpenIn(view.session, path));
+  paths.filter((path) => isLinelessIn(stop, path) && isStillOpenIn(view.session, path, view.scope));
 
 /** What the main button says, does and leads to. */
 export interface StepGuide extends WalkGuide {

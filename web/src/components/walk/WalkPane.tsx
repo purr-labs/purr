@@ -8,6 +8,7 @@ import { Button, EmptyState, Text } from "@/ui";
 import { isLinelessIn } from "../../actions.ts";
 import { baseName } from "../../lib/fileName.ts";
 import { compilePathFilter } from "../../lib/files.ts";
+import { HEAD_SCOPE } from "../../lib/scope.ts";
 import { SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
 import { PlaceKeeperContext, usePlaceBlock } from "../../lib/placeKeeper.ts";
 import { isStillOpenIn, openEntries } from "../../lib/stillOpen.ts";
@@ -109,14 +110,15 @@ export const StopHead = ({
     if (first !== null) setPanelSection(pane, first);
   }, [first, pane]);
   const session = useConsumerSession();
+  const scope = useUi((state) => state.scope);
   // Marked with the group, so it is said here while their files are not on the page.
   const alsoOpen = useMemo(() => {
     const onPage = new Set(pathsOnPage(stop, filter, isOpened));
     return files.filter(
       ({ path, isLineless }) =>
-        isGroup && isLineless === true && !onPage.has(path) && isStillOpenIn(session, path),
+        isGroup && isLineless === true && !onPage.has(path) && isStillOpenIn(session, path, scope),
     );
-  }, [stop, files, filter, isGroup, isOpened, session]);
+  }, [stop, files, filter, isGroup, isOpened, session, scope]);
   const { swaps = [] } = stop;
   if (files.length === 0 || (!isGroup && swaps.length === 0)) return null;
 
@@ -482,7 +484,7 @@ export const StillOpen = ({
   return (
     <div ref={list}>
       {files.map((file) => {
-        const entries = openEntries(session, file.path);
+        const entries = openEntries(session, file.path, HEAD_SCOPE);
         return (
           <section
             key={file.path}
@@ -611,7 +613,11 @@ const OpenOf = ({ path }: { path: string }): ReactNode => {
       <p>
         Changed since you reviewed it, and still open. Marking the file reviewed closes this too:
       </p>
-      <SinceEntries isPage entries={openEntries(session, path)} commits={session?.commits ?? []} />
+      <SinceEntries
+        isPage
+        entries={openEntries(session, path, HEAD_SCOPE)}
+        commits={session?.commits ?? []}
+      />
     </div>
   );
 };
@@ -620,9 +626,11 @@ const OpenOf = ({ path }: { path: string }): ReactNode => {
 export const AlsoOpen = ({ path }: { path: string }): ReactNode => {
   const at = useContext(WalkStopContext);
   const session = useConsumerSession();
+  const scope = useUi((state) => state.scope);
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, BLOCK);
-  if (at === null || !isLinelessIn(at.stop, path) || !isStillOpenIn(session, path)) return null;
+  if (at === null || !isLinelessIn(at.stop, path) || !isStillOpenIn(session, path, scope))
+    return null;
   return (
     <div ref={ref} className={`${openFileClass} ${openBodyClass}`}>
       <OpenOf path={path} />

@@ -70,6 +70,15 @@ export const sessionHasCommit = (
   oid: string,
 ): boolean => session?.commits.some((commit) => commit.oid === oid) ?? false;
 
+/** What a reader calls all that `scope` shows. */
+export const scopeWords = (
+  scope: string,
+): "this pull request" | "this commit" | "these commits" => {
+  const kind = parseScope(scope)?.kind;
+  if (kind === "commit") return "this commit";
+  return kind === "range" || kind === "since" ? "these commits" : "this pull request";
+};
+
 /**
  * Whether this scope's files come from a view fetched on demand (`/range`)
  * rather than straight out of the session payload.

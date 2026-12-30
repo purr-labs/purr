@@ -2,6 +2,7 @@ import type { Walkthrough, WalkPart, WalkStop } from "@purr/api-types";
 import type { ReactNode } from "react";
 import { css } from "styled-system/css";
 
+import { scopeWords } from "../../lib/scope.ts";
 import { useUi } from "../../store.ts";
 import { useWalkSpot, useWalkView, type WalkView } from "../../walk.ts";
 
@@ -62,6 +63,12 @@ const OWN_STOPS: Partial<Record<WalkStop["kind"], string>> = {
   unplaced: "The walkthrough says nothing about these changes. They are here so none is missed.",
 };
 
+const DOES = {
+  "this pull request": "This pull request does",
+  "this commit": "This commit does",
+  "these commits": "These commits do",
+} as const;
+
 /** Room for the picture of a part, and for "you are here" in it. */
 const WalkPictureSlot = (_props: { part: WalkPart }): ReactNode => null;
 
@@ -82,7 +89,7 @@ const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode
       <div className={partClass}>
         <h2 className={titleClass}>
           {isFirst &&
-            `This pull request does ${String(walk.parts.length)} separate things. First: `}
+            `${DOES[scopeWords(view.scope)]} ${String(walk.parts.length)} separate things. First: `}
           {part?.title ?? own?.title}
         </h2>
         {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}

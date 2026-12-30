@@ -659,6 +659,59 @@ describe("a way out", () => {
   });
 });
 
+describe("the walkthrough of a commit", () => {
+  const oid = "abc123def";
+  const revs = { left: "base-sha", right: oid };
+  const ofCommit = makeWalkthrough(
+    [
+      walkPart("p", [walkStop("mode", UNPLACED.files, { title: "It can be run" })]),
+      walkPart("q", [walkStop("other", [walkFile("bin/two.sh", [], [], { isLineless: true })])]),
+    ],
+    { conversation: "c2", revs },
+  );
+  const atHead: ChangedSinceReviewEntry = {
+    path: "bin/run.sh",
+    headPath: "bin/run.sh",
+    status: "changed",
+    lines: 0,
+    groups: [],
+    modeFrom: "100644",
+    headMode: "100755",
+  };
+  const startIn = async (walk: Walkthrough): Promise<WalkWorld> => {
+    const summary = { ...makeSession().summary, changedSinceReview: [atHead] };
+    const world = walkWorld(WALK, FILES, { session: { summary }, ofCommit: walk });
+    showWalkPage("bin/run.sh", { scope: oid });
+    fireEvent.click(screen.getByRole("radio", { name: "Walkthrough" }));
+    await walkSettled();
+    return world;
+  };
+
+  it("says and marks nothing of what is open in all changes", async () => {
+    const world = await startIn(ofCommit);
+    expect(whereabouts()).toBe("mode bin/run.sh");
+    expect(document.querySelector("[data-walk-header]")!.textContent).toContain(
+      "This commit does 2 separate things",
+    );
+    expect(barText()).toContain("Mark run.sh reviewed r");
+    expect(barText()).not.toContain("still open");
+    expect(page().querySelector("[data-also-open]")).toBeNull();
+    expect(page().textContent).not.toContain("still open");
+    fireEvent.click(tickOf("Part p"));
+    await walkSettled();
+    expect(world.bodies()).toMatchObject([{ path: "bin/run.sh", commit: oid, reviewed: true }]);
+    expect(rows()[0]).toContain("[x] Part p");
+  });
+
+  it("ends with the changes of the commit", async () => {
+    await startIn({ ...ofCommit, parts: ofCommit.parts.slice(0, 1) });
+    act(() => toggleReviewed());
+    await walkSettled();
+    expect(page().textContent).toContain("You have been through every change of this commit.");
+    expect(page().textContent).not.toContain("pull request");
+  });
+});
+
 describe("the bar of a walkthrough", () => {
   it("says where the reader is, what it marks and where that leads", async () => {
     await start();
