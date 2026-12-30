@@ -414,6 +414,8 @@ export const createPlaceKeeper = ({
     // Blocks whose placeholder arrived or left this frame.
     const swapped = new Set<Element>();
     const reported = new Set<Element>();
+    // Blocks that got their content this frame, as high as its placeholder was.
+    const filled = new Set<Element>();
     const items = new Map<Element, Item>();
     const width = pane?.clientWidth ?? 0;
     for (const { target, height } of entries) {
@@ -462,7 +464,10 @@ export const createPlaceKeeper = ({
         });
         continue;
       }
-      if (previous === height) continue;
+      if (previous === height) {
+        if (wasPlaceholder && !placeholder) filled.add(target);
+        continue;
+      }
       items.set(target, {
         point: { node: target, at: AT },
         element: target,
@@ -478,7 +483,9 @@ export const createPlaceKeeper = ({
     for (const owner of swapped) {
       const block = blocks.get(owner);
       if (!block || reported.has(owner)) continue;
-      block.placeholder = placeholderIn(owner, block.kind) !== null;
+      const placeholder = placeholderIn(owner, block.kind) !== null;
+      if (block.placeholder && !placeholder) filled.add(owner);
+      block.placeholder = placeholder;
       watchPlaceholder(owner, block);
     }
 
@@ -596,13 +603,16 @@ export const createPlaceKeeper = ({
 
     // Whether an item (or, unchanged, a parent block) is corrected at its
     // own level: it lay wholly above the viewport, or it was a placeholder
-    // that started above it.
+    // that started above it. One filled at its own height moved nothing, so
+    // the blocks its content came with, nested in it, move nothing either.
     const qualifies = (key: Item | Element): boolean => {
       if (key instanceof Element) {
         const item = items.get(key);
         if (item !== undefined) return qualifies(item);
         const height = blocks.get(key)?.height;
-        return height !== undefined && topBefore(key, { node: key, at: AT }) + height <= viewTop;
+        if (height === undefined) return false;
+        const top = topBefore(key, { node: key, at: AT });
+        return top + height <= viewTop || (filled.has(key) && top < viewTop);
       }
       const top = topBefore(key, key.point);
       // An arrival sat at a point: above the viewport only strictly so.
