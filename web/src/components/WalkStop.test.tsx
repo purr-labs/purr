@@ -46,6 +46,7 @@ import {
   SNIPPET_CONTEXT,
 } from "../queries.ts";
 import {
+  aiProviderKey,
   aiWalkthroughKey,
   moveComparisonKey,
   movedSinceReviewComparisonKey,
@@ -66,7 +67,7 @@ import {
   toggleExpandedSymbol,
   useUi,
 } from "../store.ts";
-import { openedByPurr } from "../test/aiFixtures.ts";
+import { CLAUDE, openedByPurr } from "../test/aiFixtures.ts";
 import { diffOf, fileRows, hunksAt } from "../test/diffRows.ts";
 import {
   emptyMarks,
@@ -786,20 +787,49 @@ describe("nothing is marked but what is shown now", () => {
     },
   );
 
-  it("draws no line of a stop come back to by a walkthrough of another setting", async () => {
-    const key = walkKey("shown");
-    const answer = queryClient.getQueryData(key);
-    queryClient.removeQueries({ queryKey: key, exact: true });
-    show("one", { hideWhitespace: true });
-    act(() => setActivePanelLocation(SHARED, ""));
-    act(() => useUi.setState({ hideWhitespace: false }));
-    act(() => setActivePanelLocation(SHARED, "", atStop("one")));
-    await settled();
-    // Line 30 is this stop's own once white space counts, and in none by the one from before.
-    expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
-    act(() => void queryClient.setQueryData(key, answer));
-    await waitFor(() => expect(rowsOf()).toContain("+30"));
-  });
+  /** Leaves the first stop, and comes back to it once white space counts and that is not read. */
+  const comesBack = {
+    "at once": async (): Promise<void> => {
+      act(() => useUi.setState({ hideWhitespace: false }));
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+    },
+    "by a second try": async (): Promise<void> => {
+      queryClient.setQueryData(aiProviderKey(), CLAUDE);
+      const refuse = holdNext("/ai/walkthrough");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      await settled();
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    },
+    "from a commit": async (): Promise<void> => {
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+      act(() => switchScope("c1oid0000000000"));
+      act(() => useUi.setState({ hideWhitespace: false }));
+      await settled();
+      act(() => {
+        switchScope("head");
+        setActivePanelLocation(SHARED, "", atStop("one"));
+      });
+    },
+  };
+
+  it.each(Object.entries(comesBack))(
+    "draws no line of a stop come back to %s by a walkthrough of another setting",
+    async (_, comeBack) => {
+      const key = walkKey("shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", { hideWhitespace: true });
+      act(() => setActivePanelLocation(SHARED, ""));
+      await comeBack();
+      await settled();
+      // Line 30 is this stop's own once white space counts, and in none by the one from before.
+      expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rowsOf()).toContain("+30"));
+    },
+  );
 
   it("ticks no file by a walkthrough of another setting", async () => {
     queryClient.removeQueries({ queryKey: walkKey("shown"), exact: true });

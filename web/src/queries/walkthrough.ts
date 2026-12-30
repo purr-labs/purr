@@ -152,7 +152,8 @@ export const useReadShownWalk = (): ShownWalk => {
   const isSettled = isSuccess && !isPlaceholder && !isFetching;
   const wanted = useUi(modeOf);
   const readFor = useRef(wanted);
-  if (!isPlaceholder) readFor.current = wanted;
+  // While there is nothing, what is shown next can still be the one from before.
+  if (data !== undefined && !isPlaceholder) readFor.current = wanted;
   const ws = readFor.current;
   return useMemo(() => {
     const payload = data && asHeld(data, held);
