@@ -1555,6 +1555,47 @@ void test("what is new is written once: nobody goes on from a walkthrough that w
   assert.deepEqual(await walkOf(s.pr(), page), after);
 });
 
+void test("a reader who holds on to one of two is given what is new in it, and in no other", async (t) => {
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    walksThrough,
+    walksThrough,
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Fresh is called", 1, "fresh.ts"));
+      yield says("done");
+    },
+    async function* () {
+      yield says("done");
+    },
+  );
+  const old = await s.page();
+  const first = await written(old, ALL);
+  const other = await written(old, ALL);
+  await s.push(freshPush);
+  const page = await s.page();
+  const named = async (query: string) => {
+    const { id, conversation } = await walkOf(s.pr(), page, query);
+    return { id, conversation };
+  };
+  assert.deepEqual(await named(`?of=${first}`), { id: first, conversation: first });
+  // The other was asked for later, and is no reason to refuse this one.
+  const second = await written(page, NEW(first));
+  assert.deepEqual(await named(`?of=${first}`), { id: first, conversation: second });
+  assert.deepEqual(await named(`?of=${other}`), { id: other, conversation: other });
+  const third = await written(page, NEW(other));
+  assert.deepEqual(await named(`?of=${first}`), { id: first, conversation: second });
+  assert.deepEqual(await named(`?of=${other}`), { id: other, conversation: third });
+  assert.deepEqual(await named(""), { id: other, conversation: third });
+  await refusedAs(
+    await page.send("POST", page.at, page.asking(NEW(first))),
+    409,
+    "ai-view-changed",
+  );
+});
+
 void test("a walkthrough is the same one also when a push leaves none of its stops", async (t) => {
   const s = await changeFor(
     t,
@@ -1587,6 +1628,31 @@ void test("a walkthrough is the same one also when a push leaves none of its sto
     409,
     "ai-view-changed",
   );
+});
+
+void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    walksThrough,
+    // oxlint-disable-next-line require-yield -- it fails before it writes anything
+    async function* () {
+      throw new Error("No credit left.");
+    },
+    async function* () {
+      yield says("done");
+    },
+  );
+  const first = await written(await s.page(), ALL);
+  await s.push({ ...pushBase, "fresh.ts": text("fresh();") });
+  const page = await s.page();
+  const failed = await written(page, NEW(first));
+  const { id, conversation } = await walkOf(s.pr(), page);
+  assert.deepEqual([id, conversation], [first, failed]);
+  const third = await written(page, NEW(conversation));
+  assert.equal((await walkOf(s.pr(), page)).conversation, third);
 });
 
 void test("a model adds to the parts there were, or after them, and draws none again", async (t) => {
