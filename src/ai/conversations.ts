@@ -1576,6 +1576,7 @@ export const createAiConversations = (options: {
       ...summary,
       turns: turns.map(shown),
       canGoOn: takesMore && last === "limit",
+      goesOnUnlimited: feature?.goesOnUnlimited ?? false,
       canAskMore: takesMore && moreOf(feature, turns) !== null,
     };
   };

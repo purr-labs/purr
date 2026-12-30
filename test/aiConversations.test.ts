@@ -928,6 +928,7 @@ void test("a reload reads the whole conversation at once, and following from the
     usedAt: read.usedAt,
     over: null,
     canGoOn: false,
+    goesOnUnlimited: true,
     canAskMore: false,
     turns: [
       {
@@ -950,7 +951,13 @@ void test("a reload reads the whole conversation at once, and following from the
   more.resolve();
   await rest.ended;
   assert.equal(text(rest.records), "d");
-  const { turns: _turns, canGoOn: _canGoOn, canAskMore: _canAskMore, ...summary } = read;
+  const {
+    turns: _turns,
+    canGoOn: _canGoOn,
+    goesOnUnlimited: _goesOnUnlimited,
+    canAskMore: _canAskMore,
+    ...summary
+  } = read;
   const over = { last: "done", isNew: true, running: null };
   assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
 });

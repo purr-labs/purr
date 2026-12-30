@@ -101,6 +101,7 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   resolution: makeSession().identities.head,
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
   canGoOn: false,
+  goesOnUnlimited: true,
   canAskMore: false,
   turns: [],
   ...over,

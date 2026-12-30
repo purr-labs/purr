@@ -36,6 +36,8 @@ const DONE = new Map<string, (label: string) => string>([
     "read_stacked_pr",
     (label) => (label === "" ? "Listed the stack" : `Read ${label} of the stack`),
   ],
+  ["read_pieces", (label) => `Read ${label.includes("-") ? "parts" : "part"} ${label} of the diff`],
+  ["list_unplaced", () => "Checked which changes have no stop yet"],
   ["read_artifact", (title) => (title === "" ? "Listed the artifacts" : `Read “${title}”`)],
 ]);
 
@@ -297,7 +299,11 @@ export const AiTurnView = ({
       {!running && canGoOn && (
         <AskOn
           label="Keep going"
-          note="It can go on without a limit on steps, time or tokens."
+          note={
+            conversation.goesOnUnlimited
+              ? "It can go on without a limit on steps, time or tokens."
+              : "It goes on where it stopped, with the same limits."
+          }
           ask={() => keepGoing(conversation.id, turn.id)}
         />
       )}

@@ -6288,6 +6288,8 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
   turns: AiTurn[];
   /** Whether a limit stopped the last answer, and it can go on (`AiGoOnBody`). */
   canGoOn: boolean;
+  /** Whether it then has no limit on its steps, time and tokens; else it has the same again. */
+  goesOnUnlimited: boolean;
   /** Whether the last answer is a short one, which more can be asked of (`AiMoreBody`). */
   canAskMore: boolean;
 }

@@ -255,4 +255,6 @@ void test("a feature that does not say otherwise has its limits again each time 
   const third = await goesOnAfter(t, second.later, second.started, looks, features);
   assert.equal(outcomeOf(third.records), "limit");
   assert.deepEqual(told, [false, false, false]);
+  const { conversations: last, owner: reader } = third.later;
+  assert.equal(last.read(reader, begun.conversation).goesOnUnlimited, false);
 });
