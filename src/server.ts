@@ -888,6 +888,7 @@ export const startServerWith = async ({
     aiConversations,
     savedConversations,
     createAboutOf(artifacts),
+    moveService,
   );
   const stopSweeping = owners.onRelease(() => conversations.sweep());
   unlessStarted.defer(stopSweeping);
