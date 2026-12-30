@@ -20,8 +20,8 @@ import {
 import { scopedRepoApi } from "./repoRead.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { globalReadHost, hostReadScope, isPrRepo, type ReadScope } from "../lib/prRef.ts";
-import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import { isPrRepo, type ReadScope } from "../lib/prRef.ts";
+import { useCodeReadScope } from "../lib/readScope.tsx";
 
 export type DefinitionQueryKey =
   | ReturnType<typeof definitionKey>
@@ -120,17 +120,9 @@ type DefinitionQueryDef = QueryDef<DefinitionPayload, DefaultError, DefinitionQu
 const useDefinitionRoute = (
   overrideSnapshotId?: string,
 ): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
-  const ctxScope = useReadScope();
+  const scope = useCodeReadScope();
   const pr = useRoutedPr();
   const activeCommit = useUi((state) => state.activeCommit);
-  const saidScope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
-  // Its server named now: a request that waits (offline) would otherwise ask whichever is the only
-  // one by then, and keep its answer under this one's key.
-  const server = saidScope.kind === "global" ? globalReadHost(saidScope) : undefined;
-  const scope = useMemo(
-    () => (server === undefined ? saidScope : hostReadScope(server)),
-    [server, saidScope],
-  );
   const snapshotIdFromHook = useSnapshotId(overrideSnapshotId !== undefined ? null : pr, {
     enabled: false,
   });

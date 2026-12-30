@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import {
   GLOBAL_READ_SCOPE,
+  globalReadHost,
   hostReadScope,
   namedHostOf,
   prReadScope,
@@ -67,3 +68,16 @@ export const useReadScope = (): ReadScope => {
  */
 export const commitTabScope = (tab: { scope?: ReadScope } | null | undefined): ReadScope =>
   tab?.scope ?? GLOBAL_READ_SCOPE;
+
+/**
+ * The scope the code on screen reads its repository under: the open commit tab's, else the
+ * surface's. A global one has its server named now: a request that waits (offline) would otherwise
+ * ask whichever is the only one by then, and keep its answer under this one's key.
+ */
+export const useCodeReadScope = (): ReadScope => {
+  const surface = useReadScope();
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = activeCommit !== null ? commitTabScope(activeCommit) : surface;
+  const server = scope.kind === "global" ? globalReadHost(scope) : undefined;
+  return useMemo(() => (server === undefined ? scope : hostReadScope(server)), [server, scope]);
+};

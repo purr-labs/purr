@@ -35,7 +35,7 @@ import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
 import type { SessionWithRanges } from "./scope.ts";
 import { isPrRepo } from "./prRef.ts";
-import { commitTabScope, useReadScope } from "./readScope.tsx";
+import { useCodeReadScope } from "./readScope.tsx";
 
 const NONE: readonly string[] | null = null;
 const HIGHLIGHT_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
@@ -80,10 +80,9 @@ const useHighlightRoute = (): ((
   repo?: HighlightRepoRef | null,
   priority?: HighlightRequestPriority,
 ) => BlobHighlightQuery | null) => {
-  const ctxScope = useReadScope();
+  const scope = useCodeReadScope();
   const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
-  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
   const inCommitTab = activeCommit !== null;
   return useCallback(
     (side, repo, priority) => {
