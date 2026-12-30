@@ -1851,7 +1851,9 @@ table.diff-table tr[data-pin-row] > td[data-pin-line] {
 }
 
 /* Split view's lane is beside both sides, and an arrow in it would seem to point at the row. */
-table.diff-table.split tr[data-pin-row] > td[data-pin-cell="lane"] {
+table.diff-table.split
+  tr[data-pin-row]
+  > td[data-pin-cell="lane"]:is([data-pin-line] + *, :has(+ [data-pin-line])) {
   background: var(--bg);
 }
 

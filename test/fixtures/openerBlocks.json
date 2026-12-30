@@ -370,6 +370,112 @@
       }
     ]
   },
+  "long": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> alpha == <span class=\"hl-string\">&quot;alphaalphaalphaalphaalphaalphaalphaalphaalphaalphaalphaalpha&quot;</span>: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">elif</span> bravo == <span class=\"hl-string\">&quot;bravobravobravobravobravobravobravobravobravobravobravobravo&quot;</span>: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">elif</span> charlie == <span class=\"hl-string\">&quot;charliecharliecharliecharliecharliecharliecharliecharliecharliecharliecharliecharlie&quot;</span>: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">elif</span> delta == <span class=\"hl-string\">&quot;deltadeltadeltadeltadeltadeltadeltadeltadeltadeltadeltadelta&quot;</span>: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">elif</span> echo == <span class=\"hl-string\">&quot;echoechoechoechoechoechoechoechoechoechoechoecho&quot;</span>: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">else</span>:",
+      "    <span class=\"hl-fn\">stop</span>()",
+      "<span class=\"hl-keyword\">if</span> part_0 <span class=\"hl-keyword\">and</span> part_1 <span class=\"hl-keyword\">and</span> part_2 <span class=\"hl-keyword\">and</span> part_3 <span class=\"hl-keyword\">and</span> part_4 <span class=\"hl-keyword\">and</span> part_5 <span class=\"hl-keyword\">and</span> part_6 <span class=\"hl-keyword\">and</span> part_7 <span class=\"hl-keyword\">and</span> part_8 <span class=\"hl-keyword\">and</span> part_9 <span class=\"hl-keyword\">and</span> part_10 <span class=\"hl-keyword\">and</span> part_11 <span class=\"hl-keyword\">and</span> part_12 <span class=\"hl-keyword\">and</span> part_13 <span class=\"hl-keyword\">and</span> part_14 <span class=\"hl-keyword\">and</span> part_15 <span class=\"hl-keyword\">and</span> part_16 <span class=\"hl-keyword\">and</span> part_17 <span class=\"hl-keyword\">and</span> part_18 <span class=\"hl-keyword\">and</span> part_19 <span class=\"hl-keyword\">and</span> part_20 <span class=\"hl-keyword\">and</span> part_21 <span class=\"hl-keyword\">and</span> part_22 <span class=\"hl-keyword\">and</span> part_23 <span class=\"hl-keyword\">and</span> part_24 <span class=\"hl-keyword\">and</span> part_25 <span class=\"hl-keyword\">and</span> part_26 <span class=\"hl-keyword\">and</span> part_27 <span class=\"hl-keyword\">and</span> part_28 <span class=\"hl-keyword\">and</span> part_29 <span class=\"hl-keyword\">and</span> part_30 <span class=\"hl-keyword\">and</span> part_31 <span class=\"hl-keyword\">and</span> part_32 <span class=\"hl-keyword\">and</span> part_33 <span class=\"hl-keyword\">and</span> part_34 <span class=\"hl-keyword\">and</span> part_35 <span class=\"hl-keyword\">and</span> part_36 <span class=\"hl-keyword\">and</span> part_37 <span class=\"hl-keyword\">and</span> part_38 <span class=\"hl-keyword\">and</span> part_39: <span class=\"hl-fn\">go</span>()",
+      "<span class=\"hl-keyword\">else</span>:",
+      "    <span class=\"hl-fn\">stop</span>()"
+    ],
+    "blocks": [
+      {
+        "kind": "else",
+        "start": {
+          "line": 6,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 5
+        },
+        "close": 7,
+        "parent": null,
+        "elsePast": [
+          {
+            "start": {
+              "line": 1,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 1,
+              "column": 75
+            }
+          },
+          {
+            "start": {
+              "line": 2,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 2,
+              "column": 77
+            }
+          },
+          {
+            "start": {
+              "line": 3,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 3,
+              "column": 103
+            }
+          },
+          {
+            "start": {
+              "line": 4,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 4,
+              "column": 77
+            }
+          },
+          {
+            "start": {
+              "line": 5,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 5,
+              "column": 64
+            }
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 9,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 9,
+          "column": 5
+        },
+        "close": 10,
+        "parent": null,
+        "elsePast": [
+          {
+            "start": {
+              "line": 8,
+              "column": 0
+            },
+            "openerEnd": {
+              "line": 8,
+              "column": 469
+            }
+          }
+        ]
+      }
+    ]
+  },
   "cut": {
     "lines": [
       "<span class=\"hl-keyword\">if</span> a:",

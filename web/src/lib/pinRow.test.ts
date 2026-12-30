@@ -9,7 +9,13 @@ import openers from "../../../test/fixtures/openerBlocks.json";
 import { SplitColgroup, UnifiedColgroup } from "../components/DiffPane.tsx";
 import type { PinnedRow } from "./hunkPins.ts";
 import { decodeHtmlText } from "./markRanges.ts";
-import { fillPinRow, type PinColumns, pinRowContent, type PinRowContent } from "./pinRow.ts";
+import {
+  emptyPinRow,
+  fillPinRow,
+  type PinColumns,
+  pinRowContent,
+  type PinRowContent,
+} from "./pinRow.ts";
 
 interface Source {
   lines: string[];
@@ -158,6 +164,28 @@ describe("what an else is the alternative to", () => {
     expect(contentAt("python", 6).elseOf).toBe("if a, elif b == {}, elif c, elif d");
   });
 
+  it("keeps the first of too many, whole, and says that there are more", () => {
+    const { elseOf } = contentAt("long", 6);
+    const written = SOURCES.long.lines
+      .slice(0, 5)
+      .map((line) => decodeHtmlText(line).replace(": go()", ""));
+    const kept = elseOf!.split(", ");
+    expect(kept.at(-1)).toBe("…");
+    expect(kept.slice(0, -1)).toEqual(written.slice(0, kept.length - 1));
+    expect(elseOf!.length).toBeLessThanOrEqual(305);
+    // The next one would not have fitted.
+    expect(written.slice(0, kept.length).join(", ").length).toBeGreaterThan(300);
+    const button = buttonIn(rowOf(contentAt("long", 6)));
+    expect(button.title).toBe(`else: ${elseOf}`);
+    expect(button.getAttribute("aria-label")).toBe(`Go to line 6: else: ${elseOf}`);
+  });
+
+  it("cuts a first one that is too long by itself", () => {
+    const { elseOf } = contentAt("long", 9);
+    expect(elseOf).toMatch(/^if part_0 and part_1 and .*…$/);
+    expect(elseOf!.length).toBeLessThanOrEqual(301);
+  });
+
   it("is left out when any branch on the way can't be trusted", () => {
     const { blocks } = SOURCES.cut;
     expect(blocks.map(({ elseCut }) => elseCut)).toEqual([true, undefined]);
@@ -297,6 +325,14 @@ describe("a pinned row's cells", () => {
 });
 
 describe("refilling a pinned row", () => {
+  const expectEmpty = (cells: readonly Element[]): void => {
+    for (const cell of cells) {
+      expect(cell.textContent).toBe("");
+      expect(cell.querySelector("button")).toBeNull();
+      expect(cell.getAttributeNames()).toEqual(["data-pin-cell"]);
+    }
+  };
+
   const changesOf = (tr: HTMLTableRowElement, change: () => void): MutationRecord[] => {
     const observer = new MutationObserver(() => {});
     observer.observe(tr, {
@@ -352,6 +388,61 @@ describe("refilling a pinned row", () => {
       expect(buttonIn(tr)).toBe(button);
     },
   );
+
+  it.each([UNIFIED, { ...UNIFIED, view: "one-column" as const }])(
+    "is empty as a whole after either side is emptied: $view",
+    (columns) => {
+      const never = [...rowOf(contentAt("typescript", 2), columns).children].map((cell) =>
+        cell.getAttribute("data-pin-cell"),
+      );
+      for (const side of ["LEFT", "RIGHT"] as const) {
+        const tr = rowOf(
+          contentAt("typescript", 10, { tint: "add", omittedBefore: true }),
+          columns,
+        );
+        emptyPinRow(tr, side);
+        expect([...tr.children].map((cell) => cell.getAttribute("data-pin-cell"))).toEqual(never);
+        expectEmpty([...tr.children]);
+      }
+    },
+  );
+
+  it("empties one side of a split row as if it had never been filled", () => {
+    const left = contentAt("typescript", 2, { side: "LEFT", tint: "del", omittedBefore: true });
+    const right = contentAt("typescript", 10, { tint: "add", omittedBefore: true });
+    for (const [side, stays] of [
+      ["LEFT", right],
+      ["RIGHT", left],
+    ] as const) {
+      const tr = rowOf(left, { ...SPLIT, blame: true });
+      fillPinRow(tr, right, { ...SPLIT, blame: true });
+      emptyPinRow(tr, side);
+      expect(tr.outerHTML).toBe(rowOf(stays, { ...SPLIT, blame: true }).outerHTML);
+      expectEmpty([...tr.children].slice(...(side === "LEFT" ? [0, 3] : [4])));
+    }
+  });
+
+  it("writes nothing for a side that is empty already", () => {
+    const tr = rowOf(contentAt("typescript", 2, { side: "LEFT" }), SPLIT);
+    expect(changesOf(tr, () => emptyPinRow(tr, "RIGHT"))).toEqual([]);
+    emptyPinRow(tr, "LEFT");
+    expect(changesOf(tr, () => emptyPinRow(tr, "LEFT"))).toEqual([]);
+    const bare = newRow();
+    expect(changesOf(bare, () => emptyPinRow(bare, "LEFT"))).toEqual([]);
+  });
+
+  it.each([UNIFIED, SPLIT])("fills an emptied row like a new one, reusing it: $view", (columns) => {
+    const tr = rowOf(contentAt("typescript", 10, { tint: "add", omittedBefore: true }), columns);
+    const cells = [...tr.children];
+    const button = buttonIn(tr);
+    for (const line of [10, 2]) {
+      emptyPinRow(tr, "RIGHT");
+      fillPinRow(tr, contentAt("typescript", line), columns);
+      expect(tr.outerHTML).toBe(rowOf(contentAt("typescript", line), columns).outerHTML);
+    }
+    expect([...tr.children]).toEqual(cells);
+    expect(buttonIn(tr)).toBe(button);
+  });
 
   it("has other cells for other columns", () => {
     const content = contentAt("typescript", 2);

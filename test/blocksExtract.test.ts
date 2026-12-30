@@ -1059,6 +1059,18 @@ else:
     five()
 `,
   },
+  // Conditions too long to list: five of about 80 characters, then one of over 300.
+  long: {
+    language: "python",
+    text: `${["alpha", "bravo", "charlie", "delta", "echo"]
+      .map((name, i) => `${i ? "elif" : "if"} ${name} == "${name.repeat(12)}": go()\n`)
+      .join("")}else:
+    stop()
+if ${Array.from({ length: 40 }, (_, i) => `part_${i}`).join(" and ")}: go()
+else:
+    stop()
+`,
+  },
   // The branch on line 3 can't be read.
   cut: {
     language: "python",

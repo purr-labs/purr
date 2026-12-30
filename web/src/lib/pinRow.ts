@@ -14,7 +14,10 @@ export interface PinRowContent {
   /** The same as plain text, for the tooltip and the accessible name. */
   fullText: string;
   tint: "add" | "del" | null;
-  /** The conditions an `else` is the alternative to; null unless all of them are known. */
+  /**
+   * The conditions an `else` is the alternative to; null unless all of them are known. Ends in `…`
+   * when there are more than it lists.
+   */
   elseOf: string | null;
   omittedBefore: boolean;
 }
@@ -85,7 +88,14 @@ const conditionOf = ({ start, openerEnd }: Opener, lines: readonly string[]): st
   return joinText(parts).replace(/[{:]$/, "").trimEnd();
 };
 
-/** Every branch before an `else`, or null when one is unknown: some would pass for all. */
+/** About as many characters as a row has room for, and a tooltip or a screen reader is bearable at. */
+const MAX_CONDITIONS = 300;
+
+/**
+ * Every branch before an `else`, or null when one is unknown: some would pass for all. A list too
+ * long ends in `…`. It keeps the first ones: they say what the chain is about, and read in order
+ * from its `if`, while the last ones are the nearest to the code being read.
+ */
 const conditionsBefore = (
   block: CodeBlock,
   blocks: readonly CodeBlock[],
@@ -99,13 +109,19 @@ const conditionsBefore = (
     at = at.elseOf === undefined ? undefined : blocks[at.elseOf];
     if (at) openers.push(at);
   }
-  const conditions: string[] = [];
+  let list = "";
   for (const opener of openers.toReversed()) {
     const condition = conditionOf(opener, lines);
     if (condition === null) return null;
-    conditions.push(condition);
+    const longer = list ? `${list}, ${condition}` : condition;
+    if (longer.length > MAX_CONDITIONS) {
+      if (list) return `${list}, …`;
+      // Not even the first one fits. Never half of a surrogate pair.
+      return `${longer.slice(0, MAX_CONDITIONS).replace(/[\uD800-\uDBFF]$/, "")}…`;
+    }
+    list = longer;
   }
-  return conditions.length > 0 ? conditions.join(", ") : null;
+  return list || null;
 };
 
 /** `lines` is the highlighted side the block is on. Without the opener's line, only its number. */
@@ -208,10 +224,9 @@ const buildRow = (tr: HTMLTableRowElement, columns: PinColumns): Row => {
   return row;
 };
 
-const buildCode = (cell: HTMLElement): Code => {
+const buildCode = (): Code => {
   const button = document.createElement("button");
   button.type = "button";
-  cell.append(button);
   const body = span(button, "body");
   return {
     button,
@@ -224,7 +239,7 @@ const buildCode = (cell: HTMLElement): Code => {
 /**
  * Fills a `<tr data-pin-row>`, for the rows that stay in the diff and those that follow scrolling.
  * In split view it fills the content's side alone: the sides pin their own blocks, so a row can
- * hold one of each, and a side never filled is see-through. Each filled cell has the side and line
+ * hold one of each, and a side with none is see-through. Each filled cell has the side and line
  * a click goes to.
  */
 export const fillPinRow = (
@@ -241,7 +256,8 @@ export const fillPinRow = (
     row = buildRow(tr, columns);
   const part = row.parts[content.side];
   const { shown } = part;
-  const code = (part.code ??= buildCode(part.cells.at(-1)!));
+  const code = (part.code ??= buildCode());
+  if (!shown) part.cells.at(-1)!.append(code.button);
   part.shown = content;
 
   const { side, line, tint, html, fullText, elseOf, omittedBefore } = content;
@@ -276,4 +292,22 @@ export const fillPinRow = (
     code.button.title = name;
     code.button.setAttribute("aria-label", `Go to line ${line}${name && `: ${name}`}`);
   }
+};
+/**
+ * Makes `side` as if it had never been filled, for a row that stays while its other side still has
+ * a line. Without split view's sides, all of the row. Its elements are kept for the next filling.
+ */
+export const emptyPinRow = (tr: HTMLTableRowElement, side: Side): void => {
+  const part = rows.get(tr)?.parts[side];
+  if (!part?.shown) return;
+  part.shown = null;
+  for (const cell of part.cells) {
+    for (const name of ["side", "line", "tint"]) cell.removeAttribute(`data-pin-${name}`);
+  }
+  for (const { number, omitted } of part.gutters) {
+    number.data = "";
+    omitted.textContent = "";
+  }
+  // Out of the page, so that it can't be focused or read out.
+  part.code?.button.remove();
 };
