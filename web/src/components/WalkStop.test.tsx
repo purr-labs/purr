@@ -19,6 +19,7 @@ import {
   goToFileLine,
   resetActionLatches,
   setRangeReviewed,
+  switchScope,
   toggleCurrentHunkReviewed,
   toggleReviewed,
 } from "../actions.ts";
@@ -787,9 +788,18 @@ describe("nothing is marked but what is shown now", () => {
   });
 
   it.each([
-    ["r", byR],
-    ["the tick", byTick],
-  ])("marks nothing by %s after a push until its rows are there", async (_, mark) => {
+    ["r", "are read", byR],
+    ["the tick", "are read", byTick],
+    ["r", "could not be read", byR],
+    ["the tick", "could not be read", byTick],
+  ])("marks nothing by %s after a push while its rows %s", async (_, how, mark) => {
+    const isFailing = how === "could not be read";
+    const inner = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      isFailing && typeof input === "string" && /\/diff\?/.test(input)
+        ? Promise.resolve(Response.json({ error: "git failed" }, { status: 400 }))
+        : inner(input, init),
+    );
     show("one");
     expect(rowsOf()).toContain("+11");
     const revs = { left: REVS.left, right: "head-2" };
@@ -808,6 +818,7 @@ describe("nothing is marked but what is shown now", () => {
     await settled();
     expect(shownStop()?.walk.revs).toEqual(revs);
     expect(rowsOf()).toEqual([]);
+    if (isFailing) await within(section()).findByRole("button", { name: "Retry" });
     expect(sectionTick(SHARED).disabled).toBe(true);
     mark();
     await settled();
@@ -907,6 +918,7 @@ describe("a file check that something still blocks", () => {
     ["stays", () => {}, { stop: "one", panelId: "main" }],
     ["goes to another stop", () => useUi.setState({ panels: stopPanel("two") }), null],
     ["goes to the files", () => setActivePanelLocation(SHARED, ""), null],
+    ["goes to a commit", () => switchScope("c1oid0000000000"), null],
   ])("opens the notice for its stop, when the reader %s", async (_, leave, from) => {
     show("one", { path: WHOLE, panels: stopPanel("one", WHOLE) });
     const answer = holdNext("/reviewed");
@@ -914,7 +926,7 @@ describe("a file check that something still blocks", () => {
     await settled();
     act(leave);
     await act(async () => answer(blocked()));
-    await waitFor(() => expect(useUi.getState().toast).not.toBeNull());
+    await waitFor(() => expect(useUi.getState().toast?.action?.label).toBe("Undo"));
     const notice = useUi.getState().sinceNotice;
     expect(notice === null ? null : notice.from).toEqual(from);
   });

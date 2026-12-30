@@ -10183,13 +10183,14 @@ export const FileDiffBody = memo(function FileDiffBody({
         </PlaceBlock>
       </>
     );
-  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) {
-    return shownRows.current ? <ReplacedRows path={path}>{loading}</ReplacedRows> : loading;
-  }
+  // Rows were here, and none are now that could be read: `ReplacedRows` in place of them.
+  const inPlace = (instead: ReactNode): ReactNode =>
+    shownRows.current ? <ReplacedRows path={path}>{instead}</ReplacedRows> : instead;
+  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return inPlace(loading);
   const isSnapshotChanged = isSnapshotChangedError(diff.error);
   if (diff.isError && !diff.isPlaceholderData && !(isSnapshotChanged && file && diff.data)) {
     const isLocalCopyGone = diff.error instanceof ApiError && diff.error.code === "local-copy-gone";
-    return (
+    return inPlace(
       <PlacementsProvider file={bareFile} revs={rowRevs}>
         {banner}
         {moveStatusBanner}
@@ -10216,7 +10217,7 @@ export const FileDiffBody = memo(function FileDiffBody({
             </>
           )}
         </Notice>
-      </PlacementsProvider>
+      </PlacementsProvider>,
     );
   }
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.

@@ -2442,8 +2442,8 @@ const withRemovedLines = (marked: string, removedLines: number): string =>
  * When a standing entry still blocks files it checked, the toast says what
  * is left: in All changes the panel opens on them and the toast offers
  * Undo; elsewhere its Show opens it there. A check that wrote nothing
- * offers no Undo. The panel does not open over a stop the reader went to since, or over the
- * files after a stop: it is about what was `asked` where they were.
+ * offers no Undo. What was `asked` in a stop keeps its Undo wherever the reader went since, and the
+ * panel opens only where they were: from another place it would mark what is not of that stop.
  */
 const landedCheck = (
   pr: PrLocated,
@@ -2459,9 +2459,10 @@ const landedCheck = (
     return;
   }
   const text = transactionId === "" ? remainder : `${marked}; ${remainder}`;
-  if (isActive(pr) && useUi.getState().scope === "head") {
+  const isInAll = useUi.getState().scope === "head";
+  if (isActive(pr) && (isInAll || asked.stop !== undefined)) {
     offerUndo(pr, text, transactionId, undoInfo);
-    if (isStillAt(useUi.getState(), asked)) openSinceNotice(blocked, asked);
+    if (isInAll && isStillAt(useUi.getState(), asked)) openSinceNotice(blocked, asked);
     return;
   }
   toast(text, {
