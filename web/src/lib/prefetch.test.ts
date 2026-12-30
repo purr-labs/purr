@@ -144,6 +144,29 @@ describe("createPrefetchQueue", () => {
     vi.useRealTimers();
   });
 
+  it("a batch that fails is not tried again for a pane that has moved on", async () => {
+    vi.useFakeTimers();
+    const attempts: { id: string; fail: () => void }[] = [];
+    const queue = createPrefetchQueue({
+      batchSize: 1,
+      idleMs: 150,
+      runBatch: ([item]) =>
+        new Promise((_, reject) =>
+          attempts.push({ id: item!.id, fail: () => reject(new Error("500")) }),
+        ),
+    });
+    const item = (id: string) => ({ id, done: () => false });
+    queue.want("left", [item("a")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.dropWaiting("left");
+    queue.want("right", [item("b")]);
+    await vi.advanceTimersByTimeAsync(150);
+    attempts[0]!.fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts.map(({ id }) => id)).toEqual(["a", "b"]);
+    vi.useRealTimers();
+  });
+
   it("aborts a batch once no pane wants any of it, then goes on to what is wanted", async () => {
     vi.useFakeTimers();
     const started: { ids: string[]; signal: AbortSignal }[] = [];

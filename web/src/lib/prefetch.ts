@@ -64,7 +64,12 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
 }): PrefetchQueue<T> => {
   const wantedBy = new Map<string, readonly T[]>();
   let wanted: T[] = [];
-  let running: { batch: readonly T[]; controller: AbortController } | null = null;
+  // `keptBy`: owners that moved on, which let the batch finish but start no other.
+  let running: {
+    batch: readonly T[];
+    controller: AbortController;
+    keptBy: Set<string>;
+  } | null = null;
   // Started since the last `want`: a batch that failed (or cached nothing) is
   // not retried in a loop, only when its items are wanted again.
   let tried = new Set<string>();
@@ -81,7 +86,9 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
         wanted.push(item);
       }
     }
-    if (running && !running.batch.some((item) => seen.has(item.id))) running.controller.abort();
+    if (running && running.keptBy.size === 0 && !running.batch.some((item) => seen.has(item.id))) {
+      running.controller.abort();
+    }
   };
 
   const pump = (): void => {
@@ -89,7 +96,7 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
     const batch = wanted.filter((item) => !tried.has(item.id) && !item.done()).slice(0, batchSize);
     if (batch.length === 0) return;
     const controller = new AbortController();
-    running = { batch, controller };
+    running = { batch, controller, keptBy: new Set() };
     for (const item of batch) tried.add(item.id);
     void runBatch(batch, controller.signal)
       .catch(() => {})
@@ -114,29 +121,30 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
       // A pane that joins (it is mounting, which is busy) waits for idle too.
       const joining = !wantedBy.has(owner);
       wantedBy.set(owner, items);
+      running?.keptBy.delete(owner);
       recompute();
       tried = new Set();
       if (joining || (!idle && timer === null)) arm();
       pump();
     },
     dropWaiting(owner) {
-      const underWay = new Set(running?.batch.map((item) => item.id));
       const items = wantedBy.get(owner);
       if (!items) return;
-      wantedBy.set(
-        owner,
-        items.filter((item) => underWay.has(item.id)),
-      );
+      const underWay = new Set(running?.batch.map((item) => item.id));
+      if (items.some((item) => underWay.has(item.id))) running?.keptBy.add(owner);
+      wantedBy.set(owner, []);
       recompute();
     },
     release(owner) {
       wantedBy.delete(owner);
+      running?.keptBy.delete(owner);
       recompute();
     },
     noteScroll: arm,
     stop() {
       if (timer !== null) clearTimer(timer);
       wantedBy.clear();
+      running?.keptBy.clear();
       recompute();
     },
   };

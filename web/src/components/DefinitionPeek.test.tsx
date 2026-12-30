@@ -2142,7 +2142,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
   });
 
   describe("the definitions of the lines in view are fetched before any click", () => {
-    const blockUrl = /^\/api\/repos\/octo\/lib\/definitions\?/;
+    const blockUrl = /^\/api\/hosts\/github\.com\/repos\/octo\/lib\/definitions\?/;
     const ROW = 20;
     let asked: string[];
     let scrollTop: number;
@@ -2252,7 +2252,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       const signals: (AbortSignal | null | undefined)[] = [];
       answer = (_url, init) => {
         signals.push(init?.signal);
-        return slow.promise;
+        return slow.promise.then((response) => response.clone());
       };
       show();
       scrollTo(96);
@@ -2331,7 +2331,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         [500, 2],
         [400, 1],
       ] as const) {
-        queryClient.clear();
+        queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey.includes("block") });
         asked = [];
         answer = () => Promise.resolve(new Response('{"error":"no"}', { status }));
         show();
