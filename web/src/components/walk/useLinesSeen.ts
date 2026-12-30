@@ -39,8 +39,14 @@ export const useLinesSeen = ({
       timer = null;
       const path = pathNow();
       const section = path === null ? undefined : sections.current.get(path);
-      if (path === null || !section?.isConnected) forgetSeen(panelId);
-      else noteSeen(panelId, path, linesInSight(page, section), isLanded);
+      if (path === null || !section?.isConnected) {
+        forgetSeen(panelId);
+        return;
+      }
+      const lines = linesInSight(page, section);
+      // Rows come into their own room, which neither scrolls the page nor makes it higher.
+      if (lines === null) soon();
+      else noteSeen(panelId, path, lines, isLanded);
     };
     const soon = (): void => {
       if (timer !== null) clearTimeout(timer);

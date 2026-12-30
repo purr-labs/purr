@@ -164,6 +164,8 @@ const open = async (
   await page.resize(width, height);
   await page.load();
   await call("mountWalk", seeded(walk), UI);
+  // Its rows are there, and it is at rest.
+  await call("frames", 20);
 };
 
 beforeAll(async () => {
@@ -404,7 +406,7 @@ describe("the lines on screen", () => {
     await open(world([small("places", { seen, folded })]));
     await call("drawnInScroll", 60, 2);
     expect((await now()).here?.words).toContain("seen");
-    await call("scrollTo", { path: QUEUE, key: "RIGHT:44" }, 60);
+    await call("scrollTo", { path: QUEUE, key: "RIGHT:44" }, 140);
     await call("frames", 30);
     const { here, files } = await now();
     expect(here).toBeNull();
@@ -429,24 +431,26 @@ describe("the lines on screen", () => {
   it("are known again once the reader is back at their place", async () => {
     const places = small("places", {
       First: at(QUEUE, 10, 15),
-      Second: at(QUEUE, 225, 245),
+      Second: at(QUEUE, 47, 52),
+      Far: at(QUEUE, 1009, 1014),
       elsewhere: at(A, 10, 15),
     });
-    await open(world([places]));
-    await call("drawnInScroll", 10, 1);
-    await call("scrollTo", { path: QUEUE, key: "RIGHT:232" }, 81);
-    await call("drawnInScroll", 1, 1);
-    const [before, line] = [await now(), await call<Place>("first")];
-    expect(before.here?.words).toContain("Second");
-    await call("clickMark", "elsewhere");
-    expect((await now()).here?.words).toContain("elsewhere");
-    await call("comeBack");
-    const after = await now();
-    expect(await call<Place>("first")).toEqual(line);
-    expect([after.here?.words, after.files[QUEUE]]).toEqual([
-      before.here?.words,
-      before.files[QUEUE],
-    ]);
+    // In another stop, far down in the same one, and at lines that are partly in sight.
+    for (const mark of ["elsewhere", "Far", "First"]) {
+      await open(world([places]));
+      await call("drawnInScroll", 100, 2);
+      const [before, line] = [await now(), await call<Place>("first")];
+      expect(before.here?.words).toContain("Second");
+      await call("clickMark", mark);
+      expect((await now()).here?.words).toContain(mark);
+      await call("comeBack");
+      const after = await now();
+      expect(await call<Place>("first")).toEqual(line);
+      expect([after.here?.words, after.files[QUEUE]], mark).toEqual([
+        before.here?.words,
+        before.files[QUEUE],
+      ]);
+    }
   });
 });
 

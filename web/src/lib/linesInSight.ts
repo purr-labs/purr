@@ -42,14 +42,15 @@ const onSide = (
 };
 
 /**
- * The lines of `section` that can be seen in `page`, before the change and after it. It reads where
- * rows are, so it is for a page at rest.
+ * The lines of `section` that can be seen in `page`, before the change and after it; null while some
+ * of their rows are not there yet. It reads where rows are, so it is for a page at rest.
  */
 export const linesInSight = (
   page: Element,
   section: HTMLElement,
-): Record<keyof typeof SIDES, LinesInSight[]> => {
-  const { rows, middle } = rowsInSight(section, page.getBoundingClientRect());
+): Record<keyof typeof SIDES, LinesInSight[]> | null => {
+  const { rows, middle, isWhole } = rowsInSight(section, page.getBoundingClientRect());
+  if (!isWhole) return null;
   return {
     before: onSide(rows, middle, SIDES.before),
     after: onSide(rows, middle, SIDES.after),

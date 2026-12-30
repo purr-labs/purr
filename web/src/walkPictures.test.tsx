@@ -531,7 +531,11 @@ describe("lines shown over the page, after a push", () => {
   });
 
   it("stay those of their versions, until the same mark has others", async () => {
-    await start(withTable(asItWas(after("src/a.ts", 20, 21))));
+    // What was read of the versions before is not asked again: the new snapshot has no such lines.
+    await start(withTable(asItWas(after("src/a.ts", 20, 21))), {
+      linesAt: (path, rev, snapshot) =>
+        (snapshot === "snap-1") === (rev === WALK_REVS.right) ? linesAt(path, rev) : null,
+    });
     await click(/as it was/);
     const before = lit();
     const { answer } = await push();

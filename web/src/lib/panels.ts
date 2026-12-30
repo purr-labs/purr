@@ -4,6 +4,7 @@
 // transitions here keeps them testable without Dockview's DOM machinery.
 
 import { cssEscape } from "./cssEscape.ts";
+import { PLACEHOLDER_ATTRIBUTE } from "./placeKeeper.ts";
 
 import type { PrTab } from "./prRef.ts";
 export type PanelKind = "diff" | "blob";
@@ -643,19 +644,28 @@ const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number
 
 /** The rows of a section that can be seen in a pane, and which is in the middle of it. */
 export interface RowsInSight {
+  /** False while rows that belong on screen are not there yet, only the room for them. */
+  isWhole: boolean;
   rows: HTMLTableRowElement[];
   /** The index of the last one that starts above the middle of what the heads leave of the pane. */
   middle: number;
 }
 
+/** Whether what can be seen of a section is the room for a table that is not there yet. */
+const isRoomInSight = (section: HTMLElement, pane: DOMRect): boolean => {
+  const room = section.querySelector(`[${PLACEHOLDER_ATTRIBUTE}]`)?.getBoundingClientRect();
+  return room !== undefined && room.bottom > pane.top && room.top < pane.bottom;
+};
+
 /** The rows below the sticky heads of `section`; without a layout, the first ones. */
 export const rowsInSight = (section: HTMLElement, pane: DOMRect): RowsInSight => {
   const all = section.getElementsByTagName("tr");
-  if (pane.height <= 0) return { rows: [...all].slice(0, 50), middle: 0 };
+  if (pane.height <= 0) return { rows: [...all].slice(0, 50), middle: 0, isWhole: true };
   const headsBottom = pane.top + fileHeadsHeight(section, pane);
   const half = (headsBottom + pane.bottom) / 2;
   const rows: HTMLTableRowElement[] = [];
   let middle = 0;
+  let isWhole = all.length > 0 || !isRoomInSight(section, pane);
   let index = firstRowBelow(all, headsBottom);
   const first = all[index];
   let top = headsBottom + (first ? heightOf(hunkHeadOver(first)) : 0);
@@ -666,11 +676,12 @@ export const rowsInSight = (section: HTMLElement, pane: DOMRect): RowsInSight =>
     if (isHunkHead(row)) {
       top = headsBottom + rect.height;
     } else if (rect.bottom > top + STICKY_TOLERANCE_PX) {
+      if (row.hasAttribute(PLACEHOLDER_ATTRIBUTE)) isWhole = false;
       if (rect.top <= half) middle = rows.length;
       rows.push(row);
     }
   }
-  return { rows, middle };
+  return { rows, middle, isWhole };
 };
 
 /**

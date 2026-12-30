@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { linesInSight } from "./linesInSight.ts";
+import { PLACEHOLDER_ATTRIBUTE } from "./placeKeeper.ts";
 
 const ROW = 20;
 
@@ -40,9 +41,18 @@ describe("the lines on screen", () => {
 
   it("leave out what a fold between them has", () => {
     const { page, section } = paneAt(0, [1, 2, 3, null, 40, 41]);
-    expect(linesInSight(page, section).after).toMatchObject([
+    expect(linesInSight(page, section)?.after).toMatchObject([
       { from: 1, to: 3 },
       { from: 40, to: 41 },
     ]);
+  });
+
+  it("are not known while the rows of some are not there yet", () => {
+    const { page, section } = paneAt(0, [1, 2, null, 40]);
+    const [, , room] = section.querySelectorAll("tr");
+    room!.setAttribute(PLACEHOLDER_ATTRIBUTE, "");
+    expect(linesInSight(page, section)).toBeNull();
+    vi.spyOn(page, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 2 * ROW));
+    expect(linesInSight(page, section)?.after).toMatchObject([{ from: 1, to: 2 }]);
   });
 });

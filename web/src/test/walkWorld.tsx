@@ -120,8 +120,8 @@ export const walkWorld = (
     review?: ReviewPayload;
     /** The walkthrough of one commit, whose oid is its right side: of files without lines. */
     ofCommit?: Walkthrough;
-    /** Every line of a file at a version; null where that cannot be read. */
-    linesAt?: (path: string, rev: string) => string[] | null;
+    /** Every line of a file at a version, asked in a snapshot; null where that cannot be read. */
+    linesAt?: (path: string, rev: string, snapshot: string | null) => string[] | null;
   } = {},
 ): WalkWorld => {
   openedByPurr();
@@ -365,7 +365,7 @@ export const walkWorld = (
         const asked = new URL(input, "http://purr.test").searchParams;
         const [path, rev] = [asked.get("path")!, asked.get("rev")!];
         const [from, to] = [Number(asked.get("from")), Number(asked.get("to"))];
-        const lines = over.linesAt(path, rev)?.slice(from - 1, to);
+        const lines = over.linesAt(path, rev, asked.get("snapshot"))?.slice(from - 1, to);
         return Promise.resolve(
           lines === undefined
             ? Response.json({ error: "gone" }, { status: 410 })
