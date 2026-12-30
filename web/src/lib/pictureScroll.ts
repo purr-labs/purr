@@ -11,10 +11,18 @@ const RING = 4;
 /** Up and down, a picture that is higher than its room scrolls in that room. */
 export const PICTURE_ROOM_ATTRIBUTE = "data-picture-room";
 
+/** What a mark takes with the flag that stands out of it, over it or under it. */
+const boxOf = (mark: Element): { top: number; bottom: number; height: number } => {
+  const its = mark.getBoundingClientRect();
+  const flag = mark.querySelector("[data-flag]")?.getBoundingClientRect() ?? its;
+  const [top, bottom] = [Math.min(its.top, flag.top), Math.max(its.bottom, flag.bottom)];
+  return { top, bottom, height: bottom - top };
+};
+
 const revealInRoom = (mark: Element): void => {
   const room = mark.closest(`[${PICTURE_ROOM_ATTRIBUTE}]`);
   if (!room) return;
-  const box = mark.getBoundingClientRect();
+  const box = boxOf(mark);
   const { top } = room.getBoundingClientRect();
   const [start, end] = [top + AROUND, top + room.clientHeight - AROUND];
   if (box.top < start || box.height > end - start) room.scrollTop += box.top - start;

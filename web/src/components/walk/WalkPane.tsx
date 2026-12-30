@@ -7,7 +7,8 @@ import { css, cva } from "styled-system/css";
 import { Button, EmptyState, Text } from "@/ui";
 import { compilePathFilter } from "../../lib/files.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
-import { SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
+import { registerPaneEnd } from "../../lib/paneHolds.ts";
+import { heightWithRows, SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
 import { PlaceKeeperContext, usePlaceBlock } from "../../lib/placeKeeper.ts";
 import { isStillOpenIn, openEntries } from "../../lib/stillOpen.ts";
 import { usePaneReveal } from "../../lib/usePaneReveal.ts";
@@ -176,10 +177,11 @@ export const StopHead = ({
 const tailClass = css({ height: "[70vh]" });
 
 /**
- * Room under the last file, for it to reach the top of the page like any other, and no more: at its
- * end the page would have no code on it. The page is lower under a picture than without one.
+ * Room under the last file, for it to reach the top of the page like any other. There is more while
+ * lines stay where they are on screen, with less room for the page, that would else move down: as
+ * much as that takes, with a row of the last file on the page. Without that its end would be blank.
  */
-export const StopTail = (): ReactNode => {
+export const StopTail = ({ panelId }: { panelId: string | undefined }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   const scroller = useContext(DiffScrollerContext);
   // Not in a layout effect: the page around this has no ref yet in the commit that brings both.
@@ -187,18 +189,28 @@ export const StopTail = (): ReactNode => {
     const [tail, page] = [ref.current, scroller?.current];
     const files = tail?.previousElementSibling;
     if (!tail || !page || !files) return undefined;
-    const measure = (): void => {
-      const last = files.lastElementChild ?? files;
-      const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top;
-      if (page.clientHeight > 0) {
-        tail.style.height = `${String(Math.max(0, page.clientHeight - used))}px`;
-      }
+    /** Room for the page as it is, once it is scrolled by `by`. */
+    const makeRoom = (by: number): void => {
+      const pane = page.getBoundingClientRect();
+      if (pane.height <= 0) return;
+      const last = files.lastElementChild instanceof HTMLElement ? files.lastElementChild : null;
+      const end = tail.getBoundingClientRect().top;
+      const used = end - (last ?? files).getBoundingClientRect().top;
+      const least = Math.max(0, page.clientHeight - used);
+      const toStay = pane.top + page.clientHeight - (end - by);
+      const isLeft = end - by >= pane.top + Math.min(used, heightWithRows(last, pane, 1));
+      tail.style.height = `${String(isLeft ? Math.max(least, toStay) : least)}px`;
     };
+    const measure = (): void => makeRoom(0);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(page);
     observer.observe(files);
-    return () => observer.disconnect();
+    const unregister = registerPaneEnd(panelId ?? "main", makeRoom);
+    return () => {
+      observer.disconnect();
+      unregister();
+    };
   });
   return <div ref={ref} className={tailClass} aria-hidden="true" />;
 };

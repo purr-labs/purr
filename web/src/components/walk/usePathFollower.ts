@@ -88,18 +88,28 @@ export const usePathFollower = ({
     const stopWatching = onReaderScroll(page, () => {
       isReaders = true;
     });
-    // A jump says itself which file it goes to.
+    // A jump says itself which file it goes to: a reader who does not scroll stays at theirs.
     const stopNav = onNavStart(() => {
       isReaders = false;
       if (timer !== null) clearTimeout(timer);
       timer = null;
     });
+    // Nor does one who gives the page another height, as under a picture that they hide.
+    const resized =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (timer !== null) follow();
+            isReaders = false;
+          });
+    resized?.observe(page);
     const unregister = registerFollower(panelId, () => {
       if (timer !== null) follow();
     });
     return () => {
       if (timer !== null) clearTimeout(timer);
       observer.disconnect();
+      resized?.disconnect();
       page.removeEventListener("scroll", onScroll);
       stopWatching();
       stopNav();

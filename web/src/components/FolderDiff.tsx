@@ -1269,7 +1269,7 @@ const StopDocument = ({
         ) : (
           <FolderDocument {...props} />
         )}
-        <StopTail />
+        <StopTail panelId={props.panelId} />
       </StopPage>
     </WalkStopContext.Provider>
   );

@@ -16,7 +16,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObjec
 import type { DiffHunk } from "@purr/api-types";
 
 import { registerPane } from "../navRegistry.ts";
-import { ackRequest, cancelNav } from "../navTransaction.ts";
+import { ackRequest, cancelNav, currentNav } from "../navTransaction.ts";
 import { useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
@@ -141,6 +141,29 @@ const effectiveAnchorOffsetTop = (
   return { offsetTop: covered ? minOffsetTop : rawOffsetTop, visibleTop };
 };
 
+/**
+ * How far down its document the first line of `place` moved that can still be seen where it was,
+ * `shift` below its offset. `top` is what the pane was scrolled by with that place.
+ */
+const movedBelow = (
+  root: HTMLElement,
+  { place, top }: { place: CapturedContext; top: number },
+  shift: number,
+): number => {
+  const pane = root.getBoundingClientRect();
+  let moved = 0;
+  for (const { key, sectionPath, offsetTop } of place.anchors) {
+    if (offsetTop + shift >= pane.height) continue;
+    const line = queryLineElement(root, key, sectionPath);
+    if (!line) continue;
+    moved = line.getBoundingClientRect().top - pane.top + root.scrollTop - (offsetTop + top);
+    const heads = stickyTopEdge(line.closest("[data-section-path]") ?? root, pane, line) - pane.top;
+    if (offsetTop + shift >= heads - STICKY_TOLERANCE_PX) break;
+  }
+  // The pane scrolls by whole pixels.
+  return Math.abs(moved) < 1 ? 0 : moved;
+};
+
 export interface ReaderPlaceOptions {
   container: RefObject<HTMLDivElement | null>;
   active: boolean;
@@ -162,6 +185,9 @@ export interface PlaceHold {
   extend(): void;
 }
 
+/** Gives a pane room at its end to be scrolled by `by`. */
+export type MakeRoom = (by: number) => void;
+
 export interface ReaderPlace {
   hold: (windowMs: number) => void;
   /** Keep the session open for a change that has not reached layout yet (a drag frame). */
@@ -169,10 +195,12 @@ export interface ReaderPlace {
   /** Before the dock changes the pane's height: holds its scroll position through that. */
   begin: (windowMs: number) => PlaceHold;
   /**
-   * What is above the pane grew by `by` (or shrank, below 0) and is laid out: its lines stay where
-   * they were on screen. Only at the document's start can they not, with nothing to scroll back to.
+   * What is above the pane grew by `by` (or shrank, below 0) and is laid out, as is what changed
+   * with it over the lines in the pane: these stay where they were on screen. Only at the
+   * document's start can they not, with nothing to scroll back to, and at its end where `makeRoom`
+   * gives none.
    */
-  shift: (by: number) => void;
+  shift: (by: number, makeRoom?: MakeRoom) => void;
   /**
    * The file's code-row model changed without an intent (context spliced
    * around a hidden thread, a diff refetched): hold the place while the rows
@@ -958,16 +986,26 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [container, stopLoop, onScroll, ownWrite],
   );
   const shift = useCallback(
-    (by: number): void => {
+    (by: number, makeRoom?: MakeRoom): void => {
       const node = container.current;
       // A restore puts its line by the pane's top, wherever that is now.
-      if (!node || by === 0 || restoreRef.current !== null) return;
+      if (!node || restoreRef.current !== null) return;
       const { scrollTop } = node;
       const previous = lastTopRef.current ?? scrollTop;
       // The pane grew where the other shrank, and the browser may have moved it up to its new end.
       const isAtEnd = scrollTop >= node.scrollHeight - node.clientHeight - 1;
       const from = by < 0 && isAtEnd ? Math.max(previous, scrollTop) : scrollTop;
-      const top = (stateRef.current.heldTop ?? from) + by;
+      const { heldTop } = stateRef.current;
+      const uncut = uncutRef.current;
+      // A jump puts its line where it goes itself.
+      const moved =
+        uncut === null || currentNav() !== null
+          ? 0
+          : movedBelow(node, uncut, uncut.top - (heldTop ?? previous) - by);
+      if (by === 0 && moved === 0) return;
+      // What was made up for already is part of `moved`.
+      const top = (heldTop ?? (moved === 0 ? from : previous)) + moved + by;
+      makeRoom?.(top - scrollTop);
       dispatchRef.current({ kind: "shifted", windowMs: LAYOUT_CORRECTION_MS, scrollTop: top });
     },
     [container],

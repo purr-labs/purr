@@ -4,7 +4,7 @@
 // one pane asks that one alone.
 
 import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
-import type { PlaceHold, ReaderPlace } from "./useReaderPlace.ts";
+import type { MakeRoom, PlaceHold, ReaderPlace } from "./useReaderPlace.ts";
 
 type Reader = Pick<ReaderPlace, "begin" | "shift">;
 
@@ -28,5 +28,20 @@ export const holdPanes = (): PlaceHold => {
   };
 };
 
-/** After what is above a pane grew by `by`, before the browser paints: its lines stay on screen. */
-export const shiftPane = (paneId: string, by: number): void => readers.get(paneId)?.shift(by);
+const ends = new Map<string, MakeRoom>();
+
+/** Registers what gives a pane room at its end, called before the pane is scrolled by `by` for it. */
+export const registerPaneEnd = (paneId: string, makeRoom: MakeRoom): (() => void) => {
+  ends.set(paneId, makeRoom);
+  return () => {
+    if (ends.get(paneId) === makeRoom) ends.delete(paneId);
+  };
+};
+
+/**
+ * After what is above a pane grew by `by`, or what it has over its own lines did, before the
+ * browser paints: its lines stay on screen.
+ */
+export const shiftPane = (paneId: string, by: number): void => {
+  readers.get(paneId)?.shift(by, ends.get(paneId));
+};

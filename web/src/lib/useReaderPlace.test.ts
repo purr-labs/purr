@@ -543,6 +543,35 @@ describe("useReaderPlace", () => {
       expect(view.top).toBe(from);
     });
 
+    it("keeps the text when what is over it in the pane grows with what is above the pane", () => {
+      const { result, view, added, resizeTo, topOf } = layOut(1000);
+      const before = topOf(60);
+      Object.assign(added, { at: 40, px: 25 });
+      resizeTo(300);
+      result.current.shift(200);
+      // The pane is 200 px further down the window.
+      expect(topOf(60)).toBe(before - 200);
+      later();
+      Object.assign(added, { at: 40, px: 0 });
+      resizeTo(500);
+      result.current.shift(-200);
+      expect(topOf(60)).toBe(before);
+      expect(view.top).toBe(1000);
+      later();
+      // Only what is in the pane, and with some of it made up for.
+      Object.assign(added, { at: 40, px: 50 });
+      view.top += 25;
+      result.current.shift(0);
+      expect(topOf(60)).toBe(before);
+    });
+
+    it("asks for room at the document's end for the text to stay", () => {
+      const { result } = layOut(2400);
+      const makeRoom = vi.fn();
+      result.current.shift(300, makeRoom);
+      expect(makeRoom.mock.calls).toEqual([[300]]);
+    });
+
     it("gives back what the document's start kept from what is above the pane", () => {
       const { result, view, resizeTo } = layOut(50);
       resizeTo(800);
