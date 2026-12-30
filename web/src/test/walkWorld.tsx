@@ -59,6 +59,8 @@ export interface WalkWorld {
   readonly bodies: () => readonly WriteBody[];
   /** Another page checks files, or takes that back: this one is told, and is yet to be drawn. */
   readonly checkElsewhere: (paths: readonly string[], reviewed: boolean) => void;
+  /** What is open since the last review is another list: this page is told, and is yet to be drawn. */
+  readonly openElsewhere: (entries: ChangedSinceReviewEntry[]) => void;
   /** Holds what is on screen in its own app, instead of the parts of a page. */
   readonly client: typeof queryClient;
 }
@@ -369,6 +371,11 @@ export const walkWorld = (
       revision++;
       seedSession(queryClient, fixtureRef, session());
       queryClient.setQueryData(marksKey(fixtureRef, "snap-1", "head", "shown"), marksOf("shown"));
+    },
+    openElsewhere: (entries) => {
+      open = entries;
+      revision++;
+      seedSession(queryClient, fixtureRef, session());
     },
     marked: () =>
       Object.fromEntries(

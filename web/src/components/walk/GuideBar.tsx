@@ -1,6 +1,6 @@
 // The bar under the page of a walkthrough: where the reader is, what the button marks, where that
 // leads, and the way back once they left the path.
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, Kbd, Spacer } from "@/ui";
@@ -15,6 +15,7 @@ import {
   isSaid,
   markableFile,
   markSaid,
+  noteDrawn,
   saidAt,
   setSidebarMode,
   skipStep,
@@ -162,6 +163,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   const spot = useWalkSpot(view);
   const { state, step, isOnStop, isAtEnd, isOffPath } = spot;
   const guide = useGuide(view, spot);
+  useLayoutEffect(() => noteDrawn(view), [view]);
   // The file open off the path; the bar is drawn again with every change of it.
   useUi(({ path }) => path);
   const said = saidAt(view, spot);

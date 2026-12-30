@@ -262,6 +262,7 @@ import {
   busy,
   CHANGE_STALE_TEXT,
   enqueue,
+  NotSentError,
   REOPENED_TEXT,
   sendReviewWrite,
   setWaitingForServer,
@@ -306,7 +307,9 @@ import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import { isSameStop, stopFile, stopMarks, type ShownStop } from "./lib/walkPart.ts";
 import { stopsOf } from "./lib/walkPath.ts";
 import {
+  closingOf,
   fileOfGroup,
+  isAmong,
   isStillOpenIn,
   openChanges,
   type OpenNext,
@@ -2349,7 +2352,12 @@ const setReviewedFor = (
   path: string,
   reviewed: boolean,
   // `asked` is null for what no panel was asked for: a stop that is on none, or several at once.
-  { advance, asked }: { advance: boolean; asked: AskedAt | null },
+  // `beforeSend` can throw `NotSentError`: a write can wait for others.
+  {
+    advance,
+    asked,
+    beforeSend,
+  }: { advance: boolean; asked: AskedAt | null; beforeSend?: (() => void) | undefined },
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
@@ -2377,8 +2385,9 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead, operation) =>
-      post<ReviewedResult>(
+    (expectedHead, operation) => {
+      beforeSend?.();
+      return post<ReviewedResult>(
         withOperation(prUrl(pr, "/reviewed"), operation),
         {
           path,
@@ -2388,7 +2397,8 @@ const setReviewedFor = (
           mode,
         },
         operation.binding,
-      ),
+      );
+    },
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, asked, syncStatusUrl, writeToken);
       noteMarked?.(result);
@@ -2944,10 +2954,41 @@ export const undoLastReview = async (
 export const setReviewed = (
   path: string,
   reviewed: boolean,
-  { advance = false, panelId }: { advance?: boolean; panelId?: string | undefined } = {},
+  {
+    advance = false,
+    panelId,
+    isAsSeen = false,
+  }: {
+    advance?: boolean;
+    panelId?: string | undefined;
+    /** Only while a check closes nothing that was not open when it was asked for. */
+    isAsSeen?: boolean;
+  } = {},
 ): Promise<void> => {
   flushActiveDrafts();
-  return setReviewedFor(activePr(), path, reviewed, { advance, asked: askedNow(panelId) });
+  const pr = activePr();
+  return setReviewedFor(pr, path, reviewed, {
+    advance,
+    asked: askedNow(panelId),
+    beforeSend: isAsSeen && reviewed ? closingOnly(pr, [path]) : undefined,
+  });
+};
+
+/**
+ * To be run right before a check of `paths` is sent, which is asked for now. A check closes all that
+ * is open in a file by then, so it is not sent when more is than was there to be seen.
+ */
+const closingOnly = (pr: PrLocated, paths: readonly string[]): (() => void) => {
+  const { scope } = useUi.getState();
+  const isOpenNow = (path: string): boolean => isStillOpenIn(getSessionFor(pr), path, scope);
+  const seen = closingOf(getSessionFor(pr), scope, paths);
+  const open = new Set(paths.filter(isOpenNow));
+  return () => {
+    const now = closingOf(getSessionFor(pr), scope, paths);
+    if (!isAmong(now, seen) || paths.some((path) => !open.has(path) && isOpenNow(path))) {
+      throw new NotSentError("Something else is still open there now. Look at it first");
+    }
+  };
 };
 
 /** Files of stops, by the stop each is in. */
@@ -3047,6 +3088,7 @@ export const setStopFilesReviewed = (
   }
   const [only] = whole;
   if (changes.length === 0 && only === undefined) return false;
+  const beforeSend = reviewed && only !== undefined ? closingOnly(pr, whole) : undefined;
   flushActiveDrafts();
   const here = askedNow(panelId);
   // Of a stop that is not there, or of several: nothing opens by itself for it.
@@ -3058,14 +3100,15 @@ export const setStopFilesReviewed = (
           expectedHead: at.walk.revs.right,
           mode: at.ws,
           files: whole.map((path) => ({ path, reviewed })),
+          beforeSend,
           accepted: ({ transactionId }, showUndo) => {
             if (transactionId === "") return;
             showUndo(`Marked ${what} ${reviewed ? "reviewed" : "unreviewed"}`);
           },
         }).catch((error: unknown) => failureToast("Mark failed", error))
       : whole.length === 1 && only !== undefined
-        ? setReviewedFor(pr, only, reviewed, { advance: false, asked })
-        : bulkSetReviewedFor(pr, whole, reviewed, asked);
+        ? setReviewedFor(pr, only, reviewed, { advance: false, asked, beforeSend })
+        : bulkSetReviewedFor(pr, whole, reviewed, asked, beforeSend);
   // A mark that fails says so itself.
   written.catch(() => {});
   return true;
@@ -3118,10 +3161,14 @@ export const markOpen = async (
   path: string,
   next: Extract<OpenNext, { kind: "check" | "one" }>,
 ): Promise<void> => {
+  const pr = activePr();
+  const beforeSend = closingOnly(pr, [path]);
   flushActiveDrafts();
   if (next.kind === "check") {
     // The page is about what is open: no notice has more of it.
-    await setReviewedFor(activePr(), path, true, { advance: false, asked: null }).catch(() => {});
+    await setReviewedFor(pr, path, true, { advance: false, asked: null, beforeSend }).catch(
+      () => {},
+    );
   } else if (next.item.kind === "name") await markRenameReviewed(next.item.headPath);
   else await markOpenLines(next.item.group);
 };
@@ -3156,6 +3203,7 @@ const bulkSetReviewedFor = (
   paths: string[],
   reviewed: boolean,
   asked: AskedAt | null = askedNow(),
+  beforeSend?: () => void,
 ): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const cached = getSessionFor(pr);
@@ -3170,8 +3218,9 @@ const bulkSetReviewedFor = (
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, operation) =>
-      post<ReviewedBulkResult>(
+    (expectedHead, operation) => {
+      beforeSend?.();
+      return post<ReviewedBulkResult>(
         withOperation(prUrl(pr, "/reviewed/bulk"), operation),
         {
           paths,
@@ -3181,7 +3230,8 @@ const bulkSetReviewedFor = (
           mode,
         },
         operation.binding,
-      ),
+      );
+    },
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
@@ -5156,6 +5206,8 @@ export const batchSetMarks = async (
     names?: { path: string }[];
     /** Files to check whole in the same write. None of them may be in `changes` too. */
     files?: { path: string; reviewed: boolean }[];
+    /** Run right before it is sent, which can be after others. Throws `NotSentError` to stop it. */
+    beforeSend?: (() => void) | undefined;
     /**
      * Called with an answer that was taken as the PR's state, not one for versions the PR has
      * left since. `offerUndo` offers its Undo, while that is the newest one of the PR on screen.
@@ -5219,8 +5271,9 @@ export const batchSetMarks = async (
 
   const outcome = await enqueue<MarkBatchResponse>(pr, {
     intent: entry,
-    send: (operation) =>
-      post<MarkBatchResponse>(
+    send: (operation) => {
+      options?.beforeSend?.();
+      return post<MarkBatchResponse>(
         withOperation(prUrl(pr, "/marks/batch"), operation),
         {
           scope,
@@ -5232,7 +5285,8 @@ export const batchSetMarks = async (
           ...(files.length > 0 ? { files } : {}),
         },
         operation.binding,
-      ),
+      );
+    },
     landed: (out) => {
       reviewWriteLanded(pr, writeToken);
       if (out.kind === "answered") {

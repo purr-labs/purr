@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { diffOf } from "../test/diffRows.ts";
 import { makeFile, makeSession } from "../test/fixtures.tsx";
 import {
+  closingOf,
   excerptsOf,
   hunksOfGroup,
+  isAmong,
   isStillOpenIn,
   openChanges,
   openEntries,
@@ -219,5 +221,49 @@ describe("what is still open in a file", () => {
     const hunks = [hunk("del", 4), hunk("add", 5), hunk("add", 6)];
     expect(hunksOfGroup({ hunks }, group())).toEqual([hunks[1]]);
     expect(hunksOfGroup(undefined, group())).toEqual([]);
+  });
+});
+
+describe("what a check closes", () => {
+  const of = (...entries: ChangedSinceReviewEntry[]) =>
+    closingOf(sessionOf(entries), "head", ["a.ts"]);
+  const right = (start: number, end: number): Group["rows"] => [{ side: "RIGHT", start, end }];
+  const lines = (rows: Group["rows"]): ChangedSinceReviewEntry =>
+    entry({ groups: [group({ rows, viewRows: rows })] });
+  const seen = of(entry({ renamedFrom: "b.ts", modeFrom: "100644", headMode: "100755" }));
+
+  it("is nothing in a commit, and only of the files that are checked", () => {
+    const session = sessionOf([entry()]);
+    expect(closingOf(session, "abc123", ["a.ts"])).toEqual([]);
+    expect(closingOf(session, "head", ["other.ts"])).toEqual([]);
+    expect(closingOf(session, "head", ["a.ts", "other.ts"])).toHaveLength(1);
+  });
+
+  it.each<[string, ChangedSinceReviewEntry]>([
+    ["the same, without the name and the mode", entry()],
+    ["one line less", lines(right(4, 4))],
+    ["the same lines, in two parts", lines([...right(4, 4), ...right(5, 5)])],
+  ])("is among what was seen: %s", (_, now) => {
+    expect(isAmong(of(now), seen)).toBe(true);
+  });
+
+  it("is among what was seen in parts too", () => {
+    expect(isAmong(of(entry()), of(lines([...right(5, 5), ...right(4, 4)])))).toBe(true);
+    expect(isAmong([], seen)).toBe(true);
+  });
+
+  it.each<[string, ChangedSinceReviewEntry]>([
+    ["a line more", lines(right(4, 6))],
+    ["a line before", lines(right(3, 5))],
+    ["the same lines of the other side", lines([{ side: "LEFT", start: 4, end: 5 }])],
+    ["lines of another review", entry({ groups: [group({ since: "since:bbbb22" })] })],
+    [
+      "lines that no view lists any more",
+      entry({ groups: [group({ viewPath: null, viewRows: [] })] }),
+    ],
+    ["another name", entry({ renamedFrom: "c.ts" })],
+    ["another mode", entry({ modeFrom: "100644", headMode: "120000" })],
+  ])("is something else: %s", (_, now) => {
+    expect(isAmong(of(now), seen)).toBe(false);
   });
 });

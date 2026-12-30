@@ -1096,6 +1096,194 @@ describe("what is still open since the last review", () => {
     expect(world.bodies()).toEqual([]);
   });
 
+  describe("a check that would close more than was there to be seen", () => {
+    const { groups } = entry([group("aaaa11", [added(4)])]);
+    const drawnFirst = entry(groups);
+    const LINELESS = walkStop("mode", [walkFile("src/a.ts", [], [], { isLineless: true })], {
+      kind: "unplaced",
+      title: "Unplaced changes",
+    });
+    /** What can come: other lines, other lines of another review, a mode, one that no diff shows. */
+    const others: [string, Entry][] = [
+      ["lines", entry([group("aaaa11", [added(4, 5)])])],
+      ["a group", entry([...groups, group("bbbb22", [added(5)])])],
+      ["a mode", entry(groups, { modeFrom: "100644", headMode: "100755" })],
+      ["a name", entry(groups, { renamedFrom: "src/old.ts" })],
+      [
+        "gone lines",
+        entry([
+          ...groups,
+          group("bbbb22", [], { viewPath: null, rows: [{ side: "LEFT", start: 7, end: 7 }] }),
+        ]),
+      ],
+    ];
+    const tick = (): HTMLElement => within(page()).getByRole("checkbox");
+    const controls: [string, () => HTMLElement][] = [
+      ["the tick", tick],
+      ["the main button", main],
+    ];
+    /** On the page where only a check of a.ts closes what is open in it. */
+    const atCheck = async (stops = [TWO]): Promise<WalkWorld> => {
+      const world = await show([drawnFirst], { stops });
+      act(() => world.checkElsewhere(["src/a.ts"], stops.length === 1));
+      // That check closed it: a push opens it again.
+      act(() => world.openElsewhere([drawnFirst]));
+      act(() =>
+        readSnippets(
+          others.map(([, one]) => one),
+          FILES,
+        ),
+      );
+      await walkSettled();
+      return world;
+    };
+
+    it.each(
+      controls.flatMap(([control, of]) =>
+        others.map(([what, now]) => [control, what, of, now] as const),
+      ),
+    )("is not made by %s once %s came during the press", async (_, __, control, now) => {
+      const world = await atCheck();
+      expect(whereabouts()).toBe("open src/a.ts");
+      // The page is not drawn again yet.
+      const drawn = control();
+      fireEvent.pointerDown(drawn);
+      world.openElsewhere([now]);
+      fireEvent.click(drawn);
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      // It is, in the middle of a press.
+      act(() => world.openElsewhere([drawnFirst]));
+      await walkSettled();
+      fireEvent.pointerDown(control());
+      act(() => world.openElsewhere([now]));
+      await walkSettled();
+      fireEvent.click(control());
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+    });
+
+    it("is made by a new press, for all that is on the page by then", async () => {
+      const world = await atCheck();
+      act(() => world.openElsewhere([others[0]![1]]));
+      await walkSettled();
+      fireEvent.pointerDown(tick());
+      fireEvent.click(tick());
+      await walkSettled();
+      expect(world.bodies()).toMatchObject([{ path: "src/a.ts", reviewed: true }]);
+    });
+
+    it("is not made by r before that is on the page", async () => {
+      const world = await atCheck();
+      world.openElsewhere([others[0]![1]]);
+      toggleReviewed();
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      await r();
+      expect(world.bodies()).toMatchObject([{ path: "src/a.ts", reviewed: true }]);
+    });
+
+    it.each([
+      ["the tick of the file", tick],
+      ["the main button", main],
+    ])("is not made by %s where it is of the file's own change too", async (_, control) => {
+      const world = await atCheck([TWO, LINELESS]);
+      expect(whereabouts()).toBe("mode src/a.ts");
+      expect(page().textContent).toContain("Reviewed, with what is still open");
+      const drawn = control();
+      fireEvent.pointerDown(drawn);
+      world.openElsewhere([others[0]![1]]);
+      fireEvent.click(drawn);
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+    });
+
+    it("is not made by the answer to what the list asked", async () => {
+      const world = await atCheck([TWO, LINELESS]);
+      const ask = (): HTMLElement | null =>
+        screen.queryByRole("group", { name: "Before you mark this" });
+      fireEvent.click(tickOf("Unplaced changes"));
+      const yes = within(ask()!).getByRole("button", { name: /^Mark/ });
+      fireEvent.pointerDown(yes);
+      world.openElsewhere([others[0]![1]]);
+      fireEvent.click(yes);
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      expect(ask()).toBeNull();
+    });
+
+    describe("while it waits for another write", () => {
+      /** The next write is answered once this is called. */
+      const holdNext = (): (() => void) => {
+        const answer = fetch;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        let isHeld = false;
+        vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST" && !isHeld) {
+            isHeld = true;
+            await promise;
+          }
+          return answer(url, init);
+        });
+        return resolve;
+      };
+      const letGo = async (release: () => void): Promise<void> => {
+        release();
+        await walkSettled();
+        await walkSettled();
+      };
+
+      it.each([
+        ["of what is open", () => act(() => toggleReviewed()), "src/a.ts"],
+        [
+          "of a file in which nothing was",
+          () => fireEvent.click(tickOf("Stop three")),
+          "src/s1.ts",
+        ],
+      ])("is not sent %s", async (_, mark, path) => {
+        const third = walkStop("third", [swapped("src/s1.ts")], { title: "Stop three" });
+        const world = await show([drawnFirst], { stops: [TWO, third] });
+        act(() => goToStop(1));
+        act(() => world.checkElsewhere(["src/a.ts"], true));
+        act(() => world.openElsewhere([drawnFirst]));
+        await walkSettled();
+        expect(whereabouts()).toBe("open src/a.ts");
+        const release = holdNext();
+        fireEvent.click(tickOf("Stop two"));
+        mark();
+        await walkSettled();
+        expect(world.bodies()).toEqual([]);
+        act(() =>
+          world.openElsewhere([
+            entry([group("cccc33", [added(5)], { path, viewPath: path })], {
+              path,
+              headPath: path,
+            }),
+          ]),
+        );
+        await letGo(release);
+        expect(world.bodies().map((body) => body.path)).toEqual(["src/b.ts"]);
+        expect(useUi.getState().toast?.message).toBe(
+          "Mark failed: Something else is still open there now. Look at it first",
+        );
+      });
+
+      it("is sent when less is open by then", async () => {
+        const more = entry([group("aaaa11", [added(4, 5)])]);
+        const world = await show([more]);
+        act(() => world.checkElsewhere(["src/a.ts"], true));
+        act(() => world.openElsewhere([more]));
+        await walkSettled();
+        const release = holdNext();
+        fireEvent.click(tickOf("Stop two"));
+        act(() => toggleReviewed());
+        act(() => world.openElsewhere([drawnFirst]));
+        await letGo(release);
+        expect(world.bodies().map((body) => body.path)).toEqual(["src/b.ts", "src/a.ts"]);
+      });
+    });
+  });
+
   describe("in more lines than the page begins with", () => {
     const long = (count: number): Record<string, string[]> => ({
       ...FILES,

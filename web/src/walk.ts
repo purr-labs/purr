@@ -37,7 +37,9 @@ import { activePanelStop, type PanelLayout } from "./lib/panels.ts";
 import { countsForReview } from "./lib/reviewProgress.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import {
+  closingOf,
   excerptsOf,
+  isAmong,
   isStillOpenIn,
   openEntries,
   openNextIn,
@@ -296,6 +298,21 @@ export const registerFollower = (panelId: string, settle: () => void): (() => vo
   };
 };
 
+/** The view the bar was last drawn with: what the reader has before them. */
+let drawn: WalkView | null = null;
+
+export const noteDrawn = (view: WalkView): (() => void) => {
+  drawn = view;
+  return () => {
+    if (drawn === view) drawn = null;
+  };
+};
+
+/** Whether a check of `paths` closes nothing that came since the page was drawn: a key can be faster. */
+const isClosingDrawn = (view: WalkView, paths: readonly string[]): boolean =>
+  drawn === null ||
+  isAmong(closingOf(view.session, view.scope, paths), closingOf(drawn.session, drawn.scope, paths));
+
 /** The view once the reader is at the file they just scrolled to: a key can be faster than that. */
 const settledView = (): WalkView | null => {
   followers.get(useUi.getState().panels.active)?.();
@@ -522,18 +539,27 @@ export interface Said {
 export const isSaid = (one: Said, other: Said): boolean =>
   one.walk === other.walk && one.ws === other.ws && one.what === other.what;
 
-const saidNow = (view: WalkView, what: unknown): Said => ({
+/** `paths`: the files it can check, for a check closes all that is open in them, whatever it says. */
+const saidNow = (view: WalkView, paths: readonly string[], what: unknown): Said => ({
   walk: view.walk,
   ws: modeOf(useUi.getState()),
-  what: JSON.stringify(what),
+  what: JSON.stringify([what, closingOf(view.session, view.scope, paths)]),
 });
+
+/** The files that the main button and `r` mark at `spot`. */
+const markedAt = (view: WalkView, spot: WalkSpot): string[] => {
+  if (spot.step !== null) return pathsOf(spot.step);
+  const file = spot.isOnStop ? null : markableFile(view);
+  return file === null ? [] : [file];
+};
 
 /** What the main button does at `spot`: with which step and files, and in which words. */
 export const saidAt = (view: WalkView, spot: WalkSpot): Said => {
   const { step } = spot;
-  return saidNow(view, [
+  const paths = markedAt(view, spot);
+  return saidNow(view, paths, [
     step?.id,
-    step === null ? markableFile(view) : pathsOf(step),
+    paths,
     guideAt(view, spot)?.mark,
     step === null ? null : deedOf(view, step.stop, pathsOf(step)),
   ]);
@@ -541,11 +567,18 @@ export const saidAt = (view: WalkView, spot: WalkSpot): Said => {
 
 /** What the tick of the file at `path` does on the page of `stop`. */
 export const saidOfFile = (view: WalkView, stop: WalkStop, path: string): Said =>
-  saidNow(view, [stop.id, path, deedOf(view, stop, [path])]);
+  saidNow(view, [path], [stop.id, path, deedOf(view, stop, [path])]);
 
 /** What a tick of `items` is of, and whether it marks them or takes that back. */
 export const saidOfItems = (view: WalkView, items: readonly StopFiles[]): Said =>
-  saidNow(view, [items.map(({ stop, paths }) => [stop.id, paths]), isAllDone(view, items)]);
+  saidNow(view, pathsIn(items), [
+    items.map(({ stop, paths }) => [stop.id, paths]),
+    isAllDone(view, items),
+  ]);
+
+const pathsIn = (items: readonly StopFiles[]): string[] => [
+  ...new Set(items.flatMap(({ paths }) => paths)),
+];
 
 const isAllDone = (view: WalkView, items: readonly StopFiles[]): boolean =>
   view.progressOf(
@@ -568,7 +601,7 @@ const openExcerpt = (
 /** What the button of an excerpt marks: its lines of the group, once all of them are shown. */
 export const saidOfExcerpt = (view: WalkView, group: SinceGroup, key: string): Said => {
   const now = openExcerpt(view, group, key);
-  return saidNow(view, [key, now?.group.viewRows, now?.excerpt.isCut]);
+  return saidNow(view, [], [key, now?.group.viewRows, now?.excerpt.isCut]);
 };
 
 export const markExcerpt = (group: SinceGroup, key: string, said: Said): void => {
@@ -807,9 +840,9 @@ export const itemsOf = (steps: readonly WalkStep[]): StopFiles[] =>
 
 /** What a mark of `items` is called: the file, or how many. */
 export const nameOf = (items: readonly StopFiles[]): string => {
-  const paths = new Set(items.flatMap((item) => item.paths));
+  const paths = pathsIn(items);
   const [only] = paths;
-  return paths.size === 1 && only !== undefined ? baseName(only) : count(paths.size, "file");
+  return paths.length === 1 && only !== undefined ? baseName(only) : count(paths.length, "file");
 };
 
 /**
@@ -900,7 +933,7 @@ export const isToBeTold = ({ unseen, withOpen, leftOut }: MarkPlan): boolean =>
 
 /** `plan` as it is told: with other files, names or things open it is another one. */
 export const saidOfPlan = (view: WalkView, { items, ...told }: MarkPlan): Said =>
-  saidNow(view, [items.map(({ stop, paths }) => [stop.id, paths]), told]);
+  saidNow(view, pathsIn(items), [items.map(({ stop, paths }) => [stop.id, paths]), told]);
 
 /** Marks `items` once the reader was told what `said` says; not when it would be something else now. */
 export const markAsTold = (items: readonly StopFiles[], said: Said): void => {
@@ -954,8 +987,8 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
     return;
   }
   if (!spot.isOnStop) {
-    const path = markableFile(view);
-    if (path !== null) void setReviewed(path, true).catch(() => {});
+    const [path] = markedAt(view, spot);
+    if (path !== undefined) void setReviewed(path, true, { isAsSeen: true }).catch(() => {});
   }
   goOn(view, spot);
 };
@@ -966,7 +999,9 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
  */
 export const markStep = (): void => {
   const view = settledView();
-  if (view !== null) markAt(view, walkSpotNow(view));
+  if (view === null) return;
+  const spot = walkSpotNow(view);
+  if (isClosingDrawn(view, markedAt(view, spot))) markAt(view, spot);
 };
 
 /**

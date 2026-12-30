@@ -27,17 +27,91 @@ export interface OpenLines {
 /** One thing to mark: a new name, or lines. */
 export type OpenItem = { kind: "name"; headPath: string } | OpenLines;
 
+type Entries = readonly ChangedSinceReviewEntry[];
+
+const byPathOf = new WeakMap<Entries, ReadonlyMap<string, ChangedSinceReviewEntry[]>>();
+
+const entriesByPath = (entries: Entries): ReadonlyMap<string, ChangedSinceReviewEntry[]> => {
+  const known = byPathOf.get(entries);
+  if (known !== undefined) return known;
+  const byPath = Map.groupBy(entries, (entry) => entry.headPath ?? entry.path);
+  byPathOf.set(entries, byPath);
+  return byPath;
+};
+
 /** What is open now in the file a walkthrough of `scope` calls `path`, as the server lists it. */
 export const openEntries = (
   session: SessionWithRanges | undefined,
   path: string,
   scope: string,
 ): ChangedSinceReviewEntry[] =>
-  scope === HEAD_SCOPE
-    ? (session?.summary.changedSinceReview ?? []).filter(
-        (entry) => (entry.headPath ?? entry.path) === path,
-      )
+  scope === HEAD_SCOPE && session !== undefined
+    ? (entriesByPath(session.summary.changedSinceReview).get(path) ?? [])
     : [];
+
+/** What a check of one file closes of what is open since the last review, as the server names it. */
+export interface Closing {
+  readonly path: string;
+  readonly name: string | null;
+  readonly mode: string | null;
+  readonly groups: readonly Pick<SinceGroup, "since" | "path" | "viewPath" | "rows" | "viewRows">[];
+}
+
+/** All that a check of the files at `paths` closes, seen by its reader or not. */
+export const closingOf = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  paths: readonly string[],
+): Closing[] =>
+  paths.flatMap((path) =>
+    openEntries(session, path, scope).map(({ renamedFrom, modeFrom, headMode, groups }) => ({
+      path,
+      name: renamedFrom || null,
+      mode: modeFrom ? `${modeFrom} ${headMode ?? ""}` : null,
+      groups: groups.map(({ since, path: at, viewPath, rows, viewRows }) => ({
+        since,
+        path: at,
+        viewPath,
+        rows,
+        viewRows,
+      })),
+    })),
+  );
+
+type Rows = SinceGroup["rows"];
+
+const hasRows = (rows: Rows, its: Rows): boolean =>
+  its.every(({ side, start, end }) => {
+    let line = start;
+    while (line <= end) {
+      const at = line;
+      const over = rows.find((one) => one.side === side && one.start <= at && at <= one.end);
+      if (over === undefined) return false;
+      line = over.end + 1;
+    }
+    return true;
+  });
+
+/** Whether all of `now` is among `seen`: less can be open than there was, but nothing else. */
+export const isAmong = (now: readonly Closing[], seen: readonly Closing[]): boolean =>
+  now.every(({ path, name, mode, groups }) =>
+    seen.some(
+      (one) =>
+        one.path === path &&
+        (name === null || name === one.name) &&
+        (mode === null || mode === one.mode) &&
+        groups.every((group) =>
+          one.groups.some(
+            (its) =>
+              its.since === group.since &&
+              its.path === group.path &&
+              its.viewPath === group.viewPath &&
+              hasRows(its.rows, group.rows) &&
+              hasRows(its.viewRows, group.viewRows),
+          ),
+        ),
+    ),
+  );
 
 /** What of `entries` can be marked. Lines that no view of today lists can only be opened. */
 export const openItems = (entries: readonly ChangedSinceReviewEntry[]): OpenItem[] =>
