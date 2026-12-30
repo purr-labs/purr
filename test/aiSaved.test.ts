@@ -329,8 +329,12 @@ void test("nothing is said of how one is that does not open now, unless its head
       [1, 2].map((index) => ({ id: idOf(index), feature, scope: view.scope })),
     );
   }
+  // Nothing is known of one that has no head at all, but that it is there.
+  rmSync(pathOf(2, ".head.json"));
+  assert.deepEqual(later.listAll(PR).unknown, [idOf(2)]);
   for (const index of [1, 2, 4]) chmodSync(pathOf(index), 0o600);
   assert.deepEqual(later.listAll(PR).unread, []);
+  assert.deepEqual(later.listAll(PR).unknown, []);
   assert.deepEqual(listed(), [
     [idOf(2), true],
     [idOf(1), true],

@@ -1741,11 +1741,12 @@ export const createAiConversations = (options: {
     ...(running !== null || hasContent === undefined ? {} : { hasContent }),
   });
 
-  const listAll = (owner: ConversationOwner): AiConversationsPayload => {
-    if (closed || !owner.stands()) return { conversations: [], unread: [] };
+  /** All there are, and the ids of those that nothing is known of now. */
+  const listOf = (owner: ConversationOwner): AiConversationsPayload & { unknown: string[] } => {
+    if (closed || !owner.stands()) return { conversations: [], unread: [], unknown: [] };
     const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
     const ids = new Set(mine.map(({ id }) => id));
-    const { heads, unread } = saved.listAll(owner.saved);
+    const { heads, unread, unknown } = saved.listAll(owner.saved);
     return {
       conversations: [
         ...heads
@@ -1754,18 +1755,31 @@ export const createAiConversations = (options: {
         ...mine.map((one) => rowOf(headOf(one), one.running, one.hasContent)),
       ].toSorted((one, other) => one.usedAt - other.usedAt),
       unread: unread.filter(({ id }) => !ids.has(id)),
+      unknown: unknown.filter((id) => !ids.has(id)),
     };
   };
 
-  const allOf: AiConversations["allOf"] = (owner, is) => {
-    const { conversations: listed, unread } = listAll(owner);
+  const listAll = (owner: ConversationOwner): AiConversationsPayload => {
+    const { conversations: listed, unread } = listOf(owner);
+    return { conversations: listed, unread };
+  };
+
+  const thoseIn = (
+    { conversations: listed, unread }: AiConversationsPayload,
+    is: (one: ConversationKind) => boolean,
+  ): AiConversationSummary[] => {
     if (unread.some(is)) throw unreadable();
     return listed.filter(is);
   };
 
-  /** Deletes the conversations `is` holds of, as many as can be, once each is known to open. */
+  /**
+   * Deletes the conversations `is` holds of, as many as can be, once each is known to open. None
+   * while there is one that may be of those and does not say.
+   */
   const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
-    const ids = allOf(owner, is)
+    const list = listOf(owner);
+    if (list.unknown.length > 0) throw unreadable();
+    const ids = thoseIn(list, is)
       .map(({ id }) => id)
       .filter((id) => inMemory(owner, id) !== null || saved.isThere(owner.saved, id));
     giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
@@ -1845,7 +1859,7 @@ export const createAiConversations = (options: {
       for (const error of stuck.values()) throw error;
     },
     listAll,
-    allOf,
+    allOf: (owner, is) => thoseIn(listOf(owner), is),
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {

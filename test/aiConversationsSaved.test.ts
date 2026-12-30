@@ -1068,8 +1068,8 @@ void test("those of one kind are deleted together, or none while one of them can
   const ids = first.files.list(first.owner.saved).map(({ id }) => id);
   await first.conversations.close();
   const last = ids.at(-1)!;
-  /** What does not open of the last one: all of it, or its file once it was listed. */
-  let fails: "list" | "file" | null = "list";
+  /** What does not open of the last one: its file, with a head that is behind or none, or later. */
+  let fails: "list" | "all" | "file" | null = "list";
   const { conversations, files, owner, repo, request } = world(t, [hello], {
     after: first,
     saved: (store) => {
@@ -1079,13 +1079,13 @@ void test("those of one kind are deleted together, or none while one of them can
       return {
         ...store,
         listAll: (whose) => {
-          const { heads, unread } = store.listAll(whose);
-          if (fails !== "list") return { heads, unread };
-          const { feature } = heads.find(({ id }) => id === last)!;
-          return {
-            heads: heads.filter(({ id }) => id !== last),
-            unread: [...unread, { id: last, feature, scope: null }],
-          };
+          const all = store.listAll(whose);
+          if (fails !== "list" && fails !== "all") return all;
+          const { feature } = all.heads.find(({ id }) => id === last)!;
+          const heads = all.heads.filter(({ id }) => id !== last);
+          return fails === "all"
+            ? { ...all, heads, unknown: [last] }
+            : { ...all, heads, unread: [{ id: last, feature, scope: null }] };
         },
         read: (whose, id) => {
           mustOpen(id);
@@ -1102,6 +1102,9 @@ void test("those of one kind are deleted together, or none while one of them can
   const prepared = conversations.start(request({ open: () => opening.promise }));
   const remove = () => conversations.removeAll(owner, ({ feature }) => feature === "line");
   const there = () => files.list(owner.saved).map(({ id }) => id);
+  assert.throws(remove, /could not read a saved AI conversation/);
+  assert.deepEqual(there(), ids);
+  fails = "all";
   assert.throws(remove, /could not read a saved AI conversation/);
   assert.deepEqual(there(), ids);
   fails = "file";

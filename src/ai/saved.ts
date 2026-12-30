@@ -105,6 +105,8 @@ export interface SavedList {
    * head, so nothing is decided by when one was used or how it ended.
    */
   unread: AiUnreadConversation[];
+  /** The ids of those that do not open now and have no head either: of any feature and scope. */
+  unknown: string[];
 }
 
 /** What a start id began. */
@@ -126,7 +128,7 @@ export interface SavedLeft {
 export interface SavedConversations {
   /** Whether there is any, whoever's and of whichever change. */
   hasAny: () => boolean;
-  /** All of an owner, without those that are damaged, and those nothing is known of now. */
+  /** All of an owner, without those that are damaged. */
   listAll: (owner: SavedOwner) => SavedList;
   /** Its `heads`. */
   list: (owner: SavedOwner) => SavedHead[];
@@ -465,6 +467,7 @@ export const createSavedConversations = (options: {
   const headsIn = (folder: string): SavedList => {
     const heads: SavedHead[] = [];
     const unread: AiUnreadConversation[] = [];
+    const unknown: string[] = [];
     const names = entriesOf(folder).map(({ name }) => name);
     const has = new Set(names);
     for (const name of names) {
@@ -492,8 +495,8 @@ export const createSavedConversations = (options: {
       try {
         conversation = readIn(folder, id);
       } catch {
-        if (head === null) continue;
-        unread.push({ id, feature: head.feature, scope: head.view.scope });
+        if (head === null) unknown.push(id);
+        else unread.push({ id, feature: head.feature, scope: head.view.scope });
         continue;
       }
       if (conversation === null || conversation === "later") continue;
@@ -502,7 +505,7 @@ export const createSavedConversations = (options: {
       heads.push(made);
       writeHead(folder, id, () => made);
     }
-    return { heads: heads.toSorted(byUse), unread };
+    return { heads: heads.toSorted(byUse), unread, unknown };
   };
 
   const readIn = (folder: string, id: string): SavedConversation | "later" | null => {
