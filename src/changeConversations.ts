@@ -30,7 +30,13 @@ import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
 import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+import {
+  resolutionOf,
+  resolvedHeadScope,
+  toScope,
+  validateScope,
+  type ResolvedScope,
+} from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
 import { hasSomethingToShow, walkthroughFor } from "./walkthrough/service.ts";
 
@@ -49,6 +55,27 @@ const hasLeft = (session: Session, raw: string | null): boolean => {
     session.reviewCommitsBefore === null &&
     resolveSince(commits, session.head, scope.oid, session.base, session.reviewCommits) === null
   );
+};
+
+/** The scope a page wrote as `raw`, as `AiView.scope` keeps it: also one of commits that are gone. */
+const inFull = (session: Session, raw: string | null): string => {
+  const scope = toScope(raw);
+  try {
+    return formatScope(validateScope(session, scope));
+  } catch (error) {
+    if (error instanceof BadRequest) return formatScope(scope);
+    throw error;
+  }
+};
+
+/** Whether `raw` names the scope that is `full` in full. One not begun was never checked: it may be none. */
+const isOfScope = (session: Session, raw: string | null, full: string): boolean => {
+  try {
+    return inFull(session, raw) === full;
+  } catch (error) {
+    if (error instanceof BadRequest) return false;
+    throw error;
+  }
 };
 
 /** What an AI route is asked of any change. */
@@ -279,18 +306,22 @@ export const createChangeConversations = (
       throw error;
     }
   };
-  /** Deletes the conversations of one feature, as many as can be. */
-  const removeThoseOf = (owner: ConversationOwner, feature: string): void => {
-    const failures: unknown[] = [];
-    for (const one of conversations.list(owner)) {
-      if (one.feature !== feature) continue;
-      try {
-        conversations.remove(owner, one.id);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) throw failures[0];
+  /** Deletes those of the feature and of the scope that `url` names: all there are without either. */
+  const removeNamed = async (
+    owner: ConversationOwner,
+    { url, session: sessionOf }: AiChangeRequest,
+  ): Promise<void> => {
+    const feature = url.searchParams.get("feature");
+    const named = url.searchParams.get("scope");
+    if (feature === null && named === null) return conversations.removeAll(owner);
+    const session = await sessionOf();
+    const scope = named === null ? null : inFull(session, named);
+    conversations.removeAll(
+      owner,
+      (one) =>
+        (feature === null || one.feature === feature) &&
+        (scope === null || isOfScope(session, one.scope, scope)),
+    );
   };
   /** Serves what may be only in the files. */
   const fromFiles = (
@@ -306,11 +337,7 @@ export const createChangeConversations = (
     handlers: {
       "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
-      "DELETE ai/conversations": fromFiles((owner, { url }) => {
-        const feature = url.searchParams.get("feature");
-        if (feature === null) conversations.removeAll(owner);
-        else removeThoseOf(owner, feature);
-      }),
+      "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
       "GET ai/walkthrough": { change: readWalkthrough },

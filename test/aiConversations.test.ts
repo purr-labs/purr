@@ -2424,6 +2424,34 @@ void test("deleting all an account asked in a change leaves other changes and ot
   for (const other of others) assert.equal(conversations.list(other).length, 1);
 });
 
+void test("deleting what was asked of one kind ends what is prepared of it, and of no other", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [hello, hello, hello, hello]);
+  const there = await conversations.start(request());
+  await watch(conversations, owner, there).ended;
+  const held = (scope: string | null, whose = owner) => {
+    const opening = Promise.withResolvers<string>();
+    const asked = request({ owner: whose, open: () => opening.promise });
+    const started = conversations.start({ ...asked, view: { ...asked.view, scope } });
+    return { open: () => opening.resolve(repo.dir), started };
+  };
+  const [mine, elsewhere, others] = [
+    held(null),
+    held("a".repeat(40)),
+    held(null, ownerOf(owner.saved.change, "U_hubot")),
+  ];
+  const { feature } = request();
+  conversations.removeAll(owner, (one) => one.feature !== feature);
+  assert.equal(conversations.list(owner).length, 1, "not what was asked to go");
+  const refused = assert.rejects(mine.started, refusal("ai-interrupted"));
+  conversations.removeAll(owner, (one) => one.feature === feature && one.scope === null);
+  await refused;
+  assert.deepEqual(conversations.list(owner), []);
+  for (const { open, started } of [elsewhere, others]) {
+    open();
+    assert.ok((await started).conversation);
+  }
+});
+
 void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {
   const { askMore, conversations, dir, owner, repo, request } = world(t, [
     hello,

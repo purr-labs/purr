@@ -716,6 +716,52 @@ void test("the conversations of one feature are deleted, and no other", async (t
   assert.equal(await read(s.pr(), page), null);
 });
 
+void test("the walkthroughs of one view are deleted, and those of no other", async (t) => {
+  const story = (title: string) => writes(storyOf(title, "a.ts", [range(1)], [range(1)]));
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+    story("The whole"),
+    story("The whole again"),
+    story("Since the first"),
+    story("Both commits"),
+  );
+  const page = await s.page();
+  const [first = "", second = ""] = s.oids;
+  const views = [
+    { asked: `since:${first.slice(0, 9)}`, shown: `since:${first}` },
+    { asked: `${second}..${first}`, shown: `${first}..${second}` },
+  ];
+  await written(page);
+  await written(page);
+  for (const { asked, shown } of views) {
+    const marks = await fetch(`${s.pr()}/marks?scope=${shown}`, { headers: page.headers });
+    const { identity: resolution } = await ok<MarksPayload>(marks);
+    await written(page, { scope: asked, resolution });
+  }
+  const left = async (): Promise<(string | null)[]> => {
+    const listed = await page.send("GET", "");
+    const { conversations } = await ok<{ conversations: AiConversation[] }>(listed);
+    return conversations.map(({ scope }) => scope);
+  };
+  const [since, both] = views;
+  assert.ok(since && both);
+  assert.deepEqual(await left(), [null, null, since.shown, both.shown]);
+  const of = (scope: string) => `?feature=${WALKTHROUGH}&scope=${scope}`;
+  assert.equal((await page.send("DELETE", of("nonsense"))).status, 400);
+  await ok(await page.send("DELETE", `?feature=ask&scope=head`));
+  assert.equal((await left()).length, 4);
+  await ok(await page.send("DELETE", of("head")));
+  assert.deepEqual(await left(), [since.shown, both.shown]);
+  await ok(await page.send("DELETE", of(both.asked)));
+  assert.deepEqual(await left(), [since.shown]);
+  await ok(await page.send("DELETE", of(since.asked)));
+  assert.deepEqual(await left(), []);
+  // Again, by a page that was not told: there is nothing to say about it.
+  await ok(await page.send("DELETE", of(since.asked)));
+});
+
 void test("each view has its own walkthrough, the one last asked for", async (t) => {
   const stopOf = (title: string): Saved => ({
     type: "add_stop",

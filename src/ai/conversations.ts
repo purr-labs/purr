@@ -145,6 +145,13 @@ export interface Follower {
   cut(): void;
 }
 
+/** What there can be several conversations of: a feature, asked on a view. */
+export interface ConversationKind {
+  feature: string;
+  /** As `AiView.scope`: of one that has not begun, as its page wrote it. */
+  scope: string | null;
+}
+
 export interface AiConversations {
   start(request: StartRequest): Promise<AiStarted>;
   reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
@@ -152,8 +159,8 @@ export interface AiConversations {
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
   /** This and the next five read or write files: the change has to be open here. */
   remove(owner: ConversationOwner, conversation: string): void;
-  /** Deletes all the owner has. */
-  removeAll(owner: ConversationOwner): void;
+  /** Deletes all the owner has, or those `is` holds of, with what is still prepared for one. */
+  removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
   /** The least recently used first. */
   list(owner: ConversationOwner): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
@@ -404,6 +411,8 @@ interface Preparation {
   owner: ConversationOwner;
   /** The conversation a reply is for. */
   conversation: string | null;
+  /** The conversation it begins, when it begins one. */
+  begins?: ConversationKind;
   stands: () => boolean;
   controller: AbortController;
 }
@@ -842,16 +851,16 @@ export const createAiConversations = (options: {
    * good, whatever the last read said: the page would forget a start id that was paid for.
    */
   const whenPrepared = async (
-    { owner, conversation, stands: isStanding }: Omit<Preparation, "controller">,
+    { stands: isStanding, ...what }: Omit<Preparation, "controller">,
     prepare: (signal: AbortSignal) => Promise<() => AiStarted>,
   ): Promise<AiStarted> => {
+    const { owner } = what;
     const controller = new AbortController();
     const given = Promise.withResolvers<never>();
     const interrupted = (): Error => new AiRefusedError("ai-interrupted");
     controller.signal.addEventListener("abort", () => given.reject(interrupted()));
     const preparation: Preparation = {
-      owner,
-      conversation,
+      ...what,
       stands: () => !closed && owner.stands() && isStanding(),
       controller,
     };
@@ -1206,7 +1215,12 @@ export const createAiConversations = (options: {
     const question = request.question ?? null;
     let provider: AiProvider | null = null;
     return await whenPrepared(
-      { owner, conversation: null, stands: () => provider === null || provider.stands() },
+      {
+        owner,
+        conversation: null,
+        begins: { feature: feature.id, scope: request.view.scope },
+        stands: () => provider === null || provider.stands(),
+      },
       async (signal) => {
         await request.open();
         // Given up meanwhile, nothing more is done: the change may be somebody else's by now.
@@ -1632,6 +1646,48 @@ export const createAiConversations = (options: {
     }
   };
 
+  const remove = (owner: ConversationOwner, id: string): void => {
+    const conversation = inMemory(owner, id);
+    if (conversation === null) findSaved(owner, id);
+    // First, and with an error when it cannot: then all of it is still there.
+    saved.remove(owner.saved, id);
+    giveUp((preparation) => preparation.conversation === id);
+    if (conversation !== null) {
+      conversation.changed = false;
+      drop(conversation);
+    }
+    changed(owner.saved.change);
+  };
+
+  const list = (owner: ConversationOwner): AiConversationSummary[] => {
+    if (closed || !owner.stands()) return [];
+    const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
+    const ids = new Set(mine.map(({ id }) => id));
+    return [
+      ...saved
+        .list(owner.saved)
+        .filter(({ id }) => !ids.has(id))
+        .map((head) => ({ ...summaryOf(head), running: null })),
+      ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
+    ].toSorted((one, other) => one.usedAt - other.usedAt);
+  };
+
+  /** Deletes the conversations `is` holds of, as many as can be. */
+  const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
+    giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
+    const failures: unknown[] = [];
+    for (const one of list(owner)) {
+      if (!is(one)) continue;
+      try {
+        remove(owner, one.id);
+      } catch (error) {
+        const isDeleted = error instanceof AiRefusedError && error.code === "ai-conversation-gone";
+        if (!isDeleted) failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw failures[0];
+  };
+
   return {
     start: async (request) => {
       mustStand(request.owner, "ai-interrupted");
@@ -1671,20 +1727,10 @@ export const createAiConversations = (options: {
       ]);
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
-    remove: (owner, id) => {
-      const conversation = inMemory(owner, id);
-      if (conversation === null) findSaved(owner, id);
-      // First, and with an error when it cannot: then all of it is still there.
-      saved.remove(owner.saved, id);
-      giveUp((preparation) => preparation.conversation === id);
-      if (conversation !== null) {
-        conversation.changed = false;
-        drop(conversation);
-      }
-      changed(owner.saved.change);
-    },
-    removeAll: (owner) => {
+    remove,
+    removeAll: (owner, is) => {
       mustStand(owner);
+      if (is !== undefined) return removeThose(owner, is);
       giveUp((preparation) => isSameOwner(preparation.owner, owner));
       /** Those that stay in memory, whose files then stay too: they would be written again. */
       const stuck = new Map<string, unknown>();
@@ -1706,18 +1752,7 @@ export const createAiConversations = (options: {
       }
       for (const error of stuck.values()) throw error;
     },
-    list: (owner) => {
-      if (closed || !owner.stands()) return [];
-      const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
-      const ids = new Set(mine.map(({ id }) => id));
-      return [
-        ...saved
-          .list(owner.saved)
-          .filter(({ id }) => !ids.has(id))
-          .map((head) => ({ ...summaryOf(head), running: null })),
-        ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
-      ].toSorted((one, other) => one.usedAt - other.usedAt);
-    },
+    list,
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {
