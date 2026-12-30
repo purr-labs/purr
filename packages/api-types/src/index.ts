@@ -6289,8 +6289,15 @@ export interface AiConversationSummary extends AiView {
   usedAt: number;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
+  /** Its last turn, which `last` and `isNew` are of. */
+  turn: string;
   /** The turn in progress, if any. */
   running: string | null;
+  /**
+   * Of a walkthrough that does not run, and was not gone on with: whether there is something of it
+   * to go to, in the versions it was written for.
+   */
+  hasStop?: boolean;
 }
 
 /** `GET ai/conversations`: the change's conversations, the least recently used first. */
@@ -6299,7 +6306,10 @@ export interface AiConversationsPayload {
 }
 
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
-export interface AiConversation extends Omit<AiConversationSummary, "running"> {
+export interface AiConversation extends Omit<
+  AiConversationSummary,
+  "running" | "turn" | "hasStop"
+> {
   turns: AiTurn[];
   /**
    * Whether the last answer can go on (`AiGoOnBody`): a limit stopped it, or it ended early in any

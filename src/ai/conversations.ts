@@ -99,6 +99,8 @@ type PreparedChange = Pick<
    * next push the same letters can be another commit's. Without it, as `StartRequest.view` says.
    */
   scope?: string | null;
+  /** Throws once nothing may begin there any more, as when something else runs. */
+  mayBegin?: () => void;
 };
 
 export interface StartRequest {
@@ -1279,7 +1281,8 @@ export const createAiConversations = (options: {
         const asks = await providerOf(answerer);
         provider = asks;
         signal.throwIfAborted();
-        const { scope = request.view.scope, ...context } = await request.prepare(signal);
+        const prepared = await request.prepare(signal);
+        const { scope = request.view.scope, mayBegin, ...context } = prepared;
         const view: AiView = { ...request.view, scope };
         kind.scope = scope;
         const { find } = context;
@@ -1293,6 +1296,7 @@ export const createAiConversations = (options: {
         const records: AiTurnRecord[] = carried ? [{ ...carried.record, seq: 1 }] : [];
         return () => {
           carried?.mustBeLast();
+          mayBegin?.();
           const state: ConversationState = {
             id: randomUUID(),
             owner,
@@ -1620,7 +1624,7 @@ export const createAiConversations = (options: {
     giveUp();
   };
 
-  const summaryOf = (head: Head): Omit<AiConversationSummary, "running"> => ({
+  const summaryOf = (head: Head): Omit<AiConversationSummary, "running" | "turn"> => ({
     id: head.id,
     feature: head.feature,
     subject: head.subject,
@@ -1715,8 +1719,11 @@ export const createAiConversations = (options: {
       ...saved
         .list(owner.saved)
         .filter(({ id }) => !ids.has(id))
-        .map((head) => ({ ...summaryOf(head), running: null })),
-      ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
+        .map((head) => ({ ...summaryOf(head), turn: head.last.turn, running: null })),
+      ...mine.map((one) => {
+        const head = headOf(one);
+        return { ...summaryOf(head), turn: head.last.turn, running: one.running?.id ?? null };
+      }),
     ].toSorted((one, other) => one.usedAt - other.usedAt);
   };
 

@@ -10,6 +10,7 @@ import { test, type TestContext } from "node:test";
 import { earlierOf, laterThan, newsStopOf, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
+  AiConversationsPayload,
   AiStarted,
   LineRange,
   MarksPayload,
@@ -43,7 +44,7 @@ import {
 } from "../src/walkthrough/saved.ts";
 import { walkthroughFor } from "../src/walkthrough/service.ts";
 import { canMean } from "../src/changeConversations.ts";
-import { ok, pageOf, recordsOf, refusedAs } from "./helpers/aiPage.ts";
+import { json, ok, pageOf, recordsOf, refusedAs } from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";
 import {
   aborted,
@@ -1734,6 +1735,78 @@ void test("a walkthrough is the same one also when a push leaves none of its sto
     409,
     "ai-view-changed",
   );
+});
+
+void test("one walkthrough of a view is written at a time, whichever way it is asked for", async (t) => {
+  // oxlint-disable-next-line require-yield -- it is stopped before it says anything
+  const runs: Script = async function* ({ signal }) {
+    await aborted(signal);
+  };
+  const scripts = [walksThrough, ...Array.from({ length: 5 }, () => runs)];
+  const s = await changeFor(t, realFeature, pushBase, [pushHead], ...scripts);
+  const first = await written(await s.page(), ALL);
+  await s.push(freshPush);
+  const page = await s.page();
+  const stop = async ({ conversation, turn }: AiStarted): Promise<void> => {
+    await ok(await page.send("POST", `/${conversation}/turns/${turn}/stop`, {}));
+    await recordsOf(await page.stream({ conversation, turn }));
+  };
+  const begin = (changes: object) => page.send("POST", page.at, page.asking(changes));
+
+  // Of two windows that ask at the same moment, one gets it.
+  const both = await Promise.all([begin(ALL), begin(NEW(first))]);
+  const [won, lost] = both.toSorted((one, other) => one.status - other.status);
+  assert.deepEqual([won?.status, lost?.status], [200, 409]);
+  const { error } = await json<{ error: string }>(lost!);
+  assert.match(error, /being written already. Wait until it is done, or stop it/);
+  await stop(await ok<AiStarted>(won!));
+
+  const stopped = await page.start(ALL);
+  await stop(stopped);
+  const running = await page.start(ALL);
+  await refusedAs(await begin(NEW(first)), 409, "ai-turn-running");
+  const goOn = { start: randomUUID(), goOn: stopped.turn };
+  const further = `/${stopped.conversation}/turns${page.at}`;
+  await refusedAs(await page.send("POST", further, goOn), 409, "ai-turn-running");
+  // Another view has its own.
+  const [scope = ""] = s.oids;
+  const resolution = page.session.identities?.commits[scope];
+  await stop(await page.start({ ...ALL, scope, resolution }));
+  await stop(running);
+  await ok(await page.send("POST", further, goOn));
+});
+
+void test("the list says which walkthroughs have something to go to", async (t) => {
+  // oxlint-disable-next-line require-yield -- it fails before it says anything
+  const fails: Script = async function* () {
+    throw new Error("The model is down");
+  };
+  const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, fails, fails);
+  const first = await written(await s.page(), ALL);
+  const empty = await written(await s.page(), ALL);
+  await s.push(freshPush);
+  const listed = async () => {
+    const page = await s.page();
+    const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+    return new Map(conversations.map(({ id, hasStop, turn }) => [id, [hasStop, turn !== ""]]));
+  };
+  assert.deepEqual(
+    [...(await listed())],
+    [
+      [first, [true, true]],
+      [empty, [false, true]],
+    ],
+  );
+  // What tells the news of one stands for all of it.
+  const news = await written(await s.page(), NEW(first));
+  const all = [
+    [first, [undefined, true]],
+    [empty, [false, true]],
+    [news, [true, true]],
+  ];
+  assert.deepEqual([...(await listed())], all);
+  await s.restart();
+  assert.deepEqual([...(await listed())], all);
 });
 
 void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {

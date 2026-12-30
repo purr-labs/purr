@@ -139,6 +139,8 @@ export interface FakeAiServer {
   options: AiOptionsPayload;
   /** What `places` answers of each place: as it was asked, unless a test knows better. */
   follow: (place: AiAskedPlace) => AiFollowed;
+  /** Whether there is something to go to in what the walkthrough of a conversation is by now. */
+  hasStop: (one: AiConversation) => boolean;
   /** The view they are found in. */
   view: AiPlacesPayload["view"];
   /** Answers the next request to `path`, by `method` if one is named, with `response` (or fails to), in place of its own. */
@@ -159,6 +161,13 @@ const withLine = (all: readonly AiConversation[], subject: unknown): unknown => 
   const before = all.find(({ id }) => id === subject.after);
   return before === undefined ? subject : { ...subject, line: [...earlierOf(before), before.id] };
 };
+
+const runs = ({ turns }: AiConversation): boolean =>
+  turns.length > 0 && turns.at(-1)?.state !== "ended";
+
+/** What purr says to who asks for a walkthrough while one of that view is written. */
+export const ONE_RUNS =
+  "A walkthrough of this is being written already. Wait until it is done, or stop it";
 
 /** Puts it behind `fetch`. */
 export const fakeAiServer = (): FakeAiServer => {
@@ -188,6 +197,7 @@ export const fakeAiServer = (): FakeAiServer => {
     settings: makeAiSettings(),
     options: makeAiOptions(),
     follow: (place) => ({ place }),
+    hasStop: () => false,
     view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
     next: (path, response, method) => void replaced.push({ path, response, method }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
@@ -278,9 +288,16 @@ export const fakeAiServer = (): FakeAiServer => {
       return json({ left: 0, unread: 0 });
     }
     if (route === "conversations") {
-      const conversations = server.conversations.map(({ turns, ...one }) => {
-        const last = turns.at(-1);
-        return { ...one, running: last && last.state !== "ended" ? last.id : null };
+      const conversations = server.conversations.map((conversation) => {
+        const { turns, ...one } = conversation;
+        const isLast = !server.conversations.some((other) => earlierOf(other).includes(one.id));
+        const isEnded = one.feature === "walkthrough" && !runs(conversation) && isLast;
+        return {
+          ...one,
+          turn: turns.at(-1)?.id ?? "",
+          running: runs(conversation) ? turns.at(-1)?.id : null,
+          ...(isEnded ? { hasStop: server.hasStop(conversation) } : {}),
+        };
       });
       return json({ conversations });
     }

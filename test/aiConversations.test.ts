@@ -960,7 +960,7 @@ void test("a reload reads the whole conversation at once, and following from the
     canAskMore: _canAskMore,
     ...summary
   } = read;
-  const over = { last: "done", isNew: true, running: null };
+  const over = { last: "done", isNew: true, turn: started.turn, running: null };
   assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
 });
 

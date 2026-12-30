@@ -120,6 +120,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       scope: null,
       revs: { left: page.session.base, right: page.session.head },
       over: null,
+      turn: reply.turn,
       running: reply.turn,
     },
   ]);

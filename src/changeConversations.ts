@@ -48,6 +48,9 @@ import {
   walkthroughFor,
 } from "./walkthrough/service.ts";
 
+const ONE_RUNS =
+  "A walkthrough of this is being written already. Wait until it is done, or stop it";
+
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
  * or the older reviews that a scope since one names, are still to be read.
@@ -216,6 +219,40 @@ export const createChangeConversations = (
       }
     }
   };
+  /**
+   * One walkthrough of a view is written at a time, whichever window asks: throws while another one
+   * than `but` runs over `scope`.
+   */
+  const mustRunAlone = (owner: ConversationOwner, scope: string | null, but?: string): void => {
+    const runs = conversations
+      .list(owner)
+      .some(
+        (one) =>
+          one.feature === WALKTHROUGH &&
+          one.running !== null &&
+          one.id !== but &&
+          sameScope(one.scope, scope),
+      );
+    if (runs) throw new AiRefusedError("ai-turn-running", ONE_RUNS);
+  };
+  /** All there are, with which walkthroughs have something to go to. */
+  const listAll = (owner: ConversationOwner): AiConversationSummary[] => {
+    const all = conversations.list(owner);
+    return all.map((one) => {
+      const isEnded = one.feature === WALKTHROUGH && one.running === null;
+      if (!isEnded || laterThan(all, one.id) !== undefined) return one;
+      return { ...one, hasStop: hasStop(owner, one.id) };
+    });
+  };
+  const hasStop = (owner: ConversationOwner, id: string): boolean => {
+    try {
+      const conversation = conversations.read(owner, id);
+      return !isUnreadable(conversation) && hasSomethingToShow(conversation);
+    } catch {
+      // Its file does not open now. The others are listed all the same.
+      return false;
+    }
+  };
   /** Why nothing is asked in conversation `id` any more: its walkthrough went on in another. */
   const whyOver = (owner: ConversationOwner, id: string): Error | null => {
     const later = laterThan(conversations.list(owner), id);
@@ -269,7 +306,13 @@ export const createChangeConversations = (
         const scopes = await host.prepareScopes(id, session, url, body, "POST ai/conversations");
         const scope = scopeFor(session, scopes, "body.scope");
         if (resolutionOf(scope) !== resolution) throw new AiRefusedError("ai-view-changed");
+        const mayBegin = (): void => {
+          if (feature === WALKTHROUGH) mustRunAlone(owner, formatScope(scope.scope));
+        };
+        // Here already, so that nothing is read for one that is refused.
+        mayBegin();
         return {
+          mayBegin,
           scope: named === null ? null : formatScope(scope.scope),
           repo: { dir: session.dir, before: scope.left, after: scope.right },
           title: session.pr.title,
@@ -297,8 +340,6 @@ export const createChangeConversations = (
               }
             };
             isStillLast();
-            if (before.turns.at(-1)?.state === "running")
-              throw new AiRefusedError("ai-turn-running");
             return {
               record: await carriedTo(session, scope, before),
               line: [...earlierOf(before), of],
@@ -317,7 +358,11 @@ export const createChangeConversations = (
     const reply = replyBodyOf(body);
     const opened = {
       open: async () => (await sessionOf()).dir,
-      mustBeLast: () => mustBeLast(owner, id),
+      mustBeLast: () => {
+        mustBeLast(owner, id);
+        const one = conversations.list(owner).find((its) => its.id === id);
+        if (one?.feature === WALKTHROUGH) mustRunAlone(owner, one.scope, id);
+      },
     };
     if (!("text" in reply)) return await conversations.reply(owner, id, { ...reply, ...opened });
     const { subject, ...rest } = reply;
@@ -415,7 +460,7 @@ export const createChangeConversations = (
 
   return {
     handlers: {
-      "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
+      "GET ai/conversations": fromFiles((owner) => ({ conversations: listAll(owner) })),
       "POST ai/conversations": { change: startConversation },
       "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.
