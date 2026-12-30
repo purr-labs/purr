@@ -542,6 +542,42 @@ describe("the page of a walkthrough", () => {
       }
     }, 120_000);
 
+    it("keeps the row that is read where it is when what is above it comes later", async () => {
+      const three = walkStop("three", files("three"));
+      const only = (title: string): Walkthrough =>
+        makeWalkthrough([{ ...walkPart("q", [three]), title }], {
+          revs: REVS,
+          last: leftOf("one", "two"),
+        });
+      const long = "What is asked again waits for the token that is on its way, wherever it began";
+      const both = makeWalkthrough(
+        [begun("one", "two"), { ...walkPart("q", [three]), title: long }],
+        { revs: REVS },
+      );
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount(
+          "mountWalk",
+          only("Stop three"),
+          { ...UI, panels: at(FIRST, "three") },
+          { isWriting: true },
+        );
+        const row = async (): Promise<number> =>
+          (await call<Listed>("listed")).findLast(({ title }) => title === "Stop three")!.top;
+        const before = await row();
+        // The title of its part, which has that of the stop until then, and the part before that.
+        for (const [walk, isWriting] of [
+          [only(long), true],
+          [both, true],
+          [both, false],
+        ] as const) {
+          await call("learn", seeded(walk, { isWriting }));
+          expect(Math.abs((await row()) - before)).toBeLessThanOrEqual(0.5);
+        }
+        expect((await call<Listed>("listed")).length).toBeGreaterThan(3);
+      }
+    }, 120_000);
+
     it("keeps the rows of the list where they are, however far it is scrolled", async () => {
       await widen(1360);
       const lines = partOfStop(LONG, "two").lines.after;

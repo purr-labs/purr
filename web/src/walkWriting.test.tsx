@@ -356,6 +356,20 @@ describe("what comes next while more is written", () => {
   });
 });
 
+describe("how much is reviewed", () => {
+  it("is counted of what the filter shows, in stops and in what is yet to be placed", async () => {
+    const world = await start(AFTER_ONE);
+    await press("Go to stop 1");
+    expect(side()).toContain("0 of 12 changed lines reviewed");
+    act(() => setFileFilterQuery("a.ts"));
+    await walkSettled();
+    expect(side()).toContain("0 of 5 changed lines reviewed");
+    await world.brings({ parts: AFTER_ONE.parts, last: unplaced(restOfA) });
+    await world.ends("done");
+    expect(side()).toContain("0 of 5 changed lines reviewed");
+  });
+});
+
 describe("a first stop that cannot be gone to", () => {
   it("is not left for while the filter hides it, which can be cleared", async () => {
     const world = await startWritten();

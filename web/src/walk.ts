@@ -105,6 +105,8 @@ export interface WalkView {
   readonly session: SessionWithRanges;
   /** The path: what `r` goes along. */
   readonly steps: readonly WalkStep[];
+  /** Whether the filter shows the file at `path`. */
+  readonly isShown: (path: string) => boolean;
   readonly progressOf: (files: readonly WalkFile[]) => WalkProgress;
   readonly isDone: (step: WalkStep) => boolean;
   /** Of the files the filter takes out: how many there are, and how many are not reviewed. */
@@ -157,6 +159,7 @@ const makeView = ({ walk, scope, session, marks, filter }: ViewInputs): WalkView
     scope,
     session,
     steps,
+    isShown: compiled.test,
     progressOf: (files) => filesProgress(files, coverage),
     isDone,
     hidden: {

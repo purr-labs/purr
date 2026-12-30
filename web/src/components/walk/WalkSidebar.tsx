@@ -36,6 +36,7 @@ import {
   type WalkView,
 } from "../../walk.ts";
 import { TriStateTick } from "../FilePane.tsx";
+import { KeepRow } from "./KeepRow.tsx";
 
 /** A stop with more files than anyone reads in a list shows the first of them. */
 const FILES_SHOWN = 100;
@@ -44,6 +45,8 @@ const listClass = css({
   flex: "[1]",
   minHeight: "[0]",
   overflowY: "auto",
+  // Its row is kept in place here (`KeepRow`), which the browser would do once more.
+  overflowAnchor: "none",
   scrollbarGutter: "stable",
   scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
   scrollbarWidth: "thin",
@@ -53,6 +56,8 @@ const listClass = css({
   paddingBlock: "2",
   paddingInline: "4",
 });
+
+const roomClass = css({ flex: "none" });
 
 const groupClass = css({ display: "flex", flexDirection: "column", gap: "1" });
 const filesClass = css({
@@ -350,7 +355,7 @@ const Row = ({
   const row = (
     <div
       className={rowRecipe({ isCurrent })}
-      data-walk-row=""
+      data-walk-row={id}
       data-current={isCurrent ? "" : undefined}
       title={isOneByOne ? "Each of these changes is marked on its page" : why}
     >
@@ -544,6 +549,7 @@ export const WalkSidebar = ({
 }): ReactNode => {
   const spot = useWalkSpot(view);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const roomRef = useRef<HTMLDivElement | null>(null);
   const at = spot.isAtEnd
     ? null
     : (spot.step ?? view.steps.find(({ id }) => id === spot.state.path) ?? null);
@@ -565,7 +571,9 @@ export const WalkSidebar = ({
   const { parts, isWriting = false, last } = view.walk;
   const all = view.progressOf([
     ...filesOf(view.steps),
-    ...(isWriting ? last.flatMap(({ files: its }) => its) : []),
+    ...(isWriting
+      ? last.flatMap(({ files: its }) => its.filter(({ path: one }) => view.isShown(one)))
+      : []),
   ]);
   // A part that is alone needs no title. When another one comes while the reader is in it, a title
   // above their stops would push them down.
@@ -574,7 +582,7 @@ export const WalkSidebar = ({
   if (isAlone && parts.length > 1 && !isInFirst) setIsAlone(false);
   const { files: hidden, left: hiddenLeft } = view.hidden;
   return (
-    <>
+    <KeepRow list={listRef} room={roomRef} of={view.walk}>
       <div
         ref={listRef}
         onMouseDown={keepFocus}
@@ -623,6 +631,7 @@ export const WalkSidebar = ({
             </Button>
           </div>
         )}
+        <div ref={roomRef} className={roomClass} />
       </div>
       <div className={progressClass}>
         <span>
@@ -637,7 +646,7 @@ export const WalkSidebar = ({
           />
         </span>
       </div>
-    </>
+    </KeepRow>
   );
 };
 
