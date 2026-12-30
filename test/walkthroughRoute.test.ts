@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { earlierOf, laterThan, walkthroughIdOf } from "@purr/api-types";
@@ -25,7 +25,7 @@ import { z } from "zod";
 
 import { defineFeature, defineResult, type Feature } from "../src/ai/features/feature.ts";
 import { walkthrough as realFeature } from "../src/ai/features/walkthrough.ts";
-import { CARRIED, type ToolAnswer } from "../src/ai/tools/tool.ts";
+import { CARRIED, resultsIn, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import { strandedRevisions } from "../src/carryOver.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
@@ -2096,6 +2096,63 @@ void test("one that cannot be read any more as it is about to go on does not run
   assert.deepEqual((await listOf(page)).running, []);
   open();
   assert.deepEqual((await listOf(page)).unread, []);
+});
+
+void test("what is shown is what was saved last, also when what came before it was lost", async (t) => {
+  const isShut = Promise.withResolvers<void>();
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    async function* ({ call, prompt }) {
+      await isShut.promise;
+      await call("add_stop", stopOf(prompt, "First", 1, "keep.ts"));
+      yield says("so far");
+    },
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Second", 1, "move.ts"));
+      yield says("done");
+    },
+  );
+  t.mock.method(console, "error", () => {});
+  const page = await s.page();
+  /** The stops as they are saved, and as they are shown. */
+  const stops = async (id: string) => {
+    const { turns } = await ok<AiConversation>(await page.send("GET", `/${id}`));
+    const { parts } = await walkOf(s.pr(), page);
+    const titled = (one: { title: string; files: readonly Pick<WalkFile, "path">[] }) => [
+      one.title,
+      ...one.files.map(({ path }) => path),
+    ];
+    return {
+      saved: savedIn(resultsIn(turns)).claims.map(titled),
+      shown: parts.flatMap((part) => part.stops.map(titled)),
+    };
+  };
+  const { conversation, turn } = await page.start(ALL);
+  const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
+  const file = names.find((name) => name.endsWith(`${conversation}.json`)) ?? assert.fail();
+  const folder = dirname(join(s.stateDirectory(), file));
+  chmodSync(folder, 0o500);
+  try {
+    isShut.resolve();
+    await recordsOf(await page.stream({ conversation, turn }));
+    const first = [["First", "keep.ts"]];
+    assert.deepEqual(await stops(conversation), { saved: first, shown: first });
+    // It leaves memory with a stop that is in no file.
+    s.ai.standing = false;
+    await listOf(page);
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  s.ai.standing = true;
+  assert.equal(await read(s.pr(), page), null);
+  const goOn = { start: randomUUID(), goOn: turn };
+  const further = await page.send("POST", `/${conversation}/turns${page.at}`, goOn);
+  await recordsOf(await page.stream(await ok<AiStarted>(further)));
+  const second = [["Second", "move.ts"]];
+  assert.deepEqual(await stops(conversation), { saved: second, shown: second });
 });
 
 void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {

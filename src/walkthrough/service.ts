@@ -32,8 +32,13 @@ import { beforeIn, MADE_BY_ANOTHER, SAVED, savedIn, type SavedWalk } from "./sav
 import { whereItWent } from "./whereItWent.ts";
 
 interface LaidOut {
-  /** How many results it was made of: a conversation only ever gets more. */
+  /** How many results it was made of: a turn only ever gets more. */
   results: number;
+  /**
+   * The turn that saved the last of them. What could not be written is gone once a conversation
+   * leaves memory, and another turn can save as many others in its place.
+   */
+  lastTurn: string | null;
   /** Whether more were to come then. */
   isWriting: boolean;
   /** What was open then: the same list for as long as that is so. */
@@ -203,6 +208,7 @@ export const walkthroughFor = async (
 ): Promise<WalkthroughPayload> => {
   const revs = { left: scope.left, right: scope.right };
   const results = resultsIn(conversation.turns);
+  const lastTurn = conversation.turns.findLast((turn) => resultsIn([turn]).length > 0)?.id ?? null;
   const before = beforeIn(results);
   if (before.kind === "unreadable") return { revs, walkthrough: null };
   const isWriting = conversation.last === null;
@@ -217,6 +223,7 @@ export const walkthroughFor = async (
   const held = walks.peek(session, key)?.value;
   if (
     held?.results === results.length &&
+    held.lastTurn === lastTurn &&
     held.isWriting === isWriting &&
     held.outstanding === outstanding &&
     held.moves === moves
@@ -258,7 +265,7 @@ export const walkthroughFor = async (
   if (shown.cached) {
     walks.put(session, key, {
       kind: "ok",
-      value: { results: results.length, isWriting, outstanding, moves, walkthrough },
+      value: { results: results.length, lastTurn, isWriting, outstanding, moves, walkthrough },
     });
   }
   return { revs, walkthrough };
