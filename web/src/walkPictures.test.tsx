@@ -201,6 +201,22 @@ const arrowOf = (...at: WalkPlace[]): Walkthrough => ({
       : part,
   ),
 });
+/** `arrowOf`, with no word on it. */
+const mute = (...at: WalkPlace[]): Walkthrough => {
+  const walk = arrowOf(...at);
+  const silent = (one: WalkPicture): WalkPicture =>
+    one.drawing.kind === "flow"
+      ? {
+          ...one,
+          drawing: {
+            ...one.drawing,
+            arrows: one.drawing.arrows.map((arrow) => ({ ...arrow, text: undefined })),
+          },
+        }
+      : one;
+  const parts = walk.parts.map((part) => ({ ...part, pictures: part.pictures.map(silent) }));
+  return { ...walk, parts };
+};
 const bar = (): HTMLElement => screen.getByRole("group", { name: "Walkthrough" });
 
 afterEach(() => {
@@ -537,22 +553,7 @@ describe("where a place leads", () => {
   });
 
   it("is named by that place for an arrow with one and no words, not by two ends", async () => {
-    const { parts } = arrowOf({ ...after("src/a.ts", 20), side: "before" });
-    const mute = parts.map((part) => ({
-      ...part,
-      pictures: part.pictures.map((one) =>
-        one.drawing.kind === "flow"
-          ? {
-              ...one,
-              drawing: {
-                ...one.drawing,
-                arrows: one.drawing.arrows.map((arrow) => ({ ...arrow, text: undefined })),
-              },
-            }
-          : one,
-      ),
-    }));
-    await start({ ...WALK, parts: mute });
+    await start(mute({ ...after("src/a.ts", 20), side: "before" }));
     await click(/opens src\/a\.ts, line 20, before the change/, picture("Where it goes"));
     expect(bar().textContent).toContain("src/a.ts, line 20, before the change");
     expect(bar().textContent).not.toContain("Reader");
@@ -582,6 +583,19 @@ describe("lines shown over the page, after a push", () => {
     expect(lit()).toHaveLength(2);
     await openFile();
     expect(blob()).toBe("pushed-sha src/a.ts");
+  });
+
+  it("have the name of their new place where nobody has a word for them", async () => {
+    await start(mute(after("src/a.ts", 20)));
+    await click(/opens src\/a\.ts, line 20/, picture("Where it goes"));
+    const { answer } = await push();
+    for (const line of [20, 24]) {
+      if (line === 24) await answer(mute(after("src/a.ts", line)));
+      const name = `src/a.ts, line ${String(line)}`;
+      expect(peeks()).toEqual([expect.stringContaining(`line ${String(line)}`)]);
+      expect(bar().textContent).toContain(name);
+      expect(over()!.getAttribute("aria-label")).toBe(name);
+    }
   });
 
   it.each([

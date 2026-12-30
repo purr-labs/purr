@@ -4,11 +4,11 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { css } from "styled-system/css";
 
 import { useDismissible } from "../../lib/dismissStack.ts";
-import type { WalkBeside as BesideState } from "../../lib/walkState.ts";
+import type { WalkBeside } from "../../lib/walkState.ts";
 import { onNavStart } from "../../navTransaction.ts";
 import { toast, useUi } from "../../store.ts";
 import { useWalkView, type WalkView } from "../../walk.ts";
-import { besideIn, closeBeside, useBeside } from "../../walkPictures.ts";
+import { besideIn, closeBeside, useBeside, type BesideNow } from "../../walkPictures.ts";
 import { WalkPair } from "./WalkPair.tsx";
 import { WalkPeek } from "./WalkPeek.tsx";
 
@@ -59,7 +59,7 @@ export const BesideArea = ({
   );
 };
 
-const Beside = ({ beside }: { beside: BesideState }): ReactNode => {
+const Beside = ({ beside }: { beside: WalkBeside }): ReactNode => {
   const walk = useWalkView();
   const stop = useUi(({ panels }) => panels.panels.find(({ id }) => id === beside.panelId)?.stop);
   const view = walk?.view;
@@ -92,7 +92,7 @@ const Over = ({
   beside: { title, ends },
   ...shared
 }: {
-  beside: BesideState;
+  beside: BesideNow;
   view: WalkView;
   /** Whether `view` is of the versions there are now; else nothing here can go to its lines. */
   isCurrent: boolean;

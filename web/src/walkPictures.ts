@@ -407,11 +407,23 @@ const endsIn = (walk: Walkthrough, from: BesideSource): WalkEnd[] => {
   return mark && wordsOf(picture, mark) === from.words ? endsOf(picture, mark) : [];
 };
 
-/** `beside` with its lines as `walk` has them; null when other versions have no place for it. */
-export const besideIn = (walk: Walkthrough, beside: WalkBeside): WalkBeside | null => {
-  if (isSameRevs(walk.revs, beside.revs)) return beside;
-  const ends = endsIn(walk, beside.from);
-  return ends.length === 0 ? null : { ...beside, revs: walk.revs, ends };
+/** What is over the page, with its lines and its title as a walkthrough has them. */
+export type BesideNow = WalkBeside & { readonly title: string };
+
+/** What `ends` are: in words, or by the one place where nobody has a word for it. */
+const titleOf = (from: BesideSource, [end, other]: readonly WalkEnd[]): string =>
+  from.kind === "test"
+    ? "The change, and what its test checks"
+    : from.isWordless && end !== undefined && other === undefined
+      ? placeWords(end.at)
+      : from.words;
+
+/** `beside` as `walk` has it; null when other versions have no place for it. */
+export const besideIn = (walk: Walkthrough, beside: WalkBeside): BesideNow | null => {
+  const isSame = isSameRevs(walk.revs, beside.revs);
+  const ends = isSame ? beside.ends : endsIn(walk, beside.from);
+  if (ends.length === 0) return null;
+  return { ...beside, revs: walk.revs, ends, title: titleOf(beside.from, ends) };
 };
 
 /**
@@ -440,10 +452,9 @@ export const openMark = (
     }
   }
   const words = wordsOf(picture, mark);
-  const from = { kind: "mark", picture: picture.id, mark: key, words } as const;
-  const only = onlyPlaceOf(mark);
-  const title = only === null || mark.text !== undefined ? words : placeWords(only);
-  openBeside({ panelId, title, revs: view.walk.revs, from, ends });
+  const isWordless = onlyPlaceOf(mark) !== null && mark.text === undefined;
+  const from = { kind: "mark", picture: picture.id, mark: key, words, isWordless } as const;
+  openBeside({ panelId, revs: view.walk.revs, from, ends });
 };
 
 /** The change in the file at `path` and the lines of its test that check it, over the page. */
@@ -455,8 +466,7 @@ export const openWithTest = (
   const from = { kind: "test", stop: stop.id, path } as const;
   const ends = endsIn(walk, from);
   if (ends.length === 0) return;
-  const title = "The change, and what its test checks";
-  openBeside({ panelId, title, revs: walk.revs, from, ends });
+  openBeside({ panelId, revs: walk.revs, from, ends });
 };
 
 /** What is over the page of a panel, while its reader is in that panel. */

@@ -28,7 +28,7 @@ import {
   type Said,
   type WalkView,
 } from "../../walk.ts";
-import { closeBeside, useBeside } from "../../walkPictures.ts";
+import { besideIn, closeBeside, useBeside } from "../../walkPictures.ts";
 
 const barRecipe = cva({
   base: {
@@ -295,7 +295,8 @@ export const GuideBar = (): ReactNode => {
   const isInCommit = useUi((state) => state.activeCommit !== null);
   const beside = useBeside();
   if (isInCommit) return null;
-  if (beside !== null) return <BesideBar title={beside.title} />;
+  const now = beside === null || walk === null ? null : besideIn(walk.view.walk, beside);
+  if (now !== null) return <BesideBar title={now.title} />;
   if (keptScope !== null && keptScope !== scope && !isWalking) {
     return (
       <Bar isOffPath>

@@ -52,8 +52,6 @@ export interface WalkBeside {
   readonly revs: Walkthrough["revs"];
   /** What named them: there they are looked up again, in other versions. */
   readonly from: BesideSource;
-  /** What they are, for the bar. */
-  readonly title: string;
   /** One place, or the two ends of something. */
   readonly ends: readonly WalkEnd[];
 }
@@ -65,6 +63,8 @@ export type BesideSource =
       /** The key of the mark, and its words: a picture written anew can have another one there. */
       readonly mark: string;
       readonly words: string;
+      /** An arrow with one place and no words: these name its boxes, and it opens no two ends. */
+      readonly isWordless: boolean;
     }
   | { readonly kind: "test"; readonly stop: string; readonly path: string };
 
