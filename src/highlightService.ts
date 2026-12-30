@@ -1161,7 +1161,9 @@ export class HighlightService {
 
   /**
    * Resolves the binding and member chain at `(line, column)` in `blob` as
-   * `language` (§3.1). Always runs at foreground priority.
+   * `language` (§3.1); null when it has nothing to say of the file. Always runs
+   * at foreground priority. Throws `OutlineUnavailableError` when it could not
+   * answer: the blob was not read, or the worker crashed or rejected the job.
    */
   async resolve(
     blob: string,
@@ -1171,7 +1173,7 @@ export class HighlightService {
     column: number,
     query?: ScopeResolveQuery,
   ): Promise<ScopeResolveResult | null> {
-    if (this.stopping) return null;
+    if (this.stopping) throw new OutlineUnavailableError();
     const grammarId = grammarForLanguage(language);
     if (!grammarId || grammarId === "markdown_inline") return null;
 
@@ -1181,10 +1183,14 @@ export class HighlightService {
       this.inFlight.get(hlKey)?.loadedText ??
       (outKey ? this.outlineState.inFlight.get(outKey)?.loadedText : undefined);
 
-    const text = reusedText !== undefined ? reusedText : await load().catch(() => null);
-    if (text === null || text.length > MAX_HIGHLIGHT_CHARS || this.stopping) {
-      return null;
-    }
+    const text =
+      reusedText !== undefined
+        ? reusedText
+        : await load().catch(() => {
+            throw new OutlineUnavailableError("Resolver could not read the blob");
+          });
+    if (this.stopping) throw new OutlineUnavailableError();
+    if (text === null || text.length > MAX_HIGHLIGHT_CHARS) return null;
 
     const outcome = await new Promise<WorkerResolveOutcome>((resolveWaiter) => {
       if (this.stopping) {
@@ -1213,7 +1219,7 @@ export class HighlightService {
       this.pump();
     });
 
-    if (outcome.failed) return null;
+    if (outcome.failed) throw new OutlineUnavailableError("Resolver worker job failed");
     return outcome.resolved;
   }
 

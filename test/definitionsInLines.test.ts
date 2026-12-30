@@ -175,6 +175,48 @@ void test("what cannot be read right now is left out, for the click to ask again
   );
 });
 
+void test("a name is not matched for what the resolver could not say, in a block or for good", async () => {
+  const files = {
+    "src/use.ts": 'import { helper } from "./utilities.ts";\nhelper(1);\n',
+    "src/utilities.ts": "export function helper(n: number) { return n; }\n",
+    "src/other.ts": "function helper(s: string) { return s; }\n",
+  };
+  const { deps } = depsOver(files);
+  const block = { commit: "c", path: "src/use.ts", from: 2, to: 2 };
+  assert.deepEqual(flat((await findDefinitionsInLines(block, deps)).answers), [
+    "2:0 helper -> src/utilities.ts:1",
+  ]);
+  const failing: DefinitionLookupDeps = {
+    ...deps,
+    resolveFor: (commit, path, line, column, query) =>
+      query?.exportedName === undefined
+        ? deps.resolveFor(commit, path, line, column, query)
+        : Promise.reject(new OutlineUnavailableError()),
+  };
+  assert.deepEqual((await findDefinitionsInLines(block, failing)).answers, []);
+  const clicked = await findDefinitions(
+    { commit: "c", path: "src/use.ts", line: 2, column: 0 },
+    failing,
+  );
+  assert.equal(clicked.candidates.length, 2, "a click shows what the name finds");
+  assert.equal(clicked.transient, true, "until it is asked again");
+});
+
+void test("a click where the resolver could not answer is asked again", async () => {
+  const { deps } = depsOver(FILES, {
+    resolveFor: () => Promise.reject(new OutlineUnavailableError()),
+  });
+  const at = { commit: "c", path: "src/run.ts", line: 9, column: 2 };
+  const byName = await findDefinitions(at, deps);
+  assert.equal(byName.candidates[0]?.line, 4);
+  assert.equal(byName.transient, true);
+  const unread = await findDefinitions(at, {
+    ...deps,
+    fileText: () => Promise.reject(new Error("git cat-file")),
+  });
+  assert.deepEqual(unread, { name: "", candidates: [], complete: false, transient: true });
+});
+
 const SHOP = [
   "export function price(cart: any, total: number) {", // 1
   "  cart.applyTax(total);", // 2

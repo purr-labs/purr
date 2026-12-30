@@ -277,7 +277,10 @@ export interface DefinitionsBlock {
 
 const SHOWN_CODE_AREAS: readonly unknown[] = ["diff", "commitDiff", "blob", "highlight", "symbols"];
 
-/** Whether a component shown now waits for this read: one made ahead has none. */
+/**
+ * Whether anyone waits for this read: one made ahead in bulk has no observer. A
+ * ⌘-hover holds its reads as a component does, and its click comes before these.
+ */
 const isAwaitedCode = (query: Query): boolean =>
   query.state.fetchStatus === "fetching" &&
   SHOWN_CODE_AREAS.includes(keyArea(query.queryKey)) &&

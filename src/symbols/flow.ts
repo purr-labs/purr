@@ -1783,21 +1783,22 @@ interface CallParts {
   readonly argNodes: OutlineSyntaxNode[];
 }
 
+/** What stands where `callNode` says what it calls. */
+const calleeNodeOf = (callNode: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  callNode.childForFieldName("function") ??
+  callNode.childForFieldName("constructor") ??
+  callNode.childForFieldName("method") ??
+  callNode.childForFieldName("name") ??
+  callNode.childForFieldName("type") ??
+  callNode.namedChildren[0] ??
+  null;
+
 const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
-  let calleeNode =
-    callNode.childForFieldName("function") ??
-    callNode.childForFieldName("constructor") ??
-    callNode.childForFieldName("method") ??
-    callNode.childForFieldName("name") ??
-    callNode.childForFieldName("type") ??
-    null;
+  const calleeNode = calleeNodeOf(callNode);
 
   // Java `method_invocation` has `object` + `name` directly on `callNode`
   const directObject =
     callNode.childForFieldName("object") ?? callNode.childForFieldName("receiver");
-  if (!calleeNode) {
-    calleeNode = callNode.namedChildren[0] ?? null;
-  }
   if (!calleeNode) return null;
 
   let calleeIdentNode: OutlineSyntaxNode = calleeNode;
@@ -1902,7 +1903,7 @@ const lastNameIn = (callee: OutlineSyntaxNode): OutlineSyntaxNode => {
  */
 export const calleeNameOf = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
   if (CALL_NODE_TYPES.has(node.type)) {
-    const callee = extractCalleeParts(node)?.calleeNode;
+    const callee = calleeNodeOf(node);
     return callee ? lastNameIn(callee) : null;
   }
   if (TYPED_CALL_NODE_TYPES.has(node.type)) {

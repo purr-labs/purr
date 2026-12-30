@@ -1652,11 +1652,22 @@ const lookUp = async (
 
   const sameFileOutline = await deps.outlineFor(req.commit, req.path, priority);
 
+  /** Something this lookup needed could not be read right now: its answer is not to be kept. */
+  let crossTransient = false;
+  const nothingFound = (): DefinitionPayload => ({
+    name: "",
+    candidates: [],
+    complete: !crossTransient,
+    ...(crossTransient ? { transient: true } : {}),
+  });
   const fileTextMemo = new Map<string, Promise<string | null>>();
   const getFileText = (filePath: string): Promise<string | null> => {
     const existing = fileTextMemo.get(filePath);
     if (existing) return existing;
-    const p = deps.fileText(req.commit, filePath).catch(() => null);
+    const p = deps.fileText(req.commit, filePath).catch(() => {
+      crossTransient = true;
+      return null;
+    });
     fileTextMemo.set(filePath, p);
     return p;
   };
@@ -1667,7 +1678,11 @@ const lookUp = async (
     column: number,
     query?: ScopeResolveQuery,
   ): Promise<ScopeResolveResult | null> =>
-    deps.resolveFor(req.commit, filePath, line, column, query);
+    deps.resolveFor(req.commit, filePath, line, column, query).catch((error: unknown) => {
+      if (!(error instanceof OutlineUnavailableError)) throw error;
+      crossTransient = true;
+      return null;
+    });
 
   let resolved = known ?? (await runResolveOnFile(req.path, req.line, req.column));
 
@@ -1678,11 +1693,11 @@ const lookUp = async (
   if (!resolved || !resolved.identifier) {
     const sourceText = await getFileText(req.path);
     if (sourceText === null) {
-      return { name: "", candidates: [], complete: true };
+      return nothingFound();
     }
     const rawLines = sourceText.split(/\r?\n/);
     if (req.line > rawLines.length) {
-      return { name: "", candidates: [], complete: true };
+      return nothingFound();
     }
     const rawLine = rawLines[req.line - 1] ?? "";
     if (resolved === null || rawLine.length > MAX_HIGHLIGHT_LINE) {
@@ -1699,14 +1714,13 @@ const lookUp = async (
   }
 
   if (!resolved || !resolved.identifier) {
-    return { name: "", candidates: [], complete: true };
+    return nothingFound();
   }
 
   const { identifier: name, chain, position, binding } = resolved;
   const diffFiles = deps.scopeDiffFiles ? await deps.scopeDiffFiles() : ([] as readonly DiffFile[]);
   const sameFileDiff = findDiffFileForPath(diffFiles, req.path, isLeft);
 
-  let crossTransient = false;
   const outlineByPath = new Map<string, ServerBlobOutline | null>();
   let crossOutlineCount = 0;
 

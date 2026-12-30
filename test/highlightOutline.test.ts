@@ -764,6 +764,32 @@ void test("dispatch-time memory skip answers a queued outline-only job from memo
   assert.equal(dispatched.length, 1, "dispatch-time memory skip avoided a second worker job");
 });
 
+void test("a resolver that could not answer says so, and one with nothing to say answers null", async (t) => {
+  const cacheDir = tmpDir(t, "purr-resolve-transient-");
+  const createWorker = (): HighlightWorkerInstance =>
+    new FakeWorker((job, fake) => fake.sendReply({ id: job.id, error: "worker crashed" }));
+  const service = new HighlightService({ cacheDir, poolSize: 1, createWorker });
+  t.after(() => service.stop());
+  const resolve = (language: string, load: () => Promise<string | null>) =>
+    service.resolve("b", language, load, 1, 0);
+
+  assert.equal(await resolve("plaintext", async () => "hello"), null);
+  assert.equal(await resolve("typescript", async () => null), null);
+  await assert.rejects(
+    resolve("typescript", async () => "f();\n"),
+    OutlineUnavailableError,
+  );
+  await assert.rejects(
+    resolve("typescript", () => Promise.reject(new Error("git read failed"))),
+    OutlineUnavailableError,
+  );
+  await service.stop();
+  await assert.rejects(
+    resolve("typescript", async () => "f();\n"),
+    OutlineUnavailableError,
+  );
+});
+
 void test("transient outline failures reject with OutlineUnavailableError without caching, while deterministic cases return null", async (t) => {
   const cacheDir = tmpDir(t, "purr-outline-transient-");
   let failOnce = true;
