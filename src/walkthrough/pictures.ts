@@ -15,12 +15,35 @@ export const placeIn: z.ZodType<WalkPlace> = z
   })
   .refine(({ from, to }) => to >= from, "The last line is before the first.");
 
+/**
+ * The most a picture has of each thing: of what the model may give, and of what was saved. What
+ * compares its parts with each other, here and where it is drawn, counts on them.
+ */
+export const MOST = {
+  lanes: 5,
+  spans: 18,
+  /** Where time ends. */
+  time: 8,
+  columns: 4,
+  rows: 10,
+  boxes: 14,
+  /** The last column a box can be in. */
+  column: 6,
+  arrows: 18,
+  strips: 6,
+  cells: 12,
+  size: 1e12,
+  /** An arrow has two ends to open, and so may anything else. */
+  places: 2,
+  /** Letters. */
+  text: { lane: 18, mark: 34, column: 40, cell: 60, id: 40, arrow: 22, unit: 18 },
+} as const;
+
 const label = (most: number) => z.string().trim().min(1).max(most);
-const lane = label(18);
+const lane = label(MOST.text.lane);
 const when = z.enum(["both", "before", "now"]);
 
-/** An arrow has two ends to open, and so may anything else. */
-const at = z.array(placeIn).min(1).max(2).optional();
+const at = z.array(placeIn).min(1).max(MOST.places).optional();
 
 const mark = {
   tone: z.enum(["good", "bad"]).optional(),
@@ -33,58 +56,69 @@ const mark = {
 
 const timeline = z.strictObject({
   kind: z.literal("timeline"),
-  lanes: z.array(lane).min(2).max(5),
+  lanes: z.array(lane).min(2).max(MOST.lanes),
   spans: z
     .array(
       z.strictObject({
         ...mark,
-        text: label(34),
+        text: label(MOST.text.mark),
         lane: z.int().min(0).describe("The index of its lane, from 0."),
-        start: z.number().min(0).max(8),
-        end: z.number().min(0).max(8),
+        start: z.number().min(0).max(MOST.time),
+        end: z.number().min(0).max(MOST.time),
         when,
       }),
     )
     .min(3)
-    .max(18),
+    .max(MOST.spans),
 });
 
 const table = z.strictObject({
   kind: z.literal("table"),
   of: z.enum(["cases", "places"]),
-  columns: z.array(label(40)).min(2).max(4),
+  columns: z.array(label(MOST.text.column)).min(2).max(MOST.columns),
   rows: z
-    .array(z.array(z.strictObject({ ...mark, text: z.string().trim().max(60) })).max(4))
+    .array(
+      z
+        .array(z.strictObject({ ...mark, text: z.string().trim().max(MOST.text.cell) }))
+        .max(MOST.columns),
+    )
     .min(2)
-    .max(10),
+    .max(MOST.rows),
 });
 
 const flow = z.strictObject({
   kind: z.literal("flow"),
   of: z.enum(["path", "decision", "contents"]),
-  lanes: z.array(lane).min(1).max(5),
+  lanes: z.array(lane).min(1).max(MOST.lanes),
   boxes: z
     .array(
       z.strictObject({
         ...mark,
-        id: label(40),
-        text: label(34),
+        id: label(MOST.text.id),
+        text: label(MOST.text.mark),
         lane: z.int().min(0).describe("The index of its lane, from 0."),
-        column: z.int().min(0).max(6),
+        column: z.int().min(0).max(MOST.column),
         when: when.default("both"),
       }),
     )
     .min(3)
-    .max(14),
+    .max(MOST.boxes),
   arrows: z
-    .array(z.strictObject({ from: label(40), to: label(40), text: label(22).optional(), at }))
+    .array(
+      z.strictObject({
+        from: label(MOST.text.id),
+        to: label(MOST.text.id),
+        text: label(MOST.text.arrow).optional(),
+        at,
+      }),
+    )
     .min(1)
-    .max(18),
+    .max(MOST.arrows),
 });
 
 const strips = z.strictObject({
   kind: z.literal("strips"),
-  unit: label(18).describe("What sizes are counted in, such as bytes."),
+  unit: label(MOST.text.unit).describe("What sizes are counted in, such as bytes."),
   strips: z
     .array(
       z.strictObject({
@@ -92,14 +126,18 @@ const strips = z.strictObject({
         when,
         cells: z
           .array(
-            z.strictObject({ ...mark, text: label(34), size: z.number().positive().max(1e12) }),
+            z.strictObject({
+              ...mark,
+              text: label(MOST.text.mark),
+              size: z.number().positive().max(MOST.size),
+            }),
           )
           .min(1)
-          .max(12),
+          .max(MOST.cells),
       }),
     )
     .min(1)
-    .max(6),
+    .max(MOST.strips),
 });
 
 /** What the model gives for a picture. */
@@ -163,7 +201,7 @@ const doOverlap = (one: WalkSpan, other: WalkSpan): boolean =>
   one.start < other.end - 0.01 &&
   other.start < one.end - 0.01;
 
-/** Why `picture` cannot be drawn. */
+/** Why `picture` cannot be drawn, when it has no more of anything than `MOST` says. */
 export const shapeProblems = (picture: WalkDrawing): string[] => {
   switch (picture.kind) {
     case "timeline": {

@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { ResultRecord } from "../ai/tools/tool.ts";
 import type { Claim } from "./claims.ts";
 import type { PartSaid } from "./layout.ts";
-import { shapeProblems } from "./pictures.ts";
+import { MOST, shapeProblems } from "./pictures.ts";
 
 /** The feature whose conversations these are. */
 export const WALKTHROUGH = "walkthrough";
@@ -72,47 +72,56 @@ const savedStops: z.ZodType<SavedStops> = z.object({ part, stops: z.array(savedS
 
 const index = z.int().min(0);
 const when = z.enum(["both", "before", "now"]);
+const text = (most: number) => z.string().max(most);
+const lane = text(MOST.text.lane);
+const at = z.array(place).min(1).max(MOST.places).optional();
 const mark = z.object({
-  text: z.string(),
+  text: text(MOST.text.mark),
   tone: z.enum(["good", "bad"]).optional(),
-  at: z.array(place).min(1).optional(),
+  at,
   isOutside: z.literal(true).optional(),
 });
+const time = z.number().min(0).max(MOST.time);
+const boxId = words.max(MOST.text.id);
 
+/** With the limits the tool has, so that nothing here is asked to compare more than these. */
 const drawing: z.ZodType<WalkDrawing> = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("timeline"),
-    lanes: z.array(z.string()),
-    spans: z.array(mark.extend({ lane: index, start: z.number(), end: z.number(), when })),
+    lanes: z.array(lane).max(MOST.lanes),
+    spans: z.array(mark.extend({ lane: index, start: time, end: time, when })).max(MOST.spans),
   }),
   z.object({
     kind: z.literal("table"),
-    columns: z.array(z.string()),
-    rows: z.array(z.array(mark)),
+    columns: z.array(text(MOST.text.column)).max(MOST.columns),
+    rows: z
+      .array(z.array(mark.extend({ text: text(MOST.text.cell) })).max(MOST.columns))
+      .max(MOST.rows),
   }),
   z.object({
     kind: z.literal("flow"),
-    lanes: z.array(z.string()),
-    boxes: z.array(mark.extend({ id: words, lane: index, column: index, when })),
-    arrows: z.array(
-      z.object({
-        from: words,
-        to: words,
-        text: z.string().optional(),
-        at: z.array(place).min(1).optional(),
-      }),
-    ),
+    lanes: z.array(lane).max(MOST.lanes),
+    boxes: z
+      .array(mark.extend({ id: boxId, lane: index, column: index.max(MOST.column), when }))
+      .max(MOST.boxes),
+    arrows: z
+      .array(z.object({ from: boxId, to: boxId, text: text(MOST.text.arrow).optional(), at }))
+      .max(MOST.arrows),
   }),
   z.object({
     kind: z.literal("strips"),
-    unit: z.string(),
-    strips: z.array(
-      z.object({
-        name: z.string(),
-        when,
-        cells: z.array(mark.extend({ size: z.number().positive() })),
-      }),
-    ),
+    unit: text(MOST.text.unit),
+    strips: z
+      .array(
+        z.object({
+          name: lane,
+          when,
+          cells: z
+            .array(mark.extend({ size: z.number().positive().max(MOST.size) }))
+            .max(MOST.cells),
+        }),
+      )
+      .max(MOST.strips),
   }),
 ]);
 

@@ -24,6 +24,7 @@ import { setGitLauncherForTests } from "../src/git.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { resolvedHeadScope } from "../src/scopeResolver.ts";
 import { startServer } from "../src/server.ts";
+import { MOST } from "../src/walkthrough/pictures.ts";
 import {
   SAVED,
   savedIn,
@@ -1114,6 +1115,90 @@ void test("a saved picture that cannot be drawn is left out, and nothing else wi
       pictures: [{ id: "add_picture-1", name: "What happens when", drawing }],
     },
   ]);
+});
+
+void test("a saved picture with more in it than a model may give is left out, and its stops stay", () => {
+  const many = <T>(count: number, make: (nth: number) => T): T[] =>
+    Array.from({ length: count }, (_, nth) => make(nth));
+  // Each can be drawn, whatever `count` is: only that it is too much can leave it out.
+  const time = (count: number, lanes: number = MOST.lanes) => ({
+    kind: "timeline",
+    lanes: many(lanes, String),
+    spans: many(count, (nth) => {
+      const start = Math.floor(nth / MOST.lanes);
+      return { lane: nth % MOST.lanes, start, end: start + 1, when: "both", text: "runs" };
+    }),
+  });
+  const boxes = (count: number) =>
+    many(count, (nth) => ({
+      id: String(nth),
+      text: "runs",
+      lane: nth % MOST.lanes,
+      column: Math.floor(nth / MOST.lanes),
+      when: "both",
+    }));
+  const flow = (count: number, arrows: number) => ({
+    kind: "flow",
+    lanes: many(MOST.lanes, String),
+    boxes: boxes(count),
+    arrows: many(arrows, () => ({ from: "0", to: "1" })),
+  });
+  const table = (rows: number, columns: number, said = "a") => ({
+    kind: "table",
+    columns: many(columns, String),
+    rows: many(rows, () => many(columns, () => ({ text: said }))),
+  });
+  const strips = (count: number, cells: number, size = 1) => ({
+    kind: "strips",
+    unit: "bytes",
+    strips: many(count, () => ({
+      name: "Header",
+      when: "both",
+      cells: many(cells, () => ({ text: "kind", size })),
+    })),
+  });
+  const namesOf = (drawings: object[]) => {
+    const { claims, parts } = savedIn([
+      { kind: "result", seq: 1, id: "add_stop-1", version: 1, ...testing },
+      ...drawings.map((drawing, nth) => ({
+        kind: "result" as const,
+        seq: nth + 2,
+        id: `add_picture-${String(nth + 2)}`,
+        type: "add_picture",
+        version: 1,
+        data: { part: 1, name: String(nth), drawing },
+      })),
+    ]);
+    assert.equal(claims.length, 1);
+    return parts.flatMap(({ pictures }) => pictures.map(({ name }) => name));
+  };
+  const { spans, boxes: most, arrows, rows, columns, cells, size } = MOST;
+  const letters = MOST.text.cell;
+  assert.deepEqual(
+    namesOf([
+      time(spans),
+      flow(most, arrows),
+      table(rows, columns, "a".repeat(letters)),
+      strips(MOST.strips, cells, size),
+    ]),
+    ["0", "1", "2", "3"],
+  );
+  assert.deepEqual(
+    namesOf([
+      time(spans + 1),
+      time(spans, MOST.lanes + 1),
+      flow(most + 1, arrows),
+      flow(most, arrows + 1),
+      table(rows + 1, columns),
+      table(rows, columns + 1),
+      table(rows, columns, "a".repeat(letters + 1)),
+      strips(MOST.strips + 1, cells),
+      strips(MOST.strips, cells + 1),
+      strips(MOST.strips, cells, size * 2),
+      time(spans),
+    ]),
+    ["10"],
+  );
 });
 
 const fileTxt: Saved = {
