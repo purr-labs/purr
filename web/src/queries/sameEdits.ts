@@ -1,7 +1,7 @@
 import { prApiPath } from "@purr/api-types";
 import type { SameEditsPayload } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
-import type { MarkedEdit } from "../lib/sameEdits.ts";
+import type { EditSource } from "../lib/sameEdits.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { sameEditsKey } from "./keys.ts";
 import { snapshotApi } from "./snapshot.ts";
@@ -12,7 +12,7 @@ import { snapshotApi } from "./snapshot.ts";
  * offered must not change under the reader's hand; the next revision is another query.
  */
 export const sameEditsQuery = (
-  { prKey: locator, snapshotId, resolution, scope, path, lines, mode }: MarkedEdit,
+  { prKey: locator, snapshotId, resolution, scope, path, lines, mode }: EditSource,
   revision: number,
 ): QueryDef<SameEditsPayload, DefaultError, ReturnType<typeof sameEditsKey>> => {
   const pr = { locator };

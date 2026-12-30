@@ -11,16 +11,17 @@ import { useDismissible } from "../lib/dismissStack.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import { usePendingReview } from "../lib/pendingReview.ts";
 import {
-  chooseOffer,
   isStillShown,
+  MIN_SAME_EDITS,
+  offerOf,
   placesByFile,
-  reviewRevisionOf,
+  settledRevisionOf,
   type SameEditOffer as Offer,
 } from "../lib/sameEdits.ts";
 import { useActing } from "../queries/acting.ts";
 import { sameEditsQuery } from "../queries/sameEdits.ts";
 import { useCachedSession } from "../queries/session.ts";
-import { dropSameEditMarks, noteSameEditOffered, useUi } from "../store.ts";
+import { dropSameEdits, settleSameEdits, useUi } from "../store.ts";
 
 const offerRecipe = sva({
   slots: ["panel", "head", "words", "names", "actions", "list", "group", "file", "line", "code"],
@@ -149,12 +150,12 @@ const Places = ({
           <div className={classes.file}>{path}</div>
           {inFile.map((place) => (
             <ListRow
-              key={`${String(place.before?.start)}:${String(place.after?.start)}`}
+              key={`${place.at.side}:${String(place.at.line)}`}
               compact
               onClick={() => onGo(place)}
             >
-              <span className={classes.line}>{place.after?.start ?? place.before?.start}</span>
-              <span className={classes.code}>{(place.now ?? place.was ?? "").trim()}</span>
+              <span className={classes.line}>{place.at.line}</span>
+              <span className={classes.code}>{place.at.text}</span>
             </ListRow>
           ))}
         </div>
@@ -192,27 +193,33 @@ const PlaceList = ({
   </div>
 );
 
-/** Whether `panel` lies over a row of `place`, as the active pane shows it. */
-const isOver = (panel: HTMLElement, { path, before, after }: SameEditPlace): boolean => {
+/** Whether `panel` lies over the row a jump to `place` goes to, as the active pane shows it. */
+const isOver = (panel: HTMLElement, { path, at: { side, line } }: SameEditPlace): boolean => {
   const { panels, dir } = useUi.getState();
   const pane = document.querySelector(`[data-panel-id="${panels.active}"]`) ?? document;
   const { top, bottom } = panel.getBoundingClientRect();
-  return [
-    ...(before ? [`LEFT:${String(before.start)}`, `LEFT:${String(before.end)}`] : []),
-    ...(after ? [`RIGHT:${String(after.start)}`, `RIGHT:${String(after.end)}`] : []),
-  ].some((key) => {
-    const row = queryLineElement(pane, key, dir === null ? null : path)?.getBoundingClientRect();
-    return row !== undefined && row.bottom > top && row.top < bottom;
-  });
+  const row = queryLineElement(
+    pane,
+    `${side}:${String(line)}`,
+    dir === null ? null : path,
+  )?.getBoundingClientRect();
+  return row !== undefined && row.bottom > top && row.top < bottom;
 };
 
-const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
+const OfferPanel = ({
+  offer,
+  isCurrent,
+}: {
+  offer: Offer;
+  /** Whether its places are known to be what is left now. */
+  isCurrent: boolean;
+}): ReactNode => {
   const { swaps, same, near } = offer.answer;
   const [open, setOpen] = useState(false);
   const [wasOpened, setWasOpened] = useState(false);
   const [edge, setEdge] = useState<"bottom" | "top">("bottom");
   const panel = useRef<HTMLElement>(null);
-  useDismissible(open, dropSameEditMarks);
+  useDismissible(open, dropSameEdits);
 
   const look = (): void => {
     setOpen(!open);
@@ -222,7 +229,7 @@ const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
     // The list lies over the middle of the diff, where the line is about to be.
     setOpen(false);
     setEdge("bottom");
-    await goToSameEdit(offer.marked.scope, place);
+    await goToSameEdit(offer.source.scope, place);
     // The last lines of a file cannot be scrolled up from under the panel: it goes, not they.
     if (panel.current !== null && isOver(panel.current, place)) setEdge("top");
   };
@@ -241,7 +248,7 @@ const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
           <Button variant="ghost" size="sm" aria-expanded={open} onClick={look}>
             Look
           </Button>
-          <Button size="sm" onClick={() => void markSameEdits(offer)}>
+          <Button size="sm" disabled={!isCurrent} onClick={() => void markSameEdits(offer)}>
             Mark all reviewed
           </Button>
           <IconButton
@@ -249,7 +256,7 @@ const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
             size="xs"
             icon={<X size={14} aria-hidden="true" />}
             aria-label="Close"
-            onClick={() => dropSameEditMarks()}
+            onClick={dropSameEdits}
           />
         </div>
         <div className={classes.names}>
@@ -276,35 +283,48 @@ const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
   );
 };
 
-/** Asks about the marks that still are of what is on screen, at each revision of the review. */
+/**
+ * Asks about the newest mark, and again about the offer on screen once the review has moved on and
+ * no newer mark is to be asked about; never while a write is out.
+ */
 const Offers = (): ReactNode => {
-  const pr = useUi((state) => state.pr);
-  const marks = useUi((state) => state.sameEditMarks);
+  const { newest, offer } = useUi((state) => state.sameEdits);
   const view = useUi(
-    useShallow(({ scope, activeCommit, hideWhitespace }) => ({
+    useShallow(({ pr, scope, activeCommit, hideWhitespace }) => ({
+      pr,
       scope,
       activeCommit,
       hideWhitespace,
     })),
   );
-  const session = useCachedSession(pr);
+  const session = useCachedSession(view.pr);
   // Read by the binding a mark was made under (`isStillShown`), whenever the PR's moves.
-  useActing(pr);
-  const revision = reviewRevisionOf(session, usePendingReview(pr), marks);
-  const shown = marks.filter((marked) => isStillShown(marked, { pr, ...view }, session));
-  const answers = useQueries({ queries: shown.map((marked) => sameEditsQuery(marked, revision)) });
-  const { offer, spent } = chooseOffer(shown, answers, revision);
+  useActing(view.pr);
+  const revision = settledRevisionOf(session, usePendingReview(view.pr));
+  const hasLeft = [newest, offer?.source].some(
+    (source) => source != null && !isStillShown(source, view, session),
+  );
+  const isCurrent = offer?.revision === revision;
+  const asked = newest?.isMarked === true ? newest : isCurrent ? null : (offer?.source ?? null);
+  const [found] = useQueries({
+    queries: [asked].flatMap((source) =>
+      hasLeft || source === null || revision === null ? [] : [sameEditsQuery(source, revision)],
+    ),
+  });
 
   useEffect(() => {
-    const gone = new Set(
-      marks.filter((marked) => !shown.includes(marked) || spent.includes(marked)),
-    );
-    if (gone.size > 0) dropSameEditMarks((marked) => gone.has(marked));
-    if (offer !== null && !offer.marked.isOffered) noteSameEditOffered(offer.marked);
+    if (hasLeft) dropSameEdits();
+    else if (asked !== null && revision !== null && found?.isPending === false) {
+      const least = asked === newest ? MIN_SAME_EDITS : 1;
+      settleSameEdits(asked, offerOf(asked, revision, found.data, least));
+    }
   });
 
   // Another offer is another panel: a press that began on this one's buttons ends on nothing.
-  return offer && <OfferPanel key={`${offer.marked.at}:${offer.revision}`} offer={offer} />;
+  return (
+    offer !== null &&
+    !hasLeft && <OfferPanel key={offer.revision} offer={offer} isCurrent={isCurrent} />
+  );
 };
 
 /**
@@ -312,4 +332,4 @@ const Offers = (): ReactNode => {
  * at or to mark together. It belongs to the view, the versions and the reviewer of the mark.
  */
 export const SameEditOffer = (): ReactNode =>
-  useUi((state) => state.sameEditMarks.length > 0) && <Offers />;
+  useUi(({ sameEdits }) => sameEdits.newest !== null || sameEdits.offer !== null) && <Offers />;

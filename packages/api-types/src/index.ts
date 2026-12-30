@@ -445,14 +445,14 @@ export interface SameEditPlace {
   before: LineRange | null;
   /** The added lines, by their new numbers. */
   after: LineRange | null;
-  /** The first line that differs, on both sides, cut when it is long. */
-  was: string | null;
-  now: string | null;
+  /** The line to go to: the first one the view draws, an added one before a removed one; cut when long. */
+  at: { side: Side; line: number; text: string };
 }
 
 /**
  * `GET same-edits?scope=&path=&lines=`: where else the change does what it does in these lines of
- * `path`, or in all of it. Only what is not reviewed yet is in it.
+ * `path`, or in all of it. Only what is not reviewed yet is in it, and nothing once one of these
+ * lines is no longer reviewed.
  */
 export interface SameEditsPayload {
   /** The versions the places are of, which a write of them must name. */

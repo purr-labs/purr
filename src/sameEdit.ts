@@ -10,7 +10,7 @@
  * Pure.
  */
 
-import type { DiffFile, DiffLine, LineRange, NameSwap, SameEditPlace } from "@purr/api-types";
+import type { DiffFile, DiffLine, LineRange, NameSwap, SameEditPlace, Side } from "@purr/api-types";
 import { KEYWORDS } from "./lineCorrespondence.ts";
 
 /** One run of changed rows, without a row between them that both sides have. */
@@ -183,34 +183,32 @@ const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
     (line) => line.length <= MAX_LINE_CHARS && !line.includes(UNREADABLE),
   );
 
-type IsMarked = (side: "before" | "after", line: number) => boolean;
+export interface SideLine {
+  side: Side;
+  line: number;
+}
 
-/** Which lines of `range` are marked, in their order. */
-const markedIn = (range: LineRange | null, isMarked: (line: number) => boolean): boolean[] =>
-  range === null
-    ? []
-    : Array.from({ length: range.end - range.start + 1 }, (_, at) => isMarked(range.start + at));
+/** A changed line, by its old number on the left and its new one on the right. */
+export interface EditLine extends SideLine {
+  text: string;
+  /** The line of the other side that stands for it, where both have as many; null where not. */
+  twin: SideLine | null;
+}
 
-/**
- * What of `edit` is marked, and whether that is all. Lines with one that stands for them on the
- * other side go with it, whichever of the two is marked; others stay together.
- */
-export const markedOf = (
-  edit: Edit,
-  isMarked: IsMarked,
-): { part: Edit | null; isWhole: boolean } => {
-  const { removed, added } = edit;
-  const before = markedIn(edit.before, (line) => isMarked("before", line));
-  const after = markedIn(edit.after, (line) => isMarked("after", line));
-  if (before.length !== after.length) {
-    const all = [...before, ...after];
-    return { part: all.includes(true) ? edit : null, isWhole: !all.includes(false) };
-  }
-  const pairs = before.map((one, at) => one || after[at] === true);
-  if (!pairs.includes(true)) return { part: null, isWhole: false };
-  const isIn = (_: string, at: number): boolean => pairs[at] === true;
-  const part = { ...edit, removed: removed.filter(isIn), added: added.filter(isIn) };
-  return { part, isWhole: !pairs.includes(false) };
+/** The lines of `edit` that `isIn` accepts, those it removes first; a twin that is not among them is none. */
+export const linesOf = (
+  { before, after, removed, added }: Edit,
+  isIn: (line: SideLine) => boolean,
+): EditLine[] => {
+  const [old, now] = [before?.start ?? 0, after?.start ?? 0];
+  const isEven = removed.length === added.length;
+  const rows = (side: Side, texts: readonly string[], start: number, other: number): EditLine[] =>
+    texts.flatMap((text, at) => {
+      const line: SideLine = { side, line: start + at };
+      const twin: SideLine = { side: side === "LEFT" ? "RIGHT" : "LEFT", line: other + at };
+      return isIn(line) ? [{ ...line, text, twin: isEven && isIn(twin) ? twin : null }] : [];
+    });
+  return [...rows("LEFT", removed, old, now), ...rows("RIGHT", added, now, old)];
 };
 
 /** The names `edit` swaps, old to new; null when it does anything else too. */
@@ -316,14 +314,14 @@ export const swapList = (swaps: ReadonlyMap<string, string>): NameSwap[] => {
 };
 
 const MAX_EXCERPT_CHARS = 200;
-const excerpt = (line: string | undefined): string | null =>
-  line === undefined ? null : line.trim().slice(0, MAX_EXCERPT_CHARS);
 
-/** `edit` as a page is told of it: where it is, and the first line that differs. */
-export const placeOf = ({ path, before, after, removed, added }: Edit): SameEditPlace => {
-  const at = Math.max(
-    0,
-    removed.findIndex((line, index) => line !== added[index]),
-  );
-  return { path, before, after, was: excerpt(removed[at]), now: excerpt(added[at]) };
-};
+/** `edit` as a page is told of it: where it is, and `goal`, the line of it to go to. */
+export const placeOf = (
+  { path, before, after }: Edit,
+  { side, line, text }: EditLine,
+): SameEditPlace => ({
+  path,
+  before,
+  after,
+  at: { side, line, text: text.trim().slice(0, MAX_EXCERPT_CHARS) },
+});

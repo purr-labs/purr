@@ -733,7 +733,8 @@ describe("FolderDiff", () => {
     );
     keeperCalls.revealInPane.mockClear();
     const line = { start: 8, end: 8 };
-    const place = { path: "src/b.ts", before: null, after: line, was: null, now: "fresh" };
+    const at = { side: "RIGHT" as const, line: 8, text: "fresh" };
+    const place = { path: "src/b.ts", before: null, after: line, at };
     await act(() => goToSameEdit("head", place));
     const row = screen.getByText("fresh in src/b.ts").closest("tr");
     expect(row).not.toBeNull();

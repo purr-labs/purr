@@ -3,7 +3,7 @@ import { plainQuery } from "@purr/search-query";
 import { queryClient } from "../queryClient.ts";
 import { retryThreadPlacement } from "../actions.ts";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
-import { fixtureRef, makeMarkedEdit, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeEditSource, makeSession, resetUi } from "../test/fixtures.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "../lib/prRef.ts";
 import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
@@ -143,7 +143,7 @@ const entries: PolicyEntry[] = [
   {
     name: "sameEditsQuery",
     route: "GET same-edits",
-    def: sameEditsQuery(makeMarkedEdit(), 1),
+    def: sameEditsQuery(makeEditSource(), 1),
   },
   {
     name: "bulkDiffQuery",

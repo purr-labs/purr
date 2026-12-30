@@ -278,8 +278,8 @@ import {
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import {
   isStillShown,
-  reviewRevisionOf,
   sameEditChanges,
+  settledRevisionOf,
   type EditSource,
   type SameEditOffer,
 } from "./lib/sameEdits.ts";
@@ -330,7 +330,6 @@ import {
   type ResolvedDraft,
 } from "./lib/drafts.ts";
 import {
-  addSameEditMark,
   closeNoteForm,
   adoptPanelLayout,
   beginLineSelection,
@@ -340,7 +339,9 @@ import {
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
-  dropSameEditMarks,
+  dropSameEdits,
+  noteSameEditsMarked,
+  seekSameEdits,
   editDraftKey,
   effectiveContext,
   expandThread,
@@ -2242,10 +2243,6 @@ const queueCheck = <
             needAll(pr, at);
           }
         }
-        dropSameEditsOf(
-          pr,
-          [...verdicts].filter(([, on]) => !on).map(([path]) => path),
-        );
         landed(answer, writeToken);
       } else {
         if (outcome.kind !== "committed") settleServerUndoWrite(stackEntry, null);
@@ -2281,10 +2278,10 @@ const setReviewedFor = (
   let advanceOnAnswer = false;
 
   const { base, head } = scopeRevs(cached, scope);
-  const source =
+  const noteMarked =
     reviewed && base !== null
-      ? editSource(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
-      : null;
+      ? offerSameEdits(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
+      : undefined;
 
   // Every check is sent: whether it has anything to write is the server's
   // to decide, and its answer names what a standing entry still blocks
@@ -2308,7 +2305,7 @@ const setReviewedFor = (
       ),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
-      if (source !== null) lookForSameEdits(source, result);
+      noteMarked?.(result);
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
       // cleared), while the reviewer is still on it.
@@ -2794,7 +2791,6 @@ export const undoLastReview = async (
           }
           return;
         }
-        dropSameEditMarks(({ prKey }) => prKey === pr.locator);
         if (targetTransactionId !== undefined) {
           withdrawUndo(pr, targetTransactionId);
         } else if (!quiet) {
@@ -4997,10 +4993,6 @@ export const batchSetMarks = async (
             needAll(pr, at);
           }
         }
-        dropSameEditsOf(
-          pr,
-          changes.filter(({ on }) => !on).map(({ path }) => path),
-        );
         options?.accepted?.(res, (text) => {
           if (!isActive(pr) || !isNewestUndo(stackEntry)) return;
           offerUndo(pr, text, res.transactionId, { token: writeToken });
@@ -5070,19 +5062,17 @@ const writeToggle = async (
 ): Promise<void> => {
   const { pr, scope } = useUi.getState();
   const { path, revs } = model;
-  const source =
+  const noteMarked =
     pr !== null && on && revs
-      ? editSource(pr, {
+      ? offerSameEdits(pr, {
           scope: model.scope ?? scope,
           path,
           lines: changes,
           revs,
           mode: modeOf(useUi.getState()),
         })
-      : null;
-  await writeOn(model, changes, (answer) => {
-    if (source !== null) lookForSameEdits(source, answer);
-  });
+      : undefined;
+  await writeOn(model, changes, noteMarked);
 };
 
 /**
@@ -5176,64 +5166,54 @@ export const toggleHunkMark = async (
   await writeToggle(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }));
 };
 
-/** What a mark made now is made on, for `lookForSameEdits` once it has landed. */
-const editSource = (
+/**
+ * Has the other places with the same edit offered, for a mark that is made now: from here on, so
+ * that a view left before the mark lands offers nothing. The mark's answer goes to what it returns.
+ */
+const offerSameEdits = (
   pr: PrLocated,
   mark: Pick<EditSource, "scope" | "path" | "lines" | "revs" | "mode">,
-): EditSource | null => {
+): ((answer: Pick<MarkBatchResponse, "transactionId" | "epoch">) => void) | undefined => {
   const session = getSessionFor(pr);
   const resolution = session === undefined ? "" : viewResolutionOf(session, mark.scope);
-  if (resolution === "") return null;
-  const snapshotId = getNormalizedPin(pr);
-  return {
+  if (session === undefined || resolution === "") return undefined;
+  const source: EditSource = {
     ...mark,
     prKey: pr.locator,
     binding: captureWriteBinding(pr.locator),
-    snapshotId,
+    snapshotId: getNormalizedPin(pr),
     resolution,
+    epoch: session.stamp.epoch,
+    isMarked: false,
   };
-};
-
-/** After a mark that wrote something: has the other places looked for that have the same edit. */
-const lookForSameEdits = (
-  source: EditSource,
-  { transactionId, at, epoch }: Pick<MarkBatchResponse, "transactionId" | "at" | "epoch">,
-): void => {
-  if (transactionId !== "") addSameEditMark({ ...source, at, epoch, isOffered: false });
-};
-
-/** Lines of `paths` were unmarked: what marking them offered goes with it. */
-const dropSameEditsOf = (pr: PrLocated, paths: readonly string[]): void => {
-  if (paths.length === 0) return;
-  const unmarked = new Set(paths);
-  dropSameEditMarks(({ prKey, path }) => prKey === pr.locator && unmarked.has(path));
+  seekSameEdits(source);
+  return ({ transactionId, epoch }) => {
+    if (transactionId !== "" && epoch === source.epoch) noteSameEditsMarked(source);
+  };
 };
 
 /**
  * Marks every place of `offer`, the one its button was drawn from: one write, which one Undo
- * takes back. Nothing is written once it is not what the page would offer now.
+ * takes back. Nothing is written while it is not what the page would offer now.
  */
-export const markSameEdits = async ({
-  marked,
-  revision,
-  answer: { revs, same },
-}: SameEditOffer): Promise<void> => {
+export const markSameEdits = async (offer: SameEditOffer): Promise<void> => {
   const state = useUi.getState();
-  const { pr, sameEditMarks: marks } = state;
-  const session = pr === null ? undefined : getSessionFor(pr);
-  dropSameEditMarks();
-  const isCurrent =
-    pr !== null &&
-    marks.some(({ at }) => at === marked.at) &&
-    isStillShown(marked, state, session) &&
-    reviewRevisionOf(session, pendingFor(pr), marks) === revision;
-  if (!isCurrent) return;
+  const { pr } = state;
+  if (pr === null || state.sameEdits.offer !== offer) return;
+  const session = getSessionFor(pr);
+  const {
+    source,
+    answer: { revs, same },
+  } = offer;
+  if (!isStillShown(source, state, session)) return;
+  if (settledRevisionOf(session, pendingFor(pr)) !== offer.revision) return;
+  dropSameEdits();
   try {
     await batchSetMarks(sameEditChanges(same), {
-      scope: marked.scope,
+      scope: source.scope,
       expectedBase: revs.left,
       expectedHead: revs.right,
-      mode: marked.mode,
+      mode: source.mode,
       accepted: ({ transactionId }, showUndo) => {
         if (transactionId === "") return;
         showUndo(`Marked ${plural(same.length, "place", "places")} reviewed`);
@@ -5251,21 +5231,19 @@ const isInFolderShown = (path: string): boolean => {
 };
 
 /**
- * Goes to a place with the same edit, at its first changed line; a file the open folder does not
- * show is opened by itself. Settles once the line is on screen.
+ * Goes to a place with the same edit, at a line of it that is drawn; a file the open folder does
+ * not show is opened by itself. Settles once the line is on screen.
  */
 export const goToSameEdit = async (
   scope: string,
-  { path, before, after }: SameEditPlace,
+  { path, at: { side, line } }: SameEditPlace,
 ): Promise<void> => {
-  const line = after?.start ?? before?.start;
-  if (line === undefined) return;
   await jump(
     () => ({
       kind: "diff",
       scope,
       path,
-      target: { kind: "line", side: after ? "RIGHT" : "LEFT", line },
+      target: { kind: "line", side, line },
       folderMode: isInFolderShown(path) ? "keep" : "single-file",
     }),
     { waitForAck: true },

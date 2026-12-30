@@ -1,12 +1,19 @@
 /** Where else a view has the edit just marked: `GET same-edits` over the diff the marks read. */
 
-import type { LineRange, SameEditsPayload, Side, WhitespaceMode } from "@purr/api-types";
+import type {
+  LineRange,
+  SameEditPlace,
+  SameEditsPayload,
+  Side,
+  WhitespaceMode,
+} from "@purr/api-types";
 import {
   changedLinesOf,
   fileKeyOf,
   projectMarks,
   scopeDiffFailed,
   scopeDiffLoad,
+  type DiffFileInput,
 } from "./marks.ts";
 import type { Session } from "./review.ts";
 import { requireLine } from "./routeReads.ts";
@@ -14,10 +21,12 @@ import {
   commonSwaps,
   compareEdit,
   editsOf,
-  markedOf,
+  linesOf,
   placeOf,
   swapList,
   type Edit,
+  type EditLine,
+  type SideLine,
 } from "./sameEdit.ts";
 import { BadRequest } from "./scope.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
@@ -42,18 +51,13 @@ export const sideRangesOf = (raw: string): SideRange[] =>
     return { side: side === "LEFT" ? "LEFT" : "RIGHT", start, end };
   });
 
-const NO_LINES: ReturnType<typeof changedLinesOf> = { add: new Set(), del: new Set() };
+type IsLine = (line: SideLine) => boolean;
 
-const linesOf = (range: LineRange | null): number[] =>
-  range === null
-    ? []
-    : Array.from({ length: range.end - range.start + 1 }, (_, i) => range.start + i);
-
-const isAllIn = (range: LineRange | null, lines: ReadonlySet<number> | undefined): boolean => {
-  if (range === null) return true;
-  for (let line = range.start; line <= range.end; line++) if (!lines?.has(line)) return false;
-  return true;
-};
+/** Whether a line is among those of its side. */
+const isAmong =
+  (left: ReadonlySet<number> | undefined, right: ReadonlySet<number> | undefined): IsLine =>
+  ({ side, line }) =>
+    (side === "LEFT" ? left : right)?.has(line) === true;
 
 export const sameEditsFor = async (
   session: Session,
@@ -69,60 +73,79 @@ export const sameEditsFor = async (
   const { scope, path, lines, mode, signal } = asked;
   const revs = { left: scope.left, right: scope.right };
   const none: SameEditsPayload = { revs, swaps: [], same: [], near: [] };
+  const filesOf = async (whitespace: WhitespaceMode) => {
+    const load = await scopeDiffLoad(session, { base: revs.left, head: revs.right }, whitespace);
+    if (scopeDiffFailed(load)) throw new Error(`git diff failed for ${revs.left}..${revs.right}`);
+    return load.files;
+  };
   // Whitespace as it is, whatever the view hides: a line that is also indented is another edit.
-  const revsAsked = { base: revs.left, head: revs.right };
-  const load = await scopeDiffLoad(session, revsAsked, "shown");
-  if (scopeDiffFailed(load)) throw new Error(`git diff failed for ${revs.left}..${revs.right}`);
-  const marked = load.files.find((file) => (file.path ?? file.oldPath) === path);
+  const files = await filesOf("shown");
+  const marked = files.find((file) => (file.path ?? file.oldPath) === path);
   if (marked === undefined) return none;
-  const isAsked = (at: "before" | "after", line: number): boolean =>
-    lines === null ||
-    lines.some(
-      ({ side, start, end }) =>
-        side === (at === "before" ? "LEFT" : "RIGHT") && start <= line && line <= end,
-    );
-  // Only what is marked says what the edit is: the lines beside it may do something else.
-  const swaps = commonSwaps(editsOf(marked).flatMap((edit) => markedOf(edit, isAsked).part ?? []));
-  if (swaps === null) return none;
+  const inView =
+    mode === "shown"
+      ? null
+      : new Map((await filesOf(mode)).map((file) => [fileKeyOf(file), file] as const));
+  /**
+   * Says which lines of an edit in `file` the view draws. The others, where all that changes is
+   * whitespace it hides, nobody has seen or marked there: they count for nothing.
+   */
+  const drawnIn = (file: DiffFileInput): ((edit: Edit) => EditLine[]) => {
+    if (inView === null) return (edit) => linesOf(edit, () => true);
+    const drawn = inView.get(fileKeyOf(file));
+    const { add, del } = drawn ? changedLinesOf(drawn) : {};
+    return (edit) => linesOf(edit, isAmong(del, add));
+  };
 
   const covered = await projectMarks(session, scope, mode);
-  const isReviewed = ({ path: at, before, after }: Edit): boolean => {
-    const file = covered.get(at);
-    return isAllIn(before, file?.oldLines) && isAllIn(after, file?.newLines);
-  };
-  // Lines the view hides, as whitespace is all that changes in them, no mark made in it covers.
-  const hidden = mode === "hidden" ? await scopeDiffLoad(session, revsAsked, mode) : null;
-  const drawn = new Map(hidden?.files.map((file) => [fileKeyOf(file), file]));
-  const found = { same: [] as Edit[], near: [] as Edit[] };
+  const reviewedIn = (at: string): IsLine =>
+    isAmong(covered.get(at)?.oldLines, covered.get(at)?.newLines);
+  const isAsked: IsLine = ({ side, line }) =>
+    lines === null ||
+    lines.some((range) => range.side === side && range.start <= line && line <= range.end);
+  /** Whether the mark is on `line`, or on the one that stands for it. */
+  const isMarked = (line: EditLine): boolean =>
+    isAsked(line) || (line.twin !== null && isAsked(line.twin));
+
+  // Only what is marked says what the edit is: the lines beside it may do something else.
+  const seen = editsOf(marked).map((edit) => ({ edit, drawn: drawnIn(marked)(edit) }));
+  // A mark that was taken back since, or a part of it, offers nothing.
+  const isTakenBack = (line: EditLine): boolean => isAsked(line) && !reviewedIn(path)(line);
+  if (seen.some(({ drawn }) => drawn.some(isTakenBack))) return none;
+  const swaps = commonSwaps(
+    seen.map(({ edit, drawn }) => {
+      const pairs = drawn.filter((line) => line.twin !== null && isMarked(line));
+      const textsOn = (on: Side): string[] =>
+        pairs.filter(({ side }) => side === on).map(({ text }) => text);
+      return { ...edit, removed: textsOn("LEFT"), added: textsOn("RIGHT") };
+    }),
+  );
+  if (swaps === null) return none;
+
+  const found = { same: [] as SameEditPlace[], near: [] as SameEditPlace[] };
   const names = swapList(swaps).map(({ from }) => from);
-  const isMarked = (edit: Edit): boolean => edit.path === path && markedOf(edit, isAsked).isWhole;
-  for (const [index, file] of load.files.entries()) {
+  for (const [index, file] of files.entries()) {
     if (index % FILES_AT_ONCE === FILES_AT_ONCE - 1) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     signal?.throwIfAborted();
-    const drawnFile = drawn.get(fileKeyOf(file));
-    const { add, del } = drawnFile ? changedLinesOf(drawnFile) : NO_LINES;
-    const isDrawnFor = (kind: "same" | "near", { before, after }: Edit): boolean =>
-      hidden === null ||
-      (kind === "same"
-        ? isAllIn(before, del) && isAllIn(after, add)
-        : linesOf(before).some((line) => del.has(line)) ||
-          linesOf(after).some((line) => add.has(line)));
+    const drawnOf = drawnIn(file);
     for (const edit of editsOf(file)) {
       // Most edits have none of the names: that is told without cutting them into words.
       if (!edit.removed.some((line) => names.some((name) => line.includes(name)))) continue;
-      if (isMarked(edit) || isReviewed(edit)) continue;
+      const drawn = drawnOf(edit);
+      const goal = drawn.find(({ side }) => side === "RIGHT") ?? drawn[0];
+      if (goal === undefined) continue;
+      const isReviewed = reviewedIn(edit.path);
+      if (drawn.every((line) => isReviewed(line) || (edit.path === path && isMarked(line)))) {
+        continue;
+      }
       const kind = compareEdit(edit, swaps);
       if (kind === null || found[kind].length >= MAX_SAME_EDITS) continue;
-      if (!isDrawnFor(kind, edit)) continue;
-      found[kind].push(edit);
+      // A mark in this view covers the drawn lines only: the place would stay open.
+      if (kind === "same" && drawn.length < edit.removed.length + edit.added.length) continue;
+      found[kind].push(placeOf(edit, goal));
     }
   }
-  return {
-    revs,
-    swaps: swapList(swaps),
-    same: found.same.map(placeOf),
-    near: found.near.map(placeOf),
-  };
+  return { revs, swaps: swapList(swaps), ...found };
 };

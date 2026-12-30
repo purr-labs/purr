@@ -16,7 +16,7 @@ import {
 import { plainQuery } from "@purr/search-query";
 
 import {
-  makeMarkedEdit,
+  makeEditSource,
   fixtureRef,
   makeRangeView,
   makeSearchResponse,
@@ -201,7 +201,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       {
         name: "sameEditsQuery",
         route: "GET same-edits",
-        def: sameEditsQuery(makeMarkedEdit(), 1),
+        def: sameEditsQuery(makeEditSource(), 1),
       },
       {
         name: "bulkDiffQuery",

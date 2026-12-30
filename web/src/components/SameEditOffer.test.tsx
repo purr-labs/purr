@@ -25,7 +25,7 @@ import {
   fixtureRef,
   makeCommit,
   makeFile,
-  makeMarkedEdit,
+  makeEditSource,
   makeSession,
   resetUi,
   scopeFixturePrTo,
@@ -41,17 +41,18 @@ const { summary } = makeSession();
 const place = (
   path: string,
   line: number,
-  now = `getAccount(${String(line)});`,
+  text = `getAccount(${String(line)});`,
 ): SameEditPlace => ({
   path,
   before: { start: line, end: line },
   after: { start: line + 1, end: line + 1 },
-  was: `getUser(${String(line)});`,
-  now,
+  at: { side: "RIGHT", line: line + 1, text },
 });
 
 const PLACES = [place("src/a.ts", 3), place("src/a.ts", 9), place("src/b.ts", 4), place(PATH, 40)];
 const NEAR = [place("src/c.ts", 7, "getAccount(7, true);")];
+
+const OTHER = [place("src/new.ts", 1), place("src/new.ts", 5), place("src/new.ts", 9)];
 
 const answerOf = (overrides: Partial<SameEditsPayload> = {}): SameEditsPayload => ({
   revs: { left: "base-sha", right: "head-sha" },
@@ -143,6 +144,8 @@ const showTable = (coverage: Partial<Coverage> = {}): void => {
     titlesOld: new Map(),
   });
 };
+
+const NOTHING = { newest: null, offer: null };
 
 const panel = (): HTMLElement | null =>
   screen.queryByRole("region", { name: "The same change in other places" });
@@ -335,7 +338,7 @@ describe("SameEditOffer", () => {
     await offered();
     act(move);
     await waitFor(() => expect(panel()).toBeNull());
-    await waitFor(() => expect(useUi.getState().sameEditMarks).toEqual([]));
+    await waitFor(() => expect(useUi.getState().sameEdits).toEqual(NOTHING));
   });
 
   it("makes no offer for versions the reader has left", async () => {
@@ -347,12 +350,13 @@ describe("SameEditOffer", () => {
     answer.resolve(answerOf());
     await settle();
     expect(panel()).toBeNull();
-    expect(useUi.getState().sameEditMarks).toEqual([]);
+    expect(useUi.getState().sameEdits).toEqual(NOTHING);
   });
 
   it("goes with the mark an Undo takes back", async () => {
     act(toggleReviewed);
     await offered();
+    serve(() => answerOf({ swaps: [], same: [], near: [] }));
     await act(() => undoLastReview());
     await waitFor(() => expect(panel()).toBeNull());
   });
@@ -385,7 +389,6 @@ describe("SameEditOffer", () => {
   });
 
   /** The edit of `src/b.ts` is found in other places than the first's, once `second` is resolved. */
-  const OTHER = [place("src/new.ts", 1), place("src/new.ts", 5), place("src/new.ts", 9)];
   const servingTwo = (second: Promise<void>): void =>
     serve(async (url) => {
       if (!url.includes("path=src%2Fb.ts")) return answerOf();
@@ -426,9 +429,13 @@ describe("SameEditOffer", () => {
   it("writes nothing for an offer the page would not make now", async () => {
     act(toggleReviewed);
     await offered();
-    const marked = useUi.getState().sameEditMarks[0]!;
-    await act(() => markSameEdits({ marked, revision: marked.at - 1, answer: answerOf() }));
-    await act(() => markSameEdits({ marked: makeMarkedEdit(), revision: 1, answer: answerOf() }));
+    const { offer } = useUi.getState().sameEdits;
+    await act(() => markSameEdits({ ...offer!, answer: answerOf({ same: OTHER }) }));
+    await act(() =>
+      markSameEdits({ source: makeEditSource(), revision: 2, answer: answerOf({ same: OTHER }) }),
+    );
+    act(() => seedSession(queryClient, fixtureRef, session({ stamp: { epoch: 1, revision: 9 } })));
+    await act(() => markSameEdits(offer!));
     expect(sent("/marks/batch")).toEqual([]);
   });
 
@@ -469,7 +476,7 @@ describe("SameEditOffer", () => {
     answer.resolve();
     await settle();
     expect(sent("/same-edits")).toEqual([]);
-    expect(useUi.getState().sameEditMarks).toEqual([]);
+    expect(useUi.getState().sameEdits).toEqual(NOTHING);
   });
 
   it("offers nothing that was found in other versions than the mark was made on", async () => {
@@ -489,7 +496,7 @@ describe("SameEditOffer", () => {
       seedSession(queryClient, fixtureRef, session());
       act(toggleReviewed);
       await offered();
-      const [marked] = useUi.getState().sameEditMarks;
+      const { offer } = useUi.getState().sameEdits;
       act(() => {
         queryClient.setQueryData(actingKey(fixtureRef), (acting: object | undefined) => ({
           ...acting,
@@ -497,7 +504,8 @@ describe("SameEditOffer", () => {
         }));
       });
       await waitFor(() => expect(panel()).toBeNull());
-      await act(() => markSameEdits({ marked: marked!, revision: marked!.at, answer: answerOf() }));
+      act(() => useUi.setState({ sameEdits: { newest: null, offer } }));
+      await act(() => markSameEdits(offer!));
       expect(sent("/marks/batch")).toEqual([]);
     } finally {
       uninstall();
@@ -534,6 +542,140 @@ describe("SameEditOffer", () => {
     await waitFor(() => expect(sent("/marks/batch")).toHaveLength(1));
     expect(sent("/reviewed").map(({ body }) => body.mode)).toEqual(["shown", "shown", "shown"]);
     expect(sent("/marks/batch")[0]!.body.mode).toBe("shown");
+  });
+
+  const requestsOf = (): (string | null)[] =>
+    sent("/same-edits").map(({ url }) => new URL(url, "http://purr.test").searchParams.get("path"));
+
+  it("asks once about each mark, however long the answers take", async () => {
+    const answers = Promise.withResolvers<void>();
+    serve(async () => {
+      await answers.promise;
+      return answerOf();
+    });
+    for (const [index, path] of [PATH, "src/a.ts", "src/b.ts"].entries()) {
+      await act(() => setReviewed(path, true));
+      await waitFor(() => expect(sent("/same-edits")).toHaveLength(index + 1));
+    }
+    answers.resolve();
+    await offered();
+    expect(requestsOf()).toEqual([PATH, "src/a.ts", "src/b.ts"]);
+  });
+
+  it("asks about the newest of the marks that are sent together, and only once", async () => {
+    const first = Promise.withResolvers<void>();
+    held = { route: "/reviewed", until: first.promise };
+    act(() => {
+      for (const path of [PATH, "src/a.ts", "src/b.ts"]) void setReviewed(path, true);
+    });
+    await settle();
+    expect(sent("/same-edits")).toEqual([]);
+    first.resolve();
+    await offered();
+    expect(requestsOf()).toEqual(["src/b.ts"]);
+  });
+
+  it("asks about the offer on screen again only once a later mark makes none", async () => {
+    act(toggleReviewed);
+    await offered();
+    const second = Promise.withResolvers<void>();
+    serve(async (url) => {
+      if (!url.includes("path=src%2Fb.ts")) return answerOf({ same: PLACES.slice(0, 3) });
+      await second.promise;
+      return answerOf({ same: [] });
+    });
+    await act(() => setReviewed("src/b.ts", true));
+    await waitFor(() => expect(sent("/same-edits")).toHaveLength(2));
+    // What is left of the offer is not known: it stays in place, and marks nothing.
+    expect(button("Mark all reviewed")).toHaveProperty("disabled", true);
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    expect(await screen.findByText(/is in 3 other places/)).toBeTruthy();
+    expect(button("Mark all reviewed")).toHaveProperty("disabled", false);
+    await settle();
+    expect(requestsOf()).toEqual([PATH, "src/b.ts", PATH]);
+  });
+
+  it("marks nothing while the mark it came from is being undone", async () => {
+    act(toggleReviewed);
+    await offered();
+    const answer = Promise.withResolvers<void>();
+    held = { route: "/review/undo", until: answer.promise };
+    act(() => void undoLastReview());
+    await waitFor(() => expect(sent("/review/undo")).toHaveLength(1));
+    expect(button("Mark all reviewed")).toHaveProperty("disabled", true);
+    fireEvent.click(button("Mark all reviewed"));
+    // A press that was under way is stopped where it is acted on, too.
+    await act(() => markSameEdits(useUi.getState().sameEdits.offer!));
+    serve(() => answerOf({ swaps: [], same: [], near: [] }));
+    answer.resolve();
+    await waitFor(() => expect(panel()).toBeNull());
+    expect(sent("/marks/batch")).toEqual([]);
+  });
+
+  it("marks nothing for a press during which its file is unchecked", async () => {
+    act(toggleReviewed);
+    await offered();
+    const pressed = button("Mark all reviewed");
+    fireEvent.pointerDown(pressed);
+    fireEvent.mouseDown(pressed);
+    const answer = Promise.withResolvers<void>();
+    held = { route: "/reviewed", until: answer.promise };
+    act(() => void setReviewed(PATH, false));
+    fireEvent.mouseUp(pressed);
+    fireEvent.click(pressed);
+    serve(() => answerOf({ swaps: [], same: [], near: [] }));
+    answer.resolve();
+    await waitFor(() => expect(panel()).toBeNull());
+    expect(sent("/marks/batch")).toEqual([]);
+  });
+
+  it("stays through an unmark of other lines of its file", async () => {
+    showTable({ coveredNew: new Set([3]), coveredOld: new Set([3]) });
+    act(() => void setReviewed(PATH, true));
+    await offered();
+    await act(toggleCurrentHunkReviewed);
+    expect(sent("/marks/batch")[0]!.body.changes[0].on).toBe(false);
+    await waitFor(() => expect(requestsOf()).toEqual([PATH, PATH]));
+    await waitFor(() => expect(button("Mark all reviewed")).toHaveProperty("disabled", false));
+  });
+
+  it("does not come back with a scope that was left before the mark had landed", async () => {
+    const first = Promise.withResolvers<void>();
+    held = { route: "/reviewed", until: first.promise };
+    act(toggleReviewed);
+    await waitFor(() => expect(sent("/reviewed")).toHaveLength(1));
+    act(() => useUi.setState({ scope: "c1oid0000000000" }));
+    act(() => useUi.setState({ scope: "head" }));
+    first.resolve();
+    await settle();
+    expect(sent("/same-edits")).toEqual([]);
+    expect(panel()).toBeNull();
+  });
+
+  it("goes to the line of a place that the view draws", async () => {
+    const nine = { start: 1, end: 9 };
+    const drawn = (path: string, goal: SameEditPlace["at"]): SameEditPlace => ({
+      path,
+      before: nine,
+      after: nine,
+      at: goal,
+    });
+    const near = [
+      drawn("src/a.ts", { side: "RIGHT", line: 9, text: "call(ABC, 2);" }),
+      drawn("src/b.ts", { side: "LEFT", line: 7, text: "drop(AB);" }),
+    ];
+    serve(() => answerOf({ near }));
+    act(toggleReviewed);
+    await offered();
+    fireEvent.click(button("Look"));
+    fireEvent.click(button(/^9.*call\(ABC, 2\);$/));
+    expect(useUi.getState()).toMatchObject({ path: "src/a.ts", focusLine: "RIGHT:9" });
+    fireEvent.click(button("Look"));
+    fireEvent.click(button(/^7.*drop\(AB\);$/));
+    expect(useUi.getState()).toMatchObject({ path: "src/b.ts", focusLine: "LEFT:7" });
   });
 
   it("never shows places found before a later mark", async () => {
@@ -668,9 +810,8 @@ describe("SameEditOffer", () => {
     const rows = render(
       <table>
         <tbody>
-          <tr data-line-key="LEFT:4" data-testid="row" />
           <tr data-line-key="RIGHT:5" data-testid="row" />
-          <tr data-line-key="LEFT:3" data-testid="row" />
+          <tr data-line-key="RIGHT:4" data-testid="row" />
         </tbody>
       </table>,
     );

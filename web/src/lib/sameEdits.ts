@@ -11,7 +11,7 @@ import type { PendingReview } from "./pendingReview.ts";
 import { viewResolutionOf } from "./scope.ts";
 import { modeOf } from "./whitespaceMode.ts";
 
-/** What a mark is made on, taken when it is made: its answer may find the reader elsewhere. */
+/** A mark whose edit may be in other places too, and what it is made on, taken when it is made. */
 export interface EditSource {
   prKey: string;
   /** Whose review it is. */
@@ -20,87 +20,79 @@ export interface EditSource {
   scope: string;
   snapshotId: string;
   resolution: string;
+  epoch: number;
   revs: { left: string; right: string };
   mode: WhitespaceMode;
   path: string;
   /** The lines marked; null for the whole file. */
   lines: readonly MarkChange[] | null;
-}
-
-/** A mark that landed, whose edit may be in other places too. */
-export interface MarkedEdit extends EditSource {
-  /** The review's revision after it. */
-  at: number;
-  epoch: number;
-  /** Whether its places are on offer: they stay so while any is left. */
-  isOffered: boolean;
+  /** Whether the server has taken it: only then are its places looked for. */
+  isMarked: boolean;
 }
 
 /**
- * The other places with the edit of `marked`, as the server found them at one revision of the
+ * The other places with the edit of `source`, as the server found them at one revision of the
  * review. It never changes: what no longer holds is taken away, and another one may come.
  */
 export interface SameEditOffer {
-  marked: MarkedEdit;
+  source: EditSource;
   revision: number;
   answer: SameEditsPayload;
+}
+
+/** All there is of it at one time. */
+export interface SameEdits {
+  /** The newest mark, until it is known whether its places make an offer. */
+  newest: EditSource | null;
+  /** The offer on screen. */
+  offer: SameEditOffer | null;
 }
 
 /** Fewer places than this are marked by hand as fast as an offer is read. */
 export const MIN_SAME_EDITS = 3;
 
-/** Whether what `marked` was made on is still what the reader has on screen, as the same reviewer. */
+/** Whether what `source` was made on is still what the reader has on screen, as the same reviewer. */
 export const isStillShown = (
-  marked: MarkedEdit,
+  source: EditSource,
   state: Pick<UiState, "pr" | "scope" | "activeCommit" | "hideWhitespace">,
   session: SessionPayload | undefined,
 ): boolean =>
   session !== undefined &&
   state.activeCommit === null &&
-  state.pr?.locator === marked.prKey &&
-  state.scope === marked.scope &&
-  modeOf(state) === marked.mode &&
-  (session.snapshotId ?? "unbound") === marked.snapshotId &&
-  viewResolutionOf(session, marked.scope) === marked.resolution &&
-  session.stamp.epoch === marked.epoch &&
-  marked.binding.current();
-
-/** The newest revision of the review that is known here: what is offered was found at that one. */
-export const reviewRevisionOf = (
-  session: SessionPayload | undefined,
-  pending: readonly PendingReview[],
-  marks: readonly MarkedEdit[],
-): number =>
-  Math.max(
-    session?.stamp.revision ?? 0,
-    ...pending.map(({ ack }) => ack?.at ?? 0),
-    ...marks.map(({ at }) => at),
-  );
+  state.pr?.locator === source.prKey &&
+  state.scope === source.scope &&
+  modeOf(state) === source.mode &&
+  (session.snapshotId ?? "unbound") === source.snapshotId &&
+  viewResolutionOf(session, source.scope) === source.resolution &&
+  session.stamp.epoch === source.epoch &&
+  source.binding.current();
 
 /**
- * The offer to show for `marks`, newest first, by what the server answered for each: a newer
- * mark's before an older one's, and none while a newer one's answer is out. `spent` are the marks
- * that make no offer, or whose offer a newer one replaces.
+ * The newest revision of the review that is known here; null while a write is out, as then
+ * nobody can say what is reviewed.
  */
-export const chooseOffer = (
-  marks: readonly MarkedEdit[],
-  answers: readonly { isPending: boolean; data: SameEditsPayload | undefined }[],
+export const settledRevisionOf = (
+  session: SessionPayload | undefined,
+  pending: readonly PendingReview[],
+): number | null =>
+  pending.some(({ ack }) => ack === undefined)
+    ? null
+    : Math.max(session?.stamp.revision ?? 0, ...pending.map(({ ack }) => ack?.at ?? 0));
+
+/** What `answer` offers for `source`; null for fewer than `least` places. */
+export const offerOf = (
+  source: EditSource,
   revision: number,
-): { offer: SameEditOffer | null; spent: readonly MarkedEdit[] } => {
-  for (const [index, marked] of marks.entries()) {
-    const { isPending, data } = answers[index]!;
-    if (isPending) return { offer: null, spent: marks.slice(0, index) };
-    // Found in other versions than the mark was made on: another edit may be in its lines.
-    const isOfMark = data?.revs.left === marked.revs.left && data.revs.right === marked.revs.right;
-    if (isOfMark && data.same.length >= (marked.isOffered ? 1 : MIN_SAME_EDITS)) {
-      return {
-        offer: { marked, revision, answer: data },
-        spent: marks.filter((other) => other !== marked),
-      };
-    }
-  }
-  return { offer: null, spent: marks };
-};
+  answer: SameEditsPayload | undefined,
+  least: number,
+): SameEditOffer | null =>
+  answer !== undefined &&
+  // Found in other versions than the mark was made on: another edit may be in its lines.
+  answer.revs.left === source.revs.left &&
+  answer.revs.right === source.revs.right &&
+  answer.same.length >= least
+    ? { source, revision, answer }
+    : null;
 
 /** The marks that cover every changed line of `places`, on both sides. */
 export const sameEditChanges = (places: readonly SameEditPlace[]): MarkChange[] =>
