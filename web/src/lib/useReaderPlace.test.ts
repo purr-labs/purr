@@ -565,6 +565,18 @@ describe("useReaderPlace", () => {
       expect(topOf(60)).toBe(before);
     });
 
+    it("does not read the lines that what is above the pane covers now, one by one", () => {
+      const readsFor = (by: number): number => {
+        const { result, reads, resizeTo } = layOut(1000);
+        resizeTo(500 - by);
+        const before = reads.lines;
+        result.current.shift(by);
+        return reads.lines - before;
+      };
+      // The pane reads the lines it still shows: the more are covered, the fewer these are.
+      expect(readsFor(400)).toBeLessThan(readsFor(20));
+    });
+
     it("asks for room at the document's end for the text to stay", () => {
       const { result } = layOut(2400);
       const makeRoom = vi.fn();

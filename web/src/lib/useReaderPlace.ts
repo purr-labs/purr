@@ -29,6 +29,7 @@ import {
   STICKY_TOLERANCE_PX,
   stickyTopEdge,
   type CapturedContext,
+  type VisibleAnchor,
 } from "./panels.ts";
 import {
   INITIAL_PLACE,
@@ -143,7 +144,8 @@ const effectiveAnchorOffsetTop = (
 
 /**
  * How far down its document the first line of `place` moved that can still be seen where it was,
- * `shift` below its offset. `top` is what the pane was scrolled by with that place.
+ * `shift` below its offset. `top` is what the pane was scrolled by with that place. The heads over
+ * the lines are measured once, and then the one line.
  */
 const movedBelow = (
   root: HTMLElement,
@@ -151,17 +153,25 @@ const movedBelow = (
   shift: number,
 ): number => {
   const pane = root.getBoundingClientRect();
-  let moved = 0;
-  for (const { key, sectionPath, offsetTop } of place.anchors) {
-    if (offsetTop + shift >= pane.height) continue;
-    const line = queryLineElement(root, key, sectionPath);
+  const elementOf = ({ key, sectionPath }: VisibleAnchor): HTMLElement | null =>
+    queryLineElement(root, key, sectionPath);
+  const inPane = place.anchors.filter(
+    ({ offsetTop }) => offsetTop + shift >= 0 && offsetTop + shift < pane.height,
+  );
+  const under = inPane.map(elementOf).find((line) => line !== null);
+  if (!under) return 0;
+  const heads = stickyTopEdge(under.closest("[data-section-path]") ?? root, pane, under) - pane.top;
+  const isClear = ({ offsetTop }: VisibleAnchor): boolean =>
+    offsetTop + shift >= heads - STICKY_TOLERANCE_PX;
+  for (const anchor of [...inPane.filter(isClear), ...inPane]) {
+    const line = elementOf(anchor);
     if (!line) continue;
-    moved = line.getBoundingClientRect().top - pane.top + root.scrollTop - (offsetTop + top);
-    const heads = stickyTopEdge(line.closest("[data-section-path]") ?? root, pane, line) - pane.top;
-    if (offsetTop + shift >= heads - STICKY_TOLERANCE_PX) break;
+    const { top: lineTop } = line.getBoundingClientRect();
+    const moved = lineTop - pane.top + root.scrollTop - (anchor.offsetTop + top);
+    // The pane scrolls by whole pixels.
+    return Math.abs(moved) < 1 ? 0 : moved;
   }
-  // The pane scrolls by whole pixels.
-  return Math.abs(moved) < 1 ? 0 : moved;
+  return 0;
 };
 
 export interface ReaderPlaceOptions {
