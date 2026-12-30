@@ -34,6 +34,7 @@ const pkgVersion: string = (() => {
 const NEEDS_FULL_WORKER = [
   "src/components/PrBrowser.browser.test.tsx",
   "src/components/WalkStop.browser.test.tsx",
+  "src/components/walk/StopPicture.browser.test.tsx",
   "src/components/walk/pictures/Picture.browser.test.tsx",
   "src/test/Scratch.test.tsx",
   "src/ui/Button/buttonRecipeCss.test.ts",

@@ -3,13 +3,7 @@
 // Show, the context, wrap, the split view and going between a stop and the whole file do above it
 // must not move it. The page is the real pane (`WalkStop.browserEntry.tsx`) with purr's styles.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
 import { dehydrate, QueryClient } from "@tanstack/react-query";
-import react from "@vitejs/plugin-react";
-import { build, type Rollup } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   ChangedSinceReviewEntry,
@@ -20,7 +14,6 @@ import type {
   Walkthrough,
 } from "@purr/api-types";
 
-import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -37,7 +30,7 @@ import {
   makeFile,
   makeSession,
 } from "../test/fixtures.tsx";
-import { generatePandaCss } from "../test/pandaCss.ts";
+import { openStopPage, type StopPage } from "../test/stopPage.ts";
 import type { headParts, Place } from "./WalkStop.browserEntry.tsx";
 import {
   makeWalkthrough,
@@ -47,8 +40,6 @@ import {
   walkStop,
 } from "../test/walkFixtures.ts";
 
-/** The web package; the suite runs from the repository root (`bun run test:web`). */
-const WEB = resolvePath("web");
 const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
 /** As long as names of files get. */
 const LONG = "src/components/conversation/PullRequestConversationThreadComposer.browser.test.tsx";
@@ -190,117 +181,19 @@ const UI: Partial<UiState> = {
   context: 3,
 };
 
-let chrome: ChromeClient;
-let server: Server | undefined;
-let sessionId = "";
-let profile = "";
-let url = "";
-let script = "";
-
-const evaluate = async <T,>(expression: string): Promise<T> => {
-  const res = await chrome.send<{
-    result?: { value?: T };
-    exceptionDetails?: { text: string; exception?: { description?: string } };
-  }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-  if (res.exceptionDetails) {
-    throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
-  }
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the expression's own value
-  return res.result?.value as T;
-};
-
-const call = <T,>(name: string, ...args: unknown[]): Promise<T> =>
-  evaluate<T>(`purrStopTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
+let page: StopPage;
+const call = <T,>(name: string, ...args: unknown[]): Promise<T> => page.call<T>(name, ...args);
 
 const mount = async (name = "mount", walk = STOPS, ui = UI, known: Known = {}): Promise<void> => {
-  await chrome.send("Page.navigate", { url }, sessionId);
-  const start = Date.now();
-  while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
-    if (Date.now() - start > 15_000) throw new Error(`${url} did not load`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  await evaluate(`${script}\n;globalThis.purrStopTest = purrStopTest; 0`);
+  await page.load();
   await call(name, seeded(walk, known), ui);
 };
 
 beforeAll(async () => {
-  const res = await build({
-    configFile: false,
-    root: WEB,
-    publicDir: false,
-    logLevel: "silent",
-    plugins: [
-      react(),
-      {
-        name: "scm-as-text",
-        enforce: "pre",
-        load: (id) =>
-          id.endsWith(".scm") ? `export default ${JSON.stringify(readFileSync(id, "utf8"))}` : null,
-      },
-    ],
-    resolve: {
-      alias: {
-        "styled-system": join(WEB, "styled-system"),
-        "@/ui": join(WEB, "src/ui/index.ts"),
-      },
-    },
-    define: {
-      "process.env.NODE_ENV": '"development"',
-      __PURR_PERF__: "false",
-      __PURR_VERSION__: '"test"',
-    },
-    build: {
-      write: false,
-      minify: false,
-      lib: {
-        entry: join(WEB, "src/components/WalkStop.browserEntry.tsx"),
-        formats: ["iife"],
-        name: "purrStopTest",
-        fileName: () => "entry.js",
-      },
-      rollupOptions: { output: { codeSplitting: false } },
-    },
-  });
-  const result = Array.isArray(res) ? res[0] : res;
-  if (!result || !("output" in result)) throw new Error("Expected a RollupOutput");
-  script = result.output.find((item): item is Rollup.OutputChunk => item.type === "chunk")!.code;
-
-  const sheet = (name: string, layer: string): string =>
-    `@layer ${layer} { ${readFileSync(join(WEB, "src/styles", name), "utf8")} }`;
-  // As web/src/styles/panda.css layers them.
-  const css = [
-    "@layer reset, base, tokens, recipes, utilities;",
-    sheet("reset.css", "reset"),
-    sheet("tokens.css", "tokens"),
-    sheet("families.css", "tokens"),
-    sheet("diff-canvas.css", "base"),
-    (await generatePandaCss()).css,
-  ].join("\n");
-  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><style>${css}</style></head><body></body></html>`;
-  // Served from loopback, a secure context as purr's own page is.
-  server = createServer((_, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(html);
-  });
-  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("The page has no port");
-  url = `http://127.0.0.1:${String(address.port)}/`;
-
-  const scratchRoot = process.env.PURR_TEST_SCRATCH ?? tmpdir();
-  mkdirSync(scratchRoot, { recursive: true });
-  profile = mkdtempSync(join(scratchRoot, "purr-walk-stop-"));
-  chrome = await ChromeClient.launch(profile);
-  ({ sessionId } = await chrome.createTarget());
-  await chrome.send("Page.enable", {}, sessionId);
-  await chrome.send("Runtime.enable", {}, sessionId);
+  page = await openStopPage();
 }, 240_000);
 
-afterAll(async () => {
-  await chrome?.close();
-  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-  if (profile) rmSync(profile, { recursive: true, force: true });
-});
+afterAll(() => page?.close());
 
 type HeadParts = ReturnType<typeof headParts>;
 
@@ -421,13 +314,8 @@ describe("the page of a walkthrough", () => {
     panels: [{ id: "main", path, dir: "", stop }],
   });
   const AT_LONG: Partial<UiState> = { ...UI, path: LONG, panels: at(LONG, "one") };
-  const widen = (width: number): Promise<unknown> =>
-    chrome.send(
-      "Emulation.setDeviceMetricsOverride",
-      { width, height: 800, deviceScaleFactor: 1, mobile: false },
-      sessionId,
-    );
-  afterAll(() => chrome.send("Emulation.clearDeviceMetricsOverride", {}, sessionId));
+  const widen = (width: number): Promise<unknown> => page.resize(width, 800);
+  afterAll(() => page.send("Emulation.clearDeviceMetricsOverride", {}));
 
   it.each([1360, 1024, 860])(
     "keeps the whole name of what its bar marks at %i px",

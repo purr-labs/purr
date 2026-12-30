@@ -9,7 +9,7 @@ import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
 import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { queryClient } from "../queryClient.ts";
 import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
-import { backToPlace, goToStep, walkViewNow } from "../walk.ts";
+import { backToPlace, choosePicture, goToStep, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
@@ -20,12 +20,24 @@ export const frames = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
 };
 
+/** Lines of any file, as long as it is asked for; nothing else is answered. */
+const answer = (url: string): Promise<Response> => {
+  const asked = new URL(url, location.href);
+  if (!asked.pathname.endsWith("/lines")) return new Promise(() => {});
+  const { path, rev, from = "1", to = "1" } = Object.fromEntries(asked.searchParams);
+  const lines = Array.from(
+    { length: Number(to) - Number(from) + 1 },
+    (_, index) => `const line = ${String(Number(from) + index)}; // as it is in ${path ?? ""}`,
+  );
+  return Promise.resolve(Response.json({ path, rev, from: Number(from), to: Number(to), lines }));
+};
+
 const showPage = async (
   state: DehydratedState,
   ui: Partial<UiState>,
   { page, style }: { page: ReactNode; style: string },
 ): Promise<void> => {
-  window.fetch = () => new Promise(() => {});
+  window.fetch = (input) => answer(typeof input === "string" ? input : "");
   hydrate(queryClient, state);
   useUi.setState(ui);
   document.body.innerHTML = `<div style="${style}"></div>`;
@@ -55,10 +67,12 @@ export const mountWalk = (state: DehydratedState, ui: Partial<UiState>): Promise
       <>
         {counted(<Sidebar />)}
         <div style={{ flex: "1", minWidth: 0, display: "flex", flexDirection: "column" }}>
-          {counted(<WalkHeader panelId="main" />)}
-          <BesideArea panelId="main">
-            <DiffPane panelId="main" />
-          </BesideArea>
+          <div style={{ flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column" }}>
+            {counted(<WalkHeader panelId="main" />)}
+            <BesideArea panelId="main">
+              <DiffPane panelId="main" />
+            </BesideArea>
+          </div>
           {counted(<GuideBar />)}
         </div>
       </>
@@ -325,3 +339,136 @@ export const foldFirst = async (): Promise<void> => {
   pane().querySelector<HTMLElement>("[data-section-head] button")!.click();
   await frames(12);
 };
+
+/** More of what the server has, once the page is there. */
+export const arrive = async (state: DehydratedState): Promise<void> => {
+  hydrate(queryClient, state);
+  await frames(12);
+};
+
+export const setTheme = (theme: "light" | "dark"): void => {
+  document.documentElement.dataset.theme = theme;
+};
+
+const buttonOf = (name: string): HTMLElement | undefined =>
+  [...document.querySelectorAll<HTMLElement>("button")].find(
+    (one) => one.textContent === name && one.closest("[inert]") === null,
+  );
+
+export const pressButton = async (name: string): Promise<void> => {
+  buttonOf(name)!.click();
+  await frames(12);
+};
+
+/** How far down the window the row of `place` is, whatever is over the pane. */
+export const onScreen = async (place: Place): Promise<number | null> => {
+  const top = await topOf(place);
+  return top === null ? null : top + paneTop();
+};
+
+const pictureRoot = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("[data-walk-header] [data-picture]");
+
+export interface PictureNow {
+  /** The name of the picture that can be seen; null while it is folded or hidden. */
+  name: string | null;
+  /** The line in the place of a folded one. */
+  line: string | null;
+  /** What the mark of the lines on screen says, and whether all of it can be seen. */
+  here: { words: string; inSight: boolean } | null;
+  /** How much of the panel the header takes. */
+  share: number;
+  /** What the head of each file says of it, by its path. */
+  files: Record<string, string>;
+  /** The scroll of the page, and the first of its stop. */
+  top: number;
+}
+
+export const pictureNow = (): PictureNow => {
+  const header = document.querySelector<HTMLElement>("[data-walk-header]")!;
+  const root = pictureRoot();
+  const isSeen = root !== null && root.closest("[inert]") === null;
+  const here = isSeen
+    ? (root.querySelector<HTMLElement>('button[aria-label*="you are here"]') ?? null)
+    : null;
+  const room = header.querySelector<HTMLElement>("[data-picture-room]");
+  return {
+    name: isSeen ? root.getAttribute("aria-label") : null,
+    line: header.querySelector("[data-walk-here]")?.textContent ?? null,
+    here: here && {
+      words: here.getAttribute("aria-label")!,
+      inSight: isInside(here, room) && isAcross(here, root!),
+    },
+    share: header.offsetHeight / header.parentElement!.clientHeight,
+    files: Object.fromEntries(
+      [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].map((section) => [
+        section.dataset.sectionPath!,
+        section.querySelector("[data-in-picture]")?.textContent ?? "",
+      ]),
+    ),
+    top: pane().scrollTop,
+  };
+};
+
+const isAcross = (one: HTMLElement, box: HTMLElement): boolean => {
+  const [its, view] = [one.getBoundingClientRect(), box.getBoundingClientRect()];
+  return its.left >= view.left - 0.5 && its.right <= view.right + 0.5;
+};
+
+/** The lit lines that can be seen, each as `path:line`: over the page while something is there. */
+const litInSight = (): string[] => {
+  const beside = document.querySelector<HTMLElement>("[data-walk-beside]");
+  if (beside !== null) {
+    return [...beside.querySelectorAll<HTMLElement>("[data-walk-peek]")].flatMap((peek) =>
+      [...peek.querySelectorAll<HTMLElement>("[data-excerpt-anchor]")]
+        .filter(
+          (row) => isInside(row, beside) && isInside(row, row.closest("table")!.parentElement),
+        )
+        .map((row) => {
+          const [old, now] = row.querySelectorAll("[data-excerpt-num]");
+          const number = (old?.textContent ?? "") || (now?.textContent ?? "");
+          return `${peek.querySelector("bdi")!.textContent}:${number}`;
+        }),
+    );
+  }
+  return [...pane().querySelectorAll<HTMLElement>("tr.lit")]
+    .filter((row) => isInside(row, pane()))
+    .map((row) => {
+      const path = row.closest<HTMLElement>("[data-section-path]")!.dataset.sectionPath!;
+      return `${path}:${(row.dataset.rightKey ?? "").replace("RIGHT:", "")}`;
+    });
+};
+
+/**
+ * Clicks each button of the picture on the page, each time from the start of the stop `from`; for
+ * each its words, and the lit lines a reader sees then. Waits until those are there of `wanted`.
+ */
+export const clickMarks = async (
+  picture: string,
+  from: string,
+  wanted: string[][],
+): Promise<{ words: string; lit: string[]; isOver: boolean; scrolled: number }[]> => {
+  const seen = [];
+  for (const [index, lines] of wanted.entries()) {
+    if (document.querySelector("[data-walk-beside]") !== null) useUi.setState({ walkBeside: null });
+    const start = walkViewNow()!.steps.find((one) => one.stop.id === from)!;
+    goToStep(start.id);
+    await frames(8);
+    choosePicture(walkViewNow()!, picture);
+    await frames(4);
+    if (pictureNow().name === null) await pressButton("Show picture");
+    const mark = pictureRoot()!.querySelectorAll("button")[index]!;
+    const words = mark.getAttribute("aria-label")!;
+    mark.click();
+    for (let turn = 0; turn < 90; turn++) {
+      await frames(1);
+      const lit = litInSight();
+      if (lines.every((line) => lit.includes(line))) break;
+    }
+    const isOver = document.querySelector("[data-walk-beside]") !== null;
+    seen.push({ words, lit: litInSight(), isOver, scrolled: window.scrollY });
+  }
+  return seen;
+};
+
+export const marksInPicture = (): number => pictureRoot()?.querySelectorAll("button").length ?? 0;
