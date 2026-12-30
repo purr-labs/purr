@@ -426,6 +426,8 @@ void test("a large file's parse waits until its reader has stayed a while, and n
   };
   const first = await hold(0);
   assert.ok(first > 900, `held ${first} ms`);
+  const rest = await hold(600);
+  assert.ok(rest > 300 && rest < 900, `held ${rest} ms`);
   const later = await hold(5000);
   assert.ok(later < 500, `held ${later} ms`);
 
@@ -434,6 +436,19 @@ void test("a large file's parse waits until its reader has stayed a while, and n
   const started = performance.now();
   await assert.rejects(hold(0, controller.signal), { name: "AbortError" });
   assert.ok(performance.now() - started < 500, "let go when the reader left, not a second later");
+});
+
+void test("lines a reader left before their turn are not read at all", async () => {
+  let asked = 0;
+  const { deps } = depsOver(FILES, {
+    resolveFor: async () => {
+      asked++;
+      return null;
+    },
+  });
+  const block = { commit: "c", path: "src/run.ts", from: 9, to: 9, signal: AbortSignal.abort() };
+  await assert.rejects(findDefinitionsInLines(block, deps), { name: "AbortError" });
+  assert.equal(asked, 0);
 });
 
 void test("a file with no grammar, or none at all, answers nothing", async () => {

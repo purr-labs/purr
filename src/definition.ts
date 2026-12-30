@@ -1589,6 +1589,7 @@ export const findDefinitionsInLines = async (
   { from, to, shownFor = 0, ...at }: DefinitionsRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionsPayload> => {
+  at.signal?.throwIfAborted();
   const untilStayed = (): Promise<void> =>
     setTimeout(
       Math.max(0, LARGE_FILE_WAIT_MS - shownFor),
