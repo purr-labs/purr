@@ -138,14 +138,21 @@ export interface ShownWalk {
   readonly id: string | null | undefined;
   /** Whether it is the one from before, while another version or whitespace setting is read. */
   readonly isPlaceholder: boolean;
+  /** Whether that is what there is now: it is read, and not being read again. */
+  readonly isSettled: boolean;
 }
 
 /** The walkthrough of the scope on screen: the very one that was read, as marks go by which it is. */
 export const useShownWalk = (): ShownWalk => {
   const held = useHeld();
-  const { data, isPlaceholderData } = useWalkthrough();
+  const { data, isPlaceholderData, isSuccess, isFetching } = useWalkthrough();
   const payload = data && asHeld(data, held);
-  return { walk: walkOf(payload), id: idOf(payload), isPlaceholder: isPlaceholderData };
+  return {
+    walk: walkOf(payload),
+    id: idOf(payload),
+    isPlaceholder: isPlaceholderData,
+    isSettled: isSuccess && !isPlaceholderData && !isFetching,
+  };
 };
 
 /** The walkthrough its reader is in, once the server answers that there is none by that id. */

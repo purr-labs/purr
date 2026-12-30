@@ -15,9 +15,9 @@ import {
   type Instead,
   type WalkView,
 } from "../../walk.ts";
-import { showWriting, useWritings } from "../../walkWriting.ts";
 import { KrakenLoadingLine } from "../KrakenLoader.tsx";
 import { BackToPlace, WithKey } from "./GuideBar.tsx";
+import { WhyShort } from "./WhyShort.tsx";
 
 const WORDS: Readonly<Record<Instead["kind"], string>> = {
   told: "What is new has its stops now",
@@ -30,7 +30,6 @@ export const GoneStop = ({ view }: { view: WalkView }): ReactNode => {
   const { kind } = insteadOf(view);
   const { place } = useWalkSpot(view).state;
   const hasPathBack = useHasPathBack(view);
-  const { own } = useWritings();
   const isCurrent = useWalkView()?.isCurrent === true;
   const isLoading = useCommitsLoading(useRoutedPr());
   // What there is in the versions that are read now is not known yet.
@@ -58,9 +57,7 @@ export const GoneStop = ({ view }: { view: WalkView }): ReactNode => {
             <WithKey words={kind === "told" ? "Go to it" : "Show all files"} />
           </Button>
         )}
-        {kind === "none" && own.kind === "early" && (
-          <Button onClick={() => showWriting(own.its)}>See why</Button>
-        )}
+        {kind === "none" && <WhyShort />}
         {place !== null ? (
           <BackToPlace />
         ) : hasPathBack ? (

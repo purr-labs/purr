@@ -17,8 +17,9 @@ import {
   useWalkView,
   type WalkView,
 } from "../../walk.ts";
-import { showWriting, useWritings } from "../../walkWriting.ts";
-import { WithKey } from "./GuideBar.tsx";
+import { useTelling } from "../../walkWriting.ts";
+import { BackToPlace, WithKey } from "./GuideBar.tsx";
+import { WhyShort } from "./WhyShort.tsx";
 
 const endClass = css({
   boxSizing: "border-box",
@@ -57,13 +58,21 @@ export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
   const spot = useWalkSpot(view);
   const next = openAtEnd(view, spot);
   const isOfNews = spot.state.place !== null;
-  if (next !== null) return <GoToOpen view={view} step={next} />;
+  if (next !== null) return <GoToOpen view={view} step={next} isOfNews={isOfNews} />;
   if (view.walk.isWriting === true) return <MoreToCome isOfNews={isOfNews} />;
   return isOfNews ? <NewsRead /> : <AllReviewed view={view} />;
 };
 
 /** The reader went through all there was, and something is open again or was written since. */
-const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode => (
+const GoToOpen = ({
+  view,
+  step,
+  isOfNews,
+}: {
+  view: WalkView;
+  step: WalkStep;
+  isOfNews: boolean;
+}): ReactNode => (
   <div data-walk-end="" className={endClass}>
     <h2 className={titleClass}>
       {step.part === null ? "There is more to review" : "The next stop is ready"}
@@ -78,30 +87,32 @@ const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode
       >
         <WithKey words="Go on" />
       </Button>
+      {isOfNews && <BackToKept />}
     </HStack>
   </div>
 );
 
 /**
- * No more is told of what a push brought, and the bar has the way back to the place that was kept.
- * Who waited for the rest is told when it does not come.
+ * To the place that was kept, from the end of what is new: here whatever the filter shows, as this
+ * page is not there without it, and the bar has it not.
  */
-const NewsRead = (): ReactNode => {
-  const { own } = useWritings();
-  return (
-    <div data-walk-end="" className={endClass}>
-      <h2 className={titleClass}>
-        {own.kind === "early" ? "Not all that is new could be told" : "You are through what is new"}
-      </h2>
-      <p className={wordsClass}>Go back to your place to read on from there.</p>
-      {own.kind === "early" && (
-        <HStack gap="3">
-          <Button onClick={() => showWriting(own.its)}>See why</Button>
-        </HStack>
-      )}
-    </div>
-  );
-};
+const BackToKept = (): ReactNode => <BackToPlace disabled={useWalkView()?.isCurrent !== true} />;
+
+/** No more is told of what a push brought. Who waited for the rest is told when it does not come. */
+const NewsRead = (): ReactNode => (
+  <div data-walk-end="" className={endClass}>
+    <h2 className={titleClass}>
+      {useTelling().short === null
+        ? "You are through what is new"
+        : "Not all that is new could be told"}
+    </h2>
+    <p className={wordsClass}>Go back to your place to read on from there.</p>
+    <HStack gap="3">
+      <BackToKept />
+      <WhyShort />
+    </HStack>
+  </div>
+);
 
 /** Nothing can be gone to before what there is in the versions that are read now is known. */
 const BackToLast = (): ReactNode => (
@@ -117,6 +128,7 @@ const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
     </h2>
     <p className={wordsClass}>The next stop shows up here as soon as it is ready.</p>
     <HStack gap="3">
+      {isOfNews && <BackToKept />}
       <BackToLast />
     </HStack>
   </div>

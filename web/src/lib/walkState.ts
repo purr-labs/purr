@@ -110,7 +110,9 @@ export interface WalkAsk {
   readonly since: number | null;
   /** The one they are in and had deleted, until it is gone. */
   readonly letGo: string | null;
-  /** The turn that ended (`turnKey`) whose reason they asked to see: the sidebar has it. */
+  /** The turn that ended (`turnKey`) whose reason they asked to see, until the sidebar has it. */
+  readonly wanted: string | null;
+  /** The one whose reason they were shown then. */
   readonly revealed: string | null;
   /** The conversation and the versions whose notice of a push they closed, or went on from. */
   readonly told: string | null;
@@ -123,6 +125,7 @@ export const NOT_ASKED: WalkAsk = {
   held: null,
   since: null,
   letGo: null,
+  wanted: null,
   revealed: null,
   told: null,
   lost: null,

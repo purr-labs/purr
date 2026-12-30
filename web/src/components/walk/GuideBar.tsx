@@ -197,14 +197,14 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   const at = stopOfPanel();
   // The page of a stop that is there no more says what became of it, with all there is to do.
   if (!isAtEnd && at !== undefined && stopAt(view.walk, at) === null) return null;
-  // Past the last new stop, the place they came from is still kept.
-  if (view.steps.length === 0 || (isAtEnd && state.place === null)) return null;
+  // So does the page of the end.
+  if (view.steps.length === 0 || isAtEnd) return null;
   const kept = view.steps.find(({ id }) => id === state.place?.step);
 
-  if (isOffPath || isAtEnd) {
+  if (isOffPath) {
     const file = isOnStop ? null : markableFile(view);
     const ofFile = file === null ? null : `Mark ${nameIn(view.walk, file)} reviewed`;
-    const mark = isAtEnd ? null : guide === null ? ofFile : guide.mark;
+    const mark = guide === null ? ofFile : guide.mark;
     const news = nextNews(view, spot);
     const nameOf = ({ path, stop }: WalkStep, isFile: boolean): string =>
       isFile && path !== null ? nameIn(view.walk, path) : stop.title;
@@ -221,7 +221,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         {state.place === null ? (
           <Button onClick={backToPlace}>Back to the walkthrough</Button>
         ) : (
-          <BackToPlace disabled={isAtEnd && !isCurrent} />
+          <BackToPlace />
         )}
         <Spacer />
         {mark !== null && to !== null && (

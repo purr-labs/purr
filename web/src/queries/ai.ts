@@ -364,8 +364,21 @@ const aiConversationQuery = (
       api<AiConversation>(`${conversationsPath(owner.ref)}/${id}`, { signal }),
   });
 
-export const useAiConversation = (owner: AiOwner, id: string): UseQueryResult<AiConversation> =>
-  useQuery(aiConversationQuery(owner, id));
+// oxlint-disable-next-line purr/query-definitions -- the observer of no conversation: never fetches
+const NO_CONVERSATION = {
+  queryKey: aiConversationKey({ locator: "none" }, null, "none"),
+  subscribed: false,
+  queryFn: (): Promise<AiConversation> => Promise.reject(new Error("no conversation")),
+};
+
+export const useAiConversation = (
+  owner: AiOwner | null,
+  id: string | null,
+): UseQueryResult<AiConversation> =>
+  useQuery({
+    ...(owner === null || id === null ? NO_CONVERSATION : aiConversationQuery(owner, id)),
+    enabled: owner !== null && id !== null,
+  });
 
 /** Reads the walkthroughs of `ref` again. A first read under way would go on, with what was before. */
 export const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
@@ -861,20 +874,35 @@ export const isTurnRunning = (error: Error | null): boolean =>
 export const isViewChanged = (error: Error | null): boolean =>
   isSnapshotChangedError(error) || (error instanceof ApiError && error.code === "ai-view-changed");
 
+/** Forgets what failed of what `mutationKey` names, as far as `isOne` is true of it. */
+const dismissAsked = (
+  mutationKey: readonly unknown[],
+  isOne: (asked: AiStart | AiReply) => boolean,
+): void => {
+  const cache = queryClient.getMutationCache();
+  for (const mutation of cache.findAll({ mutationKey, exact: true, status: "error" })) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's key says what it is of
+    const asked = mutation.state.variables as AiStart | AiReply | undefined;
+    if (asked !== undefined && isOne(asked)) cache.remove(mutation);
+  }
+};
+
 /** Forgets the starts from `from`, of those that `isOne` is true of, that failed. */
 export const dismissAiStart = (
   owner: AiOwner,
   from: AiStart["from"],
   isOne: (start: AiStart) => boolean = () => true,
-): void => {
-  const cache = queryClient.getMutationCache();
-  const mutationKey = aiStartKey(owner.ref, owner.incarnation);
-  for (const mutation of cache.findAll({ mutationKey, exact: true, status: "error" })) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
-    const start = mutation.state.variables as AiStart | undefined;
-    if (start?.from === from && isOne(start)) cache.remove(mutation);
-  }
-};
+): void =>
+  dismissAsked(
+    aiStartKey(owner.ref, owner.incarnation),
+    (asked) => "from" in asked && asked.from === from && isOne(asked),
+  );
+
+const isGoOn = ({ body }: AiStart | AiReply): boolean => "goOn" in body;
+
+/** Forgets that `conversation` could not go on. */
+export const dismissAiGoOn = ({ ref, incarnation }: AiOwner, conversation: string): void =>
+  dismissAsked(aiReplyKey(ref, incarnation, conversation), isGoOn);
 
 export interface AskedState<A> {
   asked: A;
@@ -909,6 +937,13 @@ export const useLastAiStart = (
     aiStartKey(owner.ref, owner.incarnation),
     (start) => start.from === from && isOne(start),
   );
+
+/** The same of having the last turn of `conversation` go on. */
+export const useLastAiGoOn = (
+  { ref, incarnation }: AiOwner,
+  conversation: string,
+): AskedState<AiReply> | null =>
+  useLastAsked<AiReply>(aiReplyKey(ref, incarnation, conversation), isGoOn);
 
 /** The same of what was asked in the box of `conversation`, or in a new question's without one. */
 export const useLastAskedIn = (

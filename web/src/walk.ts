@@ -298,12 +298,14 @@ export const useWalkView = (): { view: WalkView; isCurrent: boolean } | null => 
   );
 };
 
-export const useWalkSpot = (view: WalkView): WalkSpot => {
-  const known = useUi((state) => walkStateIn(state, view.scope, view.walk.id));
+const useSpotIn = (view: WalkView | null): WalkSpot | null => {
+  const known = useUi((state) => view && walkStateIn(state, view.scope, view.walk.id));
   const panels = useUi((state) => state.panels);
   const path = useUi((state) => state.path);
-  return useMemo(() => spotIn(view, known, { panels, path }), [view, known, panels, path]);
+  return useMemo(() => view && spotIn(view, known, { panels, path }), [view, known, panels, path]);
 };
+
+export const useWalkSpot = (view: WalkView): WalkSpot => useSpotIn(view)!;
 
 const patch = ({ scope, walk }: WalkView, change: Partial<Omit<WalkState, "id">>): void =>
   patchWalk(scope, walk.id, change);
@@ -1067,9 +1069,10 @@ export const nextNews = (
 };
 
 /** Whether the reader is at what a push brought, or on a page that offers to go there. */
-export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
-  const spot = useWalkSpot(view);
+export const useIsAtNews = (view: WalkView | null): "at" | "offered" | null => {
+  const spot = useSpotIn(view);
   const at = useUi(({ panels }) => activePanelStopRef(panels));
+  if (view === null || spot === null) return null;
   if (spot.isAtEnd) {
     if (spot.state.place !== null) return "at";
     const next = openAtEnd(view, spot);
