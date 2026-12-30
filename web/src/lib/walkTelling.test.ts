@@ -123,6 +123,8 @@ const STARTS: readonly (Start | null)[] = [
 /** What a combination of the rest is called by: a digit for each, of so many. */
 const RADIX = [4, 3, 2, 4, 2, 3, 2, 2, 2, 2] as const;
 const SIDES = RADIX.reduce((all, one) => all * one, 1);
+/** So many ways there are for the first ones, which say what is read; the first is all of it. */
+const READINGS = 4 * 3 * 2;
 const READS = (what: string): Reading[] => [{ state: "read" }, { state: "pending" }, FAILED(what)];
 
 const factsOf = (shown: Shown, beside: Beside | null, start: Start | null, nth: number): Facts => {
@@ -296,17 +298,19 @@ const RULES: Record<string, (facts: Facts, telling: Telling) => boolean> = {
 describe("what is said and offered about walkthroughs", () => {
   it("holds for every one that can be on screen, beside it and asked for, whatever else is known", () => {
     const broken = new Map<string, { times: number; facts: Facts; telling: Telling }>();
-    let nth = 0;
-    let cases = 0;
+    const states = new Map<string, number>();
+    let random = 1;
     for (const shown of OWN) {
       for (const beside of OTHER) {
         for (const start of STARTS) {
           for (let more = 0; more < 4; more++) {
-            // All the rest of the facts in turn: a step that has no divisor in common with their number.
-            nth = (nth + 1009) % SIDES;
-            const facts = factsOf(shown, beside, start, nth);
+            // The rest of the facts as they fall, the same in every run; once with all of it read.
+            random = (random * 48_271) % 2_147_483_647;
+            const nth = random % SIDES;
+            const facts = factsOf(shown, beside, start, more === 0 ? nth - (nth % READINGS) : nth);
             const telling = tellingOf(facts);
-            cases++;
+            const state = `${telling.state}, start ${start?.state ?? "none"}`;
+            states.set(state, (states.get(state) ?? 0) + 1);
             for (const [rule, holds] of Object.entries(RULES)) {
               if (holds(facts, telling)) continue;
               const times = (broken.get(rule)?.times ?? 0) + 1;
@@ -316,7 +320,9 @@ describe("what is said and offered about walkthroughs", () => {
         }
       }
     }
-    expect(cases).toBeGreaterThan(SIDES);
+    // Each is there often, and not only where little can be offered.
+    expect(states.size).toBe(3 * 4 - 2);
+    expect(Math.min(...states.values())).toBeGreaterThan(1000);
     expect([...broken]).toEqual([]);
   }, 60_000);
 });

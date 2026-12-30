@@ -110,6 +110,9 @@ const BROKEN = { error: "It is broken." };
 const closeNotice = (): void => {
   fireEvent.click(within(screen.getByLabelText("Your walkthrough")).getByLabelText("Close"));
 };
+/** The text of what has the focus; without that the whole page would, which has every text. */
+const focused = (): string | null =>
+  document.activeElement === document.body ? null : (document.activeElement?.textContent ?? null);
 /** "Close" in the sidebar, of what is said there. */
 const closeSaid = async (): Promise<void> => {
   const sidebar = within(document.querySelector<HTMLElement>("[data-sidebar]")!);
@@ -832,7 +835,7 @@ describe("when it ends early", () => {
     expect(notice()).toContain("The walkthrough could not be written");
     await press("See why");
     expect(notice()).toBeNull();
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     // They have read why once they close that.
     expect(seen(world)).toEqual([]);
     await press("Try again");
@@ -1254,7 +1257,7 @@ describe("one that is written", () => {
     expect(notice()).toContain("The new walkthrough could not be written");
     await press("See why");
     expect(notice()).toBeNull();
-    expect(document.activeElement?.textContent).toContain("It broke.");
+    expect(focused()).toContain("It broke.");
     expect(seen(world)).not.toContain("conversations/c2/seen");
     await press("Keep the old one");
     expect(seen(world)).toContain("conversations/c2/seen");
@@ -1768,7 +1771,7 @@ describe("after a push", () => {
     expect(notice()).toContain("What is new could not be told");
     await press("See why");
     expect(notice()).toBeNull();
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     expect(whereabouts()).toBe("one src/a.ts");
   });
 
@@ -1778,7 +1781,7 @@ describe("after a push", () => {
     await world.becomes({ ...PUSHED, push: { added: 3, gone: 0, old: 0 } });
     await world.ends("failed", { kind: "error", message: "There is no credit left." });
     await press("See why");
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     // It is over what is offered next, which is one thing.
     expect(side()).toMatch(/There is no credit left\..*3 lines are new since/);
     expect(has("Try again")).toBe(false);
@@ -1980,7 +1983,7 @@ describe("after a push", () => {
     const parts = [...AFTER_TWO.parts, walkPart("q", [FIRST])];
     await world.becomes({ parts, last: [added], push: { added: 3, gone: 0, old: 0 } });
     await press("See why");
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     await press(/^Back to your place/);
     expect(whereabouts()).toBe("one src/a.ts");
   });
@@ -2019,7 +2022,7 @@ describe("after a push", () => {
         }),
       );
       await walkSettled();
-      expect(document.activeElement?.textContent).toContain("There is no credit left.");
+      expect(focused()).toContain("There is no credit left.");
       expect(whereabouts()).toBe("new-c1 src/c.ts");
       await markHere();
       expect(whereabouts()).toBe("one src/a.ts");
@@ -2113,7 +2116,7 @@ describe("after a push", () => {
     expect(notice()).toContain("What is new could not be told");
     fireEvent.click(onPage("See why")!);
     await walkSettled();
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     expect(notice()).not.toContain("could not be");
     await closeSaid();
     expect(side()).not.toContain("There is no credit left.");
@@ -2133,7 +2136,7 @@ describe("after a push", () => {
     expect(side()).toContain("The walkthrough could not be read. It is broken.");
     fireEvent.click(onPage("Try again")!);
     await walkSettled();
-    expect(document.activeElement?.textContent).toContain("There is no credit left.");
+    expect(focused()).toContain("There is no credit left.");
     expect(notice()).not.toContain("could not be");
     expect(paid(world)).toEqual(before);
   });

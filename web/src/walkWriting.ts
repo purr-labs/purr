@@ -403,8 +403,7 @@ export const useTelling = (): Telling => {
 
 /* ------------------------------------------------------------ which list the sidebar has */
 
-export const useWalkAsk = (): WalkAsk =>
-  useUi(({ walkAsks, scope }) => walkAsks[scope] ?? NOT_ASKED);
+const useWalkAsk = (): WalkAsk => useUi(({ walkAsks, scope }) => walkAsks[scope] ?? NOT_ASKED);
 
 /** The walkthrough's while the reader is in one, and where they looked for one or asked for it. */
 export const useSidebarMode = (): WalkState["mode"] => {

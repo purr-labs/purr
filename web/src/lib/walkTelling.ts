@@ -232,7 +232,7 @@ interface Say<A extends Act> {
 }
 
 /** For a page that waited for what is new: why there is no more of it, where that can be seen. */
-export interface EndedShort {
+interface EndedShort {
   readonly why: { readonly text: string | null; readonly offer: Offer<Free> } | null;
 }
 
@@ -310,7 +310,7 @@ const isUnshown = (one: One | null): one is Done =>
   isDone(one) && one.found.state === "none" && !one.how.isClosed;
 
 /** What there is to look at, also when it is from before. */
-export const readableIn = (found: Found): Walkthrough | null =>
+const readableIn = (found: Found): Walkthrough | null =>
   found.state === "there" ? found.walk : found.state === "none" ? null : found.before;
 
 const isHidden = ({ found }: One): boolean =>
