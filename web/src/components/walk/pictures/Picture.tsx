@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useRef, type FocusEvent, type ReactNode } from "
 import type { WalkPicture } from "@purr/api-types";
 import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
-import { revealInPicture } from "../../../lib/pictureScroll.ts";
+import { CUE_WIDTH, revealInPicture } from "../../../lib/pictureScroll.ts";
 import { FlowPicture } from "./FlowPicture.tsx";
 import type { MarksProps } from "./Mark.tsx";
 import { StripPicture } from "./StripPicture.tsx";
@@ -28,7 +28,6 @@ const moreClass = css({
   display: "none",
   alignItems: "center",
   justifyContent: "flex-end",
-  width: "[34px]",
   background: "[linear-gradient(to right, transparent, {colors.bg} 75%)]",
   color: "text",
   pointerEvents: "none",
@@ -92,7 +91,7 @@ export const Picture = memo(
             <StripPicture drawing={drawing} {...marks} />
           )}
         </div>
-        <div aria-hidden="true" className={moreClass}>
+        <div aria-hidden="true" data-cue="" className={moreClass} style={{ width: CUE_WIDTH }}>
           <ChevronRight size={18} strokeWidth={2.5} />
         </div>
       </div>

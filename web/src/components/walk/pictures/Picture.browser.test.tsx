@@ -127,6 +127,11 @@ interface Look {
 const look = (): Look => {
   const picture = document.querySelector("[data-picture]")!;
   const flaws: string[] = [];
+  // An emoji, however it is joined, a letter that takes its own break, or a word of others.
+  const WORDS = new RegExp(
+    "\\p{RGI_Emoji}|[\\u2e80-\\uffef]|[[^\\s\\/\\u2e80-\\uffef]--\\p{Emoji_Presentation}]+",
+    "gv",
+  );
   const boxOf = (el: Element): DOMRect => el.getBoundingClientRect();
   const touch = (one: DOMRect, other: DOMRect): boolean =>
     one.left < other.right - 0.5 &&
@@ -152,7 +157,7 @@ const look = (): Look => {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement!;
       if (boxOf(parent).width <= 1 || parent.closest("[data-flag]")) continue;
-      for (const match of node.nodeValue!.matchAll(/[\u2e80-\uffef]|[^\s/\u2e80-\uffef]+/g)) {
+      for (const match of node.nodeValue!.matchAll(WORDS)) {
         const range = document.createRange();
         range.setStart(node, match.index);
         range.setEnd(node, match.index + match[0].length);
@@ -187,9 +192,14 @@ const look = (): Look => {
     for (const { el, box: other, name } of marks) {
       if (el !== own && touch(box, other)) flaws.push(`"${flag.textContent}" is on "${name}"`);
     }
+    for (const tip of picture.querySelectorAll("[data-tip]")) {
+      if (touch(box, boxOf(tip)))
+        flaws.push(`"${flag.textContent}" of "${own?.ariaLabel}" hides a tip`);
+    }
     if (box.top < boxOf(picture).top) flaws.push(`"${flag.textContent}" is cut above`);
+    if (box.bottom > boxOf(picture).bottom) flaws.push(`"${flag.textContent}" is cut below`);
   }
-  const cue = picture.nextElementSibling!;
+  const cue = document.querySelector("[data-cue]")!;
   const isMore = picture.scrollWidth > picture.clientWidth;
   if ((getComputedStyle(cue).display !== "none") !== isMore)
     flaws.push(isMore ? "nothing says that there is more" : "it says there is more");
@@ -203,12 +213,15 @@ const look = (): Look => {
   };
 };
 
-const show = async (picture: WalkPicture, width: number, state: MarkState): Promise<void> => {
-  await chrome.send(
+const resize = (width: number): Promise<unknown> =>
+  chrome.send(
     "Emulation.setDeviceMetricsOverride",
     { width, height: 900, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
+
+const show = async (picture: WalkPicture, width: number, state: MarkState): Promise<void> => {
+  await resize(width);
   await evaluate(`purrPictureTest.show(${JSON.stringify(picture)}, ${JSON.stringify(state)})`);
 };
 
@@ -256,7 +269,7 @@ it("says that there is more to the right until the reader is at its end", async 
       const picture = document.querySelector("[data-picture]");
       picture.scrollLeft = ${left};
       await purrPictureTest.frames(3);
-      return getComputedStyle(picture.nextElementSibling).display;
+      return getComputedStyle(document.querySelector("[data-cue]")).display;
     })()`);
   expect(await cueAt("0")).toBe("flex");
   expect(await cueAt("40")).toBe("flex");
@@ -300,48 +313,82 @@ const press = async (key: "Tab", isBack: boolean): Promise<void> => {
 
 interface Focused {
   name: string;
-  /** What of it, with its outline, is out of the picture or under what stays in place. */
+  /** What of it, with its outline, is out of the picture, or under the names or the cue. */
   hidden: number;
   pageAt: number[];
 }
 
-it.each([wide, ...walkPictures.filter(({ id }) => ["race", "crowded", "full-table"].includes(id))])(
+const focused = (): Promise<Focused> =>
+  evaluate(`(() => {
+    const mark = document.activeElement;
+    const picture = document.querySelector("[data-picture]");
+    const { outlineWidth, outlineOffset } = getComputedStyle(mark);
+    const around = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+    const box = mark.getBoundingClientRect();
+    const room = picture.getBoundingClientRect();
+    const names = mark.closest("[data-stays]") ? null : picture.querySelector("[data-stays]");
+    const start = Math.max(room.left, names?.getBoundingClientRect().right ?? 0);
+    const cue = document.querySelector("[data-cue]").getBoundingClientRect();
+    const right = cue.width > 0 ? cue.left : room.right;
+    // A mark with no room for all of it shows its start.
+    const end = Math.min(box.right + around, box.left + right - start - around * 3);
+    return {
+      name: mark.getAttribute("aria-label") ?? mark.textContent,
+      hidden: Math.round(Math.max(0, start - (box.left - around), end - right)),
+      pageAt: [scrollX, document.documentElement.scrollWidth],
+    };
+  })()`);
+
+const countOfMarks = (): Promise<number> =>
+  evaluate(`document.querySelectorAll("[data-picture] button").length`);
+
+const TABBED = ["race", "path", "parallel", "crowded", "lanes", "full-table"];
+
+it.each([wide, ...walkPictures.filter(({ id }) => TABBED.includes(id))])(
   "brings each mark of $id into view as the keyboard goes there and back",
   async (picture) => {
     await show(picture, 380, "none");
-    const focused = (): Promise<Focused> =>
-      evaluate(`(() => {
-        const mark = document.activeElement;
-        const picture = document.querySelector("[data-picture]");
-        const { outlineWidth, outlineOffset } = getComputedStyle(mark);
-        const around = parseFloat(outlineWidth) + parseFloat(outlineOffset);
-        const box = mark.getBoundingClientRect();
-        const room = picture.getBoundingClientRect();
-        const names = mark.closest("[data-stays]") ? null : picture.querySelector("[data-stays]");
-        const start = Math.max(room.left, names?.getBoundingClientRect().right ?? 0);
-        // A mark with no room for all of it shows its start.
-        const end = Math.min(box.right + around, box.left + room.right - start - around * 3);
-        return {
-          name: mark.getAttribute("aria-label") ?? mark.textContent,
-          hidden: Math.max(0, start - (box.left - around), end - room.right),
-          pageAt: [scrollX, document.documentElement.scrollWidth],
-        };
-      })()`);
-    const count = await evaluate<number>(
-      `document.querySelectorAll("[data-picture] button").length`,
-    );
+    const count = await countOfMarks();
     await evaluate(`document.querySelector("main > button").focus()`);
     for (const isBack of [false, true]) {
       if (isBack) await press("Tab", false);
       for (let step = 0; step < count; step += 1) {
         await press("Tab", isBack);
-        const { name, hidden, pageAt } = await focused();
-        expect({ name, hidden: Math.round(hidden), pageAt }).toEqual({
-          name,
-          hidden: 0,
-          pageAt: [0, 380],
-        });
+        const { name, ...rest } = await focused();
+        expect({ name, ...rest }).toEqual({ name, hidden: 0, pageAt: [0, 380] });
       }
+    }
+  },
+  60_000,
+);
+
+it.each([
+  ["path", true],
+  ["lanes", false],
+])(
+  "draws %s the way that sticks out least once the pane is narrow, and keeps the keyboard's place",
+  async (id, isTurned) => {
+    await show(
+      walkPictures.find((one) => one.id === id)!,
+      1100,
+      "none",
+    );
+    const cue = (): Promise<string> =>
+      evaluate(`getComputedStyle(document.querySelector("[data-cue]")).display`);
+    expect(await cue()).toBe("none");
+    await evaluate(`document.querySelector("main > button").focus()`);
+    await press("Tab", false);
+    const { name } = await focused();
+    await resize(380);
+    await evaluate("purrPictureTest.frames(3)");
+    expect(await cue()).toBe("flex");
+    // The names of the lanes stay at the side only where the flow goes across.
+    expect(await evaluate(`document.querySelector("[data-stays]") === null`)).toBe(isTurned);
+    expect((await focused()).name).toBe(name);
+    const count = await countOfMarks();
+    for (let step = 1; step < count; step += 1) {
+      await press("Tab", false);
+      expect(await focused()).toMatchObject({ hidden: 0, pageAt: [0, 380] });
     }
   },
   60_000,

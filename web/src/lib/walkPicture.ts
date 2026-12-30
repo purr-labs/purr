@@ -6,6 +6,7 @@ import type {
   WalkMark,
   WalkPicture,
   WalkPlace,
+  WalkSpan,
   WalkWhen,
 } from "@purr/api-types";
 
@@ -130,17 +131,25 @@ export const statesOf = (
   );
 };
 
+/** The number of a row or column whose name is not its own, or is empty. */
+const numberOf = (what: "row" | "column", names: readonly string[], index: number) => {
+  const name = names[index] ?? "";
+  return name !== "" && names.indexOf(name) === names.lastIndexOf(name)
+    ? null
+    : `${what} ${String(index + 1)}`;
+};
+
 /**
- * What a cell of a table is about, for who does not see its row and column: rows that start with
- * the same words, or with none, are told apart by their number.
+ * What a cell of a table is about, for who does not see its row and column: those with the same
+ * words, or with none, are told apart by their number.
  */
 export const cellContext = ({ columns, rows }: TableDrawing, y: number, x: number): string => {
   const starts = rows.map(([first]) => first?.text.trim() ?? "");
-  const start = starts[y] ?? "";
-  const isOwn = start !== "" && starts.indexOf(start) === starts.lastIndexOf(start);
-  const row = `row ${String(y + 1)}`;
-  const names = [x > 0 && start !== "" ? start : null, isOwn ? null : row, columns[x]];
-  return names.filter(Boolean).join(", ");
+  const heads = columns.map((column) => column.trim());
+  const start = x > 0 ? starts[y] : null;
+  return [start, numberOf("row", starts, y), heads[x], numberOf("column", heads, x)]
+    .filter(Boolean)
+    .join(", ");
 };
 
 /** The words of a mark; an arrow without any is named by its two ends, a cell by its place. */
@@ -172,8 +181,9 @@ export const placeNameOf = (
 
 /* ------------------------------------------------------------- room for words */
 
-/** Letters that take their own line break, as wide as they are high. */
-const WIDE = /[\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60]/u;
+/** Letters that take their own line break: Chinese, Japanese and Korean ones, and emoji. */
+const WIDE =
+  /[\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60\u{20000}-\u{3fffd}]|\ufe0f|\p{Emoji_Presentation}/u;
 
 /** The room of a letter, in parts of the font's size: a little more than wide system fonts need. */
 const letterRoom = (letter: string): number => {
@@ -181,7 +191,8 @@ const letterRoom = (letter: string): number => {
   if (/[frtI()[\]{}\-/\\"`]/.test(letter)) return 0.47;
   if (/[mwMW@%]/.test(letter)) return 1;
   if (/[A-Z&<>=+~#]/.test(letter)) return 0.8;
-  if (letter > "\uffff") return 1.4;
+  // What needs two units of a string: emoji and rare letters, some wider than they are high.
+  if (letter.length > 1) return 1.4;
   return WIDE.test(letter) ? 1.05 : 0.65;
 };
 
@@ -195,15 +206,27 @@ const roomOf = (text: string, fontPx: number): number => {
   return room * fontPx;
 };
 
-/**
- * Where a word may go on in a new line: after each name of a path, and between letters that take
- * their own break, but not after an opening bracket, nor before what belongs to the letter ahead.
- */
-const BREAK =
-  /(?<=[/\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60])(?<![（［｛「『【〈《〔])(?![\p{M}）］｝」』】〉》〕、。，．：；！？・ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ])/u;
+/** Letters as they are read: a letter with its accents, a joined emoji, a flag. */
+const LETTERS = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** No line ends with these, nor starts with those: they belong to the letter beside them. */
+const OPENING = /^[（［｛「『【〈《〔]/u;
+const CLOSING =
+  /^[）］｝」』】〉》〕、。，．：；！？・ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/u;
 
-/** `text` cut wherever it may go on in a new line but for its spaces: as it is measured, and drawn. */
-export const breaksIn = (text: string): string[] => text.split(BREAK);
+/**
+ * `text` cut wherever it may go on in a new line but for its spaces, as it is measured and drawn:
+ * after each name of a path, and between letters that take their own break.
+ */
+export const breaksIn = (text: string): string[] => {
+  const pieces = [""];
+  let mayBreak = false;
+  for (const { segment } of LETTERS.segment(text)) {
+    if (mayBreak && !CLOSING.test(segment)) pieces.push(segment);
+    else pieces[pieces.length - 1] += segment;
+    mayBreak = segment === "/" || (WIDE.test(segment) && !OPENING.test(segment));
+  }
+  return pieces;
+};
 
 /** What stays together when a text is wrapped: words, and the names in a path. */
 const piecesOf = (text: string): string[] =>
@@ -217,9 +240,8 @@ export interface TextRoom {
   lines: number;
 }
 
-/** The room `text` takes when wrapped at `width`, never less than its longest word. */
-export const wrapped = (text: string, width: number, fontPx = WORDS_PX): TextRoom => {
-  const words = piecesOf(text).map((word) => roomOf(word, fontPx));
+/** The room of `words`, each as wide as it says, when wrapped at `width`. */
+const wrappedWords = (words: readonly number[], width: number, fontPx: number): TextRoom => {
   const most = Math.max(width, ...words);
   const space = letterRoom(" ") * fontPx;
   let lines = 1;
@@ -235,10 +257,18 @@ export const wrapped = (text: string, width: number, fontPx = WORDS_PX): TextRoo
   return { width: Math.ceil(widest), lines };
 };
 
+const wordRooms = (text: string, fontPx: number): number[] =>
+  piecesOf(text).map((word) => roomOf(word, fontPx));
+
+/** The room `text` takes when wrapped at `width`, never less than its longest word. */
+export const wrapped = (text: string, width: number, fontPx = WORDS_PX): TextRoom =>
+  wrappedWords(wordRooms(text, fontPx), width, fontPx);
+
 /** The least width at which `text` takes at most `lines` lines. */
 export const widthFor = (text: string, lines: number, fontPx = WORDS_PX): number => {
-  let width = wrapped(text, 0, fontPx).width;
-  while (wrapped(text, width, fontPx).lines > lines) width += 4;
+  const words = wordRooms(text, fontPx);
+  let { width } = wrappedWords(words, 0, fontPx);
+  while (wrappedWords(words, width, fontPx).lines > lines) width += 4;
   return width;
 };
 
@@ -274,9 +304,27 @@ export interface RowsLayout {
   marks: RowMark[];
 }
 
+/**
+ * When `span` ends. The server lets it reach a hair into the next one of its row, as sums of
+ * fractions do: they touch, so it ends where that one starts.
+ */
+const endOf = (span: WalkSpan, spans: readonly WalkSpan[]): number =>
+  Math.min(
+    span.end,
+    ...spans
+      .filter(
+        ({ lane, when, start }) =>
+          lane === span.lane &&
+          (when === span.when || when === "both" || span.when === "both") &&
+          start > span.start,
+      )
+      .map(({ start }) => start),
+  );
+
 export const timeLayout = (drawing: TimeDrawing): RowsLayout => {
   const { lanes, spans } = drawing;
-  const edges = [...new Set([0, 8, ...spans.flatMap(({ start, end }) => [start, end])])].toSorted(
+  const ends = new Map(spans.map((span) => [span, endOf(span, spans)]));
+  const edges = [...new Set([0, 8, ...spans.map(({ start }) => start), ...ends.values()])].toSorted(
     (one, other) => one - other,
   );
   const firstRow: number[] = [];
@@ -299,7 +347,7 @@ export const timeLayout = (drawing: TimeDrawing): RowsLayout => {
     marks: spansInOrder(drawing).map(({ key, mark }) => {
       const first = firstRow[mark.lane]!;
       const isDouble = rows[first + 1]?.lane === mark.lane;
-      const [from, to] = [edges.indexOf(mark.start), edges.indexOf(mark.end)];
+      const [from, to] = [edges.indexOf(mark.start), edges.indexOf(ends.get(mark)!)];
       const when = mark.when !== "both" ? mark.when : isDouble ? "before and now" : null;
       // Everything that starts or ends has a number, so that what overlaps can be heard.
       const time = `time ${String(from + 1)} to ${String(to + 1)}`;
@@ -316,31 +364,48 @@ export const timeLayout = (drawing: TimeDrawing): RowsLayout => {
   };
 };
 
-/** A size as it is, to a millionth; a smaller one in digits of its own, for it is not nothing. */
+/** The digits of `size`, without the zeros around them, and the power of ten of the first one. */
+const digitsOf = (size: number): { digits: string; power: number } => {
+  const [digits = "", power] = size.toExponential().split("e");
+  return { digits: digits.replace(".", ""), power: Number(power) };
+};
+
+/** A size with all of its digits, so that no two that differ read the same. */
 const countOf = (size: number): string =>
-  size > 0 && size < 1e-6
-    ? size.toLocaleString("en-US", { notation: "scientific", maximumSignificantDigits: 3 })
-    : size.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  size.toLocaleString("en-US", {
+    maximumSignificantDigits: digitsOf(size).digits.length,
+    notation: size > 0 && size < 1e-6 ? "scientific" : "standard",
+  });
+
+/** Of one. Any other unit stays as it was given: an s at its end can be a second. */
+const ONE = new Map([
+  ["bytes", "byte"],
+  ["bits", "bit"],
+  ["lines", "line"],
+  ["items", "item"],
+]);
 
 const sizeOf = (size: number, unit: string): string =>
-  `${countOf(size)} ${size === 1 ? unit.replace(/(?<=[^s])s$/, "") : unit}`;
+  `${countOf(size)} ${(size === 1 ? ONE.get(unit) : undefined) ?? unit}`;
 
 /** `sizes` as whole numbers of 10^-`places`: these add up exactly, as fractions do not. */
 const wholesOf = (sizes: readonly number[]): { wholes: bigint[]; places: number } => {
   const parts = sizes.map((size) => {
-    const [digits = "", power = "0"] = size.toExponential().split("e");
-    const [whole = "", rest = ""] = digits.split(".");
-    return { digits: BigInt(whole + rest), places: rest.length - Number(power) };
+    const { digits, power } = digitsOf(size);
+    return { digits: BigInt(digits), places: digits.length - 1 - power };
   });
   const places = Math.max(0, ...parts.map((part) => part.places));
   return { places, wholes: parts.map((part) => part.digits * 10n ** BigInt(places - part.places)) };
 };
 
 export interface StripsLayout extends RowsLayout {
-  /** Where each column starts, in the unit, and last where it ends. Null where numbers cannot tell
-   * two of these apart: the sizes in the cells do. */
+  /** Where each column starts, in the unit, and last where it ends. Null where one of these has
+   * more digits than a number keeps: the sizes in the cells say it then. */
   counts: string[] | null;
 }
+
+/** Any number with this many digits is kept as it is. */
+const KEPT_DIGITS = 15;
 
 export const stripLayout = ({ strips, unit }: StripDrawing): StripsLayout => {
   const { wholes, places } = wholesOf(strips.flatMap(({ cells }) => cells.map(({ size }) => size)));
@@ -356,10 +421,12 @@ export const stripLayout = ({ strips, unit }: StripDrawing): StripsLayout => {
   const edges = [...new Set([0n, ...placed.flat().map(({ end }) => end)])].toSorted((one, other) =>
     one < other ? -1 : 1,
   );
-  const counts = edges.map((edge) => countOf(Number(`${String(edge)}e-${String(places)}`)));
+  const isKept = edges.every((edge) => String(edge).replace(/0+$/, "").length <= KEPT_DIGITS);
   const PARTS = 1_000_000n;
   return {
-    counts: new Set(counts).size === counts.length ? counts : null,
+    counts: isKept
+      ? edges.map((edge) => countOf(Number(`${String(edge)}e-${String(places)}`)))
+      : null,
     columns: edges
       .slice(1)
       .map(

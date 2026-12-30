@@ -242,7 +242,7 @@ One universal pick-one control across the entire application—never mismatched 
 
 ### Picture Marks
 
-- **Parts of a picture (`<PictureButton>` / `<PictureText>` from `@/ui`):** What opens code is a button with a border, what does not is flat. A state (`here`, `inFile`, `done`) never changes the size: what it adds is drawn over the edge. Good and bad are a sign and a tint, what is outside the repository has a dashed border. Where a part stands and how large it is belongs to the drawing around it.
+- **Parts of a picture (`<PictureButton>` / `<PictureText>` from `@/ui`):** What opens code is a button with a border, what does not is flat. A state (`here`, `inFile`, `done`) never changes the size: what it adds is drawn over the upper edge, or the lower one (`flagAt`) where that would hide the tip of an arrow. Good and bad are a sign and a tint, what is outside the repository has a dashed border. Where a part stands and how large it is belongs to the drawing around it.
 
 ### Navigation
 

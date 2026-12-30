@@ -157,11 +157,10 @@ const flagRecipe = cva({
   },
   variants: {
     at: {
-      end: { top: "-5", insetInlineEnd: "0" },
-      corner: { top: "-5", insetInlineEnd: "-1" },
+      end: { insetInlineEnd: "0" },
+      corner: { insetInlineEnd: "-1" },
       /** Over words that can be narrower than it is, so that it stands out as far on both sides. */
       middle: {
-        top: "-5",
         // oxlint-disable-next-line @pandacss/prefer-token -- the middle, not a space
         left: "[50%]",
         transform: "[translateX(-50%)]",
@@ -169,6 +168,7 @@ const flagRecipe = cva({
       /** A dot has nothing to read: the flag stands in its place. */
       dot: {},
     },
+    edge: { top: { top: "-5" }, bottom: { bottom: "-5" }, none: {} },
     of: {
       here: { paddingInline: "3", background: "text", color: "bg" },
       done: {
@@ -204,6 +204,8 @@ export interface PictureMarkLook {
   /** Under its words, a line each. */
   notes?: readonly string[];
   isOutside?: boolean;
+  /** The edge that what a state adds stands on: the top, unless that would hide something there. */
+  flagAt?: "top" | "bottom" | undefined;
 }
 
 const lookOf = (look: PictureMarkLook, opens: boolean, state: MarkState): string =>
@@ -291,11 +293,13 @@ export function PictureButton({
   when,
   notes,
   isOutside,
+  flagAt = "top",
   state,
   ...rest
 }: PictureButtonProps) {
   const look = { shape, text, tone, when, notes, isOutside };
   const isHere = state === "here";
+  const edge = shape === "dot" ? "none" : flagAt;
   return (
     <button
       type="button"
@@ -311,6 +315,7 @@ export function PictureButton({
           data-flag=""
           className={flagRecipe({
             of: "here",
+            edge,
             at: shape === "dot" ? "dot" : shape === "chip" ? "middle" : "end",
           })}
         >
@@ -320,7 +325,7 @@ export function PictureButton({
       {state === "done" && (
         <span
           data-flag=""
-          className={flagRecipe({ of: "done", at: shape === "dot" ? "dot" : "corner" })}
+          className={flagRecipe({ of: "done", edge, at: shape === "dot" ? "dot" : "corner" })}
         >
           <Check size={11} strokeWidth={3} aria-hidden="true" />
         </span>

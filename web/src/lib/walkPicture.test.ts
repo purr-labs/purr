@@ -134,6 +134,19 @@ describe("cellContext", () => {
     expect(cellContext(drawing, 0, 0)).toBe("Who");
     expect(cellContext(drawing, 3, 0)).toBe("row 4, Who");
   });
+
+  it("tells columns with the same heading apart by their number", () => {
+    const drawing: TableDrawing = {
+      kind: "table",
+      columns: ["Who", "Mode", "Mode"],
+      rows: [[{ text: "John" }, { text: "OK" }, { text: "OK" }]],
+    };
+    expect([0, 1, 2].map((x) => cellContext(drawing, 0, x))).toEqual([
+      "Who",
+      "John, Mode, column 2",
+      "John, Mode, column 3",
+    ]);
+  });
 });
 
 describe("placeNameOf", () => {
@@ -178,6 +191,15 @@ describe("room for words", () => {
     expect(breaksIn("src/lib/a.ts")).toEqual(["src/", "lib/", "a.ts"]);
     expect(breaksIn("「続き」、次")).toEqual(["「続", "き」、", "次"]);
     expect(breaksIn("one two")).toEqual(["one two"]);
+  });
+
+  it("breaks between emoji, and never in one that is joined of several", () => {
+    expect(breaksIn("🟢🔴a")).toEqual(["🟢", "🔴", "a"]);
+    const joined = ["👩‍👩‍👧‍👦", "👍🏽", "🇫🇷", "🇩🇪", "❤️‍🔥", "1️⃣"];
+    expect(breaksIn(joined.join(""))).toEqual(joined);
+    // Letters that need two units of a string are words like any other.
+    expect(breaksIn("𝒳𝒴")).toEqual(["𝒳𝒴"]);
+    expect(wrapped("🟢", 0).width).toBeGreaterThan(wrapped("停", 0).width);
   });
 
   it("finds the least width for a number of lines", () => {
@@ -242,6 +264,53 @@ describe("timeLayout", () => {
     ]);
     expect(contextsOf(2)[0]).toBe("First, time 1 to 2");
   });
+
+  it("ends what reaches a hair into the next one of its row where that one starts", () => {
+    const marksWith = (end: number, whens: ["both" | "before", "both" | "now"]) => {
+      const { columns, marks } = timeLayout({
+        kind: "timeline",
+        lanes: ["First", "Second"],
+        spans: [
+          { text: "asks", lane: 0, start: 0, end, when: whens[0] },
+          { text: "reads", lane: 0, start: 2, end: 4, when: whens[1] },
+          { text: "writes", lane: 1, start: 2, end: 4, when: "both" },
+        ],
+      });
+      return {
+        columns: columns.length,
+        at: marks.map(({ from, to }) => [from, to]),
+        said: marks.map(({ context }) => context),
+      };
+    };
+    for (const end of [2, 2.000000000000001, 2.01]) {
+      expect(marksWith(end, ["both", "both"])).toEqual({
+        columns: 3,
+        at: [
+          [0, 1],
+          [1, 2],
+          [1, 2],
+        ],
+        said: ["First, time 1 to 2", "First, time 2 to 3", "Second, time 2 to 3"],
+      });
+    }
+    // In a row of its own it does overlap, however little.
+    expect(marksWith(2.01, ["before", "now"]).at[0]).toEqual([0, 2]);
+  });
+
+  it("keeps an overlap of two lanes, however small", () => {
+    const { marks } = timeLayout({
+      kind: "timeline",
+      lanes: ["First", "Second"],
+      spans: [
+        { text: "asks", lane: 0, start: 0, end: 2.005, when: "both" },
+        { text: "writes", lane: 1, start: 2, end: 4, when: "both" },
+      ],
+    });
+    expect(marks.map(({ context }) => context)).toEqual([
+      "First, time 1 to 3",
+      "Second, time 2 to 4",
+    ]);
+  });
 });
 
 describe("stripLayout", () => {
@@ -295,7 +364,32 @@ describe("stripLayout", () => {
     expect(layoutOf("seconds", strip([4e-9])).marks[0]!.note).toBe("4E-9 seconds");
   });
 
-  it("counts nothing over the columns where the numbers would be the same", () => {
+  it("writes sizes that differ differently, and over the columns what they add up to", () => {
+    const { counts, marks } = layoutOf("seconds", strip([1, 0.0000011, 0.0000014, 2]));
+    expect(marks.map(({ note }) => note)).toEqual([
+      "1 seconds",
+      "0.0000011 seconds",
+      "0.0000014 seconds",
+      "2 seconds",
+    ]);
+    expect(counts).toEqual(["0", "1", "1.0000011", "1.0000025", "3.0000025"]);
+    const notesOf = (...sizes: number[]) =>
+      layoutOf("bytes", strip(sizes)).marks.map(({ note }) => note);
+    expect(notesOf(123_456_789, 123_456_790)).toEqual(["123,456,789 bytes", "123,456,790 bytes"]);
+    expect(notesOf(1.2345e-9, 1.2346e-9)).toEqual(["1.2345E-9 bytes", "1.2346E-9 bytes"]);
+  });
+
+  it("writes a unit as it was given, but for the few that are known to have a word for one", () => {
+    const noteOf = (unit: string, size: number) =>
+      layoutOf(unit, strip([size])).marks.map(({ note, context }) => [note, context]);
+    for (const unit of ["ms", "µs", "s", "MS", "series"]) {
+      expect(noteOf(unit, 1)).toEqual([[`1 ${unit}`, `Old, before, 1 ${unit}`]]);
+    }
+    expect(noteOf("bytes", 1)).toEqual([["1 byte", "Old, before, 1 byte"]]);
+    expect(noteOf("lines", 2)).toEqual([["2 lines", "Old, before, 2 lines"]]);
+  });
+
+  it("counts nothing over the columns where a number would not be exact", () => {
     const { counts, marks } = layoutOf("bytes", strip([1e12, 1e-9, 1]));
     expect(counts).toBeNull();
     expect(marks.map(({ note }) => note)).toEqual([

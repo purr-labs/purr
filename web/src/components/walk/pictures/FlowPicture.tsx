@@ -2,9 +2,9 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } fro
 import { css, cva } from "styled-system/css";
 import { Words } from "@/ui";
 import {
-  FLOW_SCROLLED,
   FLOW_SIZES,
   flowLayout,
+  flowSizeFor,
   type FlowLayout,
   type PlacedArrow,
   type Rect,
@@ -136,8 +136,8 @@ const laneAt = ({ isTurned }: FlowLayout, { start, size }: FlowLayout["lanes"][n
   isTurned ? { left: start, width: size } : { top: start, height: size };
 
 /**
- * The layout to draw: the first of all sizes that fits, else one that scrolls. While the pane is
- * dragged this changes only when another one fits, never with each frame.
+ * The layout to draw. While the pane is dragged this changes only when another one is better, never
+ * with each frame.
  */
 const useLayoutThatFits = (drawing: FlowDrawing) => {
   const ref = useRef<HTMLDivElement>(null);
@@ -146,17 +146,13 @@ const useLayoutThatFits = (drawing: FlowDrawing) => {
     const layouts: FlowLayout[] = [];
     return (size: number): FlowLayout => (layouts[size] ??= flowLayout(drawing, FLOW_SIZES[size]!));
   }, [drawing]);
-  const [size, setSize] = useState(FLOW_SCROLLED);
+  const [size, setSize] = useState(0);
   const drawn = useRef(size);
   useLayoutEffect(() => {
     const scroller = ref.current?.parentElement;
     if (!scroller) return undefined;
     const fitTo = (room: number): void => {
-      const first = FLOW_SIZES.findIndex((_, index) => {
-        const { width, names, isTurned } = layoutAt(index);
-        return width + (isTurned ? 0 : names) <= room;
-      });
-      const next = first === -1 ? FLOW_SCROLLED : first;
+      const next = flowSizeFor(room, layoutAt);
       if (next === drawn.current) return;
       drawn.current = next;
       setSize(next);
@@ -294,6 +290,7 @@ export const FlowPicture = ({
                 shape="centered"
                 context={drawing.lanes[box.lane]}
                 when={box.when === "both" ? undefined : box.when}
+                flagAt={placed.flagAt}
                 {...marks}
               />
             </li>,

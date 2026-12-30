@@ -328,6 +328,70 @@ const letters: WalkPicture = {
   },
 };
 
+/** Emoji take their own break as well, but no joined one is cut. */
+const emoji: WalkPicture = {
+  id: "emoji",
+  name: "Where it goes",
+  drawing: {
+    kind: "flow",
+    lanes: ["Worker"],
+    boxes: ["🟢".repeat(17), "🟢🔴".repeat(8), "👩‍👩‍👧‍👦👍🏽🇫🇷🇩🇪❤️‍🔥"].map((text, column): WalkBox => ({
+      id: String(column),
+      text,
+      lane: 0,
+      column,
+      when: "both",
+      tone: "good",
+      ...opens(),
+    })),
+    arrows: [
+      { from: "0", to: "1", text: "x", at: [placeIn("a.ts"), placeIn("b.ts")] },
+      { from: "1", to: "2" },
+    ],
+  },
+};
+
+/** Many lanes and few columns: where nothing fits, it is narrower across than turned. */
+const lanes: WalkPicture = {
+  id: "lanes",
+  name: "What is in what",
+  drawing: {
+    kind: "flow",
+    lanes: ["Editor", "Session", "Scheduler", "Worker", "Browser"],
+    boxes: [
+      ...[0, 1, 2, 3, 4].map((lane): WalkBox => ({
+        id: `asks ${String(lane)}`,
+        text: "asks for it",
+        lane,
+        column: 0,
+        when: "both",
+        ...opens(),
+      })),
+      { id: "gives", text: "gives it", lane: 2, column: 1, when: "both", ...opens() },
+      { id: "ends", text: "is done", lane: 2, column: 2, when: "both", ...opens() },
+    ],
+    arrows: [
+      ...[0, 1, 2, 3, 4].map((lane) => ({ from: `asks ${String(lane)}`, to: "gives" })),
+      { from: "gives", to: "ends", text: "answer", at: [placeIn("a.ts")] },
+    ],
+  },
+};
+
+/** The end of the first is a hair behind the start of the next, as sums of fractions come out. */
+const touching: WalkPicture = {
+  id: "touching",
+  name: "What happens when",
+  drawing: {
+    kind: "timeline",
+    lanes: ["First", "Second"],
+    spans: [
+      { text: "asks", lane: 0, start: 0, end: 2.000000000000001, when: "both", ...opens() },
+      { text: "reads", lane: 0, start: 2, end: 4, when: "both", ...opens() },
+      { text: "writes", lane: 1, start: 2, end: 4, when: "both", ...opens() },
+    ],
+  },
+};
+
 const crowded: WalkPicture = {
   id: "crowded",
   name: "Where it goes",
@@ -529,6 +593,9 @@ export const walkPictures: readonly WalkPicture[] = [
   bytes,
   short,
   letters,
+  emoji,
+  lanes,
+  touching,
   uneven,
   fullTable,
   fullTime,

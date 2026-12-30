@@ -21,6 +21,8 @@ export interface Rect {
 export interface PlacedBox extends Rect {
   key: string;
   box: WalkBox;
+  /** The edge "you are here" stands on: one that no arrow ends at, for it would hide the tip. */
+  flagAt: "top" | "bottom";
 }
 
 export interface PlacedArrow {
@@ -61,15 +63,27 @@ const WIDTHS = [
   { box: 104, label: 72 },
   { box: 92, label: 64 },
 ];
-const ACROSS = WIDTHS.map((width) => ({ ...width, isTurned: false }));
-
-/** The first that fits its room is the one to draw. */
 export const FLOW_SIZES: readonly FlowSize[] = [
-  ...ACROSS,
+  ...WIDTHS.map((width) => ({ ...width, isTurned: false })),
   ...WIDTHS.map((width) => ({ ...width, isTurned: true })),
 ];
-/** The one to draw, and to scroll, where none fits. */
-export const FLOW_SCROLLED = ACROSS.length - 1;
+
+/**
+ * Which of `FLOW_SIZES` to draw in `room`: the first that fits, else the one that sticks out least,
+ * and scrolls. A layout is asked for only when it is needed.
+ */
+export const flowSizeFor = (room: number, layoutAt: (size: number) => FlowLayout): number => {
+  const widthAt = (size: number): number => {
+    const { width, names, isTurned } = layoutAt(size);
+    return width + (isTurned ? 0 : names);
+  };
+  let least = 0;
+  for (const size of FLOW_SIZES.keys()) {
+    if (widthAt(size) <= room) return size;
+    if (widthAt(size) < widthAt(least)) least = size;
+  }
+  return least;
+};
 
 /* The room things take, in pixels, as the styles of a mark have it. */
 const BOX_PAD_X = 10;
@@ -79,7 +93,7 @@ const SMALL_LINE = 13;
 const CHIP_PAD_X = 6;
 const CHIP_PAD_Y = 2;
 const DOT = 18;
-/** The words "you are here", which stand on the upper edge of a mark. */
+/** The words "you are here", which stand on the upper or lower edge of a mark, and out of it. */
 const HERE = { width: 80, height: 14, above: 13 };
 /** The good or bad sign before the words. */
 const SIGN = 17;
@@ -116,9 +130,11 @@ const COST = {
   beside: 35,
   turn: 45,
   shared: 90,
+  /** Side by side into one box is easier to read than all around it to another side. */
+  sharedEnd: 45,
   crossed: 30,
   side: 25,
-  back: 130,
+  back: 250,
 };
 
 const isAcrossOf = (turn: Turn): boolean => turn === RIGHT || turn === LEFT;
@@ -146,6 +162,8 @@ const TURNS: readonly Turn[] = [RIGHT, DOWN, LEFT, UP];
 class Streets {
   /** How many arrows run along a step between two crossings, and straight over a crossing. */
   private readonly used = new Map<string, number>();
+  /** The boxes arrows end at from above, or from below, and which of these. */
+  private readonly ends = new Map<string, Turn>();
   private readonly width: number;
   private readonly height: number;
   private readonly boxes: ReadonlySet<string>;
@@ -189,6 +207,9 @@ class Streets {
       if (next.x < 0 || next.y < 0 || next.x >= this.width || next.y >= this.height) return;
       const isEnd = next.x === to.x && next.y === to.y;
       if (this.isBox(next.x, next.y) && !isEnd) return;
+      // Never at both the top and the bottom of a box: one is for "you are here". Its other sides
+      // can always be reached.
+      if (isEnd && this.ends.get(`${String(to.x)} ${String(to.y)}`) === (turn + 2) % 4) return;
       open.push({
         at: next,
         turn,
@@ -197,7 +218,7 @@ class Streets {
           cost +
           (isAcrossOf(turn) === this.isTurned ? COST.beside : COST.ahead) +
           (isEnd ? sideCost(turn, from, to, this.isTurned) : 0) +
-          this.count(Streets.step(at, turn)) * COST.shared,
+          this.count(Streets.step(at, turn)) * (isEnd ? COST.sharedEnd : COST.shared),
       });
     };
     for (const turn of TURNS) go(from, turn, sideCost(turn, from, to, this.isTurned), null);
@@ -223,6 +244,7 @@ class Streets {
   }
 
   private use(from: Point, end: Way): Point[] {
+    if (!isAcrossOf(end.turn)) this.ends.set(`${String(end.at.x)} ${String(end.at.y)}`, end.turn);
     const points: Point[] = [];
     for (let way: Way | null = end; way !== null; way = way.previous) {
       const before = way.previous?.at ?? from;
@@ -337,11 +359,11 @@ const doTouch = (one: Rect, other: Rect): boolean =>
   one.y < other.y + other.height &&
   other.y < one.y + one.height;
 
-const grown = ({ x, y, width, height }: Rect, by: number, above = by): Rect => ({
+const grown = ({ x, y, width, height }: Rect, by: number, above = by, below = by): Rect => ({
   x: x - by,
   y: y - above,
   width: width + 2 * by,
-  height: height + by + above,
+  height: height + above + below,
 });
 
 /* ------------------------------------------------------------- the layout */
@@ -401,6 +423,14 @@ const tipAt = (end: Point, before: Point): string => {
   const back = { x: end.x - dx * TIP, y: end.y - dy * TIP };
   const side = TIP / 2;
   return `M${String(end.x)} ${String(end.y)}L${String(back.x + dy * side)} ${String(back.y + dx * side)}L${String(back.x - dy * side)} ${String(back.y - dx * side)}Z`;
+};
+
+/** Where that tip is. */
+const tipRoom = (end: Point, before: Point): Rect => {
+  const dx = Math.sign(end.x - before.x);
+  const dy = Math.sign(end.y - before.y);
+  const middle = { x: end.x - (dx * TIP) / 2, y: end.y - (dy * TIP) / 2 };
+  return { x: middle.x - TIP / 2, y: middle.y - TIP / 2, width: TIP, height: TIP };
 };
 
 /** How often streets are widened for words that found no place, or only one on another line. */
@@ -543,9 +573,16 @@ const place = (
     width: widths[x]!,
     height: heights[y]!,
   });
+  const endedFromAbove = new Set(
+    drawn.flatMap(({ arrow, runs }) => {
+      const { isAcross, from, to } = runs.at(-1)!;
+      return !isAcross && from < to ? [arrow.to] : [];
+    }),
+  );
   const boxes: PlacedBox[] = drawing.boxes.map((box) => {
     const { x, y } = spots.get(box.id)!;
-    return { key: `box:${box.id}`, box, ...boxAt(x, y) };
+    const flagAt = endedFromAbove.has(box.id) ? "bottom" : "top";
+    return { key: `box:${box.id}`, box, flagAt, ...boxAt(x, y) };
   });
 
   const along = (run: Run): number => (run.isAcross ? down : across).middle[run.line]! + run.offset;
@@ -583,7 +620,13 @@ const place = (
     };
   });
 
-  const blocked = boxes.map((box) => grown(box, 4, HERE.above + 1));
+  const flagRoom = HERE.above + 1;
+  const blocked = [
+    ...boxes.map((box) =>
+      box.flagAt === "top" ? grown(box, 4, flagRoom) : grown(box, 4, 4, flagRoom),
+    ),
+    ...lines.map(({ points }) => tipRoom(points.at(-1)!, points.at(-2)!)),
+  ];
   const labels = new Map<string, Rect>();
   const rooms: Rect[] = [];
   /** Those whose words found no place, and those with a place on the line of another. */
@@ -632,7 +675,7 @@ const place = (
           y >= 0 &&
           x + wide <= across.total - EDGE &&
           y + high <= down.total &&
-          !blocked.some((box) => doTouch(box, { x, y, width: wide, height: high })),
+          !blocked.some((other) => doTouch(other, { x, y, width: wide, height: high })),
       )
       .toSorted((one, other) => one.cost - other.cost);
   };

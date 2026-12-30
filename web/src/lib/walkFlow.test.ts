@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WalkBox } from "@purr/api-types";
 import { placeIn, walkPictures } from "../test/walkPictures.ts";
-import { FLOW_SIZES, flowLayout, type FlowLayout, type Rect } from "./walkFlow.ts";
+import { FLOW_SIZES, flowLayout, flowSizeFor, type FlowLayout, type Rect } from "./walkFlow.ts";
 import type { FlowDrawing } from "./walkPicture.ts";
 
 /** The points a line goes through, its corners as if they were sharp. */
@@ -28,6 +28,22 @@ const partsOf = (line: string): Rect[] => {
   });
 };
 
+/** "You are here" on a box, or over the words of an arrow, as it is drawn at most. */
+const flagOn = ({ x, y, width, height }: Rect, at: "top" | "bottom", isOnArrow: boolean): Rect => ({
+  x: isOnArrow ? x + width / 2 - 40 : x + width - 80,
+  y: at === "top" ? y - 13 : y + height - 1,
+  width: 80,
+  height: 14,
+});
+
+/** Around the points of a tip. */
+const tipOf = (tip: string): Rect => {
+  const points = pointsOf(tip);
+  const [xs, ys] = [points.map(([x]) => x), points.map(([, y]) => y)];
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+};
+
 /** What is wrong with a layout, in words. */
 const flawsOf = (layout: FlowLayout): string[] => {
   const { boxes, arrows, width, height } = layout;
@@ -42,6 +58,18 @@ const flawsOf = (layout: FlowLayout): string[] => {
     for (const other of all.slice(index + 1)) {
       if (touch(one, other)) flaws.push(`${one.key} is on ${other.key}`);
     }
+  }
+  const flags = [
+    ...boxes.map((box) => ({ key: box.key, ...flagOn(box, box.flagAt, false) })),
+    ...arrows.flatMap(({ key, arrow, label }) =>
+      label && arrow.at
+        ? [{ key, ...(arrow.text === undefined ? label : flagOn(label, "top", true)) }]
+        : [],
+    ),
+  ];
+  for (const { key, tip } of arrows) {
+    for (const flag of flags)
+      if (touch(flag, tipOf(tip))) flaws.push(`the flag of ${flag.key} hides the tip of ${key}`);
   }
   for (const { key, line, arrow, label } of arrows) {
     if ((arrow.text !== undefined || arrow.at) && !label) flaws.push(`${key} has lost its words`);
@@ -120,6 +148,40 @@ const randomFlow = (seed: number): FlowDrawing => {
     }),
   };
 };
+
+describe("flowSizeFor", () => {
+  const sizeOf = (id: string, room: number) => {
+    const { drawing } = flows.find((flow) => flow.id === id)!;
+    const layouts = FLOW_SIZES.map((size) => flowLayout(drawing, size));
+    const widths = layouts.map(({ width, names, isTurned }) => width + (isTurned ? 0 : names));
+    const size = flowSizeFor(room, (index) => layouts[index]!);
+    return { size, widths, isTurned: layouts[size]!.isTurned };
+  };
+
+  it("takes the first that fits, across before turned", () => {
+    expect(sizeOf("path", 4000).size).toBe(0);
+    const { size, widths, isTurned } = sizeOf("path", 700);
+    expect(isTurned).toBe(true);
+    expect(widths.findIndex((width) => width <= 700)).toBe(size);
+  });
+
+  it.each([
+    ["path", true],
+    ["parallel", true],
+    ["crowded", true],
+    ["lanes", false],
+  ])("takes the narrowest of %s where none fits, names and all", (id, isTurned) => {
+    const taken = sizeOf(id, 300);
+    expect(taken.widths[taken.size]).toBe(Math.min(...taken.widths));
+    expect(taken.isTurned).toBe(isTurned);
+  });
+
+  it("takes the first of those that are as narrow", () => {
+    const { drawing } = flows[0]!;
+    const layout = flowLayout(drawing, FLOW_SIZES[0]!);
+    expect(flowSizeFor(1, () => layout)).toBe(0);
+  });
+});
 
 describe("flowLayout", () => {
   it.each(flows)("draws $id with nothing on anything else, in every size", ({ drawing }) => {

@@ -22,6 +22,7 @@ export interface MarkProps extends MarksProps {
   when?: PictureMarkLook["when"];
   /** Shown under its words. */
   note?: string | undefined;
+  flagAt?: PictureMarkLook["flagAt"];
 }
 
 const STATES = { here: "you are here", inFile: "in this file", done: "reviewed", none: null };
@@ -37,6 +38,7 @@ export const Mark = ({
   name,
   when,
   note,
+  flagAt,
   stateOf,
   onOpen,
   hereRef,
@@ -54,6 +56,7 @@ export const Mark = ({
     tone,
     when,
     isOutside,
+    flagAt,
     notes: [note, isOld ? "changed since" : undefined].filter((it) => it !== undefined),
   };
   const place = listOf([context, when]);
