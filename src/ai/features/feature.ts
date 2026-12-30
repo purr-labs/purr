@@ -1,7 +1,7 @@
 // An AI feature: what it is asked about, what the model is told, which tools it gets, and the
 // types of the data it answers with. One definition is all the server needs: conversations,
 // providers, routes and streams know no feature by name.
-import type { AiAskedPlace, AiFollowed } from "@purr/api-types";
+import type { AiAskedPlace, AiFollowed, AiOutcome } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
@@ -123,8 +123,18 @@ export interface MoreOfShort {
   isShort: (question: string | null) => boolean;
 }
 
+/** How a feature tells whether there is something to go to in what a conversation saved. */
+export interface FeatureContent {
+  /** Which way of reading what was saved this is: what another one answered says nothing here. */
+  by: string;
+  /** `last`: how its last turn ended. */
+  isIn: (saved: readonly ResultRecord[], last: AiOutcome) => boolean;
+}
+
 export interface Feature {
   id: string;
+  /** For a feature whose answers are gone to: a list says it of each conversation. */
+  content?: FeatureContent | undefined;
   results: readonly ResultType[];
   /** Beside those every feature has (`toolsOf`). */
   tools: (repo: RepoSides) => readonly Tool[];
@@ -162,6 +172,7 @@ export interface Feature {
 
 export const defineFeature = <Subject>(definition: {
   id: string;
+  content?: FeatureContent | undefined;
   subject: z.ZodType<Subject>;
   begin: (
     context: FeatureContext,
@@ -184,6 +195,7 @@ export const defineFeature = <Subject>(definition: {
   goesOnUnlimited?: boolean;
 }): Feature => ({
   id: definition.id,
+  content: definition.content,
   results: definition.results ?? [],
   tools: definition.tools ?? (() => []),
   limits: definition.limits ?? {},

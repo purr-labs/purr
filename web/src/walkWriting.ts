@@ -315,16 +315,21 @@ const isKnownIn = (known: readonly string[], its: AiConversationSummary): boolea
 export const useIsKnown = (its: AiConversationSummary | null): boolean =>
   useUi(({ walkKnown }) => its !== null && isKnownIn(walkKnown, its));
 
+/** Whether it is not known now if there is something in `its`: only reading that says so. */
+const isUnsure = ({ running, hasContent }: AiConversationSummary): boolean =>
+  running === null && hasContent === undefined;
+
 /**
  * The one of `newer`, the last used first, that is told of beside the walkthrough on screen: the one
- * that runs, or else the newest with something to go to, or whose end the reader does not know yet.
+ * that runs, or else the newest with something to go to, or that may have it, or whose end the
+ * reader does not know yet.
  */
 const besideIn = (
   newer: readonly AiConversationSummary[],
   known: readonly string[],
 ): AiConversationSummary | null =>
   newer.find(({ running }) => running !== null) ??
-  newer.find((one) => one.hasStop === true || (one === newer[0] && !isKnownIn(known, one))) ??
+  newer.find((one) => one.hasContent !== false || (one === newer[0] && !isKnownIn(known, one))) ??
   null;
 
 export const useWritings = (): Writings => {
@@ -356,7 +361,7 @@ export const useWritings = (): Writings => {
   const other = useWritingOf(next, ofNext, useWalkStart(false));
   const isRunning = isUnderWay(own) || isUnderWay(other);
   const reads = next === null ? [ofOwn] : [ofOwn, ofNext];
-  const unread = canBeAny ? unreadIn(list, reads) : null;
+  const unread = canBeAny ? unreadIn(list, reads, all) : null;
   const isSettled = unread === null && !isRunning;
   // What was refused is asked for again, which waits as every other start does.
   const settled = (writing: Writing): Writing =>
@@ -370,10 +375,14 @@ export const useWritings = (): Writings => {
   };
 };
 
-/** What of the `list` and of `reads` is still to be read, or could not be; null once all of it is. */
+/**
+ * What of the `list`, which has `all` of what is on screen, and of `reads` is still to be read, or
+ * could not be; null once all of it is.
+ */
 const unreadIn = (
   list: ReturnType<typeof useWalkConversations>,
   reads: readonly Found[],
+  all: readonly AiConversationSummary[],
 ): Unread | null => {
   const failed = reads.filter((read) => read.state === "failed");
   const isFailed = list.error !== null || failed.length > 0;
@@ -384,7 +393,7 @@ const unreadIn = (
     error: list.error ?? failed.find(({ error }) => error !== null)?.error ?? null,
     isListed: list.data !== undefined && list.error === null,
     readAgain: () => {
-      if (list.error !== null) void list.refetch();
+      if (list.error !== null || all.some(isUnsure)) void list.refetch();
       for (const read of new Set(failed.map(({ readAgain }) => readAgain))) read();
     },
   };

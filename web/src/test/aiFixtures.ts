@@ -139,8 +139,8 @@ export interface FakeAiServer {
   options: AiOptionsPayload;
   /** What `places` answers of each place: as it was asked, unless a test knows better. */
   follow: (place: AiAskedPlace) => AiFollowed;
-  /** Whether there is something to go to in what the walkthrough of a conversation is by now. */
-  hasStop: (one: AiConversation) => boolean;
+  /** Whether there is something to go to in a walkthrough that ended; undefined: not known now. */
+  hasContent: (one: AiConversation) => boolean | undefined;
   /** The view they are found in. */
   view: AiPlacesPayload["view"];
   /** Answers the next request to `path`, by `method` if one is named, with `response` (or fails to), in place of its own. */
@@ -197,7 +197,7 @@ export const fakeAiServer = (): FakeAiServer => {
     settings: makeAiSettings(),
     options: makeAiOptions(),
     follow: (place) => ({ place }),
-    hasStop: () => false,
+    hasContent: () => false,
     view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
     next: (path, response, method) => void replaced.push({ path, response, method }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
@@ -298,13 +298,12 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "conversations") {
       const conversations = server.conversations.map((conversation) => {
         const { turns, ...one } = conversation;
-        const isLast = !server.conversations.some((other) => earlierOf(other).includes(one.id));
-        const isEnded = one.feature === "walkthrough" && !runs(conversation) && isLast;
+        const isTold = one.feature === "walkthrough" && !runs(conversation);
         return {
           ...one,
           turn: turns.at(-1)?.id ?? "",
           running: runs(conversation) ? turns.at(-1)?.id : null,
-          ...(isEnded ? { hasStop: server.hasStop(conversation) } : {}),
+          ...(isTold ? { hasContent: server.hasContent(conversation) } : {}),
         };
       });
       return json({ conversations });

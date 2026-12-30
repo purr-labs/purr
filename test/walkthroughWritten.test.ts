@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import type { AiTurn, AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
 
-import { resultsIn } from "../src/ai/conversations.ts";
+import { resultsIn } from "../src/ai/tools/tool.ts";
 import { walkthrough } from "../src/ai/features/walkthrough.ts";
 import type { RepoSides } from "../src/ai/tools/repo.ts";
 import type { ToolAnswer } from "../src/ai/tools/tool.ts";

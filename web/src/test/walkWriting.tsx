@@ -95,7 +95,7 @@ export const writingWorld = (
   const shownIn = (one: AiConversation): Shown | undefined =>
     [one.id, ...earlierOf(one).toReversed()].map((id) => walks.get(id)).find(Boolean);
 
-  ai.hasStop = (one) => shownIn(one) !== undefined;
+  ai.hasContent = (one) => shownIn(one) !== undefined;
 
   /** What `one` shows by now. What a push brought has no stop of its own once it is being told. */
   const laidOut = (one: AiConversation): Shown => {

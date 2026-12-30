@@ -6062,7 +6062,7 @@ export interface WalkStop {
   id: string;
   kind: WalkStopKind;
   title: string;
-  /** It tells what a push brought, and was written after that: no reader of what was there has it. */
+  /** The conversation it is in wrote it, after a push: no reader of what was there has it. */
   isNew?: true;
   /** Of a `rest` stop: the rule that put it there. */
   rule?: string;
@@ -6292,10 +6292,10 @@ export interface AiConversationSummary extends AiView {
   /** The turn in progress, if any. */
   running: string | null;
   /**
-   * Of a walkthrough that does not run, and was not gone on with: whether there is something of it
-   * to go to, in the versions it was written for.
+   * Whether there is something in it to go to, in the versions it is about, where its feature
+   * tells. Missing while it runs, and when that cannot be known now: then only reading it says so.
    */
-  hasStop?: boolean;
+  hasContent?: boolean;
 }
 
 /** `GET ai/conversations`: the change's conversations, the least recently used first. */
@@ -6306,7 +6306,7 @@ export interface AiConversationsPayload {
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
 export interface AiConversation extends Omit<
   AiConversationSummary,
-  "running" | "turn" | "hasStop"
+  "running" | "turn" | "hasContent"
 > {
   turns: AiTurn[];
   /**

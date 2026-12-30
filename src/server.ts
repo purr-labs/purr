@@ -830,6 +830,7 @@ export const startServerWith = async ({
   });
   const pageSecret = createPageSecret();
   const savedConversations = createSavedConversations({
+    features: ai?.features ?? [],
     ...(ai?.now === undefined ? {} : { now: ai.now }),
     exclusively: async (change, use) => await owners.exclusively(change, use),
     setDown: (change) => aiConversations.setDown(change),

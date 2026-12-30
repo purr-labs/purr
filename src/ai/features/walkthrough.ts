@@ -17,7 +17,9 @@ import {
 import { walkthroughResults } from "../../walkthrough/results.ts";
 import {
   beforeIn,
+  hasSomethingToShow,
   MADE_BY_ANOTHER,
+  READS,
   savedIn,
   WALKTHROUGH,
   type SavedWalk,
@@ -216,6 +218,7 @@ const afterPush = (walk: SavedWalk, left: Shown): string =>
 
 export const walkthrough = defineFeature({
   id: WALKTHROUGH,
+  content: { by: READS, isIn: hasSomethingToShow },
   subject: z.discriminatedUnion("about", [
     z.strictObject({ about: z.literal("all") }),
     /** What a push added to the walkthrough that conversation `after` made. */

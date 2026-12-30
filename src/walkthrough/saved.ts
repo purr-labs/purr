@@ -3,7 +3,14 @@
 // pieces or hunks, which are of one way to cut the diff. A record that is none of these, or of a
 // later version, is left out: its lines are unplaced then, and nothing else is lost. So is a
 // picture that cannot be drawn.
-import type { LineRange, NameSwap, WalkDrawing, WalkPicture, WalkPlace } from "@purr/api-types";
+import type {
+  AiOutcome,
+  LineRange,
+  NameSwap,
+  WalkDrawing,
+  WalkPicture,
+  WalkPlace,
+} from "@purr/api-types";
 import { z } from "zod";
 import { CARRIED, isCarried, type ResultRecord } from "../ai/tools/tool.ts";
 import type { Claim } from "./claims.ts";
@@ -178,6 +185,11 @@ export interface SavedWalk {
   parts: PartSaid[];
 }
 
+/** The versions of all it reads: with others, the same records can say something else. */
+export const READS = Object.entries(SAVED)
+  .map(([type, { version }]) => `${type}.${String(version)}`)
+  .join(" ");
+
 /** What of an earlier walkthrough a conversation with these `results` begins with, or nothing. */
 export type Before = { kind: "none" } | { kind: "read"; walk: SavedWalk } | { kind: "unreadable" };
 
@@ -238,4 +250,18 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
     pictures: [...(pictures.get(number)?.values() ?? [])],
   }));
   return { claims, parts };
+};
+
+/**
+ * Whether a conversation with these `results`, whose last turn ended as `last` says, has something
+ * to walk through, or stands for one that had: a stop, purr's own stops once the model is done and
+ * found none to make, or what was there before a push.
+ */
+export const hasSomethingToShow = (
+  results: readonly ResultRecord[],
+  last: AiOutcome | null,
+): boolean => {
+  const { kind } = beforeIn(results);
+  if (kind === "unreadable") return false;
+  return last === "done" || kind === "read" || savedIn(results).claims.length > 0;
 };

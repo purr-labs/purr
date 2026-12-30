@@ -17,6 +17,7 @@ import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
 import type { SavedConversations } from "./ai/saved.ts";
+import { resultsIn } from "./ai/tools/tool.ts";
 import type { AboutOf } from "./changeAbout.ts";
 import { answerRoute } from "./changeRequests.ts";
 import {
@@ -40,13 +41,8 @@ import {
   validateScope,
   type ResolvedScope,
 } from "./scopeResolver.ts";
-import { MADE_BY_ANOTHER, WALKTHROUGH } from "./walkthrough/saved.ts";
-import {
-  carriedTo,
-  hasSomethingToShow,
-  isUnreadable,
-  walkthroughFor,
-} from "./walkthrough/service.ts";
+import { hasSomethingToShow, MADE_BY_ANOTHER, WALKTHROUGH } from "./walkthrough/saved.ts";
+import { carriedTo, isUnreadable, walkthroughFor } from "./walkthrough/service.ts";
 
 const ONE_RUNS =
   "A walkthrough of this is being written already. Wait until it is done, or stop it";
@@ -214,7 +210,7 @@ export const createChangeConversations = (
       for (const id of [one.id, ...earlierOf(one).toReversed()]) {
         if (!its.some((there) => there.id === id)) continue;
         const conversation = conversations.read(owner, id);
-        if (isUnreadable(conversation) || !hasSomethingToShow(conversation)) continue;
+        if (!hasSomethingToShow(resultsIn(conversation.turns), conversation.last)) continue;
         yield { conversation, isOlder: id !== one.id };
       }
     }
@@ -234,24 +230,6 @@ export const createChangeConversations = (
           sameScope(one.scope, scope),
       );
     if (runs) throw new AiRefusedError("ai-turn-running", ONE_RUNS);
-  };
-  /** All there are, with which walkthroughs have something to go to. */
-  const listAll = (owner: ConversationOwner): AiConversationSummary[] => {
-    const all = conversations.list(owner);
-    return all.map((one) => {
-      const isEnded = one.feature === WALKTHROUGH && one.running === null;
-      if (!isEnded || laterThan(all, one.id) !== undefined) return one;
-      return { ...one, hasStop: hasStop(owner, one.id) };
-    });
-  };
-  const hasStop = (owner: ConversationOwner, id: string): boolean => {
-    try {
-      const conversation = conversations.read(owner, id);
-      return !isUnreadable(conversation) && hasSomethingToShow(conversation);
-    } catch {
-      // Its file does not open now. The others are listed all the same.
-      return false;
-    }
   };
   /** Why nothing is asked in conversation `id` any more: its walkthrough went on in another. */
   const whyOver = (owner: ConversationOwner, id: string): Error | null => {
@@ -464,7 +442,7 @@ export const createChangeConversations = (
 
   return {
     handlers: {
-      "GET ai/conversations": fromFiles((owner) => ({ conversations: listAll(owner) })),
+      "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
       "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.

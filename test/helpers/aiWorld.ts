@@ -100,11 +100,13 @@ export const closing = (t: TestContext, ...made: Pick<AiConversations, "close">[
 /** A store no other purr has a part of. */
 const storeIn = (
   dir: string,
+  features: readonly Feature[],
   setDown: (change: string) => boolean,
   limits?: SavedLimits,
 ): SavedConversations =>
   createSavedConversations({
     dir,
+    features,
     exclusively: async (_change, use) => {
       await use();
       return true;
@@ -135,7 +137,8 @@ export const world = (
   closing(t);
   const repo = options.after?.repo ?? repository(t);
   const dir = options.after?.dir ?? tmpDir(t, "purr-ai-saved-");
-  const files = storeIn(dir, (change) => conversations.setDown(change), {
+  const features = options.features ?? [lineFeature(), outlineFeature()];
+  const files = storeIn(dir, features, (change) => conversations.setDown(change), {
     perChange: options.perChange ?? 100,
     bytes: 100_000_000,
     keepMs: 7 * 24 * 60 * 60_000,
@@ -144,7 +147,7 @@ export const world = (
   const asked: Partial<Record<AiProviderId, FakeAi>> = { ...options.others, custom: ai };
   let main = by("custom");
   const conversations: AiConversations = createAiConversations({
-    features: options.features ?? [lineFeature(), outlineFeature()],
+    features,
     answerer: () => main,
     provider: async ({ provider }) => asked[provider]?.provider ?? null,
     whyNot: options.whyNot ?? (() => null),

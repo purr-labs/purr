@@ -65,6 +65,7 @@ import {
   answered,
   isCarried,
   refused,
+  resultsIn,
   type ResultRecord,
   type Tool,
   type ToolAnswer,
@@ -293,10 +294,6 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 
-/** All that was saved in `turns`, in order. */
-export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
-  turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
-
 /** Whether `view` is of the whole change, which has a scope of its own too. */
 const isWhole = ({ scope }: AiView): boolean =>
   scope === null || parseScope(scope)?.kind === "head";
@@ -421,6 +418,8 @@ interface ConversationState {
   /** The last turn whose end the reader saw. */
   seen: string | null;
   usedAt: number;
+  /** Whether its last turn left something to go to (`FeatureContent`), once that ended. */
+  hasContent?: boolean | undefined;
   /** Whether its file is behind. */
   changed: boolean;
   /** Whether it left memory, or was deleted: nothing of it is kept or saved any more. */
@@ -561,7 +560,7 @@ const turnFrom = (saved: SavedTurn): Turn => ({
 });
 
 /** What a list shows of a conversation, in memory as in its file. */
-type Head = Omit<SavedHead, "version" | "starts" | "of">;
+type Head = Omit<SavedHead, "version" | "starts" | "of" | "content">;
 
 const headOf = (conversation: Conversation): Head => {
   const { id, feature, subject, view, repo, answerer, over, seen, usedAt, turns } = conversation;
@@ -1001,6 +1000,8 @@ export const createAiConversations = (options: {
       push(conversation, turn, { kind: "end", outcome: turn.outcome });
       turn.followers.clear();
       conversation.running = null;
+      const { feature, turns } = conversation;
+      conversation.hasContent = feature.content?.isIn(resultsIn(turns), turn.outcome);
       save(conversation);
     };
     /** Goes without a model that does not let go; the conversation goes on from its file. */
@@ -1624,7 +1625,9 @@ export const createAiConversations = (options: {
     giveUp();
   };
 
-  const summaryOf = (head: Head): Omit<AiConversationSummary, "running" | "turn"> => ({
+  const summaryOf = (
+    head: Head,
+  ): Omit<AiConversationSummary, "running" | "turn" | "hasContent"> => ({
     id: head.id,
     feature: head.feature,
     subject: head.subject,
@@ -1711,6 +1714,18 @@ export const createAiConversations = (options: {
     changed(owner.saved.change);
   };
 
+  /** A conversation as a list shows it. */
+  const rowOf = (
+    head: Head,
+    running: Turn | null,
+    hasContent: boolean | undefined,
+  ): AiConversationSummary => ({
+    ...summaryOf(head),
+    turn: head.last.turn,
+    running: running?.id ?? null,
+    ...(running !== null || hasContent === undefined ? {} : { hasContent }),
+  });
+
   const list = (owner: ConversationOwner): AiConversationSummary[] => {
     if (closed || !owner.stands()) return [];
     const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
@@ -1719,11 +1734,8 @@ export const createAiConversations = (options: {
       ...saved
         .list(owner.saved)
         .filter(({ id }) => !ids.has(id))
-        .map((head) => ({ ...summaryOf(head), turn: head.last.turn, running: null })),
-      ...mine.map((one) => {
-        const head = headOf(one);
-        return { ...summaryOf(head), turn: head.last.turn, running: one.running?.id ?? null };
-      }),
+        .map((head) => rowOf(head, null, head.content?.isThere)),
+      ...mine.map((one) => rowOf(headOf(one), one.running, one.hasContent)),
     ].toSorted((one, other) => one.usedAt - other.usedAt);
   };
 

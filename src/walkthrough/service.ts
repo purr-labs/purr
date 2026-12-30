@@ -10,9 +10,9 @@ import type {
   WalkStopKind,
   WhitespaceMode,
 } from "@purr/api-types";
-import { lastNumberOf, resultsIn } from "../ai/conversations.ts";
+import { lastNumberOf } from "../ai/conversations.ts";
 import { AiRefusedError } from "../ai/refusal.ts";
-import { CARRIED, type ResultRecord } from "../ai/tools/tool.ts";
+import { CARRIED, resultsIn, type ResultRecord } from "../ai/tools/tool.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,
@@ -142,15 +142,6 @@ const VERSIONS_GONE =
 /** Whether it goes on with a walkthrough in a way that only another purr reads. */
 export const isUnreadable = ({ turns }: AiConversation): boolean =>
   beforeIn(resultsIn(turns)).kind === "unreadable";
-
-/**
- * Whether `conversation` has something to walk through, or stands for one that had: a stop, purr's
- * own stops once the model is done and found none to make, or what was there before a push.
- */
-export const hasSomethingToShow = ({ last, turns }: AiConversation): boolean => {
-  const results = resultsIn(turns);
-  return last === "done" || beforeIn(results).kind === "read" || savedIn(results).claims.length > 0;
-};
 
 /**
  * What `conversation` saved, as it stands in the versions of `scope`: a walkthrough of those can

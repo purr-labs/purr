@@ -32,6 +32,8 @@ import { z } from "zod";
 import { defaultDiskCacheDeps, writeFileAtomic, type DiskCacheDeps } from "../diskCache.ts";
 import { stateDir } from "../hostStorage.ts";
 import { tryLock } from "../prLock.ts";
+import type { Feature, FeatureContent } from "./features/feature.ts";
+import { resultsIn } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** Whose a conversation is. */
@@ -80,6 +82,11 @@ export interface SavedHead extends Omit<SavedConversation, "turns" | "instructio
   answeredBy: AiAnsweredBy;
   last: { turn: string; outcome: AiOutcome | null };
   starts: string[];
+  /**
+   * Whether there is something in it to go to, as its feature read it then (`FeatureContent.by`).
+   * Missing for a feature that does not tell, and when that is not known now.
+   */
+  content?: { by: string; isThere: boolean } | undefined;
   /** The state of the conversation's file that this was made from. */
   of: string;
 }
@@ -103,7 +110,10 @@ export interface SavedLeft {
 export interface SavedConversations {
   /** Whether there is any, whoever's and of whichever change. */
   hasAny: () => boolean;
-  /** The least recently used first, without those that do not open or are damaged. */
+  /**
+   * The least recently used first, without those that are damaged. One whose file does not open now
+   * is as its last head has it, if it has one, without what is in it.
+   */
   list: (owner: SavedOwner) => SavedHead[];
   /** Null when there is none, or none that can be read; throws when its file does not open. */
   read: (owner: SavedOwner, id: string) => SavedConversation | null;
@@ -260,6 +270,7 @@ const headFile: z.ZodType<SavedHead> = z.object({
   answeredBy,
   last: z.object({ turn: text, outcome: outcome.nullable() }),
   starts: z.array(text),
+  content: z.object({ by: text, isThere: z.boolean() }).optional(),
   of: text,
 });
 
@@ -350,12 +361,17 @@ const settled = (turn: SavedTurn): SavedTurn => {
   return { ...turn, outcome: how, records: [...turn.records, end] };
 };
 
-const headOf = (conversation: SavedConversation, of: string): SavedHead | null => {
+const headOf = (
+  conversation: SavedConversation,
+  of: string,
+  content: FeatureContent | undefined,
+): SavedHead | null => {
   const { version, id, feature, subject, view, sides, answerer, over, seen, usedAt, turns } =
     conversation;
   const [first] = turns;
   const last = turns.at(-1);
   if (first === undefined || last === undefined) return null;
+  const how = settled(last).outcome ?? "cut";
   return {
     version,
     id,
@@ -369,8 +385,9 @@ const headOf = (conversation: SavedConversation, of: string): SavedHead | null =
     usedAt,
     question: first.question,
     answeredBy: last.answeredBy,
-    last: { turn: last.id, outcome: settled(last).outcome },
+    last: { turn: last.id, outcome: how },
     starts: turns.flatMap(({ starts }) => starts),
+    ...(content && { content: { by: content.by, isThere: content.isIn(resultsIn(turns), how) } }),
     of,
   };
 };
@@ -381,6 +398,9 @@ const stateOf = (path: string): string | null => {
   return stat?.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : null;
 };
 
+/** When `path` was written last; 0 when it is not there. */
+const changedAt = (path: string): number => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+
 /** Not a refusal: the page may ask the same again, and must with the same start id. */
 const unreadable = (): Error =>
   new Error("purr could not read a saved AI conversation, so nothing was asked. Try again.");
@@ -390,6 +410,8 @@ const removeFile = (path: string): void => rmSync(path, { force: true });
 export const createSavedConversations = (options: {
   dir?: string;
   now?: () => number;
+  /** Those whose conversations these are: some tell whether there is something in one. */
+  features: readonly Pick<Feature, "id" | "content">[];
   /** Runs `use` while no other purr has `change`; false, without running it, when one has. */
   exclusively: (change: string, use: () => Promise<void>) => Promise<boolean>;
   /**
@@ -399,7 +421,7 @@ export const createSavedConversations = (options: {
   setDown: (change: string) => boolean;
   limits?: SavedLimits;
 }): SavedConversations => {
-  const { now = Date.now, exclusively, setDown, limits = LIMITS } = options;
+  const { now = Date.now, features, exclusively, setDown, limits = LIMITS } = options;
   const dir = options.dir ?? join(stateDir(), "ai", "conversations");
 
   const folderOf = (change: string): string => join(dir, digest(change));
@@ -418,7 +440,13 @@ export const createSavedConversations = (options: {
       return name === `${id}${FULL}` && ID.test(id) ? [id] : [];
     });
 
-  /** The heads in one account's folder. One that is not its conversation's is made again. */
+  const contentOf = (feature: string): FeatureContent | undefined =>
+    features.find(({ id }) => id === feature)?.content;
+
+  /**
+   * The heads in one account's folder. One that is not its conversation's is made again, and one
+   * that does not say what its feature would.
+   */
   const headsIn = (folder: string): SavedHead[] => {
     const heads: SavedHead[] = [];
     const names = entriesOf(folder).map(({ name }) => name);
@@ -438,14 +466,25 @@ export const createSavedConversations = (options: {
       if (name !== `${id}${FULL}` || !ID.test(id)) continue;
       const of = stateOf(path);
       if (of === null) continue;
-      const head = readJson(join(folder, `${id}${HEAD}`), headFile);
-      if (head !== null && head !== "later" && head.id === id && head.of === of) {
+      const read = readJson(join(folder, `${id}${HEAD}`), headFile);
+      const head = read === "later" || read?.id !== id ? null : read;
+      if (head?.of === of && head.content?.by === contentOf(head.feature)?.by) {
         heads.push(head);
         continue;
       }
-      const conversation = tryReadIn(folder, id);
+      let conversation: SavedConversation | "later" | null;
+      try {
+        conversation = readIn(folder, id);
+      } catch {
+        if (head === null) continue;
+        // Which one it is stays true of a head that is behind. It was used since that was made.
+        const { content: _content, ...rest } = head;
+        const usedAt = head.of === of ? head.usedAt : Math.max(head.usedAt, changedAt(path));
+        heads.push({ ...rest, usedAt });
+        continue;
+      }
       if (conversation === null || conversation === "later") continue;
-      const made = headOf(conversation, of);
+      const made = headOf(conversation, of, contentOf(conversation.feature));
       if (made === null) continue;
       heads.push(made);
       writeHead(folder, id, () => made);
@@ -628,7 +667,7 @@ export const createSavedConversations = (options: {
     const head = readJson(join(folder, `${id}${HEAD}`), headFile);
     if (of === null || head === "later") return null;
     if (head?.id === id && head.of === of) return { usedAt: head.usedAt, of };
-    return { usedAt: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0, of };
+    return { usedAt: changedAt(path), of };
   };
 
   /** Deletes the conversations used longest ago while all of them take more than they may. */
@@ -697,7 +736,9 @@ export const createSavedConversations = (options: {
         writeJson(join(changeFolder, MARK), { change: owner.change, closedAt: null });
       }
       writeJson(path, conversation);
-      writeHead(folder, id, () => headOf(conversation, stateOf(path) ?? ""));
+      writeHead(folder, id, () =>
+        headOf(conversation, stateOf(path) ?? "", contentOf(conversation.feature)),
+      );
     },
     trim: (change, mayGo) => {
       const all = accountFoldersIn(folderOf(change))

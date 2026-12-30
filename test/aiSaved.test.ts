@@ -36,7 +36,12 @@ const world = (
   {
     limits = {},
     dir = join(tmpDir(t, "purr-ai-saved-"), "conversations"),
-  }: { limits?: Partial<SavedLimits>; dir?: string } = {},
+    features = [],
+  }: {
+    limits?: Partial<SavedLimits>;
+    dir?: string;
+    features?: Parameters<typeof createSavedConversations>[0]["features"];
+  } = {},
 ) => {
   const clock = { now: 1000 * DAY };
   /** The changes another purr has. */
@@ -49,6 +54,7 @@ const world = (
   const at = { setDown: (): void => {} };
   const store = createSavedConversations({
     dir,
+    features,
     now: () => clock.now,
     exclusively: async (change, use) => {
       asked.push(change);
@@ -252,6 +258,82 @@ void test("an answer that was being written when purr died is cut off", (t) => {
   // It had ended, which only the turn did not say yet.
   store.write(PR, conversationOf(3, { turns: [turnOf({ outcome: null })] }));
   assert.deepEqual(store.read(PR, idOf(3))?.turns[0], turnOf());
+});
+
+/** A feature whose answers have something in them once a result came, read in the way `by`. */
+const told = (by = "step.1") => {
+  const asked: (string | null)[] = [];
+  const isIn = (saved: readonly unknown[], last: string | null): boolean => {
+    asked.push(last);
+    return saved.length > 0;
+  };
+  return { asked, features: [{ id: "ask", content: { by, isIn } }] };
+};
+const empty = (outcome: "failed" | null) => turnOf({ outcome, records: [] });
+
+void test("whether there is something in a conversation is in its head, so no list opens it", (t) => {
+  const { features } = told();
+  const { store, pathOf } = world(t, { features });
+  store.write(PR, conversationOf(1));
+  store.write(PR, conversationOf(2, { turns: [empty("failed")] }));
+  // Its purr died in the middle of it, before and after there was something.
+  store.write(PR, conversationOf(3, { turns: [empty(null)] }));
+  store.write(PR, conversationOf(4, { turns: [turnOf({ outcome: null }), empty(null)] }));
+  store.write(PR, conversationOf(5, { feature: "other" }));
+  for (const index of [1, 2, 3, 4, 5]) chmodSync(pathOf(index), 0);
+  assert.deepEqual(
+    store.list(PR).map(({ content }) => content?.isThere),
+    [true, false, false, true, undefined],
+  );
+});
+
+void test("a head that does not say it, or says it as another purr read it, is made again once", (t) => {
+  const { dir, store } = world(t);
+  store.write(PR, conversationOf(1));
+  store.write(PR, conversationOf(2, { turns: [empty(null)] }));
+  for (const by of ["step.1", "step.2"]) {
+    const { asked, features } = told(by);
+    const later = world(t, { dir, features }).store;
+    for (let nth = 0; nth < 2; nth++) {
+      assert.deepEqual(
+        later.list(PR).map(({ content }) => content),
+        [
+          { by, isThere: true },
+          { by, isThere: false },
+        ],
+      );
+    }
+    assert.deepEqual(asked, ["done", "cut"], by);
+  }
+});
+
+void test("one that does not open now is listed without what is in it, until it does", (t) => {
+  const { features } = told();
+  const { dir, store, pathOf } = world(t);
+  logged(t);
+  store.write(PR, conversationOf(1));
+  const behind = readFileSync(pathOf(1, ".head.json"));
+  store.write(PR, conversationOf(1, { usedAt: 3 }));
+  store.write(PR, conversationOf(2));
+  store.write(PR, conversationOf(4));
+  const later = world(t, { dir, features }).store;
+  const listed = () => later.list(PR).map(({ id, content }) => [id, content?.isThere]);
+  // The head of one only does not say it, that of the other is of an earlier state.
+  writeFileSync(pathOf(1, ".head.json"), behind);
+  for (const index of [1, 2]) chmodSync(pathOf(index), 0);
+  const unsure = [
+    [idOf(2), undefined],
+    [idOf(4), true],
+    [idOf(1), undefined],
+  ];
+  assert.deepEqual(listed(), unsure, "the last use of one that is behind is that of its file");
+  assert.deepEqual(listed(), unsure);
+  for (const index of [1, 2]) chmodSync(pathOf(index), 0o600);
+  assert.deepEqual(listed(), [
+    [idOf(2), true],
+    [idOf(1), true],
+    [idOf(4), true],
+  ]);
 });
 
 void test("a file of a later purr is left alone", async (t) => {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -1847,37 +1847,109 @@ void test("what is new is not told after a walkthrough that is gone on with mean
   );
 });
 
-void test("the list says which walkthroughs have something to go to", async (t) => {
+void test("the list says which walkthroughs have something to go to, without opening them", async (t) => {
   // oxlint-disable-next-line require-yield -- it fails before it says anything
   const fails: Script = async function* () {
     throw new Error("The model is down");
   };
-  const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, fails, fails);
-  const first = await written(await s.page(), ALL);
-  const empty = await written(await s.page(), ALL);
-  await s.push(freshPush);
-  const listed = async () => {
-    const page = await s.page();
-    const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
-    return new Map(conversations.map(({ id, hasStop, turn }) => [id, [hasStop, turn !== ""]]));
+  // oxlint-disable-next-line require-yield -- it is stopped before it says anything
+  const runs: Script = async function* ({ signal }) {
+    await aborted(signal);
   };
-  assert.deepEqual(
-    [...(await listed())],
-    [
-      [first, [true, true]],
-      [empty, [false, true]],
-    ],
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    walksThrough,
+    fails,
+    runs,
+    fails,
+    walksThrough,
   );
+  const page = await s.page();
+  const first = await written(page, ALL);
+  const empty = await written(page, ALL);
+  const stopped = await page.start(ALL);
+  const listed = async () => {
+    const now = await s.page();
+    const { conversations } = await ok<AiConversationsPayload>(await now.send("GET", ""));
+    for (const { turn } of conversations) assert.notEqual(turn, "");
+    return Object.fromEntries(conversations.map(({ id, hasContent }) => [id, hasContent]));
+  };
+  /** Runs `use` while no whole conversation can be read. */
+  const closed = async (use: () => Promise<void>): Promise<void> => {
+    const files = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" })
+      .filter((name) => /conversations.*[0-9a-f]{12}\.json$/.test(name))
+      .map((name) => join(s.stateDirectory(), name));
+    assert.ok(files.length > 0);
+    for (const file of files) chmodSync(file, 0);
+    try {
+      await use();
+    } finally {
+      for (const file of files) chmodSync(file, 0o600);
+    }
+  };
+  const turns = `/${stopped.conversation}/turns`;
+  assert.deepEqual(await listed(), {
+    [first]: true,
+    [empty]: false,
+    [stopped.conversation]: undefined,
+  });
+  await ok(await page.send("POST", `${turns}/${stopped.turn}/stop`, {}));
+  await recordsOf(await page.stream(stopped));
+  await s.push(freshPush);
   // What tells the news of one stands for all of it.
   const news = await written(await s.page(), NEW(first));
-  const all = [
-    [first, [undefined, true]],
-    [empty, [false, true]],
-    [news, [true, true]],
-  ];
-  assert.deepEqual([...(await listed())], all);
+  const all = { [first]: true, [empty]: false, [stopped.conversation]: false, [news]: true };
+  assert.deepEqual(await listed(), all);
   await s.restart();
-  assert.deepEqual([...(await listed())], all);
+  await closed(async () => assert.deepEqual(await listed(), all));
+
+  // Gone on with, the empty one gets its stops.
+  const now = await s.page();
+  const goOn = { start: randomUUID(), goOn: stopped.turn };
+  await recordsOf(
+    await now.stream(await ok<AiStarted>(await now.send("POST", `${turns}${now.at}`, goOn))),
+  );
+  const filled = { ...all, [stopped.conversation]: true };
+  assert.deepEqual(await listed(), filled);
+  await s.restart();
+  await closed(async () => assert.deepEqual(await listed(), filled));
+});
+
+void test("the list does not say that nothing is in a walkthrough that does not open now", async (t) => {
+  const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, walksThrough);
+  const first = await written(await s.page(), ALL);
+  const other = await written(await s.page(), ALL);
+  await s.restart();
+  const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
+  const pathOf = (name: string): string =>
+    join(s.stateDirectory(), names.find((one) => one.endsWith(name)) ?? assert.fail(name));
+  // Its head is of a purr that did not say it yet.
+  const headAt = pathOf(`${other}.head.json`);
+  const { content, ...head } = JSON.parse(readFileSync(headAt, "utf8"));
+  assert.ok(content.isThere);
+  writeFileSync(headAt, JSON.stringify(head));
+  chmodSync(pathOf(`${other}.json`), 0);
+  const page = await s.page();
+  const listed = async () => {
+    const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+    return conversations.map(({ id, hasContent }) => [id, hasContent]);
+  };
+  t.mock.method(console, "error", () => {});
+  assert.deepEqual(await listed(), [
+    [first, true],
+    [other, undefined],
+  ]);
+  assert.equal((await walkOf(s.pr(), page, `?of=${first}`)).id, first);
+  assert.equal((await ask(s.pr(), page, `?of=${other}`)).status, 500);
+  chmodSync(pathOf(`${other}.json`), 0o600);
+  assert.equal((await walkOf(s.pr(), page, `?of=${other}`)).id, other);
+  assert.deepEqual(await listed(), [
+    [first, true],
+    [other, true],
+  ]);
 });
 
 void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {
