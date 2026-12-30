@@ -227,7 +227,10 @@ outline.
    - `@block.<kind>` is the node the block starts at. Use the kinds of
      `BlockKind` (`packages/api-types`).
    - `@body` is the node that holds the brackets, or the body itself in
-     a language without them.
+     a language without them. The engine knows `{}` and `[]`, or a body
+     after a `:` or `=>`; a language that opens and closes its blocks in
+     another way (`do` and `end`) needs a change to `blockOf`
+     (`src/blocks/extract.ts`) first.
    - `@name` is the name of a function or method. An element has
      `@open.tag` and `@close.tag`, or `@self.tag`, in place of brackets.
    - `@else.in` is the statement whose branches an `else` is one of.
@@ -236,7 +239,10 @@ outline.
    - **Don't nest one list of alternatives (`[…]`) inside another.**
      Tree-sitter then misses some matches and reports no error. Write
      the patterns out instead, and test each alternative.
-2. **Exemptions.** Blocks around a parse error are dropped. When the
+2. **Exemptions.** Blocks around a parse error are dropped, and all of the
+   file's when the error holds a bracket without its pair or a tag, which
+   can open or close a block somewhere else (`upsetsFile`,
+   `src/blocks/parseErrors.ts`). When the
    grammar reports an error in code that is right, add a rule to
    `EXEMPTIONS` (`src/blocks/exemptions.ts`). It goes by node types, never
    by text, and matches that one shape only.

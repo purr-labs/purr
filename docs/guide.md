@@ -133,13 +133,14 @@ with the merge box at the foot of it.
   Split view's halves are always equal width; drag the divider to rebalance
   (double-click resets), and a Wrap toggle switches between wrapped lines and
   horizontal scrolling per side.
-- See which block you're in: point at a line of code and a thin line runs
-  down its block, from the opening line to the closing one, with both brackets
-  (or JSX tags) marked. In split view it is on the side you point at, and it
-  runs to the edge of the hunk when an end of the block is hidden. Off the diff,
-  it goes back to the focused line. It works in TypeScript, JavaScript, JSX,
-  Python and Go, and not in a part of a file that doesn't parse. "Show the
-  current block" in Settings turns it off.
+- See which block you're in: point at a line of code and a thin line runs down
+  its block, from the opening line to the closing one, with both brackets (or
+  JSX tags) marked where the block has them. In split view it is on the side
+  you point at, and it runs to the edge of the hunk when an end of the block is
+  hidden. Off the diff, it goes back to the focused line. It works in
+  TypeScript, JavaScript, JSX, Python and Go, and not around code that doesn't
+  parse; a bracket or tag without its pair turns it off for the whole file.
+  "Show the current block" in Settings turns it off.
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
   mode every directory has its own checkbox — checked, unchecked, or
   indeterminate — that marks or unmarks the whole visible subtree at once.

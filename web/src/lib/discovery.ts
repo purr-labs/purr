@@ -194,7 +194,7 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     id: "current-block",
     title: "See which block you're in",
     summary: "A line down the block you point at.",
-    body: "Point at a line of code and a thin line runs from the start of its block to the end, with both brackets marked. It works in TypeScript, JavaScript, JSX, Python and Go. Show the current block in Settings turns it off.",
+    body: "Point at a line of code and a thin line runs from the start of its block to the end, with its brackets marked where it has them. It works in TypeScript, JavaScript, JSX, Python and Go. Show the current block in Settings turns it off.",
     shortcutIds: ["global.settings"],
   },
   {
