@@ -2277,13 +2277,14 @@ const setReviewedFor = (
   }
   const scope = currentCommit();
   const mode = modeOf(useUi.getState());
+  // Whether the answer, rather than the click, may advance (spec §3.4).
+  let advanceOnAnswer = false;
+
   const { base, head } = scopeRevs(cached, scope);
   const source =
     reviewed && base !== null
       ? editSource(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
       : null;
-  // Whether the answer, rather than the click, may advance (spec §3.4).
-  let advanceOnAnswer = false;
 
   // Every check is sent: whether it has anything to write is the server's
   // to decide, and its answer names what a standing entry still blocks
@@ -2889,6 +2890,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     return Promise.resolve();
   }
   const scope = currentCommit();
+  const mode = modeOf(useUi.getState());
   return queueCheck(
     pr,
     cached,
@@ -2902,7 +2904,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
           commit: scope,
           reviewed,
           expectedHead,
-          mode: modeOf(useUi.getState()),
+          mode,
         },
         operation.binding,
       ),

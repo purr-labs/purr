@@ -527,11 +527,12 @@ describe("SameEditOffer", () => {
     showTable();
     act(() => void setReviewed("src/a.ts", true));
     act(() => void setReviewed("src/b.ts", true));
+    act(() => void bulkSetReviewed(["src/a.ts", "src/b.ts"], true));
     act(() => void toggleCurrentHunkReviewed());
     act(() => useUi.setState({ hideWhitespace: true }));
     first.resolve();
     await waitFor(() => expect(sent("/marks/batch")).toHaveLength(1));
-    expect(sent("/reviewed").map(({ body }) => body.mode)).toEqual(["shown", "shown"]);
+    expect(sent("/reviewed").map(({ body }) => body.mode)).toEqual(["shown", "shown", "shown"]);
     expect(sent("/marks/batch")[0]!.body.mode).toBe("shown");
   });
 
