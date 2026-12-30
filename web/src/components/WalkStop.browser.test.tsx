@@ -456,6 +456,23 @@ describe("the page of a walkthrough", () => {
     expect(await call("clickRow", "Stop one")).toEqual({ path: FIRST, top: 0 });
   });
 
+  it("opens what was put aside at its first file, once its files are shown", async () => {
+    await widen(1360);
+    const aside = walkStop(
+      "aside",
+      [FIRST, SECOND].map((path) => partOfStop(path, "one")),
+      { kind: "rest", title: "Put aside" },
+    );
+    const { parts } = STOPS;
+    const others = parts[0]!.stops.filter(({ id }) => id !== "one");
+    const walk = makeWalkthrough([{ ...parts[0]!, stops: others }], { revs: REVS, last: [aside] });
+    await mount("mountWalk", walk);
+    await call("clickRow", "Put aside");
+    expect(await call("clickRow", "second.ts")).toMatchObject({ path: SECOND });
+    await call("clickRow", "Stop two");
+    expect(await call("clickRow", "Put aside")).toEqual({ path: FIRST, top: 0 });
+  });
+
   it("comes back to the same line and offset from a jump, at every step", async () => {
     await widen(1360);
     await mount("mountWalk");

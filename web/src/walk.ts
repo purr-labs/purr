@@ -469,7 +469,7 @@ const showStep = (view: WalkView, step: WalkStep, isOnPath: boolean): void => {
     target:
       first !== null
         ? { kind: "line", ...first }
-        : { kind: step.stop.kind === "rest" ? "page" : "file-start" },
+        : { kind: onPageOf(view.walk, step).length === 0 ? "page" : "file-start" },
   });
   void jump(() => (isBegun ? firstUnreviewed(view.walk, step.stop, path).then(to) : to(null)), {
     isOnPath,

@@ -262,6 +262,32 @@ describe("the page of a walkthrough", () => {
     ]);
   });
 
+  it("leads to the main lines of a file that begins with others, however few", async () => {
+    const lookAt = (path: string, from: number, to: number) => ({
+      look: { path, side: "after" as const, from, to },
+    });
+    const stop = walkStop("look", [
+      walkFile(
+        "src/a.ts",
+        [
+          [4, 5],
+          [16, 18],
+        ],
+        [],
+        lookAt("src/a.ts", 16, 18),
+      ),
+      walkFile("src/a.test.ts", [[4, 5]], [], lookAt("src/a.test.ts", 4, 5)),
+      walkFile("src/b.ts", [[4, 4]], [[4, 4]], lookAt("src/b.ts", 4, 4)),
+    ]);
+    await start(makeWalkthrough([walkPart("p", [stop])], { revs: WALK_REVS }));
+    const links = (): string[] =>
+      within(page())
+        .queryAllByRole("button", { name: /^Go to the main lines/ })
+        .map((one) => one.getAttribute("aria-label")!);
+    // The second begins with its main lines; the third has a removed line before them.
+    expect(links()).toEqual(["Go to the main lines, 16", "Go to the main lines, 4"]);
+  });
+
   it("shows one place of the same edit, how many there are, and the others when asked", async () => {
     const world = await start();
     open("Part q");
@@ -1052,6 +1078,24 @@ describe("what is still open since the last review", () => {
       fireEvent.click(within(ask).getByRole("button", { name: "Go to run.sh" }));
       await walkSettled();
       expect(whereabouts()).toBe("unplaced bin/run.sh");
+    });
+
+    it("says what is open in a group whose files are not shown, before it marks both", async () => {
+      const aside = walkStop("aside", UNPLACED.files, { kind: "rest", title: "Only renamed" });
+      const world = await show([renamed], {
+        files,
+        last: [outstanding("bin/run.sh"), aside],
+      });
+      fireEvent.click(tickOf("Only renamed"));
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      open("Only renamed");
+      await walkSettled();
+      expect(page().querySelector("[data-section-path]")).toBeNull();
+      expect(page().querySelector("[data-also-open]")?.textContent).toContain("Mode changed");
+      expect(barText()).toContain("with what is still open in it");
+      await r();
+      expect(world.bodies()).toMatchObject([{ path: "bin/run.sh", reviewed: true }]);
     });
 
     it("is marked by itself where it is still open, and leaves the change of the file", async () => {

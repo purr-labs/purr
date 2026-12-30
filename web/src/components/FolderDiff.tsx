@@ -213,6 +213,9 @@ const stopPathClass = css({
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
+// Where the page is narrow the name of the file needs the room, and the lines below say it.
+const withOpenClass = css({ "@media (max-width: 1200px)": { display: "none" } });
+
 const isSaidAlike = (one: Said | null, other: Said | null): boolean =>
   one === other || (one !== null && other !== null && isSaid(one, other));
 
@@ -251,7 +254,10 @@ const StopReviewed = ({
           tickFile(at, file.path, event.target.checked, { said, panelId });
         }}
       />
-      {isWithOpen && !isDone ? "Reviewed, with what is still open" : "Reviewed"}
+      <span>
+        Reviewed
+        {isWithOpen && !isDone && <span className={withOpenClass}>, with what is still open</span>}
+      </span>
     </label>
   );
 };

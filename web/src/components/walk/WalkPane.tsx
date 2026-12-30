@@ -107,6 +107,15 @@ export const StopHead = ({
   useEffect(() => {
     if (first !== null) setPanelSection(pane, first);
   }, [first, pane]);
+  const session = useConsumerSession();
+  // Marked with the group, so it is said here while their files are not on the page.
+  const alsoOpen = useMemo(() => {
+    const onPage = new Set(pathsOnPage(stop, filter, isOpened));
+    return files.filter(
+      ({ path, isLineless }) =>
+        isGroup && isLineless === true && !onPage.has(path) && isStillOpenIn(session, path),
+    );
+  }, [stop, files, filter, isGroup, isOpened, session]);
   const { swaps = [] } = stop;
   if (files.length === 0 || (!isGroup && swaps.length === 0)) return null;
 
@@ -152,6 +161,9 @@ export const StopHead = ({
           )}
         </div>
       )}
+      {alsoOpen.map(({ path }) => (
+        <OpenOf key={path} path={path} />
+      ))}
     </div>
   );
 };
@@ -579,6 +591,18 @@ const OpenEnd = ({
   );
 };
 
+const OpenOf = ({ path }: { path: string }): ReactNode => {
+  const session = useConsumerSession();
+  return (
+    <div data-also-open="">
+      <p>
+        Changed since you reviewed it, and still open. Marking the file reviewed closes this too:
+      </p>
+      <SinceEntries isPage entries={openEntries(session, path)} commits={session?.commits ?? []} />
+    </div>
+  );
+};
+
 /** What is still open in a file that only a check marks: over its change, as the check is of both. */
 export const AlsoOpen = ({ path }: { path: string }): ReactNode => {
   const at = useContext(WalkStopContext);
@@ -586,12 +610,9 @@ export const AlsoOpen = ({ path }: { path: string }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, BLOCK);
   if (at === null || !isLinelessIn(at.stop, path) || !isStillOpenIn(session, path)) return null;
-  const entries = openEntries(session, path);
-  if (entries.length === 0) return null;
   return (
-    <div ref={ref} data-also-open="" className={`${openFileClass} ${openBodyClass}`}>
-      <p>Changed since you reviewed it, and still open:</p>
-      <SinceEntries isPage entries={entries} commits={session?.commits ?? []} />
+    <div ref={ref} className={`${openFileClass} ${openBodyClass}`}>
+      <OpenOf path={path} />
     </div>
   );
 };
