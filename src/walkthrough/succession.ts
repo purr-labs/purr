@@ -1,17 +1,23 @@
 // Which conversation a walkthrough is in now. What a push brings is told in a conversation of its
-// own, which names the one it went on with, so a walkthrough is a line of them: the last one nobody
-// went on with. That never depends on which was used last, nor on whether this purr can read them.
+// own, which keeps the names of all that came before it, so whether one was gone on with is known
+// whatever was deleted in between, and whichever of them this purr can read or was used last.
 import type { AiConversationSummary } from "@purr/api-types";
 import { z } from "zod";
 
-const whatIsNew = z.object({ about: z.literal("new"), after: z.string() });
+const whatIsNew = z.object({ about: z.literal("new"), line: z.array(z.string()) });
 
 type Spoken = Pick<AiConversationSummary, "id" | "subject">;
 
-/** The conversation that `one` went on with, if it did. */
-export const wentOnWith = ({ subject }: Pick<Spoken, "subject">): string | null =>
-  whatIsNew.safeParse(subject).data?.after ?? null;
+/** The conversations that `one` goes on from, the first of them first. */
+export const earlierOf = ({ subject }: Pick<Spoken, "subject">): readonly string[] =>
+  whatIsNew.safeParse(subject).data?.line ?? [];
 
-/** The one of `all` that went on with conversation `id`. */
-export const successorOf = <T extends Spoken>(all: readonly T[], id: string): T | undefined =>
-  all.find((one) => wentOnWith(one) === id);
+/** `Walkthrough.id` of the one in conversation `one`: the conversation it began in. */
+export const walkthroughIdOf = (one: Spoken): string => earlierOf(one)[0] ?? one.id;
+
+/** The last of `all` that the walkthrough in conversation `id` went on in, if it did. */
+export const laterThan = <T extends Spoken>(all: readonly T[], id: string): T | undefined =>
+  all
+    .filter((one) => earlierOf(one).includes(id))
+    .toSorted((one, other) => earlierOf(one).length - earlierOf(other).length)
+    .at(-1);

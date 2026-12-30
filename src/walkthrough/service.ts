@@ -26,14 +26,8 @@ import type { ResolvedScope } from "../scopeResolver.ts";
 import { layOut } from "./layout.ts";
 import { pushBetween, pushed, type Push, type Revs } from "./push.ts";
 import { restOf, type RestRow } from "./rest.ts";
-import {
-  beforeIn,
-  MADE_BY_ANOTHER,
-  SAVED,
-  savedIn,
-  type Before,
-  type CarriedWalk,
-} from "./saved.ts";
+import { beforeIn, MADE_BY_ANOTHER, SAVED, savedIn, type SavedWalk } from "./saved.ts";
+import { walkthroughIdOf } from "./succession.ts";
 import { whereItWent } from "./whereItWent.ts";
 
 interface LaidOut {
@@ -140,14 +134,6 @@ const pushTo = async (
   return { push };
 };
 
-/** The conversation a walkthrough began in, before every push. */
-const beganFrom = (before: Before, { id }: Pick<AiConversation, "id">): string =>
-  before.kind === "read" ? before.walk.began : id;
-
-/** `Walkthrough.id` of the one in `conversation`. */
-export const walkthroughIdOf = (conversation: AiConversation): string =>
-  beganFrom(beforeIn(resultsIn(conversation.turns)), conversation);
-
 /** Whether it goes on with a walkthrough in a way that only another purr reads. */
 export const isUnreadable = ({ turns }: AiConversation): boolean =>
   beforeIn(resultsIn(turns)).kind === "unreadable";
@@ -186,8 +172,7 @@ export const carriedTo = async (
         : await pushed(session, pushedTo.push, saved, shown.files, conversation.id);
   const stops = claims.filter(({ files }) => files.length > 0);
   const kept = new Set(stops.map(({ part }) => part));
-  const walk: CarriedWalk = {
-    began: beganFrom(before, conversation),
+  const walk: SavedWalk = {
     claims: stops,
     parts: parts.filter(({ part }) => kept.has(part)),
   };
@@ -204,8 +189,8 @@ export const carriedTo = async (
 };
 
 /**
- * `conversation` over the view of `scope`. A stop comes
- * every few seconds while it is written, so only what a new one changes is worked out again.
+ * `conversation` over the view of `scope`. A stop comes every few seconds while it is written, so
+ * only what a new one changes is worked out again.
  */
 export const walkthroughFor = async (
   session: Session,
@@ -268,7 +253,7 @@ export const walkthroughFor = async (
   });
   const walkthrough: Walkthrough = {
     conversation: conversation.id,
-    id: beganFrom(before, conversation),
+    id: walkthroughIdOf(conversation),
     ...(isWriting ? { isWriting } : {}),
     revs,
     ...laid,

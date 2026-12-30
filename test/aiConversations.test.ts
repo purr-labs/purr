@@ -1989,7 +1989,7 @@ const goesOn = (chars: number, mustBeLast = (): void => {}) => {
     data,
   } as const;
   return {
-    carried: async () => ({ record, mustBeLast }),
+    carried: async () => ({ record, line: ["earlier"], mustBeLast }),
     feature: defineFeature({
       id: "goes-on",
       subject: z.null(),

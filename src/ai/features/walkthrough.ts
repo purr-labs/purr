@@ -239,7 +239,8 @@ export const walkthrough = defineFeature({
       }
       // Without a stop that is still there, all of it is new.
       const prompt = walk.claims.length > 0 ? afterPush(walk, left) : openingOf(change);
-      return { instructions: INSTRUCTIONS, prompt, carried: before };
+      const about = { ...subject, line: before.line };
+      return { instructions: INSTRUCTIONS, prompt, subject: about, carried: before };
     }
     return { instructions: INSTRUCTIONS, prompt: openingOf(change) };
   },

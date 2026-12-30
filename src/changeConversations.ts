@@ -5,6 +5,7 @@
 import type { ServerResponse } from "node:http";
 import type {
   AiConversation,
+  AiConversationSummary,
   AiPlacesPayload,
   AiStarted,
   WalkthroughPayload,
@@ -44,9 +45,8 @@ import {
   hasSomethingToShow,
   isUnreadable,
   walkthroughFor,
-  walkthroughIdOf,
 } from "./walkthrough/service.ts";
-import { successorOf, wentOnWith } from "./walkthrough/succession.ts";
+import { earlierOf, laterThan, walkthroughIdOf } from "./walkthrough/succession.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -194,40 +194,45 @@ export const createChangeConversations = (
     };
   };
   /**
-   * The walkthroughs there are of view `scope`, the best to show first: the one named `of`, then the
-   * last used. Each is the conversation it is in now, or while this purr cannot read that, the last
-   * one before that it can. One without anything to show yet is not among them.
+   * What there is to show of view `scope`, the best first: the walkthrough named `of`, then the last
+   * used. Of each it is the conversation it is in now, then those before that, which are `isOlder`.
    */
   const walkthroughsToShow = function* (
     owner: ConversationOwner,
     scope: string,
     of: string | null,
-  ): Generator<AiConversation> {
+  ): Generator<{ conversation: AiConversation; isOlder: boolean }> {
     const its = conversations
       .list(owner)
-      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope))
-      .toReversed();
-    const others: AiConversation[] = [];
-    for (const one of its) {
-      if (successorOf(its, one.id) !== undefined) continue;
-      let conversation: AiConversation | null = conversations.read(owner, one.id);
-      while (conversation !== null && isUnreadable(conversation)) {
-        const before = wentOnWith(conversation);
-        const isThere = its.some(({ id }) => id === before);
-        conversation = before !== null && isThere ? conversations.read(owner, before) : null;
+      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope));
+    const last = its.filter(({ id }) => laterThan(its, id) === undefined).toReversed();
+    const isNamed = (one: AiConversationSummary): boolean => walkthroughIdOf(one) === of;
+    for (const one of [...last.filter(isNamed), ...last.filter((other) => !isNamed(other))]) {
+      for (const id of [one.id, ...earlierOf(one).toReversed()]) {
+        if (!its.some((there) => there.id === id)) continue;
+        const conversation = conversations.read(owner, id);
+        if (isUnreadable(conversation) || !hasSomethingToShow(conversation)) continue;
+        yield { conversation, isOlder: id !== one.id };
       }
-      if (conversation === null || !hasSomethingToShow(conversation)) continue;
-      if (of === null || walkthroughIdOf(conversation) === of) yield conversation;
-      else others.push(conversation);
     }
-    yield* others;
   };
-  /** Refuses to go on with a walkthrough in conversation `id` once another one did. */
+  /** Why nothing is asked in conversation `id` any more: its walkthrough went on in another. */
+  const whyOver = (owner: ConversationOwner, id: string): Error | null => {
+    const later = laterThan(conversations.list(owner), id);
+    if (later === undefined) return null;
+    return isUnreadable(conversations.read(owner, later.id))
+      ? new BadRequest(MADE_BY_ANOTHER)
+      : new AiRefusedError("ai-view-changed");
+  };
   const mustBeLast = (owner: ConversationOwner, id: string): void => {
-    const next = successorOf(conversations.list(owner), id);
-    if (next === undefined) return;
-    if (isUnreadable(conversations.read(owner, next.id))) throw new BadRequest(MADE_BY_ANOTHER);
-    throw new AiRefusedError("ai-view-changed");
+    const why = whyOver(owner, id);
+    if (why !== null) throw why;
+  };
+  /** A conversation, with what can still be asked in it. */
+  const readConversation = (owner: ConversationOwner, id: string): AiConversation => {
+    const conversation = conversations.read(owner, id);
+    const isOver = isUnreadable(conversation) || whyOver(owner, id) !== null;
+    return isOver ? { ...conversation, canGoOn: false, canAskMore: false } : conversation;
   };
   /**
    * Starts a conversation on the view the page shows: the snapshot and the resolution it names
@@ -294,7 +299,11 @@ export const createChangeConversations = (
             isStillLast();
             if (before.turns.at(-1)?.state === "running")
               throw new AiRefusedError("ai-turn-running");
-            return { record: await carriedTo(session, scope, before), mustBeLast: isStillLast };
+            return {
+              record: await carriedTo(session, scope, before),
+              line: [...earlierOf(before), of],
+              mustBeLast: isStillLast,
+            };
           },
         };
       },
@@ -346,7 +355,11 @@ export const createChangeConversations = (
         walkthrough: null,
       };
       const of = url.searchParams.get("of");
-      for (const conversation of walkthroughsToShow(owner, formatScope(scope.scope), of)) {
+      for (const { conversation, isOlder } of walkthroughsToShow(
+        owner,
+        formatScope(scope.scope),
+        of,
+      )) {
         // Never looked for here: the diff on screen asks for it, and its event has this read again.
         const moves = await moveService.peek({
           repoDir: session.dir,
@@ -355,9 +368,16 @@ export const createChangeConversations = (
           whitespaceMode: mode,
           prRef: id,
         });
-        answer = await walkthroughFor(session, { scope, mode, conversation, moves });
+        const { revs, walkthrough } = await walkthroughFor(session, {
+          scope,
+          mode,
+          conversation,
+          moves,
+        });
         // Of one whose versions are gone from the clone nothing can be shown.
-        if (answer.walkthrough !== null) break;
+        if (walkthrough === null) continue;
+        answer = { revs, walkthrough: isOlder ? { ...walkthrough, isOlder } : walkthrough };
+        break;
       }
       requireSnapshot(snapshot, serving);
       return answer;
@@ -402,7 +422,7 @@ export const createChangeConversations = (
       "POST ai/places": { change: followAsked },
       "GET ai/walkthrough": { change: readWalkthrough },
       "GET ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
-        conversations.read(owner, id),
+        readConversation(owner, id),
       ),
       "DELETE ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
         conversations.remove(owner, id),

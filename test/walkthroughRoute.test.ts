@@ -41,6 +41,7 @@ import {
   type SavedStops,
 } from "../src/walkthrough/saved.ts";
 import { walkthroughFor } from "../src/walkthrough/service.ts";
+import { canMean } from "../src/changeConversations.ts";
 import { ok, pageOf, recordsOf, refusedAs } from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";
 import {
@@ -1608,6 +1609,48 @@ void test("a walkthrough is where it was last gone on with, whatever else is ask
   assert.equal(s.ai.prompts.length, 2, "no model was asked again");
 });
 
+void test("a walkthrough stays where it is when one in the middle of it was deleted", async (t) => {
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    walksThrough,
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Second", 1, "fresh.ts"));
+      yield says("done");
+    },
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Third", 1, "third.ts"));
+      yield says("done");
+    },
+  );
+  const old = await s.page();
+  const asked = old.asking(ALL);
+  const begun = await ok<AiStarted>(await old.send("POST", old.at, asked));
+  await recordsOf(await old.stream(begun));
+  const first = begun.conversation;
+  await s.push(freshPush);
+  const second = await written(await s.page(), NEW(first));
+  await s.push({ "third.ts": text("third();") });
+  const third = await written(await s.page(), NEW(second));
+  await ok(await (await s.page()).send("DELETE", `/${second}`));
+  await s.restart();
+  const page = await s.page();
+  // A use of the first, which makes it the last one used.
+  assert.deepEqual(await ok<AiStarted>(await page.send("POST", old.at, asked)), begun);
+  for (const query of ["", `?of=${first}`]) {
+    const { id, conversation, isOlder } = await walkOf(s.pr(), page, query);
+    assert.deepEqual([id, conversation, isOlder], [first, third, undefined], query);
+  }
+  await refusedAs(
+    await page.send("POST", page.at, page.asking(NEW(first))),
+    409,
+    "ai-view-changed",
+  );
+  assert.equal(s.ai.prompts.length, 3);
+});
+
 void test("a reader who holds on to one of two is given what is new in it, and in no other", async (t) => {
   const s = await changeFor(
     t,
@@ -1704,8 +1747,12 @@ void test("what is new can be asked for again when it failed with no stop left f
   const failed = await written(page, NEW(first));
   const { id, conversation } = await walkOf(s.pr(), page);
   assert.deepEqual([id, conversation], [first, failed]);
+  const canGoOn = async (): Promise<boolean> =>
+    (await ok<AiConversation>(await page.send("GET", `/${failed}`))).canGoOn;
+  assert.equal(await canGoOn(), true);
   const third = await written(page, NEW(conversation));
   assert.equal((await walkOf(s.pr(), page)).conversation, third);
+  assert.equal(await canGoOn(), false, "another one went on with it");
 });
 
 void test("a model adds to the parts there were, or after them, and draws none again", async (t) => {
@@ -1815,9 +1862,10 @@ void test("a walkthrough another purr went on with is shown as this one last rea
   writeFileSync(file, theirs);
   const page = await s.page();
   for (const query of ["", `?of=${first}`]) {
-    const { id, conversation, parts } = await walkOf(s.pr(), page, query);
+    const { id, conversation, parts, isOlder } = await walkOf(s.pr(), page, query);
     assert.deepEqual({ id, conversation }, { id: first, conversation: first }, query);
     assert.ok(parts.length > 0);
+    assert.equal(isOlder, true);
   }
   const isRefused = async (answer: Response): Promise<void> => {
     assert.equal(answer.status, 400);
@@ -2188,6 +2236,17 @@ void test("on commits made again, lines go with their marks to a file's new name
   await isAllThatIsReviewed(s, page, after.parts[0]?.stops ?? []);
 });
 
+/** Takes commit `oid` out of the clone at `root`: one made anew has only what a branch leads to. */
+const lose = (root: string, oid: string): void => {
+  const refs = builderGit("-C", root, "for-each-ref", "--contains", oid, "--format=%(refname)");
+  for (const ref of refs.split("\n").filter(Boolean)) {
+    builderGit("-C", root, "update-ref", "-d", ref);
+  }
+  builderGit("-C", root, "reflog", "expire", "--expire=now", "--all");
+  builderGit("-C", root, "prune", "--expire=now");
+  assert.throws(() => builderGit("-C", root, "cat-file", "-e", oid));
+};
+
 void test("a walkthrough whose versions are not here any more is none", async (t) => {
   const story = storyOf("One", "keep.ts", [range(3)], [range(3)]);
   const s = await change(t, pushBase, [pushHead], writes(story));
@@ -2195,14 +2254,7 @@ void test("a walkthrough whose versions are not here any more is none", async (t
   const [head = ""] = s.oids;
   await rewritten(s, {}, pushHead);
   await s.restart();
-  // A clone made anew has only what a branch leads to.
-  const refs = builderGit("-C", s.root, "for-each-ref", "--contains", head, "--format=%(refname)");
-  for (const ref of refs.split("\n").filter(Boolean)) {
-    builderGit("-C", s.root, "update-ref", "-d", ref);
-  }
-  builderGit("-C", s.root, "reflog", "expire", "--expire=now", "--all");
-  builderGit("-C", s.root, "prune", "--expire=now");
-  assert.throws(() => builderGit("-C", s.root, "cat-file", "-e", head));
+  lose(s.root, head);
   assert.equal(await read(s.pr(), await s.page()), null);
 });
 
@@ -2217,17 +2269,60 @@ void test("a walkthrough whose versions are gone hides no other", async (t) => {
   const gone = s.oids.at(-1) ?? "";
   await rewritten(s, {}, pushHead);
   await s.restart();
-  const refs = builderGit("-C", s.root, "for-each-ref", "--contains", gone, "--format=%(refname)");
-  for (const ref of refs.split("\n").filter(Boolean)) {
-    builderGit("-C", s.root, "update-ref", "-d", ref);
-  }
-  builderGit("-C", s.root, "reflog", "expire", "--expire=now", "--all");
-  builderGit("-C", s.root, "prune", "--expire=now");
-  assert.throws(() => builderGit("-C", s.root, "cat-file", "-e", gone));
+  lose(s.root, gone);
   const page = await s.page();
   for (const query of ["", `?of=${kept}`, `?of=${lost}`]) {
     assert.equal((await walkOf(s.pr(), page, query)).conversation, kept, query);
   }
+});
+
+void test("a walkthrough whose last versions are gone is shown as it was before them", async (t) => {
+  const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, async function* () {
+    yield says("done");
+  });
+  const first = await written(await s.page(), ALL);
+  const [head = ""] = s.oids;
+  builderGit("-C", s.root, "branch", "stays", head);
+  await s.push(freshPush);
+  const second = await written(await s.page(), NEW(first));
+  const gone = s.oids.at(-1) ?? "";
+  await rewritten(s, {}, pushHead);
+  await s.restart();
+  lose(s.root, gone);
+  const page = await s.page();
+  for (const query of ["", `?of=${first}`]) {
+    const { id, conversation, isOlder, parts } = await walkOf(s.pr(), page, query);
+    assert.deepEqual([id, conversation, isOlder], [first, first, true], query);
+    assert.ok(parts.length > 0);
+  }
+  // What there is of it is not all: nothing goes on from there.
+  await refusedAs(
+    await page.send("POST", page.at, page.asking(NEW(first))),
+    409,
+    "ai-view-changed",
+  );
+  await ok(await page.send("DELETE", `/${second}`));
+  assert.equal((await walkOf(s.pr(), page)).isOlder, undefined);
+});
+
+void test("a start is of the scope its page meant, also once the commits are others", () => {
+  const [one, other] = ["a1b2".repeat(10), "c3d4".repeat(10)];
+  const means: readonly [raw: string | null, full: string, does: boolean][] = [
+    [null, "head", true],
+    ["head", "head", true],
+    [null, one, false],
+    [one, "head", false],
+    [one, one, true],
+    [one, other, false],
+    [`since:${one}`, `since:${one}`, true],
+    ["since:a1b2", `since:${one}`, true],
+    ["since:c3d4", `since:${one}`, false],
+    ["since:a1b2", one, false],
+    [`${one}..${other}`, `${one}..${other}`, true],
+    [`${other}..${one}`, `${one}..${other}`, true],
+    ["nonsense", "head", false],
+  ];
+  for (const [raw, full, does] of means) assert.equal(canMean(raw, full), does, `${raw} ${full}`);
 });
 
 const swapped = (...paths: string[]): Saved => ({
@@ -2910,7 +3005,6 @@ void test("a picture a push carried that cannot be drawn is left out, and nothin
     type: CARRIED,
     version: 1,
     data: {
-      began: "earlier",
       claims: [claim],
       parts: [
         {
@@ -2929,7 +3023,7 @@ void test("a picture a push carried that cannot be drawn is left out, and nothin
   } as const;
   const walk = { claims: [claim], parts: [{ ...thePart.data, pictures: [picture] }] };
   assert.deepEqual(savedIn([record]), walk);
-  assert.deepEqual(beforeIn([record]), { kind: "read", walk: { began: "earlier", ...walk } });
+  assert.deepEqual(beforeIn([record]), { kind: "read", walk });
 });
 
 void test("a saved picture with more in it than a model may give is left out, and its stops stay", () => {

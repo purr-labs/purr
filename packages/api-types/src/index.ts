@@ -6145,6 +6145,8 @@ export interface Walkthrough {
   id: string;
   /** More of it is being written: what is Unplaced now can still get a stop. */
   isWriting?: true;
+  /** It was gone on with in a way that cannot be shown here: nothing more can be asked of it. */
+  isOlder?: true;
   /** The versions its lines are of. */
   revs: { left: string; right: string };
   parts: WalkPart[];

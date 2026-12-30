@@ -49,6 +49,8 @@ export interface FeatureContext {
 export interface Carried {
   /** Of type `CARRIED`. */
   record: ResultRecord;
+  /** The conversations it goes on from, the first of them first. */
+  line: readonly string[];
   /** Throws once that is no longer all there is: something was saved since, there or in another one. */
   mustBeLast: () => void;
 }
