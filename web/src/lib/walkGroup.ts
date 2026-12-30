@@ -2,10 +2,7 @@
 // asks for the others, and of a row of The rest nothing but the row, until they look.
 import type { WalkFile, WalkStop } from "@purr/api-types";
 
-import { isGroup } from "./walkPath.ts";
-
-/** How many places `file` has, as the server counted them. */
-const placesIn = ({ places = 1 }: WalkFile): number => places;
+import { isGroup, placesIn } from "./walkPath.ts";
 
 /** The file that stands for a group of the same edit: with the fewest places, the first of these. */
 const exampleOf = (files: readonly WalkFile[]): WalkFile | null =>

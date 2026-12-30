@@ -21,16 +21,19 @@ const UPPER_THIRD = "0px 0px -66.7% 0px";
  * The section of `page` the reader has before them, as the page lies now; the first one where it is
  * not drawn. The observer below tells of a page that changed only once that is on screen.
  */
-const sectionNow = (page: HTMLElement, sections: Iterable<Element>): Element | null => {
-  const inOrder = [...sections]
-    .filter(({ isConnected }) => isConnected)
-    .toSorted((one, other) =>
-      (one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 ? -1 : 1,
-    );
+export const sectionNow = (page: HTMLElement, sections: Iterable<Element>): Element | null => {
+  const own = new Set(sections);
+  const inOrder = [...page.querySelectorAll("[data-section-path]")].filter((one) => own.has(one));
   const { top, height } = page.getBoundingClientRect();
-  const isBegun = (section: Element): boolean =>
-    height > 0 && section.getBoundingClientRect().top < top + height / 3;
-  return inOrder.findLast(isBegun) ?? inOrder[0] ?? null;
+  if (height === 0) return inOrder[0] ?? null;
+  // They lie one below the other, so only a few are measured, however many there are.
+  let [begun, below] = [0, inOrder.length];
+  while (below - begun > 1) {
+    const middle = Math.floor((begun + below) / 2);
+    if (inOrder[middle]!.getBoundingClientRect().top < top + height / 3) begun = middle;
+    else below = middle;
+  }
+  return inOrder[begun] ?? null;
 };
 
 export const usePathFollower = ({
@@ -67,15 +70,16 @@ export const usePathFollower = ({
     );
   };
   const isLost = useUi(isLostIn);
-  /** Goes on from that file to the one on screen, which stays where it is. */
-  const landRef = useRef(() => {});
+  /** Goes on from that file to the one on screen, which stays where it is. Whether it did. */
+  const landRef = useRef((): boolean => false);
   landRef.current = () => {
     const page = scroller?.current;
-    if (!page || !isLostIn(useUi.getState())) return;
+    if (!page || !isLostIn(useUi.getState())) return false;
     const path = sectionNow(page, sections.current.values())?.getAttribute("data-section-path");
-    if (path == null) return;
+    if (path == null) return false;
     activateRef.current(path);
     noteScrolledTo(panelId, path);
+    return true;
   };
   const land = (): (() => void) | undefined => {
     const page = scroller?.current;
@@ -164,8 +168,9 @@ export const usePathFollower = ({
           });
     resized?.observe(page);
     const unregister = registerFollower(panelId, () => {
+      const isLanded = landRef.current();
       if (timer !== null) follow();
-      landRef.current();
+      return isLanded;
     });
     return () => {
       if (timer !== null) clearTimeout(timer);

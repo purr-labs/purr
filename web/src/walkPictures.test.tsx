@@ -450,6 +450,13 @@ describe("a click in a picture", () => {
     expect(over()).toBeNull();
     expect(ask()).toBeNull();
     await click(/^Now: as it was/);
+    // One file of it is one place.
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Mark src\/b\.ts as/ }));
+    await walkSettled();
+    expect(ask()!.textContent).toBe(
+      "The same edit is in 1 place in 1 file:getUser → fetchUserMark this place reviewedNot now",
+    );
+    fireEvent.click(within(ask()!).getByRole("button", { name: "Not now" }));
     fireEvent.click(tick());
     fireEvent.click(within(ask()!).getByRole("button", { name: "Mark all 2 places" }));
     await walkSettled();

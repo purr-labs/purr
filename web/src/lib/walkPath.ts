@@ -90,12 +90,23 @@ export const stopNumber = (walk: Walkthrough, id: string): number | null => {
 export const stepId = (stop: WalkStop, path: string): string =>
   isGroup(stop) ? stop.id : `${stop.id}\0${path}`;
 
+/** How many places `file` has, as the server counted them. */
+export const placesIn = ({ places = 1 }: WalkFile): number => places;
+
+/** `stop` with only `files` of it, and the number of places that are in those. */
+export const withOnly = (stop: WalkStop, files: readonly WalkFile[]): WalkStop => {
+  if (files.length === stop.files.length) return stop;
+  const only = { ...stop, files: [...files] };
+  if (stop.places === undefined) return only;
+  return { ...only, places: files.reduce((sum, file) => sum + placesIn(file), 0) };
+};
+
 export const stepsOf = (walk: Walkthrough, isShown: (path: string) => boolean): WalkStep[] =>
   placedStops(walk).flatMap(({ stop: whole, part }): WalkStep[] => {
     if (isYetToBePlaced(walk, whole.id)) return [];
     const files = whole.files.filter(({ path }) => isShown(path));
     if (files.length === 0) return [];
-    const stop = files.length === whole.files.length ? whole : { ...whole, files };
+    const stop = withOnly(whole, files);
     if (isGroup(stop)) return [{ id: stop.id, stop, part, path: null }];
     return files.map(({ path }) => ({ id: stepId(stop, path), stop, part, path }));
   });
@@ -195,7 +206,7 @@ export const onwardFrom = (
 
 const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
   if (path !== null) return `Mark ${nameIn(walk, path)} reviewed`;
-  // A filter hides files, so the number of all places would be more than is marked.
+  // A filter hides files: what is marked then is not all of them.
   const isWhole = stopById(walk, stop.id)?.files.length === stop.files.length;
   if (stop.places !== undefined && stop.places > 1 && isWhole) {
     return `Mark all ${String(stop.places)} places reviewed`;

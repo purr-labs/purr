@@ -1550,7 +1550,7 @@ describe("the walkthrough the reader is in", () => {
     expect(useUi.getState().toast?.message).toBe(NOT_IN_STOP);
   });
 
-  it("marks the file that is in the stop now for who presses r before the page is drawn", async () => {
+  it("only goes to the file that is there now for who presses r before the page is drawn", async () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
@@ -1568,6 +1568,11 @@ describe("the walkthrough the reader is in", () => {
     // Nothing is measured here, so the page does not say yet what is on it.
     const bar = screen.getByRole("group", { name: "Walkthrough" });
     expect(bar.textContent).toContain("This file is not in this stop any more");
+    // They were told of no other file yet, so the press is not for it.
+    await markHere();
+    expect(world.marked()).toEqual({});
+    expect(whereabouts()).toBe("one src/c.ts");
+    expect(bar.textContent).toContain("Mark c.ts reviewed");
     await markHere();
     expect(Object.keys(world.marked())).toEqual(["src/c.ts"]);
   });

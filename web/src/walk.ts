@@ -58,6 +58,7 @@ import {
   stepsOf,
   stopAt,
   stopsOf,
+  withOnly,
   type WalkCoverage,
   type WalkGuide,
   type WalkProgress,
@@ -332,10 +333,13 @@ export const useStopOnScreen = (view: WalkView, spot: WalkSpot): string | null =
 const patch = ({ scope, walk }: WalkView, change: Partial<Omit<WalkState, "id">>): void =>
   patchWalk(scope, walk.id, change);
 
-/** What settles which file a panel's reader scrolled to, by the panel. */
-const followers = new Map<string, () => void>();
+/**
+ * What settles which file a panel's reader is at, by the panel. It says whether theirs had left the
+ * stop, so that they are at another one now without having gone there.
+ */
+const followers = new Map<string, () => boolean>();
 
-export const registerFollower = (panelId: string, settle: () => void): (() => void) => {
+export const registerFollower = (panelId: string, settle: () => boolean): (() => void) => {
   followers.set(panelId, settle);
   return () => {
     if (followers.get(panelId) === settle) followers.delete(panelId);
@@ -386,9 +390,11 @@ const areDrawn = (view: WalkView, groups: readonly SinceGroup[]): boolean =>
     return [...drawnExcerpts].some((one) => one.of === now.of && one.as === now.as);
   });
 
+const settleFile = (): boolean => followers.get(useUi.getState().panels.active)?.() ?? false;
+
 /** The view once the reader is at the file they just scrolled to: a key can be faster than that. */
 const settledView = (): WalkView | null => {
-  followers.get(useUi.getState().panels.active)?.();
+  settleFile();
   return walkViewNow();
 };
 
@@ -1046,7 +1052,7 @@ export const planFor = (view: WalkView, wanted: readonly StopFiles[]): MarkPlan 
   const unseen = items.flatMap(({ stop, paths }) => {
     if (stop.kind !== "same" || stop.id === onScreen) return [];
     const files = stop.files.filter(({ path }) => paths.includes(path));
-    return view.progressOf(files).isDone ? [] : [{ ...stop, files }];
+    return view.progressOf(files).isDone ? [] : [withOnly(stop, files)];
   });
   return { items, unseen, withOpen, leftOut };
 };
@@ -1178,10 +1184,12 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
 
 /**
  * `r`: marks the step the reader is at, or the file off the path, and goes on. A step that is
- * reviewed already is only left.
+ * reviewed already is only left. Where the reader's file had left the stop, this press only brings
+ * them to the one that is there now: they were not told of that one yet.
  */
 export const markStep = (): void => {
-  const view = settledView();
+  if (settleFile()) return;
+  const view = walkViewNow();
   if (view === null) return;
   const spot = walkSpotNow(view);
   if (isClosingDrawn(view, markedAt(view, spot))) markAt(view, spot);

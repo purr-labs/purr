@@ -394,7 +394,12 @@ describe("a press", () => {
   it("marks nothing when the reader has scrolled on to another file, that r is about", async () => {
     const world = await start();
     const button = main(/^Mark a\.ts reviewed/);
-    onTestFinished(registerFollower("main", () => setPanelSection("main", "src/a.test.ts")));
+    onTestFinished(
+      registerFollower("main", () => {
+        setPanelSection("main", "src/a.test.ts");
+        return false;
+      }),
+    );
     fireEvent.click(button);
     await walkSettled();
     expect(world.bodies()).toEqual([]);
@@ -554,6 +559,34 @@ describe("a tick of the same edit in many places, whose names are not on the scr
     await walkSettled();
     expect(world.writes()).toEqual([{ on: ["src/s1.ts", "src/s2.ts", "src/s3.ts"], off: [] }]);
     expect(useUi.getState().toast?.action?.label).toBe("Undo");
+  });
+
+  it.each([
+    ["a part of it", "!s3.ts", () => tickOf("Part q"), "3 places in 2 files", ["s1", "s2"]],
+    ["one place", "s1.ts", () => tickOf("Part q"), "1 place in 1 file", ["s1"]],
+  ])("counts only the places that it marks: %s", async (_, filter, tick, told, names) => {
+    const two = { ...swapped("src/s2.ts"), places: 2 };
+    const files = [swapped("src/s1.ts"), two, swapped("src/s3.ts")];
+    const world = await start(
+      makeWalkthrough([walkPart("q", [{ ...SAME, files, places: 4 }])], {
+        revs: WALK_REVS,
+        isWriting: true,
+      }),
+    );
+    await press("Skip for now");
+    act(() => setFileFilterQuery(filter));
+    await walkSettled();
+    expect(document.querySelector("[data-walk-end]")).not.toBeNull();
+    fireEvent.click(tick());
+    await walkSettled();
+    const words = names.length === 1 ? "Mark this place reviewed" : "Mark all 3 places";
+    expect(ask()!.textContent).toBe(
+      `The same edit is in ${told}:getUser → fetchUser${words}Not now`,
+    );
+    expect(world.bodies()).toEqual([]);
+    fireEvent.click(within(ask()!).getByRole("button", { name: words }));
+    await walkSettled();
+    expect(world.writes()).toEqual([{ on: names.map((name) => `src/${name}.ts`), off: [] }]);
   });
 
   it("asks no more once it would be of other places", async () => {
