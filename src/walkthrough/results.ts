@@ -467,24 +467,23 @@ const settleSwaps = async (
   }
   const list = swapList(swaps);
   const isAsked = ({ swaps: its = [] }: Claim): boolean =>
-    its.length === list.length &&
-    its.every(({ from, to }) => list.some((one) => one.from === from && one.to === to));
+    its.some(({ from, to }) => list.some((one) => one.from === from && one.to === to));
   return (saved) => {
     const { claims } = savedIn(saved);
-    // The reader is to see every place that does more before others are marked in one go: so they
-    // stay in one part, whichever call has them.
-    const before = claims.find((claim) => claim.kind === "near" && isAsked(claim));
-    if (before !== undefined && before.part !== of) {
-      return refusedFor([
-        `The places that do more than swap these names are in part ${String(before.part)}. Give the same swaps again for that part.`,
-      ]);
-    }
     const taken = takenBy(change, claims);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
     const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
     if (allSame.length < LEAST_SAME) {
       return refusedFor([
         `${allSame.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
+      ]);
+    }
+    // The reader is to see every place that does more before others are marked in one go: so they
+    // stay in one part, whichever call has them.
+    const before = claims.find((claim) => claim.kind === "near" && isAsked(claim));
+    if (before !== undefined && before.part !== of) {
+      return refusedFor([
+        `The places that do more than swap these names are in part ${String(before.part)}. Give the same swaps again for that part.`,
       ]);
     }
     const near = fitting(allNear, MAX_STOP_CHARS);

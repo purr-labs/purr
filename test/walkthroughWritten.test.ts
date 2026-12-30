@@ -974,7 +974,8 @@ void test("an edit in more places than one stop can have is told what to do with
 
 void test("every place that does more is seen before the first that is marked with others", async (t) => {
   const folder = Array.from({ length: 15 }, () => "a".repeat(200)).join("/");
-  const renamed = async (near: number, same: number) => {
+  const elsewhere = /are in part 2\. Give the same swaps again for that part\./;
+  const renamed = async (near: number, same: number, forPart1 = elsewhere) => {
     // Those that do more take much room each, so a few of the others still fit beside them.
     const all = (text: string, clean: string): Files => ({
       "a.ts": calls(clean, same),
@@ -985,7 +986,11 @@ void test("every place that does more is seen before the first that is marked wi
         ]),
       ),
     });
-    const repo = changeOf(t, all("getUser();\n", "getUser"), all("getAccount(5);\n", "getAccount"));
+    const repo = changeOf(
+      t,
+      { ...all("getUser();\n", "getUser"), "b.ts": "oldName();\n" },
+      { ...all("getAccount(5);\n", "getAccount"), "b.ts": "otherName();\n" },
+    );
     const answers: string[] = [];
     // One call, then a limit: the others come after a restart.
     const script = untilLimit(async (call) => {
@@ -994,18 +999,23 @@ void test("every place that does more is seen before the first that is marked wi
     const first = await walked(t, repo, [script], { ceilings: { steps: 2 } });
     const { prompt, turns } = await goesOnAfter(t, repo, first, async (call) => {
       // Part 1 is read before part 2, and with it the places that are marked with others.
-      const other = await call("add_stop", RENAME);
-      assert.ok(other.refused);
-      assert.match(other.text, /are in part 2\. Give the same swaps again for that part\./);
+      for (const more of [[], [{ from: "oldName", to: "otherName" }]]) {
+        const other = await call("add_stop", { ...RENAME, swaps: [...RENAME.swaps, ...more] });
+        assert.ok(other.refused);
+        assert.match(other.text, forPart1);
+      }
       for (;;) {
         const { refused, text } = await call("add_stop", { ...RENAME, part: 2 });
-        if (refused) return;
+        if (refused) break;
         answers.push(text);
       }
+      // All are placed, so no other part is named.
+      assert.match((await call("add_stop", RENAME)).text, /^No place /);
     });
-    const { stops } = await laidOut(repo, turns);
+    const { parts, stops } = await laidOut(repo, turns);
     await coversAll(repo, stops);
-    return { answers, prompt, stops: stops.map(({ kind, places }) => [kind, places] as const) };
+    const its = parts.flatMap((part) => part.stops);
+    return { answers, prompt, stops: its.map(({ kind, places }) => [kind, places] as const) };
   };
   const { answers, prompt, stops } = await renamed(100, 10);
   const most = stops[0]?.[1] ?? 0;
@@ -1023,8 +1033,8 @@ void test("every place that does more is seen before the first that is marked wi
     ),
   );
   assert.match(prompt, /- stop: Places .* \(swaps getUser for getAccount\)/);
-  // All of them fit, and then nothing else does.
-  assert.deepEqual((await renamed(most, 10)).stops, [
+  // All of them fit, with the others beside them: so nothing is left for a later call.
+  assert.deepEqual((await renamed(most, 10, /^(No|Only one) place /)).stops, [
     ["near", most],
     ["same", 10],
   ]);

@@ -35,6 +35,8 @@ belong with the code they test, after it, unless the tests are the change.
   meet it. "Closing a terminal could end another program", not "Refactor PID handling".
 - problem: one or two short sentences, in simple words. Say what happened, to whom, and why. No file
   names, no class names if you can avoid them.
+- What the reader has to decide about comes early: the stop with the consequence that matters most,
+  such as what now leaves the computer, what is deleted or who may do it, is one of the first.
 
 STOPS. A stop is a set of changed lines that are understood together, usually 1 to 4 files: the
 code, then its test. Begin with the lines that carry the idea, then what follows from them. A stop
@@ -42,7 +44,8 @@ with more than about 200 changed lines is usually two, one with two lines is fin
 same edit go into one stop, however many they are: say once what the edit is, and give what differs
 from it a stop of its own. Every changed line goes into exactly one stop. A piece may be split
 between stops with line ranges (before = old numbers of removed lines, after = new numbers of added
-lines), but only where one piece really does two things.
+lines), but only where one piece really does two things. A test file that covers several stops is
+such a case: the test that shows a behavior best comes right after its code, not in a later stop.
 - title, at most 9 words: the behavior, as a short sentence. "Each question is handled once". Never
   "Small changes", "Cleanup", "Tests", "Miscellaneous" or a file's name.
 - swaps, in place of files: when names were only swapped for others in many places, give the old and
@@ -101,7 +104,9 @@ that you say existed must be there in the old code, not only be possible with th
 author's description is a claim. Read the code before you repeat it, and trust the code where they
 differ. When they differ in something that matters, that is a check. Say only what the lines show.
 What a test checks is what the test checks, no more: a test with a stand-in shows nothing about the
-real thing. An outcome that no code shows is worded as an expectation ("should") and opens nothing.
+real thing. Before you save lines to open, read only those, as the reader will: do they show what
+you say, both sides of it if you compare? Open the assertion, not its setup. An outcome that no code
+shows is worded as an expectation ("should") and opens nothing.
 
 WORDS. Simple, short, concrete. Say what happens, not what is "handled", "ensured", "improved" or
 "leveraged". No dashes between clauses, no lists of three for rhythm, no praise. Someone who learned
