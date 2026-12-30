@@ -1,7 +1,7 @@
 // The picture of a part, as the model gives it: rows, spans, boxes and cells with short words and
 // the lines behind them. Purr draws it. What is checked here is that it can be drawn, that what
 // opens code opens lines of its own, and that the reader finds their place in it.
-import type { WalkDrawing, WalkPlace } from "@purr/api-types";
+import type { WalkDrawing, WalkPlace, WalkSpan } from "@purr/api-types";
 import { z } from "zod";
 import { mergeIntervals } from "../marks.ts";
 
@@ -156,17 +156,15 @@ export const openersIn = (picture: PictureIn): Opener[] => {
 const isLane = (lanes: readonly string[], index: number): string[] =>
   index < lanes.length ? [] : [`There is no lane ${String(index)}: the first is 0.`];
 
-type Span = z.infer<typeof timeline>["spans"][number];
-
 /** Whether two spans are drawn in one row of a lane at the same time. */
-const doOverlap = (one: Span, other: Span): boolean =>
+const doOverlap = (one: WalkSpan, other: WalkSpan): boolean =>
   one.lane === other.lane &&
   (one.when === other.when || one.when === "both" || other.when === "both") &&
   one.start < other.end - 0.01 &&
   other.start < one.end - 0.01;
 
 /** Why `picture` cannot be drawn. */
-const shapeProblems = (picture: PictureIn): string[] => {
+export const shapeProblems = (picture: WalkDrawing): string[] => {
   switch (picture.kind) {
     case "timeline": {
       const { lanes, spans } = picture;
@@ -230,6 +228,10 @@ export const pictureProblems = (picture: PictureIn): string[] => {
         problems.push(`"${text}" is outside the repository: give the line that uses it.`);
       continue;
     }
+    if (text === "")
+      problems.push(
+        `Something in it opens ${places[0]?.path ?? "code"} but has no words: say in a few what is there.`,
+      );
     const key = keyOf(places);
     const other = seen.get(key);
     if (other !== undefined) {

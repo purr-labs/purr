@@ -1071,6 +1071,51 @@ void test("records that are no part, stop or picture are left out", () => {
   assert.deepEqual(parts, [{ ...thePart.data, pictures: [] }]);
 });
 
+void test("a saved picture that cannot be drawn is left out, and nothing else with it", () => {
+  const picture = (nth: number, name: string, drawing: object, part = 1) =>
+    ({
+      kind: "result",
+      seq: nth,
+      id: `add_picture-${String(nth)}`,
+      type: "add_picture",
+      version: 1,
+      data: { part, name, drawing },
+    }) as const;
+  const { drawing } = timeline("Runs on").data;
+  assert.ok(drawing.kind === "timeline");
+  const box = (id: string, lane: number, column: number) => ({
+    id,
+    text: id,
+    lane,
+    column,
+    when: "both",
+  });
+  const flow = { kind: "flow", lanes: ["Server"], arrows: [{ from: "a", to: "b" }] };
+  const { parts } = savedIn([
+    picture(1, "What happens when", drawing),
+    picture(2, "What happens when", {
+      ...drawing,
+      spans: [...drawing.spans, { lane: 2, start: 0, end: 4, when: "both", text: "Nowhere" }],
+    }),
+    picture(3, "Where it goes", { ...flow, boxes: [box("a", 0, 0), box("b", 1, 1)] }),
+    picture(4, "What decides", { ...flow, boxes: [box("a", 0, 0)] }),
+    picture(5, "Case by case", {
+      kind: "table",
+      columns: ["Who", "Now"],
+      rows: [[{ text: "a" }, { text: "b" }], [{ text: "c" }]],
+    }),
+    picture(6, "Where it goes", { ...flow, boxes: [box("a", 0, 0)] }, 2),
+  ]);
+  assert.deepEqual(parts, [
+    {
+      part: 1,
+      title: null,
+      problem: "",
+      pictures: [{ id: "add_picture-1", name: "What happens when", drawing }],
+    },
+  ]);
+});
+
 const fileTxt: Saved = {
   type: "add_stop",
   data: {

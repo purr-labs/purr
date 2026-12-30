@@ -1223,6 +1223,21 @@ void test("a picture is saved when it can be drawn and the reader finds their pl
       },
       /another number of cells/,
     ],
+    [
+      {
+        part: 1,
+        picture: {
+          kind: "table",
+          of: "cases",
+          columns: ["In", "Out"],
+          rows: [
+            [{ text: "ten" }, { text: " ", at: [at("src/a.ts", 10)] }],
+            [{ text: "" }, { text: "one", at: [at("src/z.ts", 1)] }],
+          ],
+        },
+      },
+      /Something in it opens src\/a\.ts but has no words/,
+    ],
   ];
   const strips = {
     part: 1,

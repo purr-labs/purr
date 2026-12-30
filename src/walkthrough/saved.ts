@@ -1,12 +1,14 @@
 // What a walkthrough's conversation saves: parts, stops and pictures, each a result of its own, in
 // the order the model gave them. All lines are of the conversation's versions, never numbers of
 // pieces or hunks, which are of one way to cut the diff. A record that is none of these, or of a
-// later version, is left out: its lines are unplaced then, and nothing else is lost.
+// later version, is left out: its lines are unplaced then, and nothing else is lost. So is a
+// picture that cannot be drawn.
 import type { LineRange, NameSwap, WalkDrawing, WalkPicture, WalkPlace } from "@purr/api-types";
 import { z } from "zod";
 import type { ResultRecord } from "../ai/tools/tool.ts";
 import type { Claim } from "./claims.ts";
 import type { PartSaid } from "./layout.ts";
+import { shapeProblems } from "./pictures.ts";
 
 /** The feature whose conversations these are. */
 export const WALKTHROUGH = "walkthrough";
@@ -155,7 +157,7 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
       stops.forEach((stop, nth) => claims.push({ ...stop, part: of, id: `${id}.${nth + 1}` }));
     } else if (type === "add_picture") {
       const picture = read(SAVED.add_picture);
-      if (picture === undefined) continue;
+      if (picture === undefined || shapeProblems(picture.drawing).length > 0) continue;
       const { part: of, name, drawing: drawn } = picture;
       const its = pictures.get(of) ?? new Map<string, WalkPicture>();
       pictures.set(of, its.set(name, { id: its.get(name)?.id ?? id, name, drawing: drawn }));
