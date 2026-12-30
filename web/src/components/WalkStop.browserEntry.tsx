@@ -547,7 +547,8 @@ export const wholeRows = (): number =>
   [...pane().querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]")].filter(
     (row) => {
       const { left, width, top, bottom } = row.getBoundingClientRect();
-      return [top + 1, bottom - 1].every((y) => {
+      // Under a header that ends within a pixel, a row is hit up to a pixel higher than it says.
+      return [top + 1, bottom - 2].every((y) => {
         const hit = document.elementFromPoint(left + width / 2, y);
         return hit !== null && row.contains(hit);
       });
