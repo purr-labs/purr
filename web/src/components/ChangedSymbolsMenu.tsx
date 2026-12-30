@@ -30,7 +30,7 @@ import { Popover } from "@/ui";
 
 import { jumpToSymbolLine } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
-import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/diff.ts";
+import { hasRenderedView } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
@@ -541,13 +541,7 @@ export interface ChangedSymbolsMenuProps {
 
 export const ChangedSymbolsMenu = ({ stop, ...props }: ChangedSymbolsMenuProps): ReactNode => {
   const { path, file } = props;
-  if (
-    path === "" ||
-    Boolean(file?.generated) ||
-    isMarkdownFilename(path) ||
-    isSvgFilename(path) ||
-    isMermaidFilename(path)
-  ) {
+  if (path === "" || Boolean(file?.generated) || hasRenderedView(path)) {
     return null;
   }
   return stop === undefined ? (

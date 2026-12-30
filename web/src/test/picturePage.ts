@@ -1,12 +1,19 @@
 // The page of a stop with a picture over it, in a real browser: what its tests open and ask.
 import { dehydrate, QueryClient, type DehydratedState } from "@tanstack/react-query";
 import { afterAll, beforeAll, vi } from "vitest";
-import type { DiffLine, WalkFile, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
+import type {
+  DiffLine,
+  MovesResponse,
+  WalkFile,
+  WalkPicture,
+  WalkPlace,
+  Walkthrough,
+} from "@purr/api-types";
 
 import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
-import { aiWalkthroughKey } from "../queries/keys.ts";
+import { aiWalkthroughKey, blobKey, movesKey } from "../queries/keys.ts";
 import type { UiState } from "../store.ts";
 import { diffOf, fileRows, hunksAt } from "./diffRows.ts";
 import {
@@ -52,7 +59,8 @@ const ROWS: Record<string, DiffLine[]> = {
   [EDITOR]: LONG,
   [NOTICE]: LONG,
   [CASES]: LONG,
-  [GUIDE]: LONG,
+  // A list, so that each line has a row of its own rendered too.
+  [GUIDE]: LONG.map((row) => ({ ...row, text: `- ${row.text}` })),
 };
 
 export const linesFor = (...stops: string[]): [number, number][] => {
@@ -148,6 +156,29 @@ export const seeded = (walk: Walkthrough, words = ""): DehydratedState => {
       });
     }
   }
+  for (const [rev, side] of [
+    [walk.revs.left, "oldNumber"],
+    [walk.revs.right, "newNumber"],
+  ] as const) {
+    const lines = ROWS[GUIDE]!.filter((row) => row[side] !== null).map(({ text }) => text);
+    client.setQueryData(blobKey(fixtureRef, "snap-1", GUIDE, rev), { lines });
+  }
+  return dehydrate(client);
+};
+
+/** What the page knows once moved code was looked for, or could not be. */
+export const movesRead = (over: Partial<MovesResponse> = {}): DehydratedState => {
+  const client = new QueryClient();
+  client.setQueryData(movesKey(fixtureRef, "snap-1", "head", "shown"), {
+    base: REVS.left,
+    head: REVS.right,
+    moves: [],
+    limited: false,
+    complete: true,
+    skippedFiles: 0,
+    skippedPaths: [],
+    ...over,
+  });
   return dehydrate(client);
 };
 

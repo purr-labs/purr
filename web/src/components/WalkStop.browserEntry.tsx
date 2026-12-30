@@ -566,16 +566,46 @@ export const codeSeen = (): number => {
   return seen;
 };
 
-/** The least of that, or of the whole rows, all along the lines of a stop and what is between them. */
+/** The least of that, or of the whole rows, from where the page is all along the lines of a stop. */
 export const leastAlong = async (what: "wholeRows" | "codeSeen"): Promise<number> => {
   const read = { wholeRows, codeSeen }[what];
-  const all: number[] = [];
+  const all = [read()];
   for (let scrolled = 0; scrolled < 300; scrolled += 17) {
     pane().scrollTop += 17;
     await frames(3);
     all.push(read());
   }
   return Math.min(...all);
+};
+
+/** The choice of Rendered or Raw with the page scrolled to `top`: what a pointer and a key get to. */
+export const choiceAt = async (
+  top: number,
+): Promise<{ name: string; isReached: boolean; isSeenFocused: boolean }[]> => {
+  const all = [];
+  const names = [...pane().querySelectorAll<HTMLElement>('[aria-label$="diff view"] button')];
+  for (const one of names) {
+    pane().scrollTop = top;
+    await frames(4);
+    const isHit = isReached(one);
+    one.focus({ focusVisible: true });
+    await frames(4);
+    all.push({ name: one.textContent, isReached: isHit, isSeenFocused: isReached(one) });
+  }
+  return all;
+};
+
+const markOfMoves = (): HTMLElement | null =>
+  document.querySelector("[data-walk-header] [data-move-mark] :is([role=status], button)");
+
+/** What the mark for the search of moved code says; null while it says nothing. */
+export const moveMark = (): string | null => markOfMoves()?.getAttribute("aria-label") ?? null;
+
+/** Presses it; what it says then. */
+export const openMoveMark = async (): Promise<string> => {
+  markOfMoves()!.click();
+  await frames(12);
+  return document.querySelector<HTMLElement>("[data-move-status]")!.innerText;
 };
 
 /** How far below the head of the file at `path` the hunk heads that stick there are, the nearest. */
@@ -734,6 +764,12 @@ export const isHeadCut = (path: string): boolean => {
 export const isLinkWhole = (path: string): boolean => {
   const link = pane().querySelector(`[data-section-path="${path}"] [data-said] button`)!;
   return link.scrollWidth <= link.clientWidth && isReached(link);
+};
+
+/** Presses that link. */
+export const pressLink = async (path: string): Promise<void> => {
+  pane().querySelector<HTMLElement>(`[data-section-path="${path}"] [data-said] button`)!.click();
+  await frames(30);
 };
 
 const peeksNow = (): HTMLElement[] => [

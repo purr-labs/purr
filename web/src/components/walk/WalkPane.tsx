@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } f
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
+import { hasRenderedView } from "../../lib/diff.ts";
 import { compilePathFilter } from "../../lib/files.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
 import { registerPaneEnd } from "../../lib/paneHolds.ts";
@@ -14,7 +15,7 @@ import { isStillOpenIn, openEntries } from "../../lib/stillOpen.ts";
 import { usePaneReveal } from "../../lib/usePaneReveal.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import { foldsKey, isOfRevs, partIn, stopFile } from "../../lib/walkPart.ts";
+import { foldsKey, isOfRevs, isShared, partIn, stopFile } from "../../lib/walkPart.ts";
 import { useConsumerSession, useDiff } from "../../queries.ts";
 import { nameIn } from "../../lib/walkPath.ts";
 import type { DocumentStop } from "../../shownStop.ts";
@@ -297,8 +298,7 @@ export const NoFilesOnPage = ({
 const topClass = css({
   position: "sticky",
   top: "0",
-  // Over all that sticks under the name of the file, where these words are. The section keeps it to
-  // itself.
+  // Over the head of the hunk that sticks there, too. The section keeps it to itself.
   zIndex: "raised",
   background: "bg.raised",
 });
@@ -400,8 +400,9 @@ export const MainLines = ({ at, look }: { at: DocumentStop; look: WalkPlace }): 
 const OLD_NOTE = " (from before the push)";
 
 /**
- * The head of a file with what is said of it under it, which stays in sight with it, and scrolls
- * where the page is too low for it. All of it is the model's words: plain text.
+ * The head of a file with what is said of it under it, which stays in sight with it where nothing
+ * else sticks there, and scrolls where the page is too low for it. All of it is the model's words:
+ * plain text.
  */
 export const FileTop = ({
   part,
@@ -417,38 +418,51 @@ export const FileTop = ({
   if (at === null || (sentence === undefined && check === undefined && test === undefined)) {
     return children;
   }
+  const words = (
+    <ScrolledWords of="file" label="About this file">
+      <div className={wordsClass} data-walk-words="">
+        {sentence !== undefined && (
+          <p>
+            {sentence.say}
+            {sentence.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
+          </p>
+        )}
+        {check !== undefined && (
+          <button
+            type="button"
+            className={linkRecipe({ kind: "check" })}
+            onClick={() => showNamed(at.walk, at.stop.id, check.at)}
+          >
+            <b>Check:</b> {check.ask}
+            {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
+          </button>
+        )}
+        {test !== undefined && (
+          <button
+            type="button"
+            className={linkRecipe({ kind: "lines" })}
+            onClick={() => openWithTest(at, path, panelId ?? "main")}
+          >
+            See it with its test
+          </button>
+        )}
+      </div>
+    </ScrolledWords>
+  );
+  // The choice of Rendered or Raw sticks under the name, so what is said scrolls away over it. One
+  // that is in other stops too is shown by its lines alone, with no such choice.
+  if (hasRenderedView(path) && !isShared(at, path)) {
+    return (
+      <>
+        {children}
+        {words}
+      </>
+    );
+  }
   return (
     <div className={topClass} {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       {children}
-      <ScrolledWords of="file" label="About this file">
-        <div className={wordsClass} data-walk-words="">
-          {sentence !== undefined && (
-            <p>
-              {sentence.say}
-              {sentence.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
-            </p>
-          )}
-          {check !== undefined && (
-            <button
-              type="button"
-              className={linkRecipe({ kind: "check" })}
-              onClick={() => showNamed(at.walk, at.stop.id, check.at)}
-            >
-              <b>Check:</b> {check.ask}
-              {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
-            </button>
-          )}
-          {test !== undefined && (
-            <button
-              type="button"
-              className={linkRecipe({ kind: "lines" })}
-              onClick={() => openWithTest(at, path, panelId ?? "main")}
-            >
-              See it with its test
-            </button>
-          )}
-        </div>
-      </ScrolledWords>
+      {words}
     </div>
   );
 };

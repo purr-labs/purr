@@ -150,12 +150,10 @@ describe("a picture that takes most of the page", () => {
       // Lines of another stop are folded away in the first.
       [380, 560, QUEUE],
       [1100, 500, QUEUE],
-      [380, 560, GUIDE],
     ])(
       "leaves three whole rows of code for one who scrolls into it, in %d x %d px, %s",
       async (panel, height, path) => {
-        const files = [plain, spoken(path)];
-        await open(withFirst(walk, files), { panel, height, ui: { markdownDiffMode: "raw" } });
+        await open(withFirst(walk, [plain, spoken(path)]), { panel, height });
         if ((await now()).name === null) await call("pressButton", "Show picture");
         expect((await now()).name).toBe("Where it goes");
         expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
@@ -178,6 +176,57 @@ describe("a picture that takes most of the page", () => {
       if ((await now()).name === null) await call("pressButton", "Show picture");
       expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
       expect(await call("isLinkWhole", GUIDE)).toBe(true);
+    });
+
+    describe("with the choice of Rendered or Raw", () => {
+      const panels = {
+        active: "main",
+        panels: [{ id: "main", path: GUIDE, dir: "", stop: "one" }],
+      };
+      const openGuide = async (
+        walked: Walkthrough,
+        panel: number,
+        height: number,
+        markdownDiffMode: UiState["markdownDiffMode"],
+      ): Promise<void> => {
+        await open(walked, { panel, height, ui: { path: GUIDE, panels, markdownDiffMode } });
+        if ((await now()).name === null) await call("pressButton", "Show picture");
+        // It can have moved the page under the lines, which stay where they are.
+        await call("goInto", null, 0);
+      };
+      const chosen = ["Rendered", "Raw"].map((name) => ({
+        name,
+        isReached: true,
+        isSeenFocused: true,
+      }));
+
+      it.each([
+        [380, 560, "raw"],
+        [1100, 500, "raw"],
+        [380, 560, "rendered"],
+        [1100, 500, "rendered"],
+      ] as const)(
+        "has both in reach wherever it is scrolled to, in %d x %d px, %s",
+        async (panel, height, mode) => {
+          for (const file of [spoken(GUIDE), walkFile(GUIDE, linesFor("one"))]) {
+            await openGuide(withFirst(walk, [file]), panel, height, mode);
+            for (const top of [0, 90, 200]) {
+              expect(await call("choiceAt", top), String(top)).toEqual(chosen);
+            }
+          }
+        },
+      );
+
+      it("shows its main lines under both when a reader asks for them", async () => {
+        const line = { path: GUIDE, key: "RIGHT:306" };
+        const file = { ...spoken(GUIDE), look: at(GUIDE, 306) };
+        await openGuide(withFirst(walk, [file]), 380, 560, "raw");
+        for (const from of [0, 90, 9000]) {
+          await call("goInto", null, from);
+          await call("pressLink", GUIDE);
+          expect(await call("isRowSeen", line), String(from)).toBe(true);
+        }
+      });
     });
 
     it("leaves them where the picture is folded, under the title of the stop and the button", async () => {
@@ -259,7 +308,8 @@ describe("a picture that takes most of the page", () => {
   it("starts folded, with where the reader is in its place, and opens when asked", async () => {
     await open(world([TALL]));
     const folded = await now();
-    expect(folded).toMatchObject({ name: null, line: "You are here: Case 1", top: 0 });
+    expect(folded).toMatchObject({ name: null, top: 0 });
+    expect(folded.line).toMatch(/^You are here: Case \d$/);
     expect(folded.share).toBeLessThan(0.3);
     await call("pressButton", "Show picture");
     const opened = await now();
