@@ -25,11 +25,15 @@ interface FileSides {
   blocks: Record<Side, readonly CodeBlock[] | null>;
 }
 
+/** Whether the tables of the file's blocks are built, by this pane or another showing it. */
+const isBuilt = ({ blocks }: FileSides): boolean =>
+  [blocks.LEFT, blocks.RIGHT].every((side) => side === null || builtBlockTable(side) !== null);
+
 /** The blocks of the files a pane shows, by the path their tables have. */
 export interface PaneBlocks {
   /** Returns the withdrawal. */
   publish: (path: string, sides: FileSides) => () => void;
-  /** Builds the tables of the blocks published for a file. */
+  /** Builds the tables of the blocks published for a file, if they weren't when it was. */
   prepare: (path: string) => void;
   /** Null until `prepare` has built it. */
   tableOf: (path: string, side: Side) => BlockTable | null;
@@ -40,6 +44,11 @@ export interface PaneBlocks {
 
 const createPaneBlocks = (): PaneBlocks => {
   const files = new Map<string, FileSides>();
+  /**
+   * What was published before its tables were built, so has yet to be painted. Kept here, as the
+   * tables are shared: another pane can build them in between.
+   */
+  const unpainted = new WeakSet<FileSides>();
   const listeners = new Set<(path: string) => void>();
   const notify = (path: string): void => {
     for (const listener of listeners) listener(path);
@@ -47,18 +56,17 @@ const createPaneBlocks = (): PaneBlocks => {
   return {
     publish: (path, sides) => {
       files.set(path, sides);
+      if (!isBuilt(sides)) unpainted.add(sides);
       notify(path);
       return () => {
         if (files.get(path) === sides) files.delete(path);
       };
     },
     prepare: (path) => {
-      const { LEFT, RIGHT } = files.get(path)?.blocks ?? {};
-      const missing = [LEFT, RIGHT].flatMap((side) =>
-        side && !builtBlockTable(side) ? [side] : [],
-      );
-      for (const blocks of missing) blockTable(blocks);
-      if (missing.length > 0) notify(path);
+      const sides = files.get(path);
+      if (!sides || !unpainted.delete(sides)) return;
+      for (const blocks of [sides.blocks.LEFT, sides.blocks.RIGHT]) if (blocks) blockTable(blocks);
+      notify(path);
     },
     tableOf: (path, side) => {
       const blocks = files.get(path)?.blocks[side];

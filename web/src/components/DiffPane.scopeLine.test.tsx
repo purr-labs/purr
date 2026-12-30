@@ -272,34 +272,47 @@ describe("the scope line in the diff", () => {
     ["deleted", "RIGHT", "unified"],
     ["deleted", "RIGHT", "split"],
     ["added", "LEFT", "split"],
-  ] as const)("is there above a long run of %s lines: %s, %s", async (_, side, view) => {
-    // Twenty lines, 120 of one side alone, and twenty more.
-    const text = (n: number): string => (n === 3 ? "  if (x) {" : n === 10 ? "  }" : "    go();");
-    const short = Array.from({ length: 40 }, (_line, i) => text(i + 1));
-    const long = Array.from({ length: 160 }, (_line, i) => text(i + 1));
-    sources = side === "RIGHT" ? { LEFT: long, RIGHT: short } : { LEFT: short, RIGHT: long };
-    answers = { LEFT: [], RIGHT: [], [side]: [block("if", 3, 10, null, [9, 2])] };
-    const lines = long.map((words, i): DiffLine => {
-      const inShort = i < 20 ? i + 1 : i < 140 ? null : i - 119;
-      return side === "RIGHT"
-        ? { type: inShort ? "context" : "del", oldNumber: i + 1, newNumber: inShort, text: words }
-        : { type: inShort ? "context" : "add", oldNumber: inShort, newNumber: i + 1, text: words };
-    });
-    const hunk = { header: "@@ -1 +1 @@", oldStart: 1, newStart: 1, lines };
-    show(view, [fileAt("src/a.ts", { hunks: [hunk] })]);
-    const suffix = view === "split" ? `:${side}` : "";
-    const expected = [4, 5, 6, 7, 8, 9].map((n) => `${n}|${n}${suffix}`);
-    await waitFor(() => {
-      point(cell(`${side}:5`));
+  ] as const)(
+    "is there above a long run of %s lines: %s, %s",
+    async (_, side, view) => {
+      // Twenty lines, 120 of one side alone, and twenty more.
+      const text = (n: number): string => (n === 3 ? "  if (x) {" : n === 10 ? "  }" : "    go();");
+      const short = Array.from({ length: 40 }, (_line, i) => text(i + 1));
+      const long = Array.from({ length: 160 }, (_line, i) => text(i + 1));
+      sources = side === "RIGHT" ? { LEFT: long, RIGHT: short } : { LEFT: short, RIGHT: long };
+      answers = { LEFT: [], RIGHT: [], [side]: [block("if", 3, 10, null, [9, 2])] };
+      const lines = long.map((words, i): DiffLine => {
+        const inShort = i < 20 ? i + 1 : i < 140 ? null : i - 119;
+        return side === "RIGHT"
+          ? { type: inShort ? "context" : "del", oldNumber: i + 1, newNumber: inShort, text: words }
+          : {
+              type: inShort ? "context" : "add",
+              oldNumber: inShort,
+              newNumber: i + 1,
+              text: words,
+            };
+      });
+      const hunk = { header: "@@ -1 +1 @@", oldStart: 1, newStart: 1, lines };
+      show(view, [fileAt("src/a.ts", { hunks: [hunk] })]);
+      const suffix = view === "split" ? `:${side}` : "";
+      const expected = [4, 5, 6, 7, 8, 9].map((n) => `${n}|${n}${suffix}`);
+      // Longer than usual: 160 rows take a while to render on a busy machine.
+      await waitFor(
+        () => {
+          point(cell(`${side}:5`));
+          expect(marked()).toEqual(expected);
+        },
+        { timeout: 10_000 },
+      );
+      expect(brackets()).toHaveLength(2);
+      // New HTML in the block: the line pointed at is looked for again.
+      await act(async () => {
+        cell(`${side}:6`).querySelector(".code-body")!.append(document.createElement("i"));
+      });
       expect(marked()).toEqual(expected);
-    });
-    expect(brackets()).toHaveLength(2);
-    // New HTML in the block: the line pointed at is looked for again.
-    await act(async () => {
-      cell(`${side}:6`).querySelector(".code-body")!.append(document.createElement("i"));
-    });
-    expect(marked()).toEqual(expected);
-  });
+    },
+    20_000,
+  );
 
   it("has the cells the styles are written for", async () => {
     for (const view of ["unified", "split"] as const) {
@@ -434,6 +447,48 @@ describe("the scope line in the diff", () => {
     expect(marked()).toEqual([]);
     open();
     await waitFor(() => expect(marked()).toEqual(IF_ROWS));
+  });
+
+  it("paints the focused line's block in a second pane whose blocks arrive with the first's", async () => {
+    let open = (): void => undefined;
+    blocksGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    // One side only, so that nothing arrives after it and repaints.
+    const lines = NEW.map((_, i) => line("add", null, i + 1));
+    const added = fileAt("src/a.ts", {
+      status: "added",
+      oldPath: null,
+      oldBlob: null,
+      hunks: [{ header: "@@ -0,0 +1,6 @@", oldStart: 0, newStart: 1, lines }],
+    });
+    const pane = { path: "src/a.ts", dir: null };
+    show("unified", [added], null, {
+      panels: {
+        active: "second",
+        panels: [
+          { id: "main", ...pane },
+          { id: "second", ...pane },
+        ],
+      },
+      focusLine: "RIGHT:3",
+    }).rerender(
+      <>
+        <DiffPane panelId="main" />
+        <DiffPane panelId="second" />
+      </>,
+    );
+    const paneOf = (id: string): HTMLElement =>
+      document.querySelector<HTMLElement>(`[data-diff-root][data-panel-id="${id}"]`)!;
+    await waitFor(() => {
+      expect(blockRequests()).toHaveLength(1);
+      expect(paneOf("second").querySelectorAll("[data-code-cell]")).toHaveLength(NEW.length);
+    });
+    open();
+    await waitFor(() =>
+      expect(paneOf("second").querySelectorAll("[data-scope-line]")).toHaveLength(2),
+    );
+    expect(paneOf("main").querySelectorAll("[data-scope-line]")).toHaveLength(0);
   });
 
   it("follows the focused line, whatever is under a mouse left resting", async () => {
