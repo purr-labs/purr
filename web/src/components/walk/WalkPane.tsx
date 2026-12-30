@@ -1,7 +1,7 @@
 // What the page of a stop has beside its diff: the title over the files, the words beside each
 // file, and for what is still open since the last review the lines it is about.
 import type { DiffHunk, WalkFile, WalkPlace } from "@purr/api-types";
-import { useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
@@ -36,6 +36,7 @@ import {
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
 import { FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
+import { usePathFollower } from "./usePathFollower.ts";
 import { WalkEnd } from "./WalkEnd.tsx";
 
 const BLOCK = { kind: "block" } as const;
@@ -461,6 +462,22 @@ export const StillOpen = ({
     isTop: (path) => files[0]?.path === path,
   });
   const view = useWalkView()?.view ?? null;
+  const sections = useRef(new Map<string, Element>());
+  const register = useCallback((section: HTMLElement | null) => {
+    const path = section?.getAttribute("data-section-path");
+    if (!section || !path) return undefined;
+    sections.current.set(path, section);
+    return () => {
+      if (sections.current.get(path) === section) sections.current.delete(path);
+    };
+  }, []);
+  usePathFollower({
+    panelId: pane,
+    enabled: true,
+    shown: [at.stop.id, ...files.map(({ path }) => path)].join("\0"),
+    sections,
+    activate: (path) => setPanelSection(pane, path),
+  });
   if (files.length === 0) return <NoFilesOnPage at={at} panelId={panelId} active={active} />;
   return (
     <div ref={list}>
@@ -469,6 +486,7 @@ export const StillOpen = ({
         return (
           <section
             key={file.path}
+            ref={register}
             data-section-path={file.path}
             className={`file-section ${openFileClass}${current === file.path ? " active" : ""}`}
             onMouseDownCapture={() => {

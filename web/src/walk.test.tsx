@@ -965,6 +965,56 @@ describe("what is still open since the last review", () => {
     expect(world.bodies()).toEqual([]);
   });
 
+  it("goes with the reader who scrolls, also when r is faster", async () => {
+    const watched = new Map<Element, (entries: IntersectionObserverEntry[]) => void>();
+    class Observer {
+      constructor(private readonly tell: (entries: IntersectionObserverEntry[]) => void) {}
+      observe(one: Element): void {
+        watched.set(one, this.tell);
+      }
+      unobserve(one: Element): void {
+        watched.delete(one);
+      }
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", Observer);
+    const other = entry([group("bbbb22", [added(4)], { path: "src/b.ts", viewPath: "src/b.ts" })], {
+      path: "src/b.ts",
+      headPath: "src/b.ts",
+    });
+    const world = await show([other, TWO_GROUPS]);
+    expect(whereabouts()).toBe("open src/b.ts");
+    /** Into the section of `path`, with no click. */
+    const scrollTo = (path: string): void => {
+      const target = page().querySelector(`[data-section-path="${path}"]`)!;
+      fireEvent.wheel(page());
+      const seen = [{ target, isIntersecting: true }];
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what the page reads of it
+      act(() => watched.get(target)!(seen as unknown as IntersectionObserverEntry[]));
+      fireEvent.scroll(page());
+    };
+    scrollTo("src/b.ts");
+    scrollTo("src/a.ts");
+    expect(main().textContent).toContain("b.ts");
+    // The button is for what it says; the key is for where the page stands.
+    fireEvent.click(main());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(whereabouts()).toBe("open src/a.ts");
+    act(() => goToStop(-1));
+    act(() => goToStop(1));
+    await walkSettled();
+    expect(whereabouts()).toBe("open src/b.ts");
+    scrollTo("src/a.ts");
+    await r();
+    expect(world.bodies()).toMatchObject([
+      { scope: "since:aaaa11", changes: [{ path: "src/a.ts", start: 4, end: 4 }] },
+    ]);
+  });
+
   describe("in lines that no diff of today can show", () => {
     const RENAMED = entry(
       [
