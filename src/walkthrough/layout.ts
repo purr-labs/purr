@@ -70,7 +70,7 @@ const isIn = (
 /** What the reader sees of a stop: the lines it has that are on screen; null for none. */
 const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | null => {
   const { claim } = settled;
-  const { id, title, kind } = claim;
+  const { id, title, kind, isNew } = claim;
   const places = seenOf(onScreen, settled.places);
   const its = kind === "story" ? settled.files : filesWith(settled.files, places);
   const placesIn = Map.groupBy(places, ({ path }) => path);
@@ -90,7 +90,8 @@ const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | nul
     ];
   });
   if (files.length === 0) return null;
-  return { id, title, kind, ...(kind === "story" ? {} : toldOf(claim, places)), files };
+  const news = isNew === undefined ? {} : { isNew };
+  return { id, title, kind, ...news, ...(kind === "story" ? {} : toldOf(claim, places)), files };
 };
 
 /** What is open since the last review, with the files that are in the diff no more after the others. */

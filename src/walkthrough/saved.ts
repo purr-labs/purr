@@ -38,7 +38,7 @@ export interface SavedPart {
 /** Said again for the same number, it takes the place of the earlier one. */
 const savedPart: z.ZodType<SavedPart> = z.object({ part, title: words, problem: z.string() });
 
-export type SavedStop = Omit<Claim, "part" | "id">;
+export type SavedStop = Omit<Claim, "part" | "id" | "isNew">;
 
 export interface SavedStops {
   part: number;
@@ -200,6 +200,7 @@ export const beforeIn = (results: readonly ResultRecord[]): Before => {
  */
 export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
   const claims: Claim[] = [];
+  let hasBefore = false;
   const titled = new Map<number, SavedPart>();
   const pictures = new Map<number, Map<string, WalkPicture>>();
   for (const { id, type, version, data } of results) {
@@ -210,7 +211,10 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
       if (said !== undefined) titled.set(said.part, said);
     } else if (type === "add_stop") {
       const { part: of = 0, stops = [] } = read(SAVED.add_stop) ?? {};
-      stops.forEach((stop, nth) => claims.push({ ...stop, part: of, id: `${id}.${nth + 1}` }));
+      const news = hasBefore ? { isNew: true as const } : {};
+      stops.forEach((stop, nth) =>
+        claims.push({ ...stop, ...news, part: of, id: `${id}.${nth + 1}` }),
+      );
     } else if (type === "add_picture") {
       const picture = read(SAVED.add_picture);
       if (picture === undefined || !canBeDrawn(picture.drawing)) continue;
@@ -220,6 +224,7 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
     } else if (type === CARRIED) {
       const walk = read(SAVED[CARRIED]);
       if (walk === undefined) continue;
+      hasBefore = true;
       claims.push(...walk.claims);
       for (const { part: of, title, problem, pictures: its } of walk.parts) {
         if (title !== null) titled.set(of, { part: of, title, problem });

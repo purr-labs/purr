@@ -11,6 +11,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 import { lastNumberOf, resultsIn } from "../ai/conversations.ts";
+import { AiRefusedError } from "../ai/refusal.ts";
 import { CARRIED, type ResultRecord } from "../ai/tools/tool.ts";
 import {
   createPartitionedCache,
@@ -123,6 +124,7 @@ const pushTo = async (
   if (from.left === revs.left && from.right === revs.right) return null;
   if (!shown.cached) throw new Error(`git did not say all of ${revs.left}..${revs.right}`);
   // With some of the commits, a file can be taken for another. The marks wait for all of them too.
+  if (session.commitsPaging === "failed") throw new AiRefusedError("ai-commits-unread");
   if (session.commitsPaging) throw new Error("the commits of the change are still being read");
   const { pushes } = cachesOf(sessionScopeOf(session));
   const history = historyOf(session);

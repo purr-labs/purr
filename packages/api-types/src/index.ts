@@ -6062,6 +6062,8 @@ export interface WalkStop {
   id: string;
   kind: WalkStopKind;
   title: string;
+  /** It tells what a push brought, and was written after that: no reader of what was there has it. */
+  isNew?: true;
   /** Of a `rest` stop: the rule that put it there. */
   rule?: string;
   files: WalkFile[];
@@ -6636,6 +6638,8 @@ export type AiRefusalCode =
   | "ai-turn-limit"
   /** The lines asked about are not in this version of the change as they were. */
   | "ai-lines-moved"
+  /** Reading the commits of the change failed, and only a refresh reads them again. */
+  | "ai-commits-unread"
   /** Its answer would have no room left in the turn. */
   | "ai-question-too-long"
   /** Too many turns run at once. */

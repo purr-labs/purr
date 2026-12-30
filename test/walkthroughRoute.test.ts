@@ -1475,6 +1475,12 @@ void test("what is new after a push gets stops of its own, and nothing else is a
   assert.ok(!after.last.some(({ kind }) => kind === "new" || kind === "unplaced"));
   const ids = stopsOf(after).map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length, "no stop has the name of another");
+  assert.deepEqual(
+    stopsOf(after)
+      .filter(({ isNew }) => isNew)
+      .map(({ title }) => title),
+    ["Fresh is called", "Other is called"],
+  );
   assert.match(refusals.join(), /Part 1 was there before the push, and keeps its title/);
   await isAllThatIsReviewed(s, page, [one]);
 
@@ -1928,7 +1934,16 @@ void test("a push while what is new is written keeps all there is, and is asked 
   await written(page, NEW(started.conversation));
   const all = await walkOf(s.pr(), page);
   assert.deepEqual(titles(all), ["Eight is a word", "It is dropped", "Fresh", "Last"]);
-  assert.deepEqual(all.parts[0]?.stops.slice(0, 3), now.parts[0]?.stops);
+  // Only what this one wrote is news now.
+  const stops = all.parts[0]?.stops ?? [];
+  assert.deepEqual(
+    stops.map(({ isNew = false }) => isNew),
+    [false, false, false, true],
+  );
+  const asNews = stops
+    .slice(0, 3)
+    .map((stop, nth) => (nth === 2 ? { ...stop, isNew: true } : stop));
+  assert.deepEqual(asNews, now.parts[0]?.stops);
 });
 
 void test("a model that fails at what is new loses nothing, and can be asked again", async (t) => {
@@ -2085,6 +2100,11 @@ void test("while commits are still read, no file is taken for another, now or fo
   assert.equal(early.status, 500);
   const start = await page.send("POST", page.at, page.asking(NEW(first)));
   assert.equal(start.status, 500);
+  // Nothing reads them by itself any more: that is another answer than to wait.
+  session.commitsPaging = "failed";
+  await refusedAs(await ask(s.pr(), page), 409, "ai-commits-unread");
+  const again = await page.send("POST", page.at, page.asking(NEW(first)));
+  await refusedAs(again, 409, "ai-commits-unread");
   assert.equal(s.ai.prompts.length, 1, "no model was asked");
   session.commitsPaging = undefined;
   assert.equal((await walkOf(s.pr(), page)).push?.added, 2);
