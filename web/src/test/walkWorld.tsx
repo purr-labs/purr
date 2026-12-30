@@ -21,6 +21,7 @@ import { Sidebar } from "../components/Sidebar.tsx";
 import { GuideBar } from "../components/walk/GuideBar.tsx";
 import { BesideArea } from "../components/walk/WalkBeside.tsx";
 import { WalkHeader } from "../components/walk/WalkHeader.tsx";
+import { WalkProvider } from "../components/walk/WalkProvider.tsx";
 import { activePanelStop } from "../lib/panels.ts";
 import { resetNav } from "../navTransaction.ts";
 import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -429,12 +430,14 @@ export const showWalkPage = (
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <Sidebar />
-      <WalkHeader panelId="main" />
-      <BesideArea panelId="main">
-        <DiffPane panelId="main" />
-      </BesideArea>
-      <GuideBar />
+      <WalkProvider>
+        <Sidebar />
+        <WalkHeader panelId="main" />
+        <BesideArea panelId="main">
+          <DiffPane panelId="main" />
+        </BesideArea>
+        <GuideBar />
+      </WalkProvider>
     </QueryClientProvider>,
   );
 };

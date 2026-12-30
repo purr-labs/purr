@@ -109,6 +109,7 @@ const LazyRabbitHolePeek = lazy(() =>
 import { DemoTour } from "./components/DemoTour.tsx";
 import { SameEditOffer } from "./components/SameEditOffer.tsx";
 import { WalkNotice } from "./components/walk/WalkNotice.tsx";
+import { WalkProvider } from "./components/walk/WalkProvider.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -1580,14 +1581,16 @@ const AiReadyProvider = ({ children }: { children: ReactNode }): ReactNode => {
 
 /**
  * The app, below the one observer of the active PR's revision its PR hooks
- * read, the one observation of every open tab's revision and that of whether
- * AI is set up.
+ * read, the one observation of every open tab's revision, that of whether AI
+ * is set up and that of the walkthrough on screen.
  */
 export const App = (): ReactNode => (
   <PrRevisionProvider>
     <OpenTabRevisionsProvider>
       <AiReadyProvider>
-        <AppView />
+        <WalkProvider>
+          <AppView />
+        </WalkProvider>
       </AiReadyProvider>
     </OpenTabRevisionsProvider>
   </PrRevisionProvider>

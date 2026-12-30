@@ -19,6 +19,7 @@ import { GuideBar } from "./walk/GuideBar.tsx";
 import { BesideArea } from "./walk/WalkBeside.tsx";
 import { WalkHeader } from "./walk/WalkHeader.tsx";
 import { WalkNotice } from "./walk/WalkNotice.tsx";
+import { WalkProvider } from "./walk/WalkProvider.tsx";
 
 export const frames = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -64,7 +65,9 @@ const showPage = async (
   useUi.setState(ui);
   document.body.innerHTML = `<div style="${style}"></div>`;
   createRoot(document.body.firstElementChild!).render(
-    <QueryClientProvider client={queryClient}>{page}</QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>
+      <WalkProvider>{page}</WalkProvider>
+    </QueryClientProvider>,
   );
   await frames(10);
 };

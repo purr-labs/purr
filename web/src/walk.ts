@@ -10,7 +10,7 @@ import type {
   Walkthrough,
   WhitespaceMode,
 } from "@purr/api-types";
-import { useMemo, useSyncExternalStore } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 
 import {
   hasRowsOf,
@@ -276,11 +276,20 @@ export const useIsWalking = (): boolean => {
   return useUi((state) => isWalkMode(state, id));
 };
 
-/**
- * The walkthrough of what is on screen, for the page. `isCurrent` is false while another version
- * or whitespace setting of it is read: it can be looked at, and nothing of it marked.
- */
-export const useWalkView = (): { view: WalkView; isCurrent: boolean } | null => {
+/** `isCurrent`: false while another version or whitespace setting of it is read. */
+interface PageWalk {
+  readonly view: WalkView;
+  readonly isCurrent: boolean;
+}
+
+/** The walkthrough of what is on screen, for the page; provided once, as `ShownWalkContext` is. */
+export const WalkViewContext = createContext<PageWalk | null>(null);
+
+/** While it is not current it can be looked at, and nothing of it marked. */
+export const useWalkView = (): PageWalk | null => useContext(WalkViewContext);
+
+/** What `WalkViewContext` provides. */
+export const useReadWalkView = (): PageWalk | null => {
   const { walk: shown, isPlaceholder } = useShownWalk();
   const booted = useUi((state) => state.booted);
   const walk = booted ? shown : null;
@@ -300,14 +309,12 @@ export const useWalkView = (): { view: WalkView; isCurrent: boolean } | null => 
   );
 };
 
-const useSpotIn = (view: WalkView | null): WalkSpot | null => {
-  const known = useUi((state) => view && walkStateIn(state, view.scope, view.walk.id));
+export const useWalkSpot = (view: WalkView): WalkSpot => {
+  const known = useUi((state) => walkStateIn(state, view.scope, view.walk.id));
   const panels = useUi((state) => state.panels);
   const path = useUi((state) => state.path);
-  return useMemo(() => view && spotIn(view, known, { panels, path }), [view, known, panels, path]);
+  return useMemo(() => spotIn(view, known, { panels, path }), [view, known, panels, path]);
 };
-
-export const useWalkSpot = (view: WalkView): WalkSpot => useSpotIn(view)!;
 
 const onScreenIn = (
   view: WalkView,
@@ -1099,11 +1106,11 @@ export const nextNews = (
   return next ?? (view.walk.isWriting === true ? "wait" : null);
 };
 
-/** Whether the reader is at what a push brought, or on a page that offers to go there. */
-export const useIsAtNews = (view: WalkView | null): "at" | "offered" | null => {
-  const spot = useSpotIn(view);
-  const at = useUi(({ panels }) => activePanelStopRef(panels));
-  if (view === null || spot === null) return null;
+type AtNews = "at" | "offered" | null;
+
+const newsIn = (view: WalkView, ui: UiState): AtNews => {
+  const spot = spotIn(view, walkStateIn(ui, view.scope, view.walk.id), ui);
+  const at = activePanelStopRef(ui.panels);
   if (spot.isAtEnd) {
     if (spot.state.place !== null) return "at";
     const next = openAtEnd(view, spot);
@@ -1113,6 +1120,10 @@ export const useIsAtNews = (view: WalkView | null): "at" | "offered" | null => {
   if (at === undefined || stopAt(view.walk, at) !== null) return null;
   return ["told", "hidden"].includes(insteadOf(view).kind) ? "offered" : null;
 };
+
+/** Whether the reader is at what a push brought, or on a page that offers to go there. */
+export const useIsAtNews = (view: WalkView | null): AtNews =>
+  useUi((ui) => view && newsIn(view, ui));
 
 /** To what a push brought, for one who asks for it: a jump, that keeps the place it left. */
 export const openNews = (): void => {

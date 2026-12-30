@@ -8,7 +8,7 @@ import {
   type WhitespaceMode,
 } from "@purr/api-types";
 import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
@@ -142,18 +142,25 @@ export interface ShownWalk {
   readonly isSettled: boolean;
 }
 
-/** The walkthrough of the scope on screen: the very one that was read, as marks go by which it is. */
-export const useShownWalk = (): ShownWalk => {
+/** What `ShownWalkContext` provides: the very walkthrough that was read, as marks go by which it is. */
+export const useReadShownWalk = (): ShownWalk => {
   const held = useHeld();
-  const { data, isPlaceholderData, isSuccess, isFetching } = useWalkthrough();
-  const payload = data && asHeld(data, held);
-  return {
-    walk: walkOf(payload),
-    id: idOf(payload),
-    isPlaceholder: isPlaceholderData,
-    isSettled: isSuccess && !isPlaceholderData && !isFetching,
-  };
+  const { data, isPlaceholderData: isPlaceholder, isSuccess, isFetching } = useWalkthrough();
+  const isSettled = isSuccess && !isPlaceholder && !isFetching;
+  return useMemo(() => {
+    const payload = data && asHeld(data, held);
+    return { walk: walkOf(payload), id: idOf(payload), isPlaceholder, isSettled };
+  }, [data, held, isPlaceholder, isSettled]);
 };
+
+const NONE_SHOWN: ShownWalk = { walk: null, id: undefined, isPlaceholder: false, isSettled: false };
+
+/**
+ * The walkthrough of the scope on screen; provided once by the app (`WalkProvider`). Many parts of
+ * the page ask for it, also where there is none, and each would observe the queries under it.
+ */
+export const ShownWalkContext = createContext(NONE_SHOWN);
+export const useShownWalk = (): ShownWalk => useContext(ShownWalkContext);
 
 /** The walkthrough its reader is in, once the server answers that there is none by that id. */
 export const useLostWalkthrough = (): string | null => {

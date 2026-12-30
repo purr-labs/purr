@@ -90,6 +90,7 @@ import {
   walkStop,
 } from "../test/walkFixtures.ts";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
+import { WalkProvider } from "./walk/WalkProvider.tsx";
 import { itemsOf, openSteps, setItemsReviewed, walkSpotNow, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { JumpBar } from "./JumpBar.tsx";
@@ -253,7 +254,9 @@ const show = (stop: string, over: Parameters<typeof resetUi>[0] = {}): void => {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <DiffPane panelId="main" />
+      <WalkProvider>
+        <DiffPane panelId="main" />
+      </WalkProvider>
     </QueryClientProvider>,
   );
 };
@@ -1115,9 +1118,16 @@ describe("a comparison of moved lines opened from a stop", () => {
     const stop: DocumentStop = { walk, stop: stopById(walk, "one")!, ws: "shown", isCurrent: true };
     render(
       <QueryClientProvider client={queryClient}>
-        <WalkStopContext.Provider value={isInStop ? stop : null}>
-          <MoveComparison move={move} expectedBase={left} expectedHead={right} onClose={() => {}} />
-        </WalkStopContext.Provider>
+        <WalkProvider>
+          <WalkStopContext.Provider value={isInStop ? stop : null}>
+            <MoveComparison
+              move={move}
+              expectedBase={left}
+              expectedHead={right}
+              onClose={() => {}}
+            />
+          </WalkStopContext.Provider>
+        </WalkProvider>
       </QueryClientProvider>,
     );
   };
@@ -1473,7 +1483,9 @@ describe("the menu of changed symbols in a stop", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <JumpBar />
+        <WalkProvider>
+          <JumpBar />
+        </WalkProvider>
       </QueryClientProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Changed symbols" }));
@@ -1570,7 +1582,9 @@ describe("what changed since a review, opened from a stop", () => {
     show("one");
     render(
       <QueryClientProvider client={queryClient}>
-        <ChangedSinceNotice />
+        <WalkProvider>
+          <ChangedSinceNotice />
+        </WalkProvider>
       </QueryClientProvider>,
     );
   };

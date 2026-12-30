@@ -65,6 +65,18 @@ afterEach(() => {
 const bar = (): string => document.querySelector("[data-guide-bar]")?.textContent ?? "";
 const focused = (): string => `${whereabouts()} ${useUi.getState().focusLine ?? ""}`;
 
+describe("the page around a walkthrough", () => {
+  it("reads it in few places, however many parts of the page ask for it", async () => {
+    await boot();
+    const readers = queryClient
+      .getQueryCache()
+      .findAll({ predicate: ({ queryKey }) => queryKey.includes("walkthrough") })
+      .map((query) => query.getObserversCount());
+    // The page's one, the panel's page and its header, what is said, and what was lost.
+    expect(Math.max(...readers)).toBeLessThanOrEqual(5);
+  });
+});
+
 describe("the keys that go along a walkthrough", () => {
   it("j and k go to the next stop and the one before, across parts, reviewed or not", async () => {
     await boot();

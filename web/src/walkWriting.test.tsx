@@ -550,13 +550,13 @@ describe("a read that fails", () => {
     const world = writingWorld(FILES);
     world.ai.next("conversations", broken, "GET");
     await showWritingPage("src/a.ts");
-    // It is asked for again as the tab is opened.
-    world.ai.next("conversations", broken, "GET");
+    const reads = world.ai.of("GET", "conversations").length;
     await openWalkTab();
     expect(side()).toContain("It is broken.");
     expect(has("Walk me through it")).toBe(false);
     await press("Try again");
     expect(has("Walk me through it")).toBe(true);
+    expect(world.ai.of("GET", "conversations")).toHaveLength(reads + 1);
   });
 
   it("of a list that had none begins no other than the one that came since", async () => {
@@ -718,8 +718,7 @@ describe("a read that fails", () => {
         await closeSaid();
         cleanup();
         queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey.includes("c1") });
-        // A page that opens asks as its first part is drawn, and once more with the rest of it.
-        for (let reads = 0; reads < 2; reads++) world.ai.next("conversations/c1", broken, "GET");
+        world.ai.next("conversations/c1", broken, "GET");
         await reload({ ...AT_ONE, walkKnown: readPr(fixtureRef.locator).walkKnown ?? [] });
         await openWalkTab();
       } else {

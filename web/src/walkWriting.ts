@@ -11,7 +11,7 @@ import {
   type WalkStop,
 } from "@purr/api-types";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import { openFolderView, refresh } from "./actions.ts";
 import { ApiError, incarnationOf } from "./api.ts";
@@ -336,8 +336,17 @@ const besideIn = (
   newer.find((one) => one.hasContent === true || (one === newer[0] && !isKnownIn(known, one))) ??
   null;
 
-/** All that is said and offered about the walkthroughs of what is on screen (`tellingOf`). */
+/** What is said and offered; provided once, as `ShownWalkContext` is. */
+export const TellingContext = createContext<Telling | null>(null);
+
 export const useTelling = (): Telling => {
+  const telling = useContext(TellingContext);
+  if (telling === null) throw new Error("useTelling is for what is inside a WalkProvider");
+  return telling;
+};
+
+/** All that is said and offered about the walkthroughs of what is on screen (`tellingOf`). */
+export const useReadTelling = (): Telling => {
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
   const known = useUi((state) => state.walkKnown);

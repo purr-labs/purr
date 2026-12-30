@@ -19,6 +19,7 @@ import { Sidebar } from "../components/Sidebar.tsx";
 import { GuideBar } from "../components/walk/GuideBar.tsx";
 import { WalkHeader } from "../components/walk/WalkHeader.tsx";
 import { WalkNotice } from "../components/walk/WalkNotice.tsx";
+import { WalkProvider } from "../components/walk/WalkProvider.tsx";
 import { sameScope } from "../lib/scope.ts";
 import { AiReadyContext, rereadAiConversations, useAiProvider } from "../queries/ai.ts";
 import { queryClient } from "../queryClient.ts";
@@ -212,11 +213,13 @@ export const showWritingPage = async (path: string, over: Partial<UiState> = {})
   render(
     <QueryClientProvider client={queryClient}>
       <Ready>
-        <Sidebar />
-        <WalkHeader panelId="main" />
-        <DiffPane panelId="main" />
-        <GuideBar />
-        <WalkNotice />
+        <WalkProvider>
+          <Sidebar />
+          <WalkHeader panelId="main" />
+          <DiffPane panelId="main" />
+          <GuideBar />
+          <WalkNotice />
+        </WalkProvider>
       </Ready>
     </QueryClientProvider>,
   );
