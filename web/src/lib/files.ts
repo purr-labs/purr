@@ -356,57 +356,51 @@ export const compilePathFilter = (input: PathFilterInput): CompiledPathFilter =>
     .flatMap((word) => word.split("/"))
     .filter(Boolean);
   if (shards.length === 0 && hidden.length === 0) return INACTIVE_PATH_FILTER;
-  const isHidden = (path: string): boolean => {
-    const norm = caseSensitive ? path : foldCase(path);
-    return hidden.some((word) => norm.includes(word));
-  };
-  if (shards.length === 0) {
-    return {
-      active: true,
-      error: null,
-      test: (path: string) => !isHidden(path),
-      spans: () => EMPTY_MATCH_SPANS,
-    };
-  }
-  const firstShard = shards[0]!;
+  const firstShard = shards[0];
 
-  const matchFuzzy =
-    shards.length === 1
-      ? (path: string): readonly MatchSpan[] | null => {
-          const norm = caseSensitive ? path : foldCase(path);
-          if (!isSubsequence(firstShard, norm)) return null;
-          const fileStart = norm.lastIndexOf("/") + 1;
-          const filename = norm.slice(fileStart);
-          const inFile = filename.indexOf(firstShard);
-          if (inFile !== -1) {
-            return [{ start: fileStart + inFile, end: fileStart + inFile + firstShard.length }];
+  // By the path as it is compared: null for one that is not shown.
+  const matchFuzzy: (norm: string) => readonly MatchSpan[] | null =
+    firstShard === undefined
+      ? () => EMPTY_MATCH_SPANS
+      : shards.length === 1
+        ? (norm) => {
+            if (!isSubsequence(firstShard, norm)) return null;
+            const fileStart = norm.lastIndexOf("/") + 1;
+            const filename = norm.slice(fileStart);
+            const inFile = filename.indexOf(firstShard);
+            if (inFile !== -1) {
+              return [{ start: fileStart + inFile, end: fileStart + inFile + firstShard.length }];
+            }
+            const inPath = norm.indexOf(firstShard);
+            if (inPath !== -1) {
+              return [{ start: inPath, end: inPath + firstShard.length }];
+            }
+            return (
+              subsequenceSpans(firstShard, filename, fileStart) ??
+              subsequenceSpans(firstShard, norm, 0)
+            );
           }
-          const inPath = norm.indexOf(firstShard);
-          if (inPath !== -1) {
-            return [{ start: inPath, end: inPath + firstShard.length }];
-          }
-          return (
-            subsequenceSpans(firstShard, filename, fileStart) ??
-            subsequenceSpans(firstShard, norm, 0)
-          );
-        }
-      : (path: string): readonly MatchSpan[] | null => {
-          const norm = caseSensitive ? path : foldCase(path);
-          const segments = norm.split("/");
-          const segStarts: number[] = [];
-          let pos = 0;
-          for (const seg of segments) {
-            segStarts.push(pos);
-            pos += seg.length + 1;
-          }
-          return alignShardsToSegments(shards, segments, segStarts);
-        };
+        : (norm) => {
+            const segments = norm.split("/");
+            const segStarts: number[] = [];
+            let pos = 0;
+            for (const seg of segments) {
+              segStarts.push(pos);
+              pos += seg.length + 1;
+            }
+            return alignShardsToSegments(shards, segments, segStarts);
+          };
+
+  const match = (path: string): readonly MatchSpan[] | null => {
+    const norm = caseSensitive ? path : foldCase(path);
+    return hidden.some((word) => norm.includes(word)) ? null : matchFuzzy(norm);
+  };
 
   return {
     active: true,
     error: null,
-    test: (path: string) => !isHidden(path) && matchFuzzy(path) !== null,
-    spans: (path: string) => matchFuzzy(path) ?? EMPTY_MATCH_SPANS,
+    test: (path: string) => match(path) !== null,
+    spans: (path: string) => match(path) ?? EMPTY_MATCH_SPANS,
   };
 };
 

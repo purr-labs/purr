@@ -167,6 +167,7 @@ describe("matchesPathQuery", () => {
     it("mark only what was found", () => {
       expect(matchPathSpans("src/files.ts", "files !test")).toEqual([{ start: 4, end: 9 }]);
       expect(matchPathSpans("src/files.ts", "!test")).toEqual([]);
+      expect(matchPathSpans("src/test.ts", "src !test")).toEqual([]);
     });
   });
 
