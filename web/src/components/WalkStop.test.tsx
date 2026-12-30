@@ -1,8 +1,11 @@
 import type {
+  ChangedSinceReviewEntry,
   ChangedSymbol,
   CodeMove,
+  DiffHunk,
   MarkChange,
   MarksPayload,
+  MovedSinceReview,
   OutlineSymbol,
   WalkFile,
   Walkthrough,
@@ -26,12 +29,27 @@ import { appFindEnv } from "../lib/findEnv.ts";
 import { matchExists, readFindSources } from "../lib/findSources.ts";
 import { markGutterDragMoved, startGutterDrag } from "../lib/gutterDrag.ts";
 import type { PanelLayout } from "../lib/panels.ts";
+import { pendingFor } from "../lib/pendingReview.ts";
 import { reviewModel } from "../lib/reviewModels.ts";
+import { offerClientUndoToast } from "../lib/undoStack.ts";
+import { bumpUndoIntentToken } from "../lib/undoToken.ts";
 import { ownerOf, stopById } from "../lib/walkPath.ts";
 import type { DocumentStop } from "../shownStop.ts";
 import { resetNav } from "../navTransaction.ts";
-import { diffKey, marksKey, notesKey, reviewKey } from "../queries.ts";
-import { aiWalkthroughKey, moveComparisonKey, movesKey } from "../queries/keys.ts";
+import {
+  diffKey,
+  marksKey,
+  movedSinceReviewKey,
+  notesKey,
+  reviewKey,
+  SNIPPET_CONTEXT,
+} from "../queries.ts";
+import {
+  aiWalkthroughKey,
+  moveComparisonKey,
+  movedSinceReviewComparisonKey,
+  movesKey,
+} from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { navigateUnreviewed } from "../reviewNavigation.ts";
 import { symbolsQuery } from "../queries/symbols.ts";
@@ -39,6 +57,7 @@ import {
   beginLineSelection,
   dragLineSelection,
   lineDraftKey,
+  openTab,
   saveDraft,
   setActivePanelLocation,
   setFileFilterQuery,
@@ -58,6 +77,7 @@ import {
   makeThread,
   resetUi,
   seedSession,
+  testRef,
 } from "../test/fixtures.tsx";
 import {
   makeWalkthrough,
@@ -66,6 +86,7 @@ import {
   walkPayload,
   walkStop,
 } from "../test/walkFixtures.ts";
+import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { JumpBar } from "./JumpBar.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -154,7 +175,7 @@ const stopPanel = (stop: string, path = SHARED): PanelLayout => ({
 /** Every write of marks, and what the server's marks are after them. */
 let writes: MarkChange[][] = [];
 /** What each request to mark lines, or a whole file, said besides them. */
-let asked: { path?: string; mode?: string; expectedHead?: string }[] = [];
+let asked: { path?: string; mode?: string; reviewed?: boolean }[] = [];
 /** The writes an undo asked to take back. */
 let undone: string[] = [];
 const NO_MARKS: MarksPayload = { ...emptyMarks, base: REVS.left, head: REVS.right };
@@ -716,12 +737,17 @@ describe("nothing is marked but what is shown now", () => {
     expect(useUi.getState().path).toBe(SHARED);
   });
 
+  const byR = (): void => act(() => toggleReviewed());
+  const byTick = (): void => void fireEvent.click(sectionTick(SHARED));
+
   it.each([
-    ["the walkthrough", walkKey("shown")],
-    ["the diff", diffKeyFor(SHARED, "shown")],
+    ["the walkthrough", "r", walkKey("shown"), byR],
+    ["the walkthrough", "the tick", walkKey("shown"), byTick],
+    ["the diff", "r", diffKeyFor(SHARED, "shown"), byR],
+    ["the diff", "the tick", diffKeyFor(SHARED, "shown"), byTick],
   ] as const)(
-    "keeps the rows and marks nothing while %s of another whitespace setting is read",
-    async (_, key) => {
+    "keeps the rows and marks nothing while %s of another whitespace setting is read, then marks by %s",
+    async (_, __, key, mark) => {
       const answer = queryClient.getQueryData(key);
       queryClient.removeQueries({ queryKey: key, exact: true });
       show("one", { hideWhitespace: true });
@@ -729,6 +755,8 @@ describe("nothing is marked but what is shown now", () => {
       act(() => useUi.setState({ hideWhitespace: false }));
       await settled();
       expect(rowsOf()).toEqual(before);
+      expect(sectionTick(SHARED).disabled).toBe(true);
+      mark();
       for (const tick of hunkTicks()) fireEvent.click(tick);
       await act(() => setRangeReviewed(SHARED, "RIGHT", { start: 1, end: 71 }, true, "main", REVS));
       await settled();
@@ -736,7 +764,7 @@ describe("nothing is marked but what is shown now", () => {
 
       act(() => void queryClient.setQueryData(key, answer));
       await waitFor(() => expect(rowsOf()).toContain("+30"));
-      act(() => toggleReviewed());
+      mark();
       await settled();
       expect(covered()).toEqual(linesOf("one", "shown"));
       expect(asked).toEqual([{ mode: "shown" }]);
@@ -781,6 +809,84 @@ describe("nothing is marked but what is shown now", () => {
     await waitFor(() => expect(asked).toHaveLength(3));
     expect(asked.map(({ mode }) => mode)).toEqual(["hidden", "hidden", "hidden"]);
     expect(writes[1]).toContainEqual({ path: SHARED, side: "RIGHT", start: 28, end: 33, on: true });
+  });
+});
+
+describe("a file that became another kind", () => {
+  beforeEach(() => {
+    const [one, two, three] = walkFor("shown").parts[0]!.stops;
+    const link = { ...one!.files[1]!, isLineless: true as const };
+    queryClient.setQueryData(
+      walkKey("shown"),
+      walkPayload(walkWith({ one: [one!.files[0]!, link], two: two!.files, three: three!.files })),
+    );
+    seedCoverage({ [WHOLE]: { newLines: [4, 5], oldLines: [] } });
+  });
+
+  it.each([
+    ["r", () => act(() => toggleReviewed())],
+    ["the tick", () => void fireEvent.click(sectionTick(WHOLE))],
+  ])("is not reviewed with its lines alone, and is marked by %s", async (_, mark) => {
+    show("one", { path: WHOLE, panels: stopPanel("one", WHOLE) });
+    expect(sectionTick(WHOLE).checked).toBe(false);
+    expect(sectionTick(WHOLE).indeterminate).toBe(true);
+    mark();
+    await settled();
+    expect(asked).toMatchObject([{ path: WHOLE, reviewed: true }]);
+    expect(writes).toEqual([]);
+  });
+});
+
+describe("the Undo offered for a part of a file", () => {
+  const press = async (): Promise<(answer?: Response) => void> => {
+    show("one");
+    const answer = holdNext("/marks/batch");
+    act(() => toggleReviewed());
+    await settled();
+    return answer;
+  };
+  const toastText = (): string | undefined => useUi.getState().toast?.message;
+
+  it("comes with the answer", async () => {
+    const answer = await press();
+    expect(toastText()).toBeUndefined();
+    answer();
+    await waitFor(() => expect(toastText()).toBe("Marked reviewed"));
+  });
+
+  it("is not offered in the tab of another PR", async () => {
+    const answer = await press();
+    act(() => openTab(testRef(3, { repoPath: "octo/widgets" })));
+    answer();
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await settled();
+    expect(toastText()).toBeUndefined();
+  });
+
+  it("is not offered for an answer about versions the PR has left", async () => {
+    const answer = await press();
+    const body = { ...NO_MARKS, transactionId: "tx1", files: [], views: [], snapshotId: "snap-2" };
+    answer(Response.json(body));
+    await waitFor(() => expect(pendingFor(fixtureRef)).toEqual([]));
+    await settled();
+    expect(toastText()).toBeUndefined();
+  });
+
+  it("does not take the place of a newer one", async () => {
+    const answer = await press();
+    act(
+      () =>
+        void offerClientUndoToast({
+          prKey: fixtureRef.locator,
+          text: "Newer",
+          token: bumpUndoIntentToken(),
+          run: () => Promise.resolve(),
+        }),
+    );
+    answer();
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await settled();
+    expect(toastText()).toBe("Newer");
   });
 });
 
@@ -1021,6 +1127,65 @@ describe("going from one stop to another in the same file", () => {
     expect(useUi.getState().lineSelection).toBeNull();
   });
 
+  /** Stop one with lines 21 to 24 too, which were the second stop's. */
+  const wider = (): Walkthrough => {
+    const [one, , three] = walkFor("shown").parts[0]!.stops;
+    const shared = walkFile(
+      SHARED,
+      [
+        [11, 12],
+        [21, 24],
+        [30, 30],
+        [33, 33],
+      ],
+      [
+        [23, 23],
+        [26, 27],
+      ],
+    );
+    return walkWith({
+      one: [shared, one!.files[1]!],
+      two: [walkFile(SHARED, [[15, 15]], [[13, 13]])],
+      three: three!.files,
+    });
+  };
+
+  it.each<[what: string, ws: Ws, change: () => void, row: string]>([
+    ["the whitespace setting", "hidden", () => useUi.setState({ hideWhitespace: false }), "+30"],
+    [
+      "whose lines they are",
+      "shown",
+      () => void queryClient.setQueryData(walkKey("shown"), walkPayload(wider())),
+      "+22",
+    ],
+  ])("marks nothing by a drag when %s changes under it", async (_, ws, change, row) => {
+    show("one", { hideWhitespace: ws === "hidden" });
+    act(() =>
+      startGutterDrag("mark", true, null, null, { path: SHARED, panelId: "main", pinned: REVS }),
+    );
+    select(11, 33);
+    markGutterDragMoved();
+    act(() => change());
+    await waitFor(() => expect(rowsOf()).toContain(row));
+    fireEvent.mouseUp(window, { button: 0 });
+    await settled();
+    expect(writes).toEqual([]);
+    expect(useUi.getState().lineSelection).toBeNull();
+  });
+
+  it("goes on with a drag for a comment when the walkthrough comes anew", async () => {
+    show("one");
+    act(() =>
+      startGutterDrag("comment", true, null, null, { path: SHARED, panelId: "main", pinned: REVS }),
+    );
+    select(11, 12);
+    markGutterDragMoved();
+    act(() => void queryClient.setQueryData(walkKey("shown"), walkPayload(wider())));
+    await waitFor(() => expect(rowsOf()).toContain("+22"));
+    fireEvent.mouseUp(window, { button: 0 });
+    expect(useUi.getState().composer).toMatchObject({ path: SHARED, side: "RIGHT", line: 12 });
+  });
+
   it("shows the file there, though it was collapsed here", () => {
     show("one");
     fireEvent.click(within(section()).getByRole("button", { name: `Collapse ${SHARED}` }));
@@ -1144,5 +1309,148 @@ describe("the menu of changed symbols in a stop", () => {
     seedCoverage({ [SHARED]: { oldLines: [], newLines: [11, 12] } });
     const row = within(openMenu("one")).getByRole("option", { name: /first/ });
     expect(row.textContent).not.toContain("left");
+  });
+});
+
+describe("what changed since a review, opened from a stop", () => {
+  const SINCE = "since:aaaa11";
+  const added = (line: number): DiffHunk => ({
+    header: "@@",
+    oldStart: line,
+    newStart: line,
+    lines: [{ type: "add", oldNumber: null, newNumber: line, text: `added ${String(line)}` }],
+  });
+  const removed: DiffHunk = {
+    header: "@@",
+    oldStart: 40,
+    newStart: 40,
+    lines: [{ type: "del", oldNumber: 40, newNumber: null, text: "removed" }],
+  };
+
+  /** Stop one beside the notice; `target` is where lines that were reviewed have moved to. */
+  const showNotice = (target: [number, number]): void => {
+    const rows = [
+      { side: "RIGHT" as const, start: 11, end: 11 },
+      { side: "RIGHT" as const, start: 21, end: 21 },
+      { side: "LEFT" as const, start: 40, end: 40 },
+    ];
+    const group = { since: SINCE, path: SHARED, viewPath: SHARED, rows, viewRows: rows };
+    const entry: ChangedSinceReviewEntry = {
+      path: SHARED,
+      headPath: SHARED,
+      renamedFrom: "src/old.ts",
+      status: "changed",
+      lines: 3,
+      groups: [group],
+    };
+    const [startLine, endLine] = target;
+    const witness: MovedSinceReview = {
+      id: "w1",
+      reviewedAt: "aaaa11",
+      comparison: { base: "aaaa11", head: REVS.right },
+      source: { path: SHARED, startLine: 40, endLine: 40 },
+      reviewed: [[40, 40]],
+      target: { path: SHARED, startLine, endLine },
+      changed: [target],
+      allChanges: { base: REVS.left, head: REVS.right },
+      anchorLine: startLine,
+    };
+    const [shared, ...others] = session.headFiles;
+    seedSession(queryClient, fixtureRef, {
+      ...session,
+      headFiles: [{ ...shared!, coverage: { covered: 0, total: 18, outstanding: 3 } }, ...others],
+      summary: {
+        ...session.summary,
+        changedSinceReview: [entry, { ...entry, path: "x", headPath: "x" }],
+      },
+    });
+    queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "snap-1"), {
+      moves: [witness],
+      pending: false,
+      incomplete: false,
+    });
+    queryClient.setQueryData(movedSinceReviewComparisonKey(fixtureRef, "snap-1", "w1"), {
+      base: "aaaa11",
+      head: REVS.right,
+      move: { id: "w1", kind: "exact", source: witness.source, target: witness.target },
+      sourceLines: ["a"],
+      targetLines: ["a", "b"],
+    });
+    queryClient.setQueryData(diffKey(fixtureRef, "snap-1", SINCE, SHARED, SNIPPET_CONTEXT, false), {
+      ...diffOf(SHARED, [added(11), added(21), removed]),
+      revs: { left: "aaaa11", right: REVS.right },
+    });
+    show("one");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChangedSinceNotice />
+      </QueryClientProvider>,
+    );
+  };
+
+  const fromHeader = (): HTMLElement => {
+    fireEvent.click(within(section()).getByRole("button", { name: /changed since your review/ }));
+    return screen.getByRole("dialog", { name: "Changed since your review" });
+  };
+  const fromToolbar = (): HTMLElement => {
+    fireEvent.click(screen.getByRole("button", { name: "2 changed since review" }));
+    return screen.getByRole("dialog", { name: "Changed since your review" });
+  };
+  const compare = (notice: HTMLElement): HTMLInputElement => {
+    fireEvent.click(within(notice).getAllByRole("button", { name: "Compare" })[0]!);
+    return within(screen.getByRole("dialog", { name: "Code Move Comparison" })).getByRole(
+      "checkbox",
+    );
+  };
+  const markButtons = (notice: HTMLElement): HTMLButtonElement[] =>
+    within(within(notice).getAllByRole("listitem")[0]!).getAllByRole<HTMLButtonElement>("button", {
+      name: "Mark reviewed",
+    });
+
+  it("marks no new place that is another stop's", async () => {
+    showNotice([21, 22]);
+    const tick = compare(fromHeader());
+    expect(tick.disabled).toBe(true);
+    fireEvent.click(tick);
+    await settled();
+    expect(writes).toEqual([]);
+  });
+
+  it("marks a new place that is the stop's", async () => {
+    showNotice([11, 12]);
+    fireEvent.click(compare(fromHeader()));
+    await settled();
+    expect(writes).toEqual([[{ path: SHARED, side: "RIGHT", start: 11, end: 12, on: true }]]);
+  });
+
+  it("marks only the changes that are all the stop's", async () => {
+    showNotice([11, 12]);
+    // A rename is of the whole file, the second line is another stop's, and a removed one is none's.
+    const buttons = markButtons(fromHeader());
+    expect(buttons.map(({ disabled }) => disabled)).toEqual([true, false, true, true]);
+    for (const button of buttons) fireEvent.click(button);
+    await settled();
+    expect(writes).toEqual([[{ path: SHARED, side: "RIGHT", start: 11, end: 11, on: true }]]);
+  });
+
+  it("keeps to the stop when every file is shown", () => {
+    showNotice([11, 12]);
+    const notice = fromHeader();
+    fireEvent.click(within(notice).getByRole("button", { name: "Show all 2" }));
+    expect(markButtons(notice).map(({ disabled }) => disabled)).toEqual([true, false, true, true]);
+  });
+
+  it("closes when its panel leaves the stop", async () => {
+    showNotice([21, 22]);
+    compare(fromHeader());
+    act(() => useUi.setState({ panels: stopPanel("two") }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("is of all changes when it is opened for all of them", () => {
+    showNotice([21, 22]);
+    const notice = fromToolbar();
+    expect(markButtons(notice).some(({ disabled }) => disabled)).toBe(false);
+    expect(compare(notice).disabled).toBe(false);
   });
 });

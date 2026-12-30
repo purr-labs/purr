@@ -4,13 +4,14 @@
 // null: between a push, or a change of setting, and the walkthrough laid out over it, the lines of
 // a stop are not known for the rows there are.
 import type { FileView, MarkChange, Walkthrough } from "@purr/api-types";
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { filesInScope } from "./lib/files.ts";
 import { sameMarksRevs } from "./lib/pendingReview.ts";
+import { reviewModel, subscribeReviewModels } from "./lib/reviewModels.ts";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { stopFiles } from "./lib/sectionOrder.ts";
-import { isOfRevs, type ShownStop } from "./lib/walkPart.ts";
+import { isOfRevs, isSameStop, type ShownStop } from "./lib/walkPart.ts";
 import { ownerOf, stopById } from "./lib/walkPath.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, useConsumerSession } from "./queries.ts";
@@ -57,6 +58,28 @@ export const shownStop = (panelId?: string): ShownStop | null => {
 /** Whether `at`, which something was drawn or begun for, is still what there is to act on. */
 export const isStopStillShown = (at: ShownStop): boolean =>
   at.ws === modeOf(useUi.getState()) && at.walk === walkNow();
+
+/**
+ * Whether the rows a panel (the active one, unless named) shows of `path` are those of `at`. Rows
+ * from before stay on screen while others are read, and marking the file would mark those others.
+ * True where there are no rows: for a file without lines, or one that is not opened.
+ */
+export const isShowingRowsOf = (at: ShownStop, path: string, panelId?: string): boolean => {
+  const { panels, scope } = useUi.getState();
+  const model = reviewModel(panelId ?? panels.active, path) ?? reviewModel(undefined, path);
+  if (model === undefined || model.scope !== scope) return true;
+  return Boolean(model.stop && isSameStop(model.stop, at));
+};
+
+/** `isShowingRowsOf`, as the rows come and go. */
+export const useIsShowingRowsOf = (at: ShownStop, path: string, panelId?: string): boolean =>
+  useSyncExternalStore(
+    subscribeReviewModels,
+    useCallback(() => isShowingRowsOf(at, path, panelId), [at, path, panelId]),
+  );
+
+/** Why something opened from a stop does not mark what it shows. */
+export const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its own to mark it";
 
 /** The files of `at` that the filter shows, in its order; none while there is no stop to show. */
 export const filesOfStop = (at: ShownStop | null): FileView[] => {

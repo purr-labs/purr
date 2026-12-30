@@ -181,6 +181,18 @@ describe("progress", () => {
       isDone: true,
     });
   });
+
+  it("is done for a file that became another kind once its lines and the file are reviewed", () => {
+    const kind = { ...walkFile("link", [], [[1, 1]]), isLineless: true as const };
+    const [step] = stepsOf(makeWalkthrough([walkPart("p", [walkStop("s", [kind])])]), ALL);
+    const marks = makeMarks({ link: { newLines: [], oldLines: [1] } });
+    expect(progressOf(step!, { marks, isReviewed: () => false })).toEqual({
+      changed: 1,
+      left: 0,
+      isDone: false,
+    });
+    expect(progressOf(step!, { marks, isReviewed: () => true }).isDone).toBe(true);
+  });
 });
 
 it("a changed line is of one stop, by its side and number", () => {

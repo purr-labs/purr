@@ -73,7 +73,7 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
-import { useDocumentStop, type DocumentStop } from "../shownStop.ts";
+import { useDocumentStop, useIsShowingRowsOf, type DocumentStop } from "../shownStop.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -175,27 +175,30 @@ const StopReviewed = ({
   at,
   file,
   part,
+  panelId,
 }: {
   at: DocumentStop;
   file: FileView;
   part: WalkFile;
+  panelId?: string;
 }): ReactNode => {
   const marks = useMarks(useUi((state) => state.scope)).data;
   const { changed, left, isDone } = filesProgress([part], {
     marks,
     isReviewed: () => file.reviewed,
   });
-  const isSome = left > 0 && left < changed;
+  const isShowingRows = useIsShowingRowsOf(at, file.path, panelId);
+  const isSome = !isDone && left < changed;
   return (
     <label className={reviewedToggleClass}>
       <input
         type="checkbox"
         checked={isDone}
-        disabled={!at.isCurrent}
+        disabled={!at.isCurrent || !isShowingRows}
         ref={(input) => {
           if (input) input.indeterminate = isSome;
         }}
-        onChange={(event) => void setStopFileReviewed(at, file.path, event.target.checked)}
+        onChange={(event) => void setStopFileReviewed(at, file.path, event.target.checked, panelId)}
       />
       Reviewed
     </label>
@@ -292,11 +295,15 @@ const SectionHeader = memo(function SectionHeader({
         />
       </Tooltip>
       <CopyFileMenu file={file} path={file.path} variant="section" />
-      <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
+      <SinceMarker
+        path={file.path}
+        outstanding={file.coverage?.outstanding ?? 0}
+        panelId={panelId}
+      />
       {!countsForReview(file) ? (
         <NothingToReview />
       ) : at !== null && part !== null ? (
-        <StopReviewed at={at} file={file} part={part} />
+        <StopReviewed at={at} file={file} part={part} panelId={panelId} />
       ) : (
         <label className={reviewedToggleClass}>
           <input

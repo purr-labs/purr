@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ChangedSinceReviewEntry,
   DiffFile,
@@ -20,8 +20,25 @@ import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
+import { isReviewLine } from "../lib/reviewProgress.ts";
+import { isShared, type ShownStop } from "../lib/walkPart.ts";
+import {
+  filesOfStop,
+  isOfShownStop,
+  isStopStillShown,
+  NOT_OF_STOP,
+  useDocumentStop,
+} from "../shownStop.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
-import { closeSinceNotice, openHelpTab, openSinceNotice, showAllSince, useUi } from "../store.ts";
+import {
+  closeSinceNotice,
+  isOnStopOf,
+  openHelpTab,
+  openSinceNotice,
+  showAllSince,
+  useUi,
+  type SinceNoticeStop,
+} from "../store.ts";
 import { HStack } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -30,6 +47,7 @@ import { MoveComparison } from "./MoveComparison.tsx";
 import { formatLocation } from "./MoveMarkers.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { WalkStopContext } from "./WalkStop.tsx";
 
 const sinceChipWrapClass = css({
   display: "inline-flex",
@@ -223,6 +241,56 @@ const lineInRows = (line: DiffLine, rows: SinceRows): boolean => {
 };
 
 /**
+ * `children` with the stop they were opened from, which says what in them can be marked. They are
+ * gone once its panel shows something else, or while there is no walkthrough to say it.
+ */
+const FromStop = ({
+  from,
+  children,
+}: {
+  from: SinceNoticeStop | undefined;
+  children: ReactNode;
+}): ReactNode => (from === undefined ? children : <InStop from={from}>{children}</InStop>);
+
+const InStop = ({ from, children }: { from: SinceNoticeStop; children: ReactNode }): ReactNode => {
+  const { at } = useDocumentStop(from.stop);
+  const isThere = useUi((state) => isOnStopOf(state, from));
+  return at === null || !isThere ? null : (
+    <WalkStopContext.Provider value={at}>{children}</WalkStopContext.Provider>
+  );
+};
+
+/** Whether marking `path` as a file, by its name or its mode, marks nothing of other stops. */
+const isFileOfStop = (at: ShownStop | null, path: string): boolean =>
+  at === null ||
+  (isStopStillShown(at) &&
+    !isShared(at, path) &&
+    filesOfStop(at).some((file) => file.path === path));
+
+/**
+ * Whether the changes of `hunk`, up to the head `right`, are all lines of `at`. A removed one never
+ * is: it was in an older version, which no stop is of.
+ */
+const isHunkOfStop = (
+  at: ShownStop | null,
+  path: string,
+  { lines }: DiffHunk,
+  right: string | undefined,
+): boolean => {
+  if (at === null) return true;
+  if (right === undefined) return false;
+  const changed = lines.filter((line) => isReviewLine(line));
+  const added = changed.flatMap(({ type, newNumber: line }) =>
+    type === "add" && line !== null
+      ? [{ path, side: "RIGHT" as const, start: line, end: line, on: true }]
+      : [],
+  );
+  return (
+    added.length === changed.length && isOfShownStop(at, added, { left: at.walk.revs.left, right })
+  );
+};
+
+/**
  * The changed-since-review chip and its panel (spec §5.8, §5.9, §7.3). In All
  * changes, when a later push took away reviewed lines, earlier reviews match
  * no file, or the review was carried across a rewrite (rebase carry-over spec
@@ -236,12 +304,17 @@ export const ChangedSinceNotice = (): ReactNode => {
   const notice = useUi((state) => state.sinceNotice);
   const session = useSession().data;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const [compareWitness, setCompareWitness] = useState<MovedSinceReview | null>(null);
+  const [compared, setCompared] = useState<{
+    witness: MovedSinceReview;
+    from: SinceNoticeStop | undefined;
+  } | null>(null);
   const entries = session?.summary.changedSinceReview ?? [];
   const unplaced = session?.summary.unplacedReviews ?? 0;
   const carryOver = session?.summary.carryOver ?? null;
   const visible = scope === "head" && (entries.length > 0 || unplaced > 0 || carryOver !== null);
-  const open = visible && pr !== null && notice?.prKey === pr.locator;
+  const from = notice?.from;
+  const hasLeftStop = useUi((state) => from !== undefined && !isOnStopOf(state, from));
+  const open = visible && pr !== null && notice?.prKey === pr.locator && !hasLeftStop;
   const only = notice?.only ?? null;
   const matching =
     only === null
@@ -257,8 +330,9 @@ export const ChangedSinceNotice = (): ReactNode => {
   const isIncomplete = movedSinceQuery.data?.incomplete ?? false;
   const witnesses = movedSinceQuery.data?.moves ?? [];
 
-  // The panel belongs to one PR's All changes: another PR, another scope, or
-  // the last entry clearing closes it.
+  // The panel belongs to one PR's All changes, and to the stop it was opened
+  // from: another PR, another scope or stop, or the last entry clearing
+  // closes it.
   useEffect(() => {
     if (notice !== null && !open) closeSinceNotice();
   }, [notice, open]);
@@ -335,17 +409,19 @@ export const ChangedSinceNotice = (): ReactNode => {
               finalFocus={triggerRef}
             >
               {shown.length > 0 && (
-                <div role="list" className={classes.list}>
-                  {shown.map((entry) => (
-                    <SinceEntry
-                      key={entry.headPath ?? entry.path}
-                      entry={entry}
-                      commits={session.commits}
-                      witnesses={witnesses}
-                      onCompareWitness={(w) => setCompareWitness(w)}
-                    />
-                  ))}
-                </div>
+                <FromStop from={from}>
+                  <div role="list" className={classes.list}>
+                    {shown.map((entry) => (
+                      <SinceEntry
+                        key={entry.headPath ?? entry.path}
+                        entry={entry}
+                        commits={session.commits}
+                        witnesses={witnesses}
+                        onCompareWitness={(witness) => setCompared({ witness, from })}
+                      />
+                    ))}
+                  </div>
+                </FromStop>
               )}
               {(offerAll ||
                 carried !== null ||
@@ -398,12 +474,14 @@ export const ChangedSinceNotice = (): ReactNode => {
           </Popover.Positioner>
         </Popover.Portal>
       )}
-      {compareWitness && (
-        <MoveComparison
-          witness={compareWitness}
-          source={{ kind: "sinceReview", witness: compareWitness }}
-          onClose={() => setCompareWitness(null)}
-        />
+      {compared && (
+        <FromStop from={compared.from}>
+          <MoveComparison
+            witness={compared.witness}
+            source={{ kind: "sinceReview", witness: compared.witness }}
+            onClose={() => setCompared(null)}
+          />
+        </FromStop>
       )}
     </Popover.Root>
   );
@@ -432,6 +510,8 @@ const SinceEntry = ({
         : plural(entry.lines, "line no longer stands", "lines no longer stand");
   const headPath = entry.headPath ?? entry.path;
   const classes = sinceRecipe();
+  const at = useContext(WalkStopContext);
+  const isMarkable = isFileOfStop(at, headPath);
 
   return (
     <div role="listitem" className={classes.entry}>
@@ -460,7 +540,14 @@ const SinceEntry = ({
             )}
           </span>
           <div className={classes.actions}>
-            <Button variant="ghost" onClick={() => void markRenameReviewed(headPath)}>
+            <Button
+              variant="ghost"
+              disabled={!isMarkable}
+              title={isMarkable ? undefined : NOT_OF_STOP}
+              onClick={() => {
+                if (isFileOfStop(at, headPath)) void markRenameReviewed(headPath);
+              }}
+            >
               Mark reviewed
             </Button>
             <Button variant="ghost" onClick={() => openChangedSinceHead(headPath)}>
@@ -607,6 +694,8 @@ const SinceSnippet = ({
   const start = Math.max(0, first - SNIPPET_CONTEXT);
   const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
   const hidden = hunk.lines.length - lines.length;
+  const at = useContext(WalkStopContext);
+  const isMarkable = isHunkOfStop(at, path, hunk, revs?.right);
   return (
     <div className={classes.snippet}>
       <div className={classes.snippetCode}>
@@ -624,7 +713,16 @@ const SinceSnippet = ({
             {`${plural(hidden, "more line", "more lines")} in this change; Open shows ${hidden === 1 ? "it" : "them"}`}
           </div>
         )}
-        <Button variant="ghost" onClick={() => void markChangedSinceReviewed(since, path, hunk)}>
+        <Button
+          variant="ghost"
+          disabled={!isMarkable}
+          title={isMarkable ? undefined : NOT_OF_STOP}
+          onClick={() => {
+            if (isHunkOfStop(at, path, hunk, revs?.right)) {
+              void markChangedSinceReviewed(since, path, hunk);
+            }
+          }}
+        >
           Mark reviewed
         </Button>
       </div>

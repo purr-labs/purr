@@ -62,7 +62,10 @@ export const stepsOf = (walk: Walkthrough, isShown: (path: string) => boolean): 
 const tuples = (ranges: WalkFile["lines"]["after"]): [number, number][] =>
   ranges.map(({ start, end }) => [start, end]);
 
-/** Lines changed and still to review, over all of `files`; one without lines is done as a file. */
+/**
+ * Lines changed and still to review, over all of `files`. A file without lines is done once it is
+ * reviewed as a file. One that became another kind of file has both, and needs both.
+ */
 export const filesProgress = (
   files: readonly WalkFile[],
   { marks, isReviewed }: WalkCoverage,
@@ -70,14 +73,15 @@ export const filesProgress = (
   let changed = 0;
   let left = 0;
   let isDone = true;
-  for (const { path, lines } of files) {
+  for (const { path, lines, isLineless } of files) {
     const own = symbolProgress(
       { changedOld: tuples(lines.before), changedNew: tuples(lines.after) },
       fileCoverage(marks, [path], isReviewed(path)),
     );
     changed += own.changed;
     left += own.left;
-    if (own.changed === 0 ? !isReviewed(path) : own.left > 0) isDone = false;
+    const needsFile = own.changed === 0 || isLineless === true;
+    if (own.left > 0 || (needsFile && !isReviewed(path))) isDone = false;
   }
   return { changed, left, isDone };
 };

@@ -1,10 +1,12 @@
 import type { MouseEventHandler, PointerEventHandler } from "react";
 import type { Side } from "@purr/api-types";
 import { setRangeReviewed } from "../actions.ts";
-import { stopOfPanel } from "../shownStop.ts";
+import { isOnStop, shownStop, stopOfPanel } from "../shownStop.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
+import { reviewModel } from "./reviewModels.ts";
 import { revsAt } from "./rowRevs.ts";
+import { isSameStop, type ShownStop } from "./walkPart.ts";
 
 export type GutterDragSource = "comment" | "mark";
 
@@ -31,8 +33,8 @@ let gutterDragPath: string | null = null;
 let gutterDragSide: Side | null = null;
 let gutterDragPinned: { left: string; right: string } | undefined;
 let gutterDragPanelId: string | undefined = undefined;
-/** The stop of a walkthrough the panel was on when the drag started. */
-let gutterDragStop: string | undefined = undefined;
+/** The stop of a walkthrough the rows were of when the drag started; null for a whole file. */
+let gutterDragStop: ShownStop | null = null;
 let gutterDragIsolateSide = false;
 let customCommitHandler: GutterDragCommitHandler | null = null;
 let activeCanDragLine: ((line: number) => boolean) | null = null;
@@ -88,7 +90,7 @@ export const endGutterDrag = (): boolean => {
   gutterDragPath = null;
   gutterDragSide = null;
   gutterDragPanelId = undefined;
-  gutterDragStop = undefined;
+  gutterDragStop = null;
   gutterDragPinned = undefined;
   gutterDragIsolateSide = false;
   customCommitHandler = null;
@@ -105,6 +107,13 @@ export const endGutterDrag = (): boolean => {
   return hadMoved;
 };
 
+/** Whether the panel shows `at` still: the same lines of it, for the same whitespace setting. */
+const isStillStop = (at: ShownStop | null, panelId: string | undefined): boolean => {
+  if (at === null) return !isOnStop(panelId);
+  const now = shownStop(panelId);
+  return now !== null && isSameStop(at, now);
+};
+
 export const handleGutterDragEnd = (): void => {
   if (!isGutterDraggingState) return;
   const source = gutterDragSource;
@@ -112,10 +121,14 @@ export const handleGutterDragEnd = (): void => {
   const onCommit = customCommitHandler;
   const panelId = gutterDragPanelId;
   const pinned = gutterDragPinned;
-  const isSameDocument = gutterDragStop === stopOfPanel(panelId);
+  // A comment is on its lines, whosever they are: for it the page has to be the same, no more.
+  const isSameDocument =
+    source === "mark"
+      ? isStillStop(gutterDragStop, panelId)
+      : gutterDragStop?.stop.id === stopOfPanel(panelId);
   const hadMoved = endGutterDrag();
   if (!isSameDocument) {
-    // The lines were dragged over in another stop, where others of them are to be marked.
+    // The lines were dragged over in rows of which others would be marked now.
     clearLineSelection();
     return;
   }
@@ -237,7 +250,9 @@ export function startGutterDrag(
   gutterDragPath = options?.path ?? null;
   gutterDragSide = options?.side ?? null;
   gutterDragPanelId = options?.panelId;
-  gutterDragStop = stopOfPanel(options?.panelId);
+  gutterDragStop =
+    reviewModel(options?.panelId ?? useUi.getState().panels.active, options?.path ?? "")?.stop ??
+    shownStop(options?.panelId);
   gutterDragPinned = options?.pinned;
   gutterDragIsolateSide = options?.isolateSide ?? false;
   customCommitHandler = options?.onCommit ?? null;

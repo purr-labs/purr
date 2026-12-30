@@ -311,7 +311,13 @@ import {
   stopMarks,
   type ShownStop,
 } from "./lib/walkPart.ts";
-import { filesOfStop, isOnStop, isStopStillShown, shownStop } from "./shownStop.ts";
+import {
+  filesOfStop,
+  isOnStop,
+  isShowingRowsOf,
+  isStopStillShown,
+  shownStop,
+} from "./shownStop.ts";
 import {
   activatePanel,
   activePanelDir,
@@ -2912,31 +2918,34 @@ export const setReviewed = (
 /**
  * Marks (or unmarks) the lines of `path` that are of the stop `at`, in one write that one undo
  * takes back. A file no other stop has lines of is checked as a file: its name and its mode are
- * reviewed with it. Nothing is written for a stop that is not shown any more.
+ * reviewed with it. Nothing is written for a stop that is not shown any more, or not yet: the rows
+ * in the panel (the active one, unless named) have to be its own.
  */
 export const setStopFileReviewed = async (
   at: ShownStop,
   path: string,
   reviewed: boolean,
+  panelId?: string,
 ): Promise<void> => {
-  if (!isStopStillShown(at) || stopFile(at, path) === null) return;
+  if (!isStopStillShown(at) || !isShowingRowsOf(at, path, panelId)) return;
+  if (stopFile(at, path) === null) return;
   if (!isShared(at, path)) {
     await setReviewed(path, reviewed, { advance: true });
     return;
   }
   flushActiveDrafts();
-  const pr = activePr();
   const before = orderedVisible().map((file) => file.path);
   const written = batchSetMarks(stopMarks(at, path, reviewed), {
     expectedBase: at.walk.revs.left,
     expectedHead: at.walk.revs.right,
     mode: at.ws,
+    accepted: ({ transactionId }, showUndo) => {
+      if (transactionId !== "") showUndo(reviewed ? "Marked reviewed" : "Marked unreviewed");
+    },
   });
   if (reviewed) advancePast(path, before);
   try {
-    const answer = await written;
-    const text = reviewed ? "Marked reviewed" : "Marked unreviewed";
-    if (answer?.transactionId) offerUndo(pr, text, answer.transactionId);
+    await written;
   } catch (error) {
     failureToast("Mark failed", error);
   }

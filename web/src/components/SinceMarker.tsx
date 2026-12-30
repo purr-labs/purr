@@ -43,9 +43,12 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 export const SinceMarker = ({
   path,
   outstanding,
+  panelId,
 }: {
   path: string;
   outstanding: number;
+  /** The panel it is in; the active one, unless named. */
+  panelId?: string;
 }): ReactNode => {
   if (outstanding <= 0) return null;
   const session = useSession().data;
@@ -77,7 +80,7 @@ export const SinceMarker = ({
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
-          openSinceNotice([path]);
+          openSinceNotice([path], panelId);
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.stopPropagation();

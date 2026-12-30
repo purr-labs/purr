@@ -78,7 +78,7 @@ import { Button, IconButton, Spacer } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
 import { formatSymbolMoveBadge } from "./MoveMarkers.tsx";
 import { WalkStopContext } from "./WalkStop.tsx";
-import { isOfShownStop } from "../shownStop.ts";
+import { isOfShownStop, NOT_OF_STOP } from "../shownStop.ts";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
 
@@ -714,9 +714,6 @@ const MoveComparisonGutterCell = ({
     </td>
   );
 };
-
-/** Why a comparison opened from a stop does not mark what it shows. */
-const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its own to mark it";
 
 export type ComparisonSource =
   | { kind: "move"; move: CodeMove; expectedBase: string; expectedHead: string }

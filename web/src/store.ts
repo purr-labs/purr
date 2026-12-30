@@ -876,7 +876,11 @@ export interface UiState extends PrSnapshot {
    */
   identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
-  sinceNotice: { prKey: string; only: readonly string[] | null } | null;
+  sinceNotice: {
+    prKey: string;
+    only: readonly string[] | null;
+    from?: SinceNoticeStop;
+  } | null;
   /** The newest mark whose edit other places may have too, and the places on offer (`SameEditOffer`). */
   sameEdits: SameEdits;
   /**
@@ -3602,11 +3606,31 @@ export const setIdentityMenuOpenFor = (prKey: string | null): void =>
     state.identityMenuOpenFor === prKey ? state : { identityMenuOpenFor: prKey },
   );
 
-/** Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head paths'. */
-export const openSinceNotice = (only: readonly string[] | null = null): void => {
-  const pr = useUi.getState().pr;
+/** The stop of a walkthrough the changed-since-review panel was opened from, and the panel showing it. */
+export interface SinceNoticeStop {
+  readonly stop: string;
+  readonly panelId: string;
+}
+
+export const isOnStopOf = ({ panels }: UiState, { stop, panelId }: SinceNoticeStop): boolean =>
+  panels.panels.some((panel) => panel.id === panelId && panel.stop === stop);
+
+/**
+ * Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head
+ * paths'. These are asked for from a panel (the active one, unless named), and from a stop there
+ * the panel marks nothing of other stops.
+ */
+export const openSinceNotice = (only: readonly string[] | null = null, panelId?: string): void => {
+  const { pr, panels } = useUi.getState();
   if (!pr) return;
-  useUi.setState({ sinceNotice: { prKey: pr.locator, only } });
+  const asking = panels.panels.find(({ id }) => id === (panelId ?? panels.active));
+  const from =
+    only === null || asking?.stop === undefined
+      ? undefined
+      : { stop: asking.stop, panelId: asking.id };
+  useUi.setState({
+    sinceNotice: { prKey: pr.locator, only, ...(from === undefined ? {} : { from }) },
+  });
 };
 
 /** Shows every entry in the open changed-since-review panel. */
