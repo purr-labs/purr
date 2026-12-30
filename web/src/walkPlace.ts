@@ -2,12 +2,8 @@
 import { stopOfPanel, walkNow } from "./shownStop.ts";
 import { patchWalk, useUi } from "./store.ts";
 import { stepId, stopById } from "./lib/walkPath.ts";
-import type { WalkState } from "./lib/walkState.ts";
+import { walkStateIn } from "./lib/walkState.ts";
 import type { Place } from "./lib/visitList.ts";
-
-/** What is known of the walkthrough of `scope` that is on screen, or was; null before any. */
-export const walkStateOf = (scope: string): WalkState | null =>
-  useUi.getState().walks[scope] ?? null;
 
 /** The step the reader is at in the active panel (`WalkStep.id`); null when it shows no stop. */
 export const stepHere = (): string | null => {
@@ -44,19 +40,21 @@ export const noteJump = (left: Leaving | null, isStart: boolean): void => {
   const { scope } = useUi.getState();
   const walk = walkNow();
   const here = stepHere();
-  const state = walk === null ? null : walkStateOf(scope);
-  if (walk !== null && state?.conversation === walk.conversation) {
+  const state = walk === null ? null : walkStateIn(useUi.getState(), scope, walk.conversation);
+  if (walk !== null && state !== null) {
     if (state.isAtEnd) patchWalk(scope, walk.conversation, { isAtEnd: false });
     if (state.place !== null && state.place.step === here && isStart) {
       patchWalk(scope, walk.conversation, { place: null });
       return;
     }
   }
-  if (left === null || walkStateOf(left.scope)?.place) return;
+  if (left === null) return;
+  const before = walkStateIn(useUi.getState(), left.scope, left.conversation);
+  if (before !== null && before.place !== null) return;
   if (left.scope === scope && left.step === here && isStart) return;
   patchWalk(left.scope, left.conversation, {
     mode: "walk",
-    path: walkStateOf(left.scope)?.path ?? left.step,
+    path: before?.path ?? left.step,
     place: { step: left.step, at: left.at },
   });
 };

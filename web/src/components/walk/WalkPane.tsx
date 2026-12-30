@@ -1,33 +1,40 @@
 // What the page of a stop has beside its diff: the title over the files, the words beside each
 // file, and for what is still open since the last review the lines it is about.
 import type { DiffHunk, WalkFile, WalkPlace } from "@purr/api-types";
-import { useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
+import { isLinelessIn } from "../../actions.ts";
+import { baseName } from "../../lib/fileName.ts";
 import { compilePathFilter } from "../../lib/files.ts";
 import { SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
 import { PlaceKeeperContext, usePlaceBlock } from "../../lib/placeKeeper.ts";
-import { HUNK_HEAD_HEIGHT, ROW_HEIGHT } from "../../lib/sectionVirtualizer.ts";
-import { openEntries } from "../../lib/stillOpen.ts";
+import { isStillOpenIn, openEntries } from "../../lib/stillOpen.ts";
 import { usePaneReveal } from "../../lib/usePaneReveal.ts";
+import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
 import { foldsKey, isOfRevs, partIn, stopFile } from "../../lib/walkPart.ts";
 import { useConsumerSession, useDiff } from "../../queries.ts";
 import type { DocumentStop } from "../../shownStop.ts";
-import { isStopOpened } from "../../shownStop.ts";
+import { isStopOpened, pathsOnPage } from "../../shownStop.ts";
 import { effectiveContext, setPanelSection, useUi } from "../../store.ts";
 import {
-  goToStop,
+  goToNextOpen,
+  isSaid,
+  openSteps,
+  saidOfFile,
   setGroupOpened,
   showAllFiles,
   showLines,
   tickFile,
+  useOpenNext,
   useWalkSpot,
   useWalkView,
+  type WalkView,
 } from "../../walk.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
-import { DiffScrollerContext } from "../DiffPane.tsx";
+import { FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
 import { WalkEnd } from "./WalkEnd.tsx";
 
@@ -47,13 +54,6 @@ const headClass = css({
   display: "flex",
   flexDirection: "column",
   gap: "2",
-});
-
-const headTitleClass = css({
-  fontSize: "heading",
-  fontWeight: "semibold",
-  lineHeight: "[1.35]",
-  overflowWrap: "anywhere",
 });
 
 const headWordsClass = css({
@@ -77,25 +77,42 @@ const swapsClass = css({
   "& > span": { minWidth: "[0]", overflowWrap: "anywhere" },
 });
 
-/** The title of the stop, over its files. What a group is about is said here, all of it. */
-export const StopHead = ({ at: { walk, stop } }: { at: DocumentStop }): ReactNode => {
+/** Over the files of a group: what the group is about, all of it. */
+export const StopHead = ({
+  at,
+  panelId,
+}: {
+  at: DocumentStop;
+  panelId: string | undefined;
+}): ReactNode => {
+  const { stop } = at;
+  const pane = panelId ?? "main";
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, BLOCK);
   const filter = useUi((state) => state.filter);
-  const isOpened = useUi((state) => isStopOpened(state, stop.id));
-  const part = walk.parts.find(({ stops }) => stops.some(({ id }) => id === stop.id));
+  const isOpened = useUi((state) => isStopOpened(state, at));
   const files = useMemo(() => {
     const compiled = compilePathFilter(filter);
     return stop.files.filter(({ path }) => compiled.test(path));
   }, [stop, filter]);
-  // The header over the page has the title of a part, and of a stop that is in none.
-  const hasTitle = part !== undefined && part.title !== stop.title;
   const isGroup = stop.kind === "same" || stop.kind === "rest";
+  // The file the panel has open can leave the page, as when the others are hidden again: the
+  // keys and the list are of one that is there.
+  const first = useUi((state) => {
+    if (!isGroup) return null;
+    const open = state.panels.panels.find(({ id }) => id === pane)?.path;
+    const onPage = pathsOnPage(stop, filter, isOpened);
+    return open == null || onPage.includes(open) ? null : (onPage[0] ?? null);
+  });
+  useEffect(() => {
+    if (first !== null) setPanelSection(pane, first);
+  }, [first, pane]);
   const { swaps = [] } = stop;
-  if (!hasTitle && !isGroup && swaps.length === 0) return null;
+  if (!isGroup && swaps.length === 0) return null;
 
   const all = placesOf(stop, files);
-  const others = stop.kind === "rest" ? files.length : all.others;
+  const others = stop.kind === "rest" ? files.length : all.places - all.here;
+  const hasOthers = stop.kind === "rest" ? files.length > 0 : all.files > 1;
   const words =
     stop.kind === "same"
       ? `The same edit is in ${countOf(all.places, "place")} in ${countOf(all.files, "file")}. Purr compared every one: nothing else changes there.`
@@ -106,7 +123,6 @@ export const StopHead = ({ at: { walk, stop } }: { at: DocumentStop }): ReactNod
           : null;
   return (
     <div ref={ref} data-stop-head="" className={headClass}>
-      {hasTitle && <h3 className={headTitleClass}>{stop.title}</h3>}
       {swaps.length > 0 && (
         <div className={swapsClass} aria-label="Names swapped">
           {swaps.map(({ from, to }) => (
@@ -118,8 +134,14 @@ export const StopHead = ({ at: { walk, stop } }: { at: DocumentStop }): ReactNod
       )}
       {words !== null && (
         <div className={headWordsClass}>
-          <span>{words}</span>
-          {isGroup && others > 0 && (
+          <span>
+            {words}
+            {stop.kind === "same" &&
+              hasOthers &&
+              !isOpened &&
+              ` ${String(all.here)} of the ${countOf(all.places, "place")} ${all.here === 1 ? "is" : "are"} in this file.`}
+          </span>
+          {isGroup && hasOthers && (
             <Button size="sm" onClick={() => setGroupOpened(stop.id, !isOpened)}>
               {stop.kind === "rest"
                 ? isOpened
@@ -207,7 +229,7 @@ export const NoFilesOnPage = ({
           {hasOthers ? "The filter hides the files of this stop" : "No file matches the filter"}
         </span>
         <span>
-          {hasOthers && <Button onClick={() => goToStop(1)}>Go to the next stop</Button>}{" "}
+          {hasOthers && <Button onClick={goToNextOpen}>Go to the next stop</Button>}{" "}
           <Button onClick={showAllFiles}>Show all files</Button>
         </span>
       </EmptyState>
@@ -259,17 +281,15 @@ const linkRecipe = cva({
   },
 });
 
-/** From the top of the file's rows to the last of `at`, in pixels; null when it has no row. */
-const reachOf = (hunks: readonly DiffHunk[], at: WalkPlace): number | null => {
-  let height = 0;
-  for (const { lines, elsewhere } of hunks) {
-    height += HUNK_HEAD_HEIGHT;
-    if (elsewhere !== undefined) continue;
-    const last = lines.findLastIndex((line) => isAt(line, at));
-    if (last !== -1) return height + (last + 1) * ROW_HEIGHT;
-    height += lines.length * ROW_HEIGHT;
+/** Whether `at` is what the rows of a file begin with: nothing that changed is before it. */
+const isFirst = (hunks: readonly DiffHunk[], at: WalkPlace): boolean => {
+  for (const { lines } of hunks) {
+    for (const line of lines) {
+      if (isAt(line, at)) return true;
+      if (line.type !== "context") return false;
+    }
   }
-  return null;
+  return false;
 };
 
 const isAt = (
@@ -291,7 +311,7 @@ const isAt = (
 const wideClass = css({ "@media (max-width: 1200px)": { display: "none" } });
 const narrowClass = css({ "@media (min-width: 1200.02px)": { display: "none" } });
 
-/** The way to the main lines, while they are further down than the page reaches. */
+/** The way to the main lines, where the file does not begin with them. */
 export const MainLines = ({ path }: { path: string }): ReactNode => {
   const at = useContext(WalkStopContext);
   const look = at === null ? undefined : stopFile(at, path)?.look;
@@ -307,19 +327,15 @@ const MainLinesOf = ({
   path: string;
   look: WalkPlace;
 }): ReactNode => {
-  const scroller = useContext(DiffScrollerContext);
   const { data } = useDiff(path);
   const context = useUi(effectiveContext);
   const opened = useUi((state) => state.openedFolds[foldsKey(at, path)]);
-  const reach = useMemo(() => {
+  const isShown = useMemo(() => {
     const file = data?.files.find((one) => (one.displayPath ?? one.path) === path);
-    if (data === undefined || file === undefined || !isOfRevs(at, data.revs)) return null;
-    return reachOf(partIn(at, path, file.hunks, { opened: opened ?? [], context }), look);
+    if (data === undefined || file === undefined || !isOfRevs(at, data.revs)) return false;
+    return !isFirst(partIn(at, path, file.hunks, { opened: opened ?? [], context }), look);
   }, [data, at, path, look, opened, context]);
-  const [room, setRoom] = useState<number | null>(null);
-  // How tall the page is, once for each diff: a pane made taller only leaves a way too many.
-  useLayoutEffect(() => setRoom(scroller?.current?.clientHeight ?? null), [scroller, reach]);
-  if (reach === null || room === null || reach + WORDS_ROOM <= room) return null;
+  if (!isShown) return null;
   return (
     <button
       type="button"
@@ -332,9 +348,6 @@ const MainLinesOf = ({
     </button>
   );
 };
-
-/** What the head of a file and the words beside it take of the page. */
-const WORDS_ROOM = 90;
 
 /** What was said rests on lines that a push changed since. */
 const OLD_NOTE = " (from before the push)";
@@ -440,6 +453,7 @@ export const StillOpen = ({
       ) ?? null,
     isTop: (path) => files[0]?.path === path,
   });
+  const view = useWalkView()?.view ?? null;
   if (files.length === 0) return <NoFilesOnPage at={at} panelId={panelId} active={active} />;
   return (
     <div ref={list}>
@@ -458,13 +472,16 @@ export const StillOpen = ({
               <span className={openPathClass} title={file.path}>
                 {file.path}
               </span>
-              <OpenTick at={at} file={file} />
+              {view !== null && <OpenTick view={view} at={at} file={file} />}
             </header>
             <div className={openBodyClass}>
               {entries.length === 0 ? (
                 <Text tone="muted">Nothing is open here any more</Text>
               ) : (
-                <SinceEntries entries={entries} commits={session?.commits ?? []} />
+                <SinceEntries isPage entries={entries} commits={session?.commits ?? []} />
+              )}
+              {view !== null && entries.length > 0 && (
+                <OpenEnd view={view} at={at} path={file.path} />
               )}
             </div>
           </section>
@@ -475,18 +492,106 @@ export const StillOpen = ({
 };
 
 /** It says whether anything is open. What a push did is taken in by reading it, not taken back. */
-const OpenTick = ({ at, file }: { at: DocumentStop; file: WalkFile }): ReactNode => {
-  const walk = useWalkView();
-  const isDone = walk?.view.progressOf([file]).isDone ?? false;
+const OpenTick = ({
+  view,
+  at,
+  file,
+}: {
+  view: WalkView;
+  at: DocumentStop;
+  file: WalkFile;
+}): ReactNode => {
+  const { isDone } = view.progressOf([file]);
+  const next = useOpenNext(view, file.path);
+  const said = saidOfFile(view, at.stop, file.path);
+  const { props, isAsSaid } = usePress(said, isSaid);
+  const canMark = next.kind === "check" || next.kind === "one";
   return (
-    <label className={openTickClass}>
+    <label className={openTickClass} {...props}>
       <input
         type="checkbox"
         checked={isDone}
-        disabled={isDone || !at.isCurrent}
-        onChange={() => tickFile(at.stop.id, file.path, true)}
+        disabled={isDone || !at.isCurrent || !canMark}
+        onChange={() => {
+          if (isAsSaid()) tickFile(at, file.path, true, { said });
+        }}
       />
-      Reviewed
+      {next.kind === "one" && next.count > 1
+        ? `Reviewed the first of ${String(next.count)}`
+        : "Reviewed"}
     </label>
+  );
+};
+
+const openEndClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "3",
+  paddingBlockStart: "4",
+});
+
+/** After what is open in a file: what else its mark covers, or why there is none to make. */
+const OpenEnd = ({
+  view,
+  at,
+  path,
+}: {
+  view: WalkView;
+  at: DocumentStop;
+  path: string;
+}): ReactNode => {
+  const next = useOpenNext(view, path);
+  if (next.kind === "check" && next.withFile) {
+    return (
+      <div className={openEndClass}>
+        <p>Marking this file reviewed also marks its own change in this pull request:</p>
+        {/* The change is of another stop: here it is shown whole. */}
+        <WalkStopContext.Provider value={null}>
+          <FileDiffBody path={path} />
+        </WalkStopContext.Provider>
+      </div>
+    );
+  }
+  if (next.kind !== "none") return null;
+  const rest = view.steps.filter(
+    (step) =>
+      step.stop.id !== at.stop.id &&
+      step.stop.files.some((file) => file.path === path) &&
+      !view.isDone(step),
+  );
+  return (
+    <div className={openEndClass}>
+      <Text tone="muted">
+        {next.why === "no-file"
+          ? "This file is not in the pull request any more, so there is nothing here to mark."
+          : "This can be marked once the rest of the file is reviewed."}
+      </Text>
+      {next.why === "lines-left" && rest[0] !== undefined && (
+        <Button
+          size="sm"
+          onClick={() => openSteps(({ id }) => rest.some((step) => step.id === id))}
+        >
+          Go to the rest of {baseName(path)}
+        </Button>
+      )}
+    </div>
+  );
+};
+
+/** What is still open in a file that only a check marks: over its change, as the check is of both. */
+export const AlsoOpen = ({ path }: { path: string }): ReactNode => {
+  const at = useContext(WalkStopContext);
+  const session = useConsumerSession();
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, BLOCK);
+  if (at === null || !isLinelessIn(at.stop, path) || !isStillOpenIn(session, path)) return null;
+  const entries = openEntries(session, path);
+  if (entries.length === 0) return null;
+  return (
+    <div ref={ref} data-also-open="" className={`${openFileClass} ${openBodyClass}`}>
+      <p>Changed since you reviewed it, and still open:</p>
+      <SinceEntries isPage entries={entries} commits={session?.commits ?? []} />
+    </div>
   );
 };

@@ -6,20 +6,24 @@ import { css, cva } from "styled-system/css";
 import { Button, Kbd, Spacer } from "@/ui";
 import { baseName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
+import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
 import { useUi } from "../../store.ts";
 import {
   backToPlace,
   goToPreviousStep,
-  guideAt,
+  isSaid,
   markableFile,
-  markStep,
+  markSaid,
+  saidAt,
   setSidebarMode,
   skipStep,
+  useGuide,
   useIsWalking,
   useKeptScope,
   useWalkSpot,
   useWalkView,
+  type Said,
   type WalkView,
 } from "../../walk.ts";
 
@@ -127,19 +131,40 @@ const BackToPlace = (): ReactNode => (
   </Button>
 );
 
-const MainButton = ({ words, disabled }: { words: string; disabled: boolean }): ReactNode => (
-  <Button variant="primary" disabled={disabled} onClick={markStep}>
-    <span className={markClass}>
-      {words} <Kbd variant="subtle">{shortcutText("pr.toggleReviewed")}</Kbd>
-    </span>
-  </Button>
-);
+/** Marks what it says: once that is something else, a press that is under way is not for it. */
+const MainButton = ({
+  words,
+  said,
+  disabled,
+}: {
+  words: string;
+  said: Said;
+  disabled: boolean;
+}): ReactNode => {
+  const { props, isAsSaid } = usePress(said, isSaid);
+  return (
+    <Button
+      variant="primary"
+      disabled={disabled}
+      {...props}
+      onClick={() => {
+        if (isAsSaid()) markSaid(said);
+      }}
+    >
+      <span className={markClass}>
+        {words} <Kbd variant="subtle">{shortcutText("pr.toggleReviewed")}</Kbd>
+      </span>
+    </Button>
+  );
+};
 
 const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): ReactNode => {
   const spot = useWalkSpot(view);
   const { state, step, isOnStop, isAtEnd, isOffPath } = spot;
+  const guide = useGuide(view, spot);
   // The file open off the path; the bar is drawn again with every change of it.
   useUi(({ path }) => path);
+  const said = saidAt(view, spot);
   if (state.mode === "files" && !isOnStop) {
     return state.path === null ? null : (
       <Bar>
@@ -149,7 +174,6 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
     );
   }
   if (view.steps.length === 0 || isAtEnd) return null;
-  const guide = guideAt(view, spot);
   const kept = view.steps.find(({ id }) => id === state.place?.step);
 
   if (isOffPath) {
@@ -172,7 +196,9 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
             then back to <b>{to}</b>
           </span>
         )}
-        {mark !== null && <MainButton words={mark} disabled={!isCurrent} />}
+        {mark !== null && (
+          <MainButton words={mark} said={said} disabled={!isCurrent || guide?.canMark === false} />
+        )}
       </Bar>
     );
   }
@@ -183,7 +209,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
       <Bar>
         <span className={placeClass}>The filter hides this file</span>
         <Spacer />
-        <MainButton words="Go on" disabled={!isCurrent} />
+        <MainButton words="Go on" said={said} disabled={!isCurrent} />
       </Bar>
     );
   }
@@ -211,7 +237,8 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
       {guide.next !== null && <span className={nextClass}>{guide.next}</span>}
       <MainButton
         words={guide.mark ?? (guide.next === null ? "Finish" : "Go on")}
-        disabled={!isCurrent}
+        said={said}
+        disabled={!isCurrent || !guide.canMark}
       />
     </Bar>
   );

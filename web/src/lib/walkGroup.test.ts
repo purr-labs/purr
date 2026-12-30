@@ -3,13 +3,18 @@ import { describe, expect, it } from "vitest";
 import { walkFile, walkStop } from "../test/walkFixtures.ts";
 import { filesOnPage, placesOf } from "./walkGroup.ts";
 
-const many = walkFile("many.ts", [
-  [1, 1],
-  [5, 5],
-  [9, 9],
-]);
-const both = walkFile("both.ts", [[1, 1]], [[1, 1]]);
-const alone = walkFile("alone.ts", [[1, 1]]);
+const many = walkFile("many.ts", [[1, 9]], [], { places: 3 });
+// One place that takes a line away here and adds one there: two runs, and one place all the same.
+const both = walkFile(
+  "both.ts",
+  [[1, 1]],
+  [
+    [1, 1],
+    [9, 9],
+  ],
+  { places: 1 },
+);
+const alone = walkFile("alone.ts", [[1, 1]], [], { places: 1 });
 const FILES = [many, both, alone];
 const SAME = walkStop("same", FILES, { kind: "same", places: 5 });
 
@@ -36,12 +41,12 @@ describe("the files on the page of a stop", () => {
 });
 
 describe("the places of the same edit", () => {
-  it("are the server's count, less those on the page", () => {
-    expect(placesOf(SAME, FILES)).toEqual({ places: 5, files: 3, others: 4 });
+  it("are the server's count, with those of the file on the page", () => {
+    expect(placesOf(SAME, FILES)).toEqual({ places: 5, files: 3, here: 1 });
   });
 
   it("are counted again when the filter hides some", () => {
-    expect(placesOf(SAME, [many, alone])).toEqual({ places: 4, files: 2, others: 3 });
-    expect(placesOf(SAME, [])).toEqual({ places: 0, files: 0, others: 0 });
+    expect(placesOf(SAME, [many, alone])).toEqual({ places: 4, files: 2, here: 1 });
+    expect(placesOf(SAME, [])).toEqual({ places: 0, files: 0, here: 0 });
   });
 });

@@ -1,10 +1,18 @@
 // What is still open since the last review, and which of it can be marked as seen from here.
-import type { ChangedSinceReviewEntry, DiffFile, DiffHunk, DiffLine } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  DiffFile,
+  DiffHunk,
+  DiffLine,
+  FileView,
+  MarkChange,
+  Side,
+} from "@purr/api-types";
 
 import { filesInScope } from "./files.ts";
 import { HEAD_SCOPE, type SessionWithRanges } from "./scope.ts";
 
-type SinceGroup = ChangedSinceReviewEntry["groups"][number];
+export type SinceGroup = ChangedSinceReviewEntry["groups"][number];
 
 /** One thing to mark: a new name, or what a push did to lines reviewed at one version. */
 export type OpenItem =
@@ -31,15 +39,19 @@ export const openItems = (entries: readonly ChangedSinceReviewEntry[]): OpenItem
     ),
   ]);
 
+const headFile = (session: SessionWithRanges, path: string): FileView | undefined =>
+  filesInScope(session, HEAD_SCOPE).find((one) => one.path === path);
+
 /**
- * Whether something in the file at `path` is left to mark. A check of the file closes all of it at
- * once, which its row says before the server's list does.
+ * Whether something in the file at `path` is still open, as the server has it in the file's row:
+ * also what no view of today can show. One without a row is open while it is listed.
  */
 export const isStillOpenIn = (session: SessionWithRanges | undefined, path: string): boolean => {
   if (session === undefined) return true;
-  const file = filesInScope(session, HEAD_SCOPE).find((one) => one.path === path);
-  if (file !== undefined && (file.coverage?.outstanding ?? 0) === 0) return false;
-  return openItems(openEntries(session, path)).length > 0;
+  const file = headFile(session, path);
+  return file === undefined
+    ? openEntries(session, path).length > 0
+    : (file.coverage?.outstanding ?? 0) > 0;
 };
 
 /** Whether `line` is one of `rows`, by the number it has on their side. */
@@ -60,9 +72,68 @@ export const hunksOfGroup = (
   (file?.hunks ?? []).filter(({ lines }) => lines.some((line) => lineInRows(line, viewRows)));
 
 /**
- * Whether checking the file at `path` marks only what is open in it: all of its lines are reviewed.
+ * The marks of what is open in `hunks`, of the file its view lists at `path`: the changed lines
+ * among `rows`, which the server named, and none of those beside them.
  */
-export const isCheckOfOpen = (session: SessionWithRanges, path: string): boolean => {
-  const file = filesInScope(session, HEAD_SCOPE).find((one) => one.path === path);
-  return file?.coverage !== undefined && file.coverage.covered >= file.coverage.total;
+export const openChanges = (
+  path: string,
+  hunks: readonly DiffHunk[],
+  rows: SinceGroup["viewRows"],
+): MarkChange[] => {
+  const changes: MarkChange[] = [];
+  const add = (side: Side, line: number): void => {
+    const last = changes.findLast((change) => change.side === side);
+    if (last !== undefined && last.end === line - 1) last.end = line;
+    else changes.push({ path, side, start: line, end: line, on: true });
+  };
+  for (const line of hunks.flatMap(({ lines }) => lines)) {
+    if (!lineInRows(line, rows)) continue;
+    if (line.type === "del") add("LEFT", line.oldNumber!);
+    else add("RIGHT", line.newNumber!);
+  }
+  return changes;
+};
+
+/** What the next mark in a file with something open covers, and nothing beyond it. */
+export type OpenNext =
+  /** All of it, by a check of the file. `withFile`: also what another stop has of the file. */
+  | { kind: "check"; withFile: boolean }
+  /** The first thing of `count`. */
+  | { kind: "one"; item: OpenItem; count: number }
+  /** Nothing yet: the lines are not on the page. */
+  | { kind: "unread" }
+  /** Nothing here: only a check of the file closes it, and `why` there is none to make. */
+  | { kind: "none"; why: "lines-left" | "no-file" };
+
+/**
+ * `OpenNext` for the file a walkthrough calls `path`. `isRead`: whether the lines of a group are on
+ * the page. `isLineless`: whether another stop has a change of the file that is no line, which a
+ * check marks too. Then it is the last thing to do, for what cannot be marked by itself.
+ */
+export const openNextIn = (
+  session: SessionWithRanges | undefined,
+  path: string,
+  {
+    isRead,
+    isLineless,
+  }: { isRead: (item: Extract<OpenItem, { kind: "lines" }>) => boolean; isLineless: boolean },
+): OpenNext => {
+  const entries = openEntries(session, path);
+  if (session === undefined || entries.length === 0) return { kind: "unread" };
+  const items = openItems(entries);
+  const file = headFile(session, path);
+  const canCheck = file?.coverage !== undefined && file.coverage.covered >= file.coverage.total;
+  const isUnread = (item: OpenItem): boolean => item.kind === "lines" && !isRead(item);
+  const [first] = items;
+  if (first !== undefined && !(canCheck && !isLineless)) {
+    // What can only be opened is left after all of these: it counts, for none to be the last.
+    const isMore = entries.some(({ groups }) => groups.some(({ viewPath }) => viewPath === null));
+    return isUnread(first)
+      ? { kind: "unread" }
+      : { kind: "one", item: first, count: items.length + (isMore ? 1 : 0) };
+  }
+  if (canCheck) {
+    return items.some(isUnread) ? { kind: "unread" } : { kind: "check", withFile: isLineless };
+  }
+  return { kind: "none", why: file === undefined ? "no-file" : "lines-left" };
 };

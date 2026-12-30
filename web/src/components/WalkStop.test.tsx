@@ -924,8 +924,13 @@ describe("a file check that something still blocks", () => {
     });
 
   it.each([
-    ["stays", () => {}, { stop: "one", panelId: "main" }],
-    ["goes to another stop", () => useUi.setState({ panels: stopPanel("two") }), null],
+    // The mark went on to the next stop.
+    [
+      "comes back to it",
+      () => useUi.setState({ panels: stopPanel("one", WHOLE), path: WHOLE }),
+      { stop: "one", panelId: "main" },
+    ],
+    ["is at another stop", () => {}, null],
     ["goes to the files", () => setActivePanelLocation(SHARED, ""), null],
     ["goes to a commit", () => switchScope("c1oid0000000000"), null],
   ])("opens the notice for its stop, when the reader %s", async (_, leave, from) => {
@@ -980,7 +985,7 @@ describe("the Undo offered for a part of a file", () => {
     const answer = await press();
     expect(toastText()).toBeUndefined();
     answer();
-    await waitFor(() => expect(toastText()).toBe("Marked reviewed"));
+    await waitFor(() => expect(toastText()).toBe("Marked widget.ts reviewed"));
   });
 
   it("is not offered in the tab of another PR", async () => {

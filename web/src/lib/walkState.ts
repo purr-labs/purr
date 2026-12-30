@@ -39,3 +39,16 @@ export const freshWalk = (conversation: string): WalkState => ({
   isAtEnd: false,
   light: null,
 });
+
+/**
+ * What is known of the walkthrough over `scope` that `conversation` wrote; null before any. What is
+ * kept of another one says nothing of this: their stops can have the same names.
+ */
+export const walkStateIn = (
+  { walks }: { walks: Readonly<Record<string, WalkState>> },
+  scope: string,
+  conversation: string,
+): WalkState | null => {
+  const known = walks[scope];
+  return known?.conversation === conversation ? known : null;
+};

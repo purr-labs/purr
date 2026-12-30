@@ -17,6 +17,14 @@ const headerClass = css({
   background: "bg",
   // Never so much of the pane that the code has no room; the words are short by their own limits.
   maxHeight: "[40%]",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+});
+
+/** What the part is for. It gives way to the title of the stop, which is always in sight. */
+const partClass = css({
+  minHeight: "[0]",
   overflowY: "auto",
   display: "flex",
   flexDirection: "column",
@@ -28,6 +36,14 @@ const titleClass = css({
   fontWeight: "semibold",
   lineHeight: "[1.35]",
   letterSpacing: "[-0.01em]",
+  overflowWrap: "anywhere",
+});
+
+const stopTitleClass = css({
+  flex: "none",
+  fontSize: "heading",
+  fontWeight: "semibold",
+  lineHeight: "[1.35]",
   overflowWrap: "anywhere",
 });
 
@@ -59,15 +75,22 @@ const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode
   const own = walk.last.find((stop) => stop.id === id);
   if (isAtEnd || (part === null && own === undefined)) return null;
   const isFirst = part !== null && walk.parts.length > 1 && walk.parts[0] === part;
+  const stop = part?.stops.find((one) => one.id === id);
   const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
   return (
     <header data-walk-header="" className={headerClass}>
-      <h2 className={titleClass}>
-        {isFirst && `This pull request does ${String(walk.parts.length)} separate things. First: `}
-        {part?.title ?? own?.title}
-      </h2>
-      {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
-      {part !== null && <WalkPictureSlot part={part} />}
+      <div className={partClass}>
+        <h2 className={titleClass}>
+          {isFirst &&
+            `This pull request does ${String(walk.parts.length)} separate things. First: `}
+          {part?.title ?? own?.title}
+        </h2>
+        {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
+        {part !== null && <WalkPictureSlot part={part} />}
+      </div>
+      {stop !== undefined && stop.title !== part?.title && (
+        <h3 className={stopTitleClass}>{stop.title}</h3>
+      )}
     </header>
   );
 };

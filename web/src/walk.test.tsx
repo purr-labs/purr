@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import type { Walkthrough } from "@purr/api-types";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { toggleReviewed } from "./actions.ts";
 import { incarnationOf } from "./api.ts";
@@ -8,7 +8,7 @@ import { aiWalkthroughKey } from "./queries/keys.ts";
 import { diffKey, SNIPPET_CONTEXT } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { diffOf, fileRows, hunksAt } from "./test/diffRows.ts";
-import { setFileFilterQuery, useUi } from "./store.ts";
+import { setFileFilterQuery, setPanelSection, useUi } from "./store.ts";
 import { fixtureRef, makeSession } from "./test/fixtures.tsx";
 import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import {
@@ -19,7 +19,7 @@ import {
   WALK_REVS,
   type WalkWorld,
 } from "./test/walkWorld.tsx";
-import { goToStop, goToUndone, setSidebarMode } from "./walk.ts";
+import { goToStop, goToUndone, registerFollower, setSidebarMode } from "./walk.ts";
 
 const FILES = {
   "src/a.ts": [" 3", "+2", " 10", "+3", " 3"],
@@ -142,6 +142,7 @@ describe("the list of a walkthrough", () => {
   it("marks a part in one write, that one undo takes back", async () => {
     const world = await start();
     fireEvent.click(tickOf("Part q"));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 4 files reviewed" }));
     await walkSettled();
     // The lines another part has of a.ts are not its own.
     expect(world.writes()).toEqual([
@@ -225,22 +226,29 @@ describe("the page of a walkthrough", () => {
 
   it("begins with how many things the pull request does", async () => {
     await start();
-    expect(header()).toBe("This pull request does 2 separate things. First: Part pProblem p");
+    expect(header()).toBe(
+      "This pull request does 2 separate things. First: Part pProblem pStop one",
+    );
     act(() => goToStop(1));
     act(() => goToStop(1));
     await walkSettled();
     expect(whereabouts()).toBe("three src/a.ts");
-    expect(header()).toBe("Part qProblem q");
+    expect(header()).toBe("Part qProblem qStop three");
   });
 
   it("does not count one thing", async () => {
     await start(makeWalkthrough([walkPart("p", [ONE])], { revs: WALK_REVS }));
-    expect(header()).toBe("Part pProblem p");
+    expect(header()).toBe("Part pProblem pStop one");
   });
 
-  it("has the title of the stop, the sentence and the check, as plain text", async () => {
+  it("has the title of the stop once, by the header, that stays when the page scrolls", async () => {
     await start();
-    expect(within(page()).getByRole("heading", { name: "Stop one" })).toBeDefined();
+    expect(screen.getAllByRole("heading", { name: "Stop one" })).toHaveLength(1);
+    expect(within(page()).queryByRole("heading", { name: "Stop one" })).toBeNull();
+  });
+
+  it("has the sentence and the check of a file as plain text", async () => {
+    await start();
     const words = page().querySelector<HTMLElement>("[data-walk-words]")!;
     expect(words.textContent).toBe("Now **bold** <b>words</b>.Check: Is it safe?");
     expect([...words.querySelectorAll("b, strong, a")].map((one) => one.textContent)).toEqual([
@@ -281,6 +289,153 @@ describe("the page of a walkthrough", () => {
     fireEvent.click(within(page()).getByRole("button", { name: "Look" }));
     await walkSettled();
     expect(page().querySelector("[data-section-path]")).not.toBeNull();
+  });
+});
+
+const AGAIN = makeWalkthrough(
+  [
+    walkPart("p", [ONE, TWO]),
+    walkPart("q", [THREE, { ...SAME, places: 4, files: [...SAME.files, swapped("src/s4.ts")] }]),
+  ],
+  { revs: WALK_REVS, last: [UNPLACED, REST] },
+);
+const FILES_AGAIN = { ...FILES, "src/s4.ts": ["-1", "+1", " 3"] };
+/** The answer about the same pull request is another one now; the page is still to be drawn. */
+const replaceWalk = (walk: Walkthrough): void => {
+  const session = makeSession({ snapshotId: "snap-1" });
+  queryClient.setQueryData(
+    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+    { revs: walk.revs, walkthrough: walk },
+  );
+};
+
+describe("a press", () => {
+  const main = (name: RegExp): HTMLElement => within(bar()).getByRole("button", { name });
+  const goToSame = async (): Promise<WalkWorld> => {
+    const world = await start(WALK, FILES_AGAIN);
+    open("Part q");
+    await walkSettled();
+    open("Every caller");
+    await walkSettled();
+    return world;
+  };
+
+  it("marks nothing when the reader has scrolled on to another file, that r is about", async () => {
+    const world = await start();
+    const button = main(/^Mark a\.ts reviewed/);
+    onTestFinished(registerFollower("main", () => setPanelSection("main", "src/a.test.ts")));
+    fireEvent.click(button);
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(barText()).toContain("Mark a.test.ts reviewed");
+    act(() => toggleReviewed());
+    await walkSettled();
+    expect(world.marked()).toEqual({ "src/a.test.ts": { oldLines: [], newLines: [4, 5] } });
+  });
+
+  it.each([
+    ["the main button", () => main(/^Mark all 3 places/)],
+    ["the tick of a stop", () => tickOf("Every caller")],
+    ["the tick of a file", () => within(page()).getByRole("checkbox", { name: "Reviewed" })],
+  ])("on %s marks nothing once the walkthrough is another one", async (_, control) => {
+    const world = await goToSame();
+    replaceWalk(AGAIN);
+    fireEvent.click(control());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(barText()).toContain("Mark all 4 places");
+  });
+
+  it.each([
+    ["the main button", () => main(/^Mark all \d places/)],
+    ["the tick of a stop", () => tickOf("Every caller")],
+    ["the tick of a file", () => within(page()).getByRole("checkbox", { name: "Reviewed" })],
+  ])(
+    "on %s that began before it was drawn again is not for what it says now",
+    async (_, control) => {
+      const world = await goToSame();
+      fireEvent.pointerDown(control());
+      act(() => replaceWalk(AGAIN));
+      await walkSettled();
+      expect(barText()).toContain("Mark all 4 places");
+      fireEvent.click(control());
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      fireEvent.pointerDown(control());
+      fireEvent.click(control());
+      await walkSettled();
+      expect(world.bodies()).toHaveLength(1);
+    },
+  );
+});
+
+describe("a tick of the same edit in many places, whose names are not on the screen", () => {
+  const ask = (): HTMLElement | null =>
+    screen.queryByRole("group", { name: "Before you mark this" });
+
+  it("says them first, and where they are, and marks when told to", async () => {
+    const world = await start();
+    open("Part q");
+    await walkSettled();
+    fireEvent.click(tickOf("Every caller"));
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(ask()!.textContent).toBe(
+      "The same edit is in 3 places in 3 files:getUser → fetchUserMark all 3 placesNot now",
+    );
+    fireEvent.click(within(ask()!).getByRole("button", { name: "Not now" }));
+    expect(ask()).toBeNull();
+    expect(tickOf("Every caller").checked).toBe(false);
+
+    fireEvent.click(tickOf("Every caller"));
+    fireEvent.click(within(ask()!).getByRole("button", { name: "Mark all 3 places" }));
+    await walkSettled();
+    expect(world.writes()).toEqual([{ on: ["src/s1.ts", "src/s2.ts", "src/s3.ts"], off: [] }]);
+    expect(ask()).toBeNull();
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+  });
+
+  it("says them for a part that is closed", async () => {
+    const world = await start();
+    fireEvent.click(tickOf("Part q"));
+    await walkSettled();
+    expect(ask()!.textContent).toContain("getUser → fetchUser");
+    expect(world.bodies()).toEqual([]);
+  });
+
+  it("does not ask on the page of the stop, or to take it back", async () => {
+    const world = await start();
+    open("Part q");
+    await walkSettled();
+    open("Every caller");
+    await walkSettled();
+    fireEvent.click(tickOf("Every caller"));
+    await walkSettled();
+    expect(world.writes()).toHaveLength(1);
+    act(() => goToStop(-1));
+    await walkSettled();
+    fireEvent.click(tickOf("Every caller"));
+    await walkSettled();
+    expect(world.writes()).toHaveLength(2);
+    expect(world.marked()).toEqual({});
+  });
+
+  it("asks no more once it would be of other places", async () => {
+    const world = await start(WALK, FILES_AGAIN);
+    fireEvent.click(tickOf("Part q"));
+    const mark = within(ask()!).getByRole("button", { name: "Mark 4 files reviewed" });
+    replaceWalk(AGAIN);
+    fireEvent.click(mark);
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(ask()).toBeNull();
+  });
+
+  it("is closed by Escape", async () => {
+    await start();
+    fireEvent.click(tickOf("Part q"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(ask()).toBeNull();
   });
 });
 

@@ -10,10 +10,12 @@ import type {
 
 import {
   markChangedSinceReviewed,
+  markOpenLines,
   markRenameReviewed,
   openChangedSince,
   openChangedSinceHead,
   switchScope,
+  viewFileAtCommit,
 } from "../actions.ts";
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
@@ -216,6 +218,9 @@ const sinceRecipe = sva({
     separated: false,
   },
 });
+
+/** The most lines one snippet of a page begins with; there the others open in it. */
+const PAGE_MAX_LINES = 800;
 
 /** The most lines one snippet shows; Open shows the rest in the since view. */
 const SNIPPET_MAX_LINES = 80;
@@ -497,11 +502,16 @@ export const ChangedSinceNotice = (): ReactNode => {
   );
 };
 
-/** Entries on a page of their own, as the panel lists them. */
+/**
+ * Entries as the panel lists them. `isPage`: on the page of a walkthrough that is about them, where
+ * all that a mark covers is shown, and each can be marked by itself.
+ */
 export const SinceEntries = ({
+  isPage = false,
   entries,
   commits,
 }: {
+  isPage?: boolean;
   entries: readonly ChangedSinceReviewEntry[];
   commits: Commits;
 }): ReactNode => {
@@ -513,6 +523,7 @@ export const SinceEntries = ({
       {entries.map((entry) => (
         <SinceEntry
           key={entry.headPath ?? entry.path}
+          isPage={isPage}
           entry={entry}
           commits={commits}
           witnesses={witnesses}
@@ -531,11 +542,13 @@ export const SinceEntries = ({
 };
 
 const SinceEntry = ({
+  isPage = false,
   entry,
   commits,
   witnesses,
   onCompareWitness,
 }: {
+  isPage?: boolean;
   entry: ChangedSinceReviewEntry;
   commits: Commits;
   witnesses: readonly MovedSinceReview[];
@@ -554,7 +567,9 @@ const SinceEntry = ({
   const headPath = entry.headPath ?? entry.path;
   const classes = sinceRecipe();
   const at = useContext(WalkStopContext);
-  const isMarkable = isFileOfStop(at, headPath);
+  const canMark = (): boolean =>
+    isPage ? at !== null && isStopStillShown(at) : isFileOfStop(at, headPath);
+  const isMarkable = isPage ? at?.isCurrent === true : canMark();
 
   return (
     <div role="listitem" className={classes.entry}>
@@ -588,7 +603,7 @@ const SinceEntry = ({
               disabled={!isMarkable}
               title={isMarkable ? undefined : NOT_OF_STOP}
               onClick={() => {
-                if (isFileOfStop(at, headPath)) void markRenameReviewed(headPath);
+                if (canMark()) void markRenameReviewed(headPath);
               }}
             >
               Mark reviewed
@@ -602,6 +617,7 @@ const SinceEntry = ({
       {entry.groups.map((group) => (
         <SinceGroup
           key={`${group.since}:${group.viewPath ?? ""}`}
+          isPage={isPage}
           group={group}
           commits={commits}
           witnesses={witnesses}
@@ -613,11 +629,13 @@ const SinceEntry = ({
 };
 
 const SinceGroup = ({
+  isPage,
   group,
   commits,
   witnesses,
   onCompareWitness,
 }: {
+  isPage: boolean;
   group: SinceGroupPayload;
   commits: Commits;
   witnesses: readonly MovedSinceReview[];
@@ -625,6 +643,7 @@ const SinceGroup = ({
 }): ReactNode => {
   const classes = sinceRecipe();
   const session = useSession().data;
+  const at = useContext(WalkStopContext);
   const viewPath = group.viewPath;
   const diff = useScopeDiff(group.since, viewPath ?? group.path);
   const parsed = parseScope(group.since);
@@ -655,6 +674,35 @@ const SinceGroup = ({
     </div>
   ) : null;
 
+  if (viewPath === null && isPage) {
+    const { side, start } = group.rows.find((row) => row.side === "LEFT") ?? group.rows[0]!;
+    return (
+      <section className={classes.group} aria-label={`Reviewed at ${short}`}>
+        <span>
+          Reviewed at <code>{short}</code>
+        </span>
+        {movedRow}
+        <div className={classes.note}>
+          The lines you reviewed are gone, and no diff of today shows them
+        </div>
+        <div>
+          <Button
+            size="sm"
+            onClick={() =>
+              viewFileAtCommit(
+                group.path,
+                side === "LEFT" ? oid : (at?.walk.revs.right ?? oid),
+                start,
+              )
+            }
+          >
+            {side === "LEFT" ? "Open the file as you reviewed it" : "Open the file as it is now"}
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
   if (viewPath === null) {
     return (
       <section className={classes.group} aria-label={`Reviewed at ${short}`}>
@@ -681,12 +729,23 @@ const SinceGroup = ({
 
   let body: ReactNode;
   if (diff.isPending) body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;
-  else if (diff.isError) body = <div className={classes.note}>Couldn't load this change</div>;
-  else if (hunks.length === 0) body = <div className={classes.note}>Open shows this change</div>;
+  else if (diff.isError) {
+    body = (
+      <div className={classes.note}>
+        Couldn't load this change{" "}
+        {isPage && (
+          <Button size="sm" onClick={() => void diff.refetch()}>
+            Retry
+          </Button>
+        )}
+      </div>
+    );
+  } else if (hunks.length === 0) body = <div className={classes.note}>Open shows this change</div>;
   else {
     body = hunks.map((hunk) => (
       <SinceSnippet
         key={`${hunk.oldStart}:${hunk.newStart}`}
+        page={isPage ? group : null}
         since={group.since}
         path={fileKey}
         file={file ?? null}
@@ -715,6 +774,7 @@ const SinceGroup = ({
 };
 
 const SinceSnippet = ({
+  page,
   since,
   path,
   file,
@@ -723,6 +783,8 @@ const SinceSnippet = ({
   hunk,
   rows,
 }: {
+  /** The group it is a hunk of, where that is what the page is about. */
+  page: SinceGroupPayload | null;
   since: string;
   path: string;
   file: DiffFile | null;
@@ -733,11 +795,20 @@ const SinceSnippet = ({
 }): ReactNode => {
   const classes = sinceRecipe();
   const first = hunk.lines.findIndex((line) => lineInRows(line, rows));
+  const last = hunk.lines.findLastIndex((line) => lineInRows(line, rows));
   const start = Math.max(0, first - SNIPPET_CONTEXT);
-  const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
-  const hidden = hunk.lines.length - lines.length;
+  const [isAllShown, setIsAllShown] = useState(false);
+  // On its page, all that the mark is of: from the first of its lines to the last.
+  const all = page === null ? hunk.lines : hunk.lines.slice(start, last + 1 + SNIPPET_CONTEXT);
+  const lines =
+    page === null
+      ? all.slice(start, start + SNIPPET_MAX_LINES)
+      : all.slice(0, isAllShown ? undefined : PAGE_MAX_LINES);
+  const hidden = all.length - lines.length;
   const at = useContext(WalkStopContext);
-  const isMarkable = isHunkOfStop(at, path, hunk, revs?.right);
+  const canMark = (): boolean =>
+    page === null ? isHunkOfStop(at, path, hunk, revs?.right) : at !== null && isStopStillShown(at);
+  const isMarkable = page === null ? canMark() : at?.isCurrent === true;
   return (
     <div className={classes.snippet}>
       <div className={classes.snippetCode}>
@@ -750,7 +821,12 @@ const SinceSnippet = ({
         />
       </div>
       <div className={classes.actions}>
-        {hidden > 0 && (
+        {hidden > 0 && page !== null && (
+          <Button variant="ghost" onClick={() => setIsAllShown(true)}>
+            Show {plural(hidden, "more line", "more lines")} of this change
+          </Button>
+        )}
+        {hidden > 0 && page === null && (
           <div className={classes.note}>
             {`${plural(hidden, "more line", "more lines")} in this change; Open shows ${hidden === 1 ? "it" : "them"}`}
           </div>
@@ -760,9 +836,10 @@ const SinceSnippet = ({
           disabled={!isMarkable}
           title={isMarkable ? undefined : NOT_OF_STOP}
           onClick={() => {
-            if (isHunkOfStop(at, path, hunk, revs?.right)) {
-              void markChangedSinceReviewed(since, path, hunk);
-            }
+            if (!canMark()) return;
+            void (page === null
+              ? markChangedSinceReviewed(since, path, hunk)
+              : markOpenLines(page, hunk));
           }}
         >
           Mark reviewed

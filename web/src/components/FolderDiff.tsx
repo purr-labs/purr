@@ -33,7 +33,13 @@ import type { DiffResponse, FileView, WalkFile } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Button, EmptyState, IconButton } from "@/ui";
 
-import { activateSection, openInSplit, setReviewed } from "../actions.ts";
+import {
+  activateSection,
+  isLinelessIn,
+  openFolderView,
+  openInSplit,
+  setReviewed,
+} from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
 import { statusLetter } from "../lib/files.ts";
@@ -53,11 +59,12 @@ import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
+import { usePress } from "../lib/usePress.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { baseName } from "../lib/fileName.ts";
 import { coverageOf, foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
-import { filesProgress } from "../lib/walkPath.ts";
+import { filesProgress, stopsOf } from "../lib/walkPath.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import {
@@ -74,6 +81,7 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
+import { walkOf } from "../queries/walkthrough.ts";
 import {
   isStopOpened,
   pathsOnPage,
@@ -81,7 +89,16 @@ import {
   useIsShowingRowsOf,
   type DocumentStop,
 } from "../shownStop.ts";
-import { backToPath, openSteps, tickFile } from "../walk.ts";
+import {
+  backToPath,
+  isSaid,
+  openSteps,
+  saidOfFile,
+  tickFile,
+  useIsOpenRead,
+  useWalkView,
+  type Said,
+} from "../walk.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -103,6 +120,7 @@ import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { useLook, WalkLookContext, WalkStopContext } from "./WalkStop.tsx";
 import {
+  AlsoOpen,
   FileTop,
   MainLines,
   NoFilesOnPage,
@@ -195,6 +213,9 @@ const stopPathClass = css({
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
+const isSaidAlike = (one: Said | null, other: Said | null): boolean =>
+  one === other || (one !== null && other !== null && isSaid(one, other));
+
 /** The tick of a file's section in a stop: it is of the stop's lines of the file only. */
 const StopReviewed = ({
   at,
@@ -208,26 +229,37 @@ const StopReviewed = ({
   panelId?: string;
 }): ReactNode => {
   const marks = useMarks(useUi((state) => state.scope)).data;
-  const { changed, left, isDone } = filesProgress([part], coverageOf(file, marks));
+  const { isDone, isSome } = filesProgress([part], coverageOf(file, marks));
   const isShowingRows = useIsShowingRowsOf(at, file.path, panelId);
-  const isSome = !isDone && left < changed;
+  const view = useWalkView()?.view ?? null;
+  // Only a check marks one that changed without lines, and that closes what is open in it as well.
+  const isWithOpen = (file.coverage?.outstanding ?? 0) > 0 && isLinelessIn(at.stop, file.path);
+  const isOpenRead = useIsOpenRead(view, file.path, isWithOpen);
+  const said = view === null ? null : saidOfFile(view, at.stop, file.path);
+  const { props, isAsSaid } = usePress(said, isSaidAlike);
   return (
-    <label className={reviewedToggleClass}>
+    <label className={reviewedToggleClass} {...props}>
       <input
         type="checkbox"
         checked={isDone}
-        disabled={!at.isCurrent || !isShowingRows}
+        disabled={!at.isCurrent || !isShowingRows || (!isDone && !isOpenRead)}
         ref={(input) => {
           if (input) input.indeterminate = isSome;
         }}
-        onChange={(event) => tickFile(at.stop.id, file.path, event.target.checked, panelId)}
+        onChange={(event) => {
+          if (said === null || !isAsSaid()) return;
+          tickFile(at, file.path, event.target.checked, { said, panelId });
+        }}
       />
-      Reviewed
+      {isWithOpen && !isDone ? "Reviewed, with what is still open" : "Reviewed"}
     </label>
   );
 };
 
-/** What changed in `file` since it was reviewed: on a stop, that is the stop that goes through it. */
+/**
+ * What changed in `file` since it was reviewed. On a stop, the stop that goes through it shows
+ * that, where the walkthrough has one: a file can also change after the walkthrough was made.
+ */
 const SectionSinceMarker = ({
   file,
   at,
@@ -238,14 +270,14 @@ const SectionSinceMarker = ({
   panelId?: string;
 }): ReactNode => {
   const outstanding = file.coverage?.outstanding ?? 0;
-  if (at === null) {
-    return <SinceMarker path={file.path} outstanding={outstanding} panelId={panelId} />;
-  }
-  const open = at.walk.last.find(
+  const open = at?.walk.last.find(
     ({ kind, files }) => kind === "outstanding" && files.some(({ path }) => path === file.path),
   );
   // On that stop itself, everything it would show is on the page.
-  if (open === undefined || open.id === at.stop.id) return null;
+  if (open !== undefined && open.id === at?.stop.id) return null;
+  if (open === undefined) {
+    return <SinceMarker path={file.path} outstanding={outstanding} panelId={panelId} />;
+  }
   return (
     <SinceMarker
       path={file.path}
@@ -401,7 +433,7 @@ const FolderDiffInner = ({
   const session = useConsumerSession(pr);
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
-  const isOpened = useUi((state) => at !== null && isStopOpened(state, at.stop.id));
+  const isOpened = useUi((state) => at !== null && isStopOpened(state, at));
   const hideReviewed = useUi((state) => state.hideReviewed);
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
@@ -1170,11 +1202,15 @@ const StopDocument = ({
     );
   }
   if (at === null) {
+    const walk = walkOf(read.data);
+    const isThere = walk !== null && stopsOf(walk).length > 0;
     return (
       <EmptyState>
-        This stop is not in the walkthrough any more
-        <Button size="sm" onClick={backToPath}>
-          Back to the walkthrough
+        {isThere
+          ? "This stop is not in the walkthrough any more"
+          : "There is no walkthrough here any more"}
+        <Button size="sm" onClick={isThere ? backToPath : () => openFolderView("")}>
+          {isThere ? "Back to the walkthrough" : "Show all files"}
         </Button>
       </EmptyState>
     );
@@ -1182,7 +1218,7 @@ const StopDocument = ({
   return (
     <WalkStopContext.Provider value={at}>
       <StopPage panelId={props.panelId}>
-        <StopHead at={at} />
+        <StopHead at={at} panelId={props.panelId} />
         {at.stop.kind === "outstanding" ? (
           <StillOpen at={at} active={props.active} panelId={props.panelId} />
         ) : (
@@ -1304,6 +1340,7 @@ const FileSection = memo(function FileSection({
           panelId={panelId}
         />
       </FileTop>
+      {at !== null && !collapsed && <AlsoOpen path={path} />}
       {collapsed ? null : (
         <div className="file-section-body" ref={bodyRef}>
           {mounted ? (

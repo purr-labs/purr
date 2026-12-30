@@ -16,6 +16,7 @@ import { css } from "styled-system/css";
 import { openStop } from "../actions.ts";
 import { Button } from "../ui/index.ts";
 import { foldAt, foldsKey, isOfRevs, partIn, stopFile, type StopView } from "../lib/walkPart.ts";
+import { walkStateIn } from "../lib/walkState.ts";
 import { modeOf } from "../lib/whitespaceMode.ts";
 import type { DocumentStop } from "../shownStop.ts";
 import { stopById, stopNumber } from "../lib/walkPath.ts";
@@ -29,7 +30,9 @@ export const WalkLookContext = createContext<WalkPlace | null>(null);
 
 /** The lines lit in `path`: what the reader asked for, else the main ones of the stop. */
 export const useLook = (at: DocumentStop | null, path: string): WalkPlace | null => {
-  const light = useUi((state) => state.walks[state.scope]?.light ?? null);
+  const light = useUi((state) =>
+    at === null ? null : (walkStateIn(state, state.scope, at.walk.conversation)?.light ?? null),
+  );
   if (at === null) return null;
   if (light !== null && light.stop === at.stop.id && light.file === path) return light.at;
   return stopFile(at, path)?.look ?? null;
@@ -161,7 +164,7 @@ const StopLink = ({
       title={stopById(walk, id)?.title}
       onClick={(event) => {
         event.stopPropagation();
-        openStop(id, { path, side, line }, panelId);
+        openStop(id, { path, at: { side, line } }, panelId);
       }}
     >
       stop {number}

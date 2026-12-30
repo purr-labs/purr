@@ -1,6 +1,7 @@
 // A page with a walkthrough on it, and a server that keeps the marks: the sidebar, the header, the
 // diff and the bar, each as the app has them.
 import type {
+  ChangedSinceReviewEntry,
   FileView,
   MarkChange,
   MarksPayload,
@@ -53,9 +54,37 @@ export interface WalkWorld {
   readonly marked: () => Record<string, true | Lines>;
   /** The writes, in their order: the paths that each one marked, or took back. */
   readonly writes: () => readonly { on: string[]; off: string[] }[];
+  /** What each of them asked for, as it was sent. */
+  readonly bodies: () => readonly WriteBody[];
   /** Holds what is on screen in its own app, instead of the parts of a page. */
   readonly client: typeof queryClient;
 }
+
+export interface WriteBody {
+  path: string;
+  scope?: string;
+  paths: string[];
+  reviewed: boolean;
+  changes: MarkChange[];
+  names?: { path: string }[];
+  files?: { path: string; reviewed: boolean }[];
+  mode?: WhitespaceMode;
+}
+
+type Rows = ChangedSinceReviewEntry["groups"][number]["viewRows"];
+
+/** `rows` without the lines that one of `changes` marks. */
+const rowsLeft = (rows: Rows, changes: readonly MarkChange[]): Rows =>
+  rows.flatMap(({ side, start, end }) => {
+    const left: Rows = [];
+    for (let line = start; line <= end; line++) {
+      const isMarked = changes.some(
+        (change) => change.side === side && change.start <= line && line <= change.end,
+      );
+      if (!isMarked) left.push({ side, start: line, end: line });
+    }
+    return left;
+  });
 
 /** Where the reader is: the stop and the file of the active panel. */
 export const whereabouts = (): string => {
@@ -89,6 +118,7 @@ export const walkWorld = (
   const covered = new Map<string, { oldLines: Set<number>; newLines: Set<number> }>();
   const checked = new Set<string>();
   const writes: { on: string[]; off: string[] }[] = [];
+  const bodies: WriteBody[] = [];
   let revision = 1;
   let open = over.session?.summary?.changedSinceReview ?? [];
 
@@ -98,7 +128,10 @@ export const walkWorld = (
     const total = oldLines.length + newLines.length;
     const outstanding = open
       .filter((entry) => entry.headPath === path)
-      .reduce((sum, { lines, groups }) => sum + (groups.length === 0 ? 0 : lines), 0);
+      .reduce((sum, { lines, renamedFrom, modeFrom }) => {
+        const isRenamed = Boolean(renamedFrom) || Boolean(modeFrom);
+        return sum + lines + (isRenamed ? 1 : 0);
+      }, 0);
     const own = covered.get(path);
     const done = checked.has(path) ? total : (own?.oldLines.size ?? 0) + (own?.newLines.size ?? 0);
     const given = over.session?.headFiles?.find((file) => file.path === path);
@@ -138,6 +171,8 @@ export const walkWorld = (
     const { oldLines, newLines } = changed.get(path)!;
     if (reviewed) checked.add(path);
     else checked.delete(path);
+    // A check is of all that is there, also of what a push did to it.
+    if (reviewed) open = open.filter(({ headPath }) => headPath !== path);
     covered.set(path, {
       oldLines: new Set(reviewed ? oldLines : []),
       newLines: new Set(reviewed ? newLines : []),
@@ -188,16 +223,7 @@ export const walkWorld = (
     });
   };
 
-  interface Body {
-    path: string;
-    scope?: string;
-    paths: string[];
-    reviewed: boolean;
-    changes: MarkChange[];
-    files?: { path: string; reviewed: boolean }[];
-    mode?: WhitespaceMode;
-  }
-  const write = (url: string, body: Body): Response | null => {
+  const write = (url: string, body: WriteBody): Response | null => {
     const mode = body.mode ?? "shown";
     const verdicts = url.includes("/marks/batch")
       ? (body.files ?? [])
@@ -209,26 +235,47 @@ export const walkWorld = (
     if (verdicts === null) return null;
     const changes = url.includes("/marks/batch") ? body.changes : [];
     for (const { path, reviewed } of verdicts) check(path, reviewed);
+    const seen = body.names?.map(({ path }) => path) ?? [];
+    open = open.map(({ renamedFrom, modeFrom, ...entry }) =>
+      entry.headPath !== null && seen.includes(entry.headPath)
+        ? entry
+        : { ...entry, renamedFrom, modeFrom },
+    );
     if (body.scope?.startsWith("since:") === true) {
-      // Lines of a version reviewed before: what a push did to them is seen now.
-      open = open
-        .map((entry) => ({
+      // Lines of a version reviewed before: what a push did to those that are named is seen now.
+      open = open.map((entry) => {
+        const groups = entry.groups.map((group) => {
+          const its = changes.filter(({ path }) => path === group.viewPath);
+          return group.since === body.scope
+            ? { ...group, viewRows: rowsLeft(group.viewRows, its) }
+            : group;
+        });
+        const count = (of: typeof groups): number =>
+          of
+            .flatMap(({ viewRows }) => viewRows)
+            .reduce((n, { start, end }) => n + end - start + 1, 0);
+        return {
           ...entry,
-          groups: entry.groups.filter(
-            ({ since, viewPath }) =>
-              since !== body.scope || !changes.some(({ path }) => path === viewPath),
+          lines: entry.lines - count(entry.groups) + count(groups),
+          groups: groups.filter(
+            ({ viewPath, viewRows }) => viewPath === null || viewRows.length > 0,
           ),
-        }))
-        .filter(({ groups }) => groups.length > 0);
+        };
+      });
     } else {
       for (const change of changes) mark(change);
     }
+    open = open.filter(
+      ({ groups, renamedFrom, modeFrom }) =>
+        groups.length > 0 || Boolean(renamedFrom) || Boolean(modeFrom),
+    );
+    bodies.push(body);
     const all = [...verdicts.map((one) => ({ path: one.path, on: one.reviewed })), ...changes];
     const named = (on: boolean): string[] => [
       ...new Set(all.filter((one) => one.on === on).map(({ path }) => path)),
     ];
     writes.push({ on: named(true), off: named(false) });
-    return answer([...named(true), ...named(false)], mode);
+    return answer([...named(true), ...named(false), ...seen], mode);
   };
 
   seedSession(queryClient, fixtureRef, session());
@@ -251,7 +298,7 @@ export const walkWorld = (
     vi.fn((input: string, init?: RequestInit) => {
       if (typeof init?.body === "string") {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own request
-        const answered = write(input, JSON.parse(init.body) as Body);
+        const answered = write(input, JSON.parse(init.body) as WriteBody);
         if (answered !== null) return Promise.resolve(answered);
       }
       if (/\/marks\?/.test(input)) return Promise.resolve(Response.json(marksOf("shown")));
@@ -263,6 +310,7 @@ export const walkWorld = (
   return {
     client: queryClient,
     writes: () => writes,
+    bodies: () => bodies,
     marked: () =>
       Object.fromEntries(
         [...covered]

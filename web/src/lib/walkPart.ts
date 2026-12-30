@@ -17,7 +17,7 @@ import type {
 } from "@purr/api-types";
 
 import { stretches } from "./reviewProgress.ts";
-import { filesProgress, ownerOf, type OwnerOf, type WalkCoverage } from "./walkPath.ts";
+import { filesProgress, ownerOf, stopsOf, type OwnerOf, type WalkCoverage } from "./walkPath.ts";
 
 /** Another stop's changed line this many rows from an own one, or closer, is in sight with it. */
 const NEAR_ROWS = 3;
@@ -297,7 +297,7 @@ export const stopFile = ({ stop }: StopView, path: string): WalkFile | null =>
 
 /** Whether other stops have lines of `path` too, so that `at` shows only a part of it. */
 export const isShared = ({ walk, stop }: StopView, path: string): boolean =>
-  [...walk.parts.flatMap(({ stops }) => stops), ...walk.last].some(
+  stopsOf(walk).some(
     (other) => other.id !== stop.id && other.files.some((file) => file.path === path),
   );
 
@@ -323,7 +323,7 @@ export const isDoneIn = (
 
 /** Names the folds of `path` in a stop, for what the reader opened of them. */
 export const foldsKey = ({ walk, stop }: StopView, path: string): string =>
-  [walk.revs.left, walk.revs.right, stop.id, path].join("\0");
+  [walk.conversation, walk.revs.left, walk.revs.right, stop.id, path].join("\0");
 
 const PARTS = new WeakMap<
   readonly DiffHunk[],

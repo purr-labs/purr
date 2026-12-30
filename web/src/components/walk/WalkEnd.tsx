@@ -4,7 +4,8 @@ import { css } from "styled-system/css";
 import { Button, HStack } from "@/ui";
 import { COMMAND_HANDLERS } from "../../lib/commandPalette.ts";
 import { sessionOffers } from "../../actions.ts";
-import { goToPreviousStep, showAllFiles, type WalkView } from "../../walk.ts";
+import { baseName } from "../../lib/fileName.ts";
+import { goToPreviousStep, goToStep, showAllFiles, type WalkView } from "../../walk.ts";
 
 const endClass = css({
   boxSizing: "border-box",
@@ -28,18 +29,33 @@ const wordsClass = css({
 export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
   const { left } = view.hidden;
   const isAll = left === 0;
+  const stuck = view.steps.filter((step) => !view.isDone(step));
+  const [first] = stuck;
   return (
     <div data-walk-end="" className={endClass}>
       <h2 className={titleClass}>
-        {isAll ? "Everything is reviewed" : "Everything shown is reviewed"}
+        {first !== undefined
+          ? "Everything else is reviewed"
+          : isAll
+            ? "Everything is reviewed"
+            : "Everything shown is reviewed"}
       </h2>
-      <p className={wordsClass}>
-        {isAll
-          ? "You have been through every change of this pull request."
-          : left === 1
-            ? "1 file is hidden by your filter, and not reviewed."
-            : `${String(left)} files are hidden by your filter, and not reviewed.`}
-      </p>
+      {first !== undefined && (
+        <p className={wordsClass}>
+          Lines you reviewed are gone from{" "}
+          {stuck.map(({ path, stop }) => (path === null ? stop.title : baseName(path))).join(", ")}.
+          No diff of today shows them, so they cannot be marked here.
+        </p>
+      )}
+      {(first === undefined || !isAll) && (
+        <p className={wordsClass}>
+          {isAll
+            ? "You have been through every change of this pull request."
+            : left === 1
+              ? "1 file is hidden by your filter, and not reviewed."
+              : `${String(left)} files are hidden by your filter, and not reviewed.`}
+        </p>
+      )}
       <HStack gap="3">
         {!isAll && (
           <Button variant="primary" onClick={showAllFiles}>
@@ -54,9 +70,16 @@ export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
             Submit review
           </Button>
         )}
-        <Button variant="ghost" onClick={goToPreviousStep}>
-          Back to the last stop
-        </Button>
+        {first !== undefined && (
+          <Button onClick={() => goToStep(first.id)}>
+            {first.path === null ? "Look at it" : `Look at ${baseName(first.path)}`}
+          </Button>
+        )}
+        {view.steps.length > 0 && (
+          <Button variant="ghost" onClick={goToPreviousStep}>
+            Back to the last stop
+          </Button>
+        )}
       </HStack>
     </div>
   );

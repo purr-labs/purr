@@ -632,7 +632,10 @@ const stepBeyond = async (
   if (beyond.isWrapped) toast(WRAPPED_TOASTS[direction]);
   navMutate(beyond.enter);
   // A row of The rest shows no file until the reader looks.
-  if (beyond.stop.kind === "rest" && !isStopOpened(useUi.getState(), beyond.stop.id)) {
+  if (
+    beyond.stop.kind === "rest" &&
+    !isStopOpened(useUi.getState(), { walk: from.walk, stop: beyond.stop })
+  ) {
     return "landed";
   }
   const key = direction === 1 ? targets[0] : targets.at(-1);

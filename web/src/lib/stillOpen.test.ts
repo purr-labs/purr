@@ -2,7 +2,14 @@ import type { ChangedSinceReviewEntry, DiffHunk } from "@purr/api-types";
 import { describe, expect, it } from "vitest";
 
 import { makeFile, makeSession } from "../test/fixtures.tsx";
-import { hunksOfGroup, isCheckOfOpen, isStillOpenIn, openEntries, openItems } from "./stillOpen.ts";
+import {
+  hunksOfGroup,
+  isStillOpenIn,
+  openChanges,
+  openEntries,
+  openItems,
+  openNextIn,
+} from "./stillOpen.ts";
 
 type Group = ChangedSinceReviewEntry["groups"][number];
 
@@ -54,22 +61,104 @@ describe("what is still open in a file", () => {
     expect(openItems([entry({ modeFrom: "100644", groups: [] })])).toHaveLength(1);
   });
 
-  it("is over once the file's row says so, or when nothing of it can be marked", () => {
+  it("is over once the file's row says so, and not because nothing of it can be marked", () => {
     expect(isStillOpenIn(sessionOf([entry()]), "a.ts")).toBe(true);
     const checked = sessionOf([entry()], { covered: 4, total: 4, outstanding: 0 });
     expect(isStillOpenIn(checked, "a.ts")).toBe(false);
     const unlisted = sessionOf([entry({ groups: [group({ viewPath: null })] })]);
-    expect(isStillOpenIn(unlisted, "a.ts")).toBe(false);
+    expect(isStillOpenIn(unlisted, "a.ts")).toBe(true);
+    // A file that is gone has no row: it is open while it is listed.
+    const gone = entry({ path: "gone.ts", headPath: null, status: "removed" });
+    expect(isStillOpenIn(sessionOf([gone]), "gone.ts")).toBe(true);
+    expect(isStillOpenIn(sessionOf([]), "gone.ts")).toBe(false);
     // Nothing is known yet: not "done".
     expect(isStillOpenIn(undefined, "a.ts")).toBe(true);
   });
 
-  it("can be marked by checking the file only when all of its lines are reviewed", () => {
-    const partly = sessionOf([entry()]);
-    expect(isCheckOfOpen(partly, "a.ts")).toBe(false);
-    const whole = sessionOf([entry()], { covered: 4, total: 4, outstanding: 2 });
-    expect(isCheckOfOpen(whole, "a.ts")).toBe(true);
-    expect(isCheckOfOpen(whole, "gone.ts")).toBe(false);
+  describe("the next mark", () => {
+    const WHOLE = { covered: 4, total: 4, outstanding: 2 };
+    const read = { isRead: () => true, isLineless: false };
+
+    it("is of one thing while lines of the file are not reviewed, and of all of it after", () => {
+      const two = [entry({ renamedFrom: "b.ts" })];
+      expect(openNextIn(sessionOf(two), "a.ts", read)).toEqual({
+        kind: "one",
+        item: { kind: "name", headPath: "a.ts" },
+        count: 2,
+      });
+      expect(openNextIn(sessionOf(two, WHOLE), "a.ts", read)).toEqual({
+        kind: "check",
+        withFile: false,
+      });
+    });
+
+    it("is none while lines that it covers are not on the page", () => {
+      const unread = { ...read, isRead: () => false };
+      expect(openNextIn(sessionOf([entry()]), "a.ts", unread)).toEqual({ kind: "unread" });
+      expect(openNextIn(sessionOf([entry()], WHOLE), "a.ts", unread)).toEqual({ kind: "unread" });
+    });
+
+    it("leaves the change that another stop has of the file for last, and says it has it", () => {
+      const both = { ...read, isLineless: true };
+      expect(openNextIn(sessionOf([entry()], WHOLE), "a.ts", both).kind).toBe("one");
+      const unlisted = [entry({ groups: [group({ viewPath: null })] })];
+      expect(openNextIn(sessionOf(unlisted, WHOLE), "a.ts", both)).toEqual({
+        kind: "check",
+        withFile: true,
+      });
+    });
+
+    it("counts what can only be opened, and says why there is nothing to mark", () => {
+      const groups = [group(), group({ since: "since:bbbb22", viewPath: null })];
+      expect(openNextIn(sessionOf([entry({ groups })]), "a.ts", read)).toMatchObject({ count: 2 });
+      const unlisted = [entry({ groups: [group({ viewPath: null })] })];
+      expect(openNextIn(sessionOf(unlisted), "a.ts", read)).toEqual({
+        kind: "none",
+        why: "lines-left",
+      });
+      const gone = [
+        entry({ path: "gone.ts", headPath: null, groups: [group({ viewPath: null })] }),
+      ];
+      expect(openNextIn(sessionOf(gone), "gone.ts", read)).toEqual({
+        kind: "none",
+        why: "no-file",
+      });
+    });
+  });
+
+  it("is marked by the changed lines the server named, and none beside them", () => {
+    const line = (type: "add" | "del" | "context", number: number) => ({
+      type,
+      oldNumber: type === "add" ? null : number,
+      newNumber: type === "del" ? null : number,
+      text: "",
+    });
+    const hunk: DiffHunk = {
+      header: "@@",
+      oldStart: 3,
+      newStart: 3,
+      lines: [
+        line("context", 3),
+        line("del", 4),
+        line("del", 5),
+        line("add", 4),
+        line("add", 5),
+        line("add", 6),
+      ],
+    };
+    expect(
+      openChanges(
+        "a.ts",
+        [hunk],
+        [
+          { side: "RIGHT", start: 3, end: 5 },
+          { side: "LEFT", start: 5, end: 5 },
+        ],
+      ),
+    ).toEqual([
+      { path: "a.ts", side: "LEFT", start: 5, end: 5, on: true },
+      { path: "a.ts", side: "RIGHT", start: 4, end: 5, on: true },
+    ]);
   });
 
   it("is in the hunks with its lines, on their own side", () => {

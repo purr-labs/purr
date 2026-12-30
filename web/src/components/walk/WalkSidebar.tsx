@@ -5,20 +5,32 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow, Segmented } from "@/ui";
-import { openStop } from "../../actions.ts";
+import { openStop, type StopFiles } from "../../actions.ts";
 import { baseName, splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
+import { pushDismissible } from "../../lib/dismissStack.ts";
 import { showInList } from "../../lib/showInList.ts";
+import { usePress } from "../../lib/usePress.ts";
+import { placesOf } from "../../lib/walkGroup.ts";
 import type { WalkStep } from "../../lib/walkPath.ts";
 import type { WalkState } from "../../lib/walkState.ts";
+import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
+  isSaid,
+  isToBeTold,
+  itemsOf,
+  markAsTold,
+  nameOf,
   openSteps,
+  planFor,
+  saidOfPlan,
+  setItemsReviewed,
   setSidebarMode,
-  setStepsReviewed,
   showAllFiles,
-  tickFile,
   useWalkSpot,
+  type MarkPlan,
+  type Said,
   type WalkSpot,
   type WalkView,
 } from "../../walk.ts";
@@ -168,49 +180,218 @@ const barClass = css({
   "& span": { display: "block", height: "full", background: "accent" },
 });
 
-interface RowProps {
+const askClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "3",
+  paddingBlock: "3",
+  paddingInline: "4",
+  borderRadius: "sm",
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  fontSize: "small",
+  lineHeight: "[1.45]",
+  overflowWrap: "anywhere",
+});
+
+// All of a name is read before anything is marked: a long one wraps.
+const askSwapsClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  fontFamily: "mono",
+  fontSize: "code",
+});
+
+const askButtonsClass = css({ display: "flex", flexWrap: "wrap", gap: "2" });
+
+/** The one row that asks before it marks, and what it asked about. */
+interface Asked {
+  readonly row: string;
+  readonly said: Said;
+}
+
+interface Asking {
+  readonly asked: Asked | null;
+  readonly setAsked: (asked: Asked | null) => void;
+}
+
+const countOf = (count: number, one: string): string =>
+  `${count.toLocaleString("en-US")} ${one}${count === 1 ? "" : "s"}`;
+
+/** What the button of a plan says it marks. */
+const markWords = ({ items, unseen, withOpen }: MarkPlan): string => {
+  const [only] = unseen;
+  if (items.length === 1 && only !== undefined && withOpen.length === 0) {
+    const { places } = placesOf(only, only.files);
+    return places === 1 ? "Mark this place reviewed" : `Mark all ${countOf(places, "place")}`;
+  }
+  const open =
+    withOpen.length === 0
+      ? ""
+      : items.flatMap(({ paths }) => paths).length === 1
+        ? ", with what is still open in it"
+        : `, with what is still open in ${withOpen.map(baseName).join(", ")}`;
+  return `Mark ${nameOf(items)} reviewed${open}`;
+};
+
+/** In the place of a tick: what it would mark that is not on the screen, and whether to. */
+const Ask = ({
+  plan,
+  onMark,
+  onClose,
+}: {
+  plan: MarkPlan;
+  onMark: () => void;
+  onClose: () => void;
+}): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => pushDismissible(() => close.current()), []);
+  useEffect(() => {
+    const list = ref.current?.closest<HTMLElement>("[data-walk-list]");
+    if (list && ref.current) showInList(list, ref.current, false);
+  }, []);
+  return (
+    <div ref={ref} role="group" aria-label="Before you mark this" className={askClass}>
+      {plan.unseen.map((stop) => {
+        const { places, files } = placesOf(stop, stop.files);
+        return (
+          <div key={stop.id}>
+            <p>
+              The same edit is in {countOf(places, "place")} in {countOf(files, "file")}:
+            </p>
+            <div className={askSwapsClass} aria-label="Names swapped">
+              {(stop.swaps ?? []).map(({ from, to }) => (
+                <span key={`${from}\0${to}`}>
+                  {from} → {to}
+                </span>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      {plan.leftOut.map(({ stop, paths }) => (
+        <div key={stop.id}>
+          <p>
+            Something is still open since your review in {paths.map(baseName).join(", ")}. Look at
+            it first: {paths.length === 1 ? "this file is" : "these files are"} not marked here.
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              onClose();
+              openFileOfStop(
+                stop.id,
+                stop.files.find(({ path }) => path === paths[0])!,
+              );
+            }}
+          >
+            Go to {baseName(paths[0]!)}
+          </Button>
+        </div>
+      ))}
+      <div className={askButtonsClass}>
+        {plan.items.length > 0 && (
+          <Button size="sm" variant="primary" onClick={onMark}>
+            {markWords(plan)}
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Not now
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+interface Drawn {
+  readonly walk: WalkView["walk"];
+  readonly items: readonly StopFiles[];
+}
+
+const isSameDrawn = (one: Drawn, other: Drawn): boolean =>
+  one.walk === other.walk &&
+  one.items.length === other.items.length &&
+  one.items.every(({ stop, paths }, index) => {
+    const its = other.items[index]!;
+    return (
+      stop.id === its.stop.id &&
+      paths.length === its.paths.length &&
+      paths.every((path, at) => path === its.paths[at])
+    );
+  });
+
+interface RowProps extends Asking {
+  /** What the row is among the others. */
+  id: string;
   label: string;
   /** Set for a file, whose name is cut in the middle. */
   isFile?: boolean;
   files: readonly WalkFile[];
+  /** What its tick marks. */
+  items: readonly StopFiles[];
   view: WalkView;
   canMark: boolean;
   isCurrent?: boolean;
   isSkipped?: boolean;
   onOpen: () => void;
-  onTick: (reviewed: boolean) => void;
 }
 
 const Row = ({
+  id,
   label,
   isFile = false,
   files,
+  items,
   view,
   canMark,
   isCurrent = false,
   isSkipped = false,
   onOpen,
-  onTick,
+  asked,
+  setAsked,
 }: RowProps): ReactNode => {
-  const { changed, left, isDone } = view.progressOf(files);
+  const { changed, isDone, isSome } = view.progressOf(files);
   // These are marked one change at a time, on their page: nothing else shows what is marked.
   const isOneByOne = files.some(({ open }) => open !== undefined);
   const name = isFile ? baseName(label) : label;
   const [start, end] = isFile ? splitName(name) : [name, ""];
-  return (
+  const { props: press, isAsSaid } = usePress<Drawn>({ walk: view.walk, items }, isSameDrawn);
+  // Here the reader stays: only the page's own tick and `r` go on.
+  const tick = (reviewed: boolean): void => {
+    if (!isAsSaid()) return;
+    const plan = planFor(view, items);
+    if (reviewed && isToBeTold(plan)) setAsked({ row: id, said: saidOfPlan(view, plan) });
+    else setItemsReviewed(view, items, reviewed);
+  };
+  // What it asked about can change under it: then it is not asked any more.
+  const plan = asked?.row === id ? planFor(view, items) : null;
+  const isAsking =
+    plan !== null &&
+    canMark &&
+    !isDone &&
+    asked !== null &&
+    isSaid(asked.said, saidOfPlan(view, plan));
+  const row = (
     <div
       className={rowRecipe({ isCurrent })}
       data-walk-row=""
       data-current={isCurrent ? "" : undefined}
       title={isOneByOne ? "Each of these changes is marked on its page" : undefined}
     >
-      <span className={tickClass}>
+      <span className={tickClass} {...press}>
         <TriStateTick
           label={isFile ? label : name}
           isAll={isDone}
-          isSome={!isDone && left < changed}
+          isSome={isSome}
           disabled={!canMark || isOneByOne}
-          onToggle={onTick}
+          onToggle={tick}
         />
       </span>
       <span className={buttonClass}>
@@ -239,9 +420,26 @@ const Row = ({
       </span>
     </div>
   );
+  return (
+    <>
+      {row}
+      {isAsking && plan !== null && (
+        <Ask
+          // Asked anew, it is another question.
+          key={asked.said.what}
+          plan={plan}
+          onClose={() => setAsked(null)}
+          onMark={() => {
+            setAsked(null);
+            markAsTold(items, asked.said);
+          }}
+        />
+      )}
+    </>
+  );
 };
 
-interface ListProps {
+interface ListProps extends Asking {
   view: WalkView;
   spot: WalkSpot;
   canMark: boolean;
@@ -251,41 +449,38 @@ interface ListProps {
 const filesOf = (steps: readonly WalkStep[]): WalkFile[] =>
   [...new Set(steps.map(({ stop }) => stop))].flatMap(({ files }) => files);
 
-/** The files of the stop the reader is at. */
-const StopFiles = ({
-  view,
-  spot,
-  canMark,
+/** The files of the stop the reader is at; `current` is the one the page is at. */
+const FilesOfStop = ({
   steps,
-}: ListProps & { steps: readonly WalkStep[] }): ReactNode => {
+  current,
+  spot,
+  ...list
+}: ListProps & { steps: readonly WalkStep[]; current: string | null }): ReactNode => {
   const [isAllShown, setIsAllShown] = useState(false);
-  const path = useUi((state) => state.path);
   const [first] = steps;
   if (first === undefined) return null;
   const { stop } = first;
-  const files = isAllShown ? stop.files : stop.files.slice(0, FILES_SHOWN);
+  const files = stop.files.filter(
+    ({ path }, index) => isAllShown || index < FILES_SHOWN || path === current,
+  );
   return (
     <div className={filesClass}>
       {files.map((file) => {
         const step = steps.find((one) => one.path === file.path);
         return (
           <Row
+            {...list}
             key={file.path}
+            id={`${stop.id}\0${file.path}`}
             label={file.path}
             isFile
             files={[file]}
-            view={view}
-            canMark={canMark}
-            isCurrent={spot.step?.stop.id === stop.id && file.path === path}
+            items={[{ stop, paths: [file.path] }]}
+            isCurrent={file.path === current}
             isSkipped={step !== undefined && spot.state.skipped.includes(step.id)}
             onOpen={() => {
               if (step !== undefined) openSteps(({ id }) => id === step.id);
-              else openFileOfGroup(stop.id, file);
-            }}
-            onTick={(reviewed) => {
-              // Here the reader stays: only the page's own tick and `r` go on.
-              if (step !== undefined) void setStepsReviewed(view, [step], reviewed);
-              else tickFile(stop.id, file.path, reviewed);
+              else openFileOfStop(stop.id, file);
             }}
           />
         );
@@ -299,43 +494,73 @@ const StopFiles = ({
   );
 };
 
-const openFileOfGroup = (stop: string, { path, lines }: WalkFile): void => {
+/** At its first changed line; at its start when it has none. */
+const openFileOfStop = (stop: string, { path, lines }: WalkFile): void => {
   const [added] = lines.after;
   const [removed] = lines.before;
-  if (added !== undefined) openStop(stop, { path, side: "RIGHT", line: added.start });
-  else openStop(stop, { path, side: "LEFT", line: removed?.start ?? 1 });
+  openStop(stop, {
+    path,
+    at:
+      added !== undefined
+        ? { side: "RIGHT", line: added.start }
+        : removed !== undefined
+          ? { side: "LEFT", line: removed.start }
+          : null,
+  });
 };
 
 /** Stops in a row, with the files under the one the reader is at when it has more than one. */
 const Stops = ({
   steps,
   at,
+  spot,
   ...list
 }: ListProps & {
   steps: readonly WalkStep[];
   at: WalkStep | null;
-}): ReactNode =>
-  [...Map.groupBy(steps, ({ stop }) => stop.id).values()].map((its) => {
+}): ReactNode => {
+  const path = useUi((state) => state.path);
+  const filter = useUi((state) => state.filter);
+  const { skipped, opened } = spot.state;
+  return [...Map.groupBy(steps, ({ stop }) => stop.id).values()].map((its) => {
     const { stop } = its[0]!;
     const isHere = at?.stop.id === stop.id;
     const hasFiles = isHere && stop.files.length > 1;
-    const { skipped } = list.spot.state;
+    // A group leaves files off its page: then the reader is at the stop, and at none of these.
+    const current =
+      spot.step?.stop.id === stop.id &&
+      path !== null &&
+      pathsOnPage(stop, filter, opened.includes(stop.id)).includes(path)
+        ? path
+        : null;
     return (
-      <div key={stop.id} className={groupClass}>
+      <div key={stop.id} className={groupClass} data-walk-stop="">
         <Row
+          {...list}
+          id={stop.id}
           label={stop.title}
           files={stop.files}
-          view={list.view}
-          canMark={list.canMark}
-          isCurrent={isHere && !hasFiles}
+          items={itemsOf(its)}
+          isCurrent={isHere && (!hasFiles || current === null)}
           isSkipped={!hasFiles && its.some(({ id }) => skipped.includes(id))}
           onOpen={() => openSteps((step) => step.stop.id === stop.id)}
-          onTick={(reviewed) => void setStepsReviewed(list.view, its, reviewed)}
         />
-        {hasFiles && <StopFiles {...list} steps={its} />}
+        {hasFiles && <FilesOfStop {...list} spot={spot} steps={its} current={current} />}
       </div>
     );
   });
+};
+
+/** Scrolls to where the reader is: the file, with the title of its stop when there is room for both. */
+const showCurrent = (list: HTMLElement): void => {
+  const row = list.querySelector<HTMLElement>("[data-current]");
+  if (row === null) return;
+  showInList(list, row, false);
+  const title = row.closest("[data-walk-stop]")?.querySelector<HTMLElement>("[data-walk-row]");
+  if (!title || title === row) return;
+  const height = row.getBoundingClientRect().bottom - title.getBoundingClientRect().top;
+  if (height <= list.clientHeight) showInList(list, title, false);
+};
 
 /** The parts and stops of a walkthrough, and how much of it is reviewed. */
 export const WalkSidebar = ({
@@ -352,12 +577,14 @@ export const WalkSidebar = ({
     ? null
     : (spot.step ?? view.steps.find(({ id }) => id === spot.state.path) ?? null);
   const atId = at?.id;
+  const path = useUi((state) => state.path);
+  // Once for each place the reader comes to: how they scroll the list after that is theirs.
   useEffect(() => {
-    const row = listRef.current?.querySelector<HTMLElement>("[data-current]");
-    if (listRef.current && row) showInList(listRef.current, row, false);
-  }, [atId]);
+    if (listRef.current) showCurrent(listRef.current);
+  }, [atId, path]);
+  const [asked, setAsked] = useState<Asked | null>(null);
 
-  const list = { view, spot, canMark };
+  const list = { view, spot, canMark, asked, setAsked };
   const { parts } = view.walk;
   const all = view.progressOf(filesOf(view.steps));
   const { files: hidden, left: hiddenLeft } = view.hidden;
@@ -381,13 +608,16 @@ export const WalkSidebar = ({
             return (
               <div key={part.id} className={groupClass}>
                 <Row
+                  id={part.id}
                   label={part.title}
                   files={filesOf(steps)}
+                  items={itemsOf(steps)}
                   view={view}
                   canMark={canMark}
+                  asked={asked}
+                  setAsked={setAsked}
                   isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
                   onOpen={() => openSteps((step) => step.part?.id === part.id)}
-                  onTick={(reviewed) => void setStepsReviewed(view, steps, reviewed)}
                 />
                 {isOpen && (
                   <div className={stopsClass}>

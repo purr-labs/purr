@@ -12,8 +12,9 @@ import { isAwaitingRows, reviewModel, subscribeReviewModels } from "./lib/review
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { stopFiles } from "./lib/sectionOrder.ts";
 import { filesOnPage } from "./lib/walkGroup.ts";
-import { isOfRevs, isSameStop, type ShownStop } from "./lib/walkPart.ts";
+import { isOfRevs, isSameStop, type ShownStop, type StopView } from "./lib/walkPart.ts";
 import { ownerOf, stopById } from "./lib/walkPath.ts";
+import { walkStateIn } from "./lib/walkState.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, useConsumerSession } from "./queries.ts";
 import { useWalkthrough, walkOf, walkthroughNow } from "./queries/walkthrough.ts";
@@ -85,11 +86,11 @@ export const useIsShowingRowsOf = (at: ShownStop, path: string, panelId?: string
 /** Why something opened from a stop does not mark what it shows. */
 export const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its own to mark it";
 
-/** Whether the reader opened the group `stop`, for all of its files. */
+/** Whether the reader opened the group that `at` is, for all of its files. */
 export const isStopOpened = (
-  { walks, scope }: Pick<UiState, "walks" | "scope">,
-  stop: string,
-): boolean => walks[scope]?.opened.includes(stop) ?? false;
+  ui: Pick<UiState, "walks" | "scope">,
+  { walk, stop }: StopView,
+): boolean => walkStateIn(ui, ui.scope, walk.conversation)?.opened.includes(stop.id) ?? false;
 
 /** The paths of `stop` that are on its page, in its order there (`filesOnPage`). */
 export const pathsOnPage = (
@@ -111,7 +112,7 @@ export const filesOfStop = (at: ShownStop | null): FileView[] => {
   return stopFiles(
     filesInScope(session, scope),
     filter,
-    pathsOnPage(at.stop, filter, isStopOpened(state, at.stop.id)),
+    pathsOnPage(at.stop, filter, isStopOpened(state, at)),
   );
 };
 

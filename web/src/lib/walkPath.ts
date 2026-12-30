@@ -23,6 +23,15 @@ export interface WalkStep {
   path: string | null;
 }
 
+/** How far `files` are reviewed, in changed lines and in all. */
+export interface WalkProgress {
+  readonly changed: number;
+  readonly left: number;
+  readonly isDone: boolean;
+  /** Some of it is reviewed, and not all: also of files that changed without a line. */
+  readonly isSome: boolean;
+}
+
 /** What is reviewed: `marks` of the view, and which files are, lines or none. */
 export interface WalkCoverage {
   marks: MarksPayload | undefined;
@@ -39,6 +48,8 @@ const placedStops = (walk: Walkthrough): { stop: WalkStop; part: WalkPart | null
   ...walk.parts.flatMap((part) => part.stops.map((stop) => ({ stop, part }))),
   ...walk.last.map((stop) => ({ stop, part: null })),
 ];
+
+export const stopsOf = (walk: Walkthrough): WalkStop[] => placedStops(walk).map(({ stop }) => stop);
 
 export const stopById = (walk: Walkthrough, id: string): WalkStop | null =>
   placedStops(walk).find(({ stop }) => stop.id === id)?.stop ?? null;
@@ -73,13 +84,15 @@ const tuples = (ranges: WalkFile["lines"]["after"]): [number, number][] =>
 export const filesProgress = (
   files: readonly WalkFile[],
   { marks, isReviewed, isStillOpen }: WalkCoverage,
-): { changed: number; left: number; isDone: boolean } => {
+): WalkProgress => {
   let changed = 0;
   let left = 0;
   let isDone = true;
+  let hasDone = false;
   for (const { path, lines, isLineless = false, open } of files) {
     if (open !== undefined) {
       if (isStillOpen(path)) isDone = false;
+      else hasDone = true;
       continue;
     }
     const own = symbolProgress(
@@ -88,20 +101,22 @@ export const filesProgress = (
     );
     changed += own.changed;
     // A check of the whole file is known at once, the lines it covers only when marks are read.
-    if (isReviewed(path)) continue;
+    if (isReviewed(path)) {
+      hasDone = true;
+      continue;
+    }
     left += own.left;
+    if (own.left < own.changed) hasDone = true;
     if (own.left > 0 || isLineless || own.changed === 0) isDone = false;
   }
-  return { changed, left, isDone };
+  return { changed, left, isDone, isSome: hasDone && !isDone };
 };
 
 const filesOf = ({ stop, path }: WalkStep): WalkFile[] =>
   path === null ? stop.files : stop.files.filter((file) => file.path === path);
 
-export const progressOf = (
-  step: WalkStep,
-  coverage: WalkCoverage,
-): { changed: number; left: number; isDone: boolean } => filesProgress(filesOf(step), coverage);
+export const progressOf = (step: WalkStep, coverage: WalkCoverage): WalkProgress =>
+  filesProgress(filesOf(step), coverage);
 
 /**
  * Where to go from the step `at`: forward to the next open one, then to those passed over, last to

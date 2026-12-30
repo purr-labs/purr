@@ -4,8 +4,8 @@ import type { WalkFile, WalkStop } from "@purr/api-types";
 
 import { isGroup } from "./walkPath.ts";
 
-/** How many places `file` has: each is a run of changed lines, on one side or on both. */
-const placesIn = ({ lines }: WalkFile): number => Math.max(lines.before.length, lines.after.length);
+/** How many places `file` has, as the server counted them. */
+const placesIn = ({ places = 1 }: WalkFile): number => places;
 
 /** The file that stands for a group of the same edit: with the fewest places, the first of these. */
 const exampleOf = (files: readonly WalkFile[]): WalkFile | null =>
@@ -30,18 +30,17 @@ export const filesOnPage = (
   return isOpened ? [example, ...files.filter((file) => file !== example)] : [example];
 };
 
-/** Of the same edit: in how many places and files it is, and how many places the page leaves out. */
+/** Of the same edit: in how many places and files it is, and how many of them the page begins with. */
 export const placesOf = (
   stop: WalkStop,
   files: readonly WalkFile[],
-): { places: number; files: number; others: number } => {
+): { places: number; files: number; here: number } => {
   const isWhole = files.length === stop.files.length;
   const counted = files.reduce((sum, file) => sum + placesIn(file), 0);
-  const places = isWhole ? (stop.places ?? counted) : counted;
   const example = exampleOf(files);
   return {
-    places,
+    places: isWhole ? (stop.places ?? counted) : counted,
     files: files.length,
-    others: Math.max(0, places - (example === null ? 0 : placesIn(example))),
+    here: example === null ? 0 : placesIn(example),
   };
 };
