@@ -1061,6 +1061,15 @@ export const diffKey = (
     hideWhitespace,
   ] as const;
 export const diffKeyPath = (key: ReturnType<typeof diffKey>): string => key[5];
+/** What the reader set that a diff was asked with. */
+export interface DiffSettings {
+  readonly context: number;
+  readonly hideWhitespace: boolean;
+}
+export const diffSettingsOf = (key: ReturnType<typeof diffKey>): DiffSettings => ({
+  context: key[6],
+  hideWhitespace: key[7],
+});
 /**
  * `diffKeyPath` for a key read back from the cache (typed `QueryKey`): the path of a `diffKey`,
  * or null for any other key under `diffPrefix` (a `diffBulkKey` is one longer).

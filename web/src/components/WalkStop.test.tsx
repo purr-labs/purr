@@ -787,6 +787,64 @@ describe("nothing is marked but what is shown now", () => {
     },
   );
 
+  /** Until what is being read for `queryKey` is there: also before anything is drawn by it. */
+  const arrivalOf = async (queryKey: readonly unknown[]): Promise<void> => {
+    await queryClient.getQueryCache().find({ queryKey, exact: true })!.promise;
+    expect(queryClient.getQueryData(queryKey)).toBeDefined();
+  };
+
+  it.each([
+    ["r", byR],
+    ["the tick", byTick],
+  ] as const)(
+    "marks nothing by %s while a diff that was refused is read again",
+    async (_, mark) => {
+      const key = diffKeyFor(SHARED, "shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", { hideWhitespace: true });
+      const refuse = holdNext("/diff?");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      const retry = await within(section()).findByRole("button", { name: "Retry" });
+      holdNext("/diff?");
+      fireEvent.click(retry);
+      await settled();
+      // The rows from before have no line 30 to tick, and 23 is still there in them.
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rowsOf()).toContain("+30"));
+      mark();
+      await settled();
+      expect(covered()).toEqual(linesOf("one", "shown"));
+    },
+  );
+
+  it("marks nothing by a diff that came just before the setting was changed back", async () => {
+    const keys = [diffKeyFor(SHARED, "shown"), diffKeyFor(SHARED, "hidden")] as const;
+    const [shown, hidden] = keys.map((key) => queryClient.getQueryData(key));
+    for (const queryKey of keys) queryClient.removeQueries({ queryKey, exact: true });
+    show("one");
+    await settled();
+    const answerHidden = holdNext("/diff?");
+    act(() => useUi.setState({ hideWhitespace: true }));
+    // Nothing is drawn between the two.
+    await act(async () => {
+      answerHidden(Response.json(hidden));
+      await arrivalOf(keys[1]);
+      useUi.setState({ hideWhitespace: false });
+    });
+    await settled();
+    byR();
+    await settled();
+    expect([writes, asked]).toEqual([[], []]);
+    act(() => void queryClient.setQueryData(keys[0], shown));
+    await waitFor(() => expect(rowsOf()).toContain("+30"));
+  });
+
   it("draws no line by an answer that came just before the setting was changed back", async () => {
     const [shown, hidden] = [walkKey("shown"), walkKey("hidden")].map((key) => {
       const answer = queryClient.getQueryData(key);
@@ -802,7 +860,7 @@ describe("nothing is marked but what is shown now", () => {
     // Nothing is drawn between the two.
     await act(async () => {
       answerHidden(Response.json(hidden!.answer));
-      while (queryClient.getQueryData(hidden!.key) === undefined) await Promise.resolve();
+      await arrivalOf(hidden!.key);
       useUi.setState({ hideWhitespace: false });
     });
     await settled();

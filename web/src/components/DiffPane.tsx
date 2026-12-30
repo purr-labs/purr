@@ -1180,6 +1180,7 @@ import {
   diffQuery,
   prKey,
 } from "../queries.ts";
+import { settingsBefore } from "../queries/diff.ts";
 import { useCapability } from "../queries/session.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
 import { paneApi } from "../navRegistry.ts";
@@ -1220,7 +1221,14 @@ import {
 import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
 import { sameDocument, type Place } from "../lib/visitList.ts";
 import { isShared } from "../lib/walkPart.ts";
-import { ElsewhereNote, FoldRow, useIsLit, useStopPart, WalkStopContext } from "./WalkStop.tsx";
+import {
+  AskedWithContext,
+  ElsewhereNote,
+  FoldRow,
+  useIsLit,
+  useStopPart,
+  WalkStopContext,
+} from "./WalkStop.tsx";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -4130,7 +4138,6 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride,
   showUnplaced = true,
   expandThreads = true,
-  isPlaceholder = false,
   loading,
   children,
 }: {
@@ -4140,8 +4147,6 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride?: string;
   showUnplaced?: boolean;
   expandThreads?: boolean;
-  /** `file` is what was shown before, until the diff that is asked for comes. */
-  isPlaceholder?: boolean;
   /** Shown for the rows in a stop whose lines are not known for them yet. */
   loading?: ReactNode;
   children: ReactNode | ((shown: F) => ReactNode);
@@ -4186,7 +4191,6 @@ const PlacementsProvider = <F extends PlacementFile>({
     path: filePath,
     revs,
     symbols: symbolMeta.splicedSymbols,
-    isPlaceholder,
     isOtherScope: scopeOverride !== undefined,
     panelId: useContext(PanelIdContext),
   });
@@ -9264,7 +9268,6 @@ const DiffFileContent = ({
           file={activeFile}
           revs={diffRevs}
           noteGroups={noteGroups}
-          isPlaceholder={isPlaceholderData}
           loading={loading}
         >
           {(shown) => {
@@ -9789,7 +9792,9 @@ export const FileDiffBody = memo(function FileDiffBody({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path, session);
   const snapshotId = session?.snapshotId ?? "unbound";
-  const diff = useDiff(gate.collapsed ? null : path, snapshotId);
+  // Only a stop cuts its rows, and goes by what they were asked with.
+  const saysSettings = useContext(WalkStopContext) !== null;
+  const diff = useDiff(gate.collapsed ? null : path, snapshotId, { saysSettings });
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
@@ -10326,37 +10331,39 @@ export const FileDiffBody = memo(function FileDiffBody({
     ) : null;
 
   return (
-    <DiffFileContent
-      path={path}
-      activeFile={activeFile}
-      diffRevs={diffRevs}
-      rowIdentity={rowIdentity}
-      leftCommit={leftCommit}
-      diffSource={diffSource}
-      scope={scope}
-      view={view}
-      wrap={wrap}
-      oneSided={oneSided}
-      effective={effective}
-      blameGutter={blameGutter}
-      blameGutterOpen={blameGutterOpen}
-      markdownMode={markdownMode}
-      svgMode={svgMode}
-      mermaidMode={mermaidMode}
-      isPlaceholderData={diff.isPlaceholderData}
-      targetAnchor={targetAnchor}
-      loading={loading}
-      session={session}
-      noteGroups={noteGroups}
-      marksPayload={marksPayload}
-      moveContextValue={moveContextValue}
-      banner={banner}
-      blameNote={blameNote}
-      moveStatusBanner={moveStatusBanner}
-      fileThreads={fileThreads}
-      afterTable={afterTable}
-      geometry={geometry}
-    />
+    <AskedWithContext value={settingsBefore(diff.data)}>
+      <DiffFileContent
+        path={path}
+        activeFile={activeFile}
+        diffRevs={diffRevs}
+        rowIdentity={rowIdentity}
+        leftCommit={leftCommit}
+        diffSource={diffSource}
+        scope={scope}
+        view={view}
+        wrap={wrap}
+        oneSided={oneSided}
+        effective={effective}
+        blameGutter={blameGutter}
+        blameGutterOpen={blameGutterOpen}
+        markdownMode={markdownMode}
+        svgMode={svgMode}
+        mermaidMode={mermaidMode}
+        isPlaceholderData={diff.isPlaceholderData}
+        targetAnchor={targetAnchor}
+        loading={loading}
+        session={session}
+        noteGroups={noteGroups}
+        marksPayload={marksPayload}
+        moveContextValue={moveContextValue}
+        banner={banner}
+        blameNote={blameNote}
+        moveStatusBanner={moveStatusBanner}
+        fileThreads={fileThreads}
+        afterTable={afterTable}
+        geometry={geometry}
+      />
+    </AskedWithContext>
   );
 });
 
