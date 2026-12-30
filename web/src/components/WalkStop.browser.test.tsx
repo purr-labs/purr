@@ -393,6 +393,61 @@ describe("the page of a walkthrough", () => {
     },
   );
 
+  describe("with a long word on what it is for", () => {
+    const words = "Every request checks who asks before it reads what was asked for. ".repeat(40);
+    const titled = makeWalkthrough(
+      [
+        {
+          ...walkPart("p", [
+            ...Array.from({ length: 30 }, (_, index) =>
+              walkStop(`early${String(index)}`, [walkFile(FIRST, [[1, 1]])]),
+            ),
+            walkStop(
+              "middle",
+              [FIRST, SECOND].map((path) => partOfStop(path, "one")),
+              {
+                title: "Ask the new function in every place that asked the old one before",
+              },
+            ),
+            ...Array.from({ length: 30 }, (_, index) =>
+              walkStop(`late${String(index)}`, [walkFile(FIRST, [[2, 2]])]),
+            ),
+          ]),
+          problem: words,
+        },
+      ],
+      { revs: REVS },
+    );
+    const { title } = titled.parts[0]!.stops[30]!;
+
+    it.each([1360, 1024, 860])(
+      "has the whole title of the stop in sight, and its rows in the list, at %i px",
+      async (width) => {
+        await widen(width);
+        await mount("mountWalk", titled);
+        // From above it in the list, and from below.
+        for (const [from, file] of [
+          ["early0", 0],
+          ["early0", 1],
+          ["late29", 0],
+          ["late29", 1],
+        ] as const) {
+          await call("walkTo", from);
+          await call("walkTo", "middle", file);
+          expect(await call("inSight")).toEqual({ title, stopRow: true, fileRow: true });
+        }
+      },
+      30_000,
+    );
+
+    it("leaves the list where the reader scrolled it", async () => {
+      await widen(1024);
+      await mount("mountWalk", titled);
+      await call("walkTo", "middle", 1);
+      expect(await call("scrollListAway")).toBe(0);
+    });
+  });
+
   it("opens a stop at its start again after it was read further down", async () => {
     await widen(1360);
     await mount("mountWalk");

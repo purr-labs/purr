@@ -91,9 +91,39 @@ export const clickRow = async (title: string): Promise<{ path: string | null; to
   return { path: useUi.getState().path, top: pane().scrollTop };
 };
 
-/** Goes to the first file of `stop` on the path. */
-export const walkTo = async (stop: string): Promise<void> => {
-  const step = walkViewNow()!.steps.find((one) => one.stop.id === stop)!;
+const isInside = (one: HTMLElement | null, box: HTMLElement | null): boolean => {
+  if (one === null || box === null) return false;
+  const [its, view] = [one.getBoundingClientRect(), box.getBoundingClientRect()];
+  return its.height > 0 && its.top >= view.top - 0.5 && its.bottom <= view.bottom + 0.5;
+};
+const listOf = (): HTMLElement => document.querySelector<HTMLElement>("[data-walk-list]")!;
+
+/** What of the place of the reader is in sight, as it is: the titles, and the rows of the list. */
+export const inSight = (): { title: string | null; stopRow: boolean; fileRow: boolean } => {
+  const header = document.querySelector<HTMLElement>("[data-walk-header]");
+  const title = header?.querySelector("h3") ?? null;
+  const row = listOf().querySelector<HTMLElement>("[data-current]");
+  const stop = row?.closest("[data-walk-stop]")?.querySelector<HTMLElement>("[data-walk-row]");
+  return {
+    title: isInside(title, header) ? title!.textContent : null,
+    stopRow: isInside(stop ?? null, listOf()),
+    fileRow: isInside(row, listOf()),
+  };
+};
+
+/** Scrolls the list to its top, as a reader does; where it is once the page was drawn again. */
+export const scrollListAway = async (): Promise<number> => {
+  listOf().scrollTop = 0;
+  await frames(4);
+  useUi.setState({ filter: { ...useUi.getState().filter } });
+  await frames(12);
+  return listOf().scrollTop;
+};
+
+/** Goes to a file of `stop` on the path, the first unless another is asked for. */
+export const walkTo = async (stop: string, file = 0): Promise<void> => {
+  const steps = walkViewNow()!.steps.filter((one) => one.stop.id === stop);
+  const step = steps.at(file)!;
   goToStep(step.id);
   await frames(30);
 };

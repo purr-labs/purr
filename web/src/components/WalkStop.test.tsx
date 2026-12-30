@@ -59,6 +59,7 @@ import {
   dragLineSelection,
   lineDraftKey,
   openTab,
+  patchWalk,
   saveDraft,
   setActivePanelLocation,
   setFileFilterQuery,
@@ -88,7 +89,7 @@ import {
   walkStop,
 } from "../test/walkFixtures.ts";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
-import { openSteps } from "../walk.ts";
+import { itemsOf, openSteps, setItemsReviewed, walkSpotNow, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { JumpBar } from "./JumpBar.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -796,11 +797,19 @@ describe("nothing is marked but what is shown now", () => {
     expect([writes, asked]).toEqual([[], []]);
   });
 
+  /** Of the part in the list: the stop on the page is in it, with others that are not. */
+  const byPart = (): void => {
+    const view = walkViewNow()!;
+    act(() => void setItemsReviewed(view, itemsOf(view.steps), true));
+  };
+
   it.each([
     ["r", "are read", byR],
     ["the tick", "are read", byTick],
+    ["the tick of the part", "are read", byPart],
     ["r", "could not be read", byR],
     ["the tick", "could not be read", byTick],
+    ["the tick of the part", "could not be read", byPart],
   ])("marks nothing by %s after a push while its rows %s", async (_, how, mark) => {
     const isFailing = how === "could not be read";
     const inner = vi.mocked(fetch).getMockImplementation()!;
@@ -829,9 +838,16 @@ describe("nothing is marked but what is shown now", () => {
     expect(rowsOf()).toEqual([]);
     if (isFailing) await within(section()).findByRole("button", { name: "Retry" });
     expect(sectionTick(SHARED).disabled).toBe(true);
+    const { scope, walk, steps } = walkViewNow()!;
+    const skipped = [steps[0]!.id];
+    act(() => patchWalk(scope, walk.conversation, { skipped }));
     mark();
     await settled();
     expect([writes, asked]).toEqual([[], []]);
+    // The reader is where they were, with what they passed over.
+    expect(useUi.getState().path).toBe(SHARED);
+    expect(shownStop()?.stop.id).toBe("one");
+    expect(walkSpotNow(walkViewNow()!).state.skipped).toEqual(skipped);
 
     const hunks = hunksAt(fileRows(RUNS, "shown"), 3);
     act(
@@ -944,6 +960,19 @@ describe("a file check that something still blocks", () => {
     const notice = useUi.getState().sinceNotice;
     expect(notice === null ? null : notice.from).toEqual(from);
   });
+
+  it("opens no notice for a stop that is marked from another one", async () => {
+    show("two");
+    const answer = holdNext("/reviewed");
+    const [one] = walkViewNow()!.walk.parts[0]!.stops;
+    act(() => {
+      setItemsReviewed(walkViewNow()!, [{ stop: one!, paths: [WHOLE] }], true);
+    });
+    await settled();
+    await act(async () => answer(blocked()));
+    await waitFor(() => expect(useUi.getState().toast?.action?.label).toBe("Undo"));
+    expect(useUi.getState().sinceNotice).toBeNull();
+  });
 });
 
 describe("a file that became another kind", () => {
@@ -971,11 +1000,21 @@ describe("a file that became another kind", () => {
   });
 });
 
-describe("the Undo offered for a part of a file", () => {
+describe.each([
+  ["a part of a file", "Marked widget.ts reviewed", () => toggleReviewed()],
+  [
+    "a part of a file with a whole one",
+    "Marked 2 files reviewed",
+    () => {
+      const view = walkViewNow()!;
+      setItemsReviewed(view, itemsOf(view.steps.filter(({ stop }) => stop.id === "one")), true);
+    },
+  ],
+])("the Undo offered for %s", (_, text, mark) => {
   const press = async (): Promise<(answer?: Response) => void> => {
     show("one");
     const answer = holdNext("/marks/batch");
-    act(() => toggleReviewed());
+    act(() => void mark());
     await settled();
     return answer;
   };
@@ -985,7 +1024,7 @@ describe("the Undo offered for a part of a file", () => {
     const answer = await press();
     expect(toastText()).toBeUndefined();
     answer();
-    await waitFor(() => expect(toastText()).toBe("Marked widget.ts reviewed"));
+    await waitFor(() => expect(toastText()).toBe(text));
   });
 
   it("is not offered in the tab of another PR", async () => {

@@ -168,6 +168,7 @@ describe("progress", () => {
       changed: 5,
       left: 1,
       isDone: false,
+      isSome: true,
     });
     const all = makeMarks({ "src/a.ts": { newLines: [1, 2, 3], oldLines: [7, 8] } });
     expect(progressOf(lines, { marks: all, isReviewed, isStillOpen }).isDone).toBe(true);
@@ -182,6 +183,7 @@ describe("progress", () => {
       changed: 0,
       left: 0,
       isDone: true,
+      isSome: false,
     });
   });
 
@@ -193,6 +195,7 @@ describe("progress", () => {
       changed: 1,
       left: 0,
       isDone: false,
+      isSome: true,
     });
     expect(progressOf(step!, { marks, isReviewed: () => true, isStillOpen }).isDone).toBe(true);
   });

@@ -1,11 +1,17 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
-import type { Walkthrough } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  SessionPayload,
+  WalkStop,
+  Walkthrough,
+} from "@purr/api-types";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { toggleReviewed } from "./actions.ts";
 import { incarnationOf } from "./api.ts";
 import { aiWalkthroughKey } from "./queries/keys.ts";
-import { diffKey, SNIPPET_CONTEXT } from "./queries.ts";
+import { diffKey, sessionKey, SNIPPET_CONTEXT } from "./queries.ts";
+import { EMPTY_FILE_FILTER } from "./lib/files.ts";
 import { queryClient } from "./queryClient.ts";
 import { diffOf, fileRows, hunksAt } from "./test/diffRows.ts";
 import { setFileFilterQuery, setPanelSection, useUi } from "./store.ts";
@@ -439,6 +445,189 @@ describe("a tick of the same edit in many places, whose names are not on the scr
   });
 });
 
+describe("the page and the list of a group", () => {
+  const names = Array.from(
+    { length: 130 },
+    (_, index) => `gen/f${String(index).padStart(3, "0")}.ts`,
+  );
+  const many = (kind: "same" | "rest"): Walkthrough =>
+    makeWalkthrough([walkPart("p", [TWO])], {
+      revs: WALK_REVS,
+      last: [
+        walkStop(
+          "many",
+          names.map((path) => ({ ...swapped(path), places: path === names[3] ? 1 : 2 })),
+          {
+            kind,
+            title: "Many files",
+            ...(kind === "same"
+              ? { places: 259, swaps: [{ from: "a", to: "b" }] }
+              : { rule: "Why." }),
+          },
+        ),
+      ],
+    });
+  const files = {
+    ...FILES,
+    ...Object.fromEntries(names.map((path) => [path, ["-1", "+1", " 3"]])),
+  };
+  const current = (): (string | undefined)[] =>
+    rows()
+      .filter((row) => row.endsWith("<"))
+      .map((row) => row.slice(4, -2));
+  const shown = (): (string | undefined)[] =>
+    [...page().querySelectorAll<HTMLElement>("[data-section-path]")].map(
+      (one) => one.dataset["sectionPath"],
+    );
+  const goToMany = async (kind: "same" | "rest"): Promise<WalkWorld> => {
+    const world = await start(many(kind), files);
+    open("Many files");
+    await walkSettled();
+    return world;
+  };
+
+  it("shows the whole first file, and says how many of the places are in it", async () => {
+    await goToMany("same");
+    // The one with the fewest places stands for them all.
+    expect(shown()).toEqual([names[3]]);
+    expect(page().textContent).toContain("1 of the 259 places is in this file.");
+    act(() => useUi.setState({ filter: { ...EMPTY_FILE_FILTER, query: "f00", regex: true } }));
+    expect(page().textContent).toContain("1 of the 19 places is in this file.");
+    act(() => useUi.setState({ filter: { ...EMPTY_FILE_FILTER, query: "f01", regex: true } }));
+    await walkSettled();
+    expect(page().textContent).toContain("2 of the 20 places are in this file.");
+    // The one the reader was at is hidden: the list, the page and the keys are of the new one.
+    expect(shown()).toEqual([names[10]]);
+    expect(whereabouts()).toBe(`many ${names[10]!}`);
+    expect(current()).toEqual(["f010.ts 2"]);
+  });
+
+  it("has the file the reader is at in the list, wherever it is", async () => {
+    await goToMany("same");
+    expect(rows().filter((row) => row.includes("] f"))).toHaveLength(100);
+    fireEvent.click(within(page()).getByRole("button", { name: "Show the other 258" }));
+    await walkSettled();
+    act(() => setPanelSection("main", names[120]!));
+    expect(current()).toEqual(["f120.ts 2"]);
+    expect(rows().filter((row) => row.includes("] f"))).toHaveLength(101);
+    fireEvent.click(within(page()).getByRole("button", { name: "Hide the other 258" }));
+    await walkSettled();
+    expect(whereabouts()).toBe(`many ${names[3]!}`);
+    expect(current()).toEqual(["f003.ts 2"]);
+  });
+
+  it("is at the stop while its files are not shown, and shows them for any one of them", async () => {
+    await goToMany("rest");
+    expect(shown()).toEqual([]);
+    expect(current()).toEqual(["Many files 260"]);
+    open("f000.ts");
+    await walkSettled();
+    expect(shown()).toHaveLength(130);
+    expect(current()).toEqual(["f000.ts 2"]);
+  });
+
+  it("goes to the start of a file that has no line", async () => {
+    const walk = makeWalkthrough([walkPart("p", [TWO])], {
+      revs: WALK_REVS,
+      last: [
+        walkStop(
+          "rest",
+          [swapped("src/s1.ts"), walkFile("bin/run.sh", [], [], { isLineless: true })],
+          {
+            kind: "rest",
+            title: "Put aside",
+          },
+        ),
+      ],
+    });
+    await start(walk);
+    open("Put aside");
+    await walkSettled();
+    open("run.sh");
+    await walkSettled();
+    expect(whereabouts()).toBe("rest bin/run.sh");
+    expect(useUi.getState().focusLine).toBeNull();
+  });
+});
+
+describe("a tick of what changed without lines", () => {
+  it("is of some of it once a file among them is reviewed", async () => {
+    const mixed = walkStop("mixed", [
+      walkFile("bin/run.sh", [], [], { isLineless: true }),
+      walkFile("src/b.ts", [[4, 4]], [[4, 4]]),
+    ]);
+    await start(makeWalkthrough([walkPart("p", [mixed])], { revs: WALK_REVS }));
+    fireEvent.click(tickOf("bin/run.sh"));
+    await walkSettled();
+    expect(rows()[0]).toMatch(/^\[-\] Stop mixed/);
+  });
+});
+
+describe("what is known of a walkthrough", () => {
+  it("is not of the next one on the same pull request", async () => {
+    await start();
+    open("Lockfiles");
+    await walkSettled();
+    fireEvent.click(within(page()).getByRole("button", { name: "Look" }));
+    await walkSettled();
+    expect(page().querySelector("[data-section-path]")).not.toBeNull();
+    act(() => replaceWalk({ ...WALK, conversation: "another" }));
+    await walkSettled();
+    expect(page().querySelector("[data-section-path]")).toBeNull();
+  });
+});
+
+describe("a way out", () => {
+  const gone = (walk: Walkthrough | null): void => {
+    const session = makeSession({ snapshotId: "snap-1" });
+    act(
+      () =>
+        void queryClient.setQueryData(
+          aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+          { revs: WALK_REVS, walkthrough: walk },
+        ),
+    );
+  };
+
+  it("leads to all files when the walkthrough is gone", async () => {
+    await start();
+    gone(null);
+    await walkSettled();
+    fireEvent.click(within(page()).getByRole("button", { name: "Show all files" }));
+    await walkSettled();
+    expect(whereabouts()).toMatch(/^files /);
+    expect(page().querySelectorAll("[data-section-path]").length).toBeGreaterThan(3);
+  });
+
+  it("leads back to the walkthrough when only the stop is gone", async () => {
+    await start();
+    gone(makeWalkthrough([walkPart("p", [TWO])], { revs: WALK_REVS }));
+    await walkSettled();
+    fireEvent.click(within(page()).getByRole("button", { name: "Back to the walkthrough" }));
+    await walkSettled();
+    expect(whereabouts()).toBe("two src/b.ts");
+  });
+
+  it("has no next stop when the filter hides them all", async () => {
+    await start();
+    act(() => setFileFilterQuery("nothing-has-this"));
+    await walkSettled();
+    expect(within(page()).queryByRole("button", { name: "Go to the next stop" })).toBeNull();
+    expect(within(page()).getByRole("button", { name: "Show all files" })).toBeDefined();
+  });
+
+  it("goes on from the last stop when the filter hides it", async () => {
+    await start(makeWalkthrough([walkPart("p", [ONE, TWO])], { revs: WALK_REVS }));
+    act(() => goToStop(1));
+    await walkSettled();
+    act(() => setFileFilterQuery("a.ts"));
+    await walkSettled();
+    fireEvent.click(within(page()).getByRole("button", { name: "Go to the next stop" }));
+    await walkSettled();
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+});
+
 describe("the bar of a walkthrough", () => {
   it("says where the reader is, what it marks and where that leads", async () => {
     await start();
@@ -595,55 +784,88 @@ describe("the path of a walkthrough", () => {
 });
 
 describe("what is still open since the last review", () => {
-  const group = (since: string, line: number) => ({
+  type Entry = ChangedSinceReviewEntry;
+  type Row = Entry["groups"][number]["viewRows"][number];
+  const added = (from: number, to = from): Row => ({ side: "RIGHT", start: from, end: to });
+  const group = (
+    since: string,
+    viewRows: Row[],
+    over: Partial<Entry["groups"][number]> = {},
+  ): Entry["groups"][number] => ({
     since: `since:${since}`,
     path: "src/a.ts",
     viewPath: "src/a.ts",
-    rows: [{ side: "RIGHT" as const, start: line, end: line }],
-    viewRows: [{ side: "RIGHT" as const, start: line, end: line }],
+    rows: viewRows,
+    viewRows,
+    ...over,
   });
-  const OPEN = walkStop("open", [walkFile("src/a.ts", [], [], { open: [] })], {
-    kind: "outstanding",
-    title: "Still open",
+  const entry = (groups: Entry["groups"], over: Partial<Entry> = {}): Entry => ({
+    path: "src/a.ts",
+    headPath: "src/a.ts",
+    status: "changed",
+    lines: groups
+      .flatMap(({ viewRows }) => viewRows)
+      .reduce((sum, one) => sum + one.end - one.start + 1, 0),
+    groups,
+    ...over,
   });
-  const show = async (): Promise<WalkWorld> => {
-    const summary = {
-      ...makeSession().summary,
-      changedSinceReview: [
-        {
-          path: "src/a.ts",
-          headPath: "src/a.ts",
-          status: "changed" as const,
-          lines: 2,
-          groups: [group("aaaa11", 4), group("bbbb22", 16)],
-        },
-      ],
-    };
-    const walk = makeWalkthrough([walkPart("p", [TWO])], { revs: WALK_REVS, last: [OPEN] });
-    const world = await start(walk, FILES, { session: { summary } });
-    for (const { since } of summary.changedSinceReview[0]!.groups) {
+  const outstanding = (...paths: string[]) =>
+    walkStop(
+      "open",
+      paths.map((path) => walkFile(path, [], [], { open: [] })),
+      { kind: "outstanding", title: "Still open" },
+    );
+  const TWO_GROUPS = entry([group("aaaa11", [added(4)]), group("bbbb22", [added(16)])]);
+
+  /** The change that a group is about has come. */
+  const readSnippets = (entries: readonly Entry[], files: Record<string, string[]>): void => {
+    for (const { since, viewPath } of entries.flatMap(({ groups }) => groups)) {
+      if (viewPath === null) continue;
       queryClient.setQueryData(
-        diffKey(fixtureRef, "snap-1", since, "src/a.ts", SNIPPET_CONTEXT, false),
-        diffOf("src/a.ts", hunksAt(fileRows(FILES["src/a.ts"]), 3)),
+        diffKey(fixtureRef, "snap-1", since, viewPath, SNIPPET_CONTEXT, false),
+        diffOf(viewPath, hunksAt(fileRows(files[viewPath]!), 3)),
       );
     }
+  };
+  const show = async (
+    entries: Entry[],
+    {
+      stops = [TWO],
+      last = [outstanding(...entries.map(({ headPath, path }) => headPath ?? path))],
+      files = FILES,
+      isRead = true,
+    }: {
+      stops?: WalkStop[];
+      last?: WalkStop[];
+      files?: Record<string, string[]>;
+      isRead?: boolean;
+    } = {},
+  ): Promise<WalkWorld> => {
+    const summary = { ...makeSession().summary, changedSinceReview: entries };
+    const walk = makeWalkthrough([walkPart("p", stops)], { revs: WALK_REVS, last });
+    const world = await start(walk, files, { session: { summary } });
+    if (isRead) act(() => readSnippets(entries, files));
     act(() => goToStop(1));
     await walkSettled();
     return world;
   };
+  const r = async (): Promise<void> => {
+    act(() => toggleReviewed());
+    await walkSettled();
+  };
+  const main = (): HTMLButtonElement =>
+    within(bar()).getAllByRole<HTMLButtonElement>("button").at(-1)!;
 
   it("is shown group by group, and r closes one at a time before it goes on", async () => {
-    const world = await show();
+    const world = await show([TWO_GROUPS]);
     expect(whereabouts()).toBe("open src/a.ts");
     expect(page().textContent).toContain("Reviewed at aaaa11");
     expect(page().textContent).toContain("Reviewed at bbbb22");
     expect(barText()).toContain("Mark the first of 2 in a.ts reviewed");
-    act(() => toggleReviewed());
-    await walkSettled();
+    await r();
     expect(whereabouts()).toBe("open src/a.ts");
     expect(barText()).toContain("Mark a.ts reviewed");
-    act(() => toggleReviewed());
-    await walkSettled();
+    await r();
     expect(world.writes()).toHaveLength(2);
     // The lines of the file in this pull request are as they were: only what a push did is seen.
     expect(world.marked()["src/a.ts"]).toBeUndefined();
@@ -651,7 +873,220 @@ describe("what is still open since the last review", () => {
   });
 
   it("is not marked from the list, where it is not shown", async () => {
-    await show();
+    await show([TWO_GROUPS]);
     expect(tickOf("Still open").disabled).toBe(true);
+  });
+
+  describe("marks the lines that the server names, and none beside them", () => {
+    // Four added lines in a row, of which a push changed the second.
+    const files = { ...FILES, "src/a.ts": [" 3", "+4", " 10", "+3", " 3"] };
+    const second = entry([group("aaaa11", [added(5)])]);
+    const exact = [
+      {
+        scope: "since:aaaa11",
+        changes: [{ path: "src/a.ts", side: "RIGHT", start: 5, end: 5, on: true }],
+      },
+    ];
+
+    it.each([
+      ["r", () => act(() => toggleReviewed())],
+      ["the tick", () => fireEvent.click(within(page()).getByRole("checkbox"))],
+      [
+        "the button of the lines",
+        () => fireEvent.click(within(page()).getByRole("button", { name: "Mark reviewed" })),
+      ],
+    ])("by %s", async (_, mark) => {
+      const world = await show([second], { files });
+      mark();
+      await walkSettled();
+      expect(world.bodies()).toMatchObject(exact);
+    });
+  });
+
+  it("marks nothing of lines that are not on the page yet", async () => {
+    const world = await show([TWO_GROUPS], { isRead: false });
+    expect(main().textContent).toContain("Mark ");
+    expect(main().disabled).toBe(true);
+    expect(within(page()).getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+    await r();
+    expect(world.bodies()).toEqual([]);
+    expect(whereabouts()).toBe("open src/a.ts");
+    act(() => readSnippets([TWO_GROUPS], FILES));
+    await walkSettled();
+    expect(main().disabled).toBe(false);
+  });
+
+  it.each([
+    ["the main button", main],
+    ["the tick", () => within(page()).getByRole<HTMLInputElement>("checkbox")],
+  ])("marks nothing by %s once something else is the first of what is open", async (_, control) => {
+    const world = await show([TWO_GROUPS]);
+    const now = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+    queryClient.setQueryData(sessionKey(fixtureRef), {
+      ...now,
+      summary: {
+        ...now.summary,
+        changedSinceReview: [{ ...TWO_GROUPS, groups: TWO_GROUPS.groups.toReversed() }],
+      },
+    });
+    fireEvent.click(control());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+  });
+
+  describe("in lines that no diff of today can show", () => {
+    const RENAMED = entry(
+      [
+        group("aaaa11", [], {
+          path: "src/old.ts",
+          viewPath: null,
+          rows: [{ side: "LEFT", start: 7, end: 7 }],
+        }),
+      ],
+      {
+        path: "src/old.ts",
+        headPath: "src/b.ts",
+        lines: 1,
+      },
+    );
+
+    it("is not done, says why, and leads to the rest of the file, whose check closes it", async () => {
+      const world = await show([RENAMED]);
+      expect(whereabouts()).toBe("open src/b.ts");
+      expect(page().textContent).toContain(
+        "The lines you reviewed are gone, and no diff of today shows them",
+      );
+      expect(page().textContent).toContain(
+        "This can be marked once the rest of the file is reviewed",
+      );
+      expect(barText()).toContain("Go on");
+      expect(rows().at(-1)).toBe("[ ] Still open <");
+      fireEvent.click(within(page()).getByRole("button", { name: "Go to the rest of b.ts" }));
+      await walkSettled();
+      expect(whereabouts()).toBe("two src/b.ts");
+      await r();
+      expect(whereabouts()).toBe("open src/b.ts");
+      expect(barText()).toContain("Mark b.ts reviewed");
+      await r();
+      expect(world.bodies().at(-1)).toMatchObject({ path: "src/b.ts", reviewed: true });
+      expect(page().textContent).toContain("Everything is reviewed");
+    });
+
+    it("can be opened as it was when it was reviewed", async () => {
+      await show([RENAMED]);
+      fireEvent.click(
+        within(page()).getByRole("button", { name: "Open the file as you reviewed it" }),
+      );
+      await walkSettled();
+      expect(useUi.getState().panels.panels).toContainEqual(
+        expect.objectContaining({ kind: "blob", path: "src/old.ts" }),
+      );
+    });
+
+    it("does not let the end say that everything is reviewed when the file is gone", async () => {
+      const gone = entry(
+        [
+          group("aaaa11", [], {
+            path: "src/gone.ts",
+            viewPath: null,
+            rows: [{ side: "LEFT", start: 7, end: 7 }],
+          }),
+        ],
+        {
+          path: "src/gone.ts",
+          headPath: null,
+          status: "removed",
+          lines: 1,
+        },
+      );
+      const world = await show([gone], { last: [outstanding("src/gone.ts")] });
+      act(() => goToStop(-1));
+      await walkSettled();
+      await r();
+      expect(whereabouts()).toBe("open src/gone.ts");
+      await r();
+      expect(world.writes()).toHaveLength(1);
+      const end = document.querySelector<HTMLElement>("[data-walk-end]")!;
+      expect(end.textContent).toContain("Everything else is reviewed");
+      expect(end.textContent).toContain("gone.ts");
+      fireEvent.click(within(end).getByRole("button", { name: "Look at gone.ts" }));
+      await walkSettled();
+      expect(whereabouts()).toBe("open src/gone.ts");
+    });
+  });
+
+  describe("in a file that only a check marks", () => {
+    const files = { ...FILES, "bin/run.sh": [" 3"] };
+    const renamed = entry([], {
+      path: "bin/run.sh",
+      headPath: "bin/run.sh",
+      lines: 0,
+      modeFrom: "100644",
+      headMode: "100755",
+    });
+    const both = { files, stops: [TWO, UNPLACED] };
+
+    it("says and shows both where its change is, and marks both", async () => {
+      const world = await show([renamed], both);
+      expect(whereabouts()).toBe("unplaced bin/run.sh");
+      expect(barText()).toContain("Mark run.sh reviewed, with what is still open in it");
+      expect(page().querySelector("[data-also-open]")?.textContent).toContain("Mode changed");
+      expect(page().textContent).toContain("Reviewed, with what is still open");
+      await r();
+      expect(world.bodies()).toMatchObject([{ path: "bin/run.sh", reviewed: true }]);
+      expect(rows().at(-1)).toContain("[x] Still open");
+    });
+
+    it("is left as it is by the tick of a part, that says so", async () => {
+      const world = await show([renamed], both);
+      fireEvent.click(tickOf("Stop two"));
+      await walkSettled();
+      act(() => goToStop(-1));
+      await walkSettled();
+      fireEvent.click(tickOf("Unplaced changes"));
+      await walkSettled();
+      const ask = screen.getByRole("group", { name: "Before you mark this" });
+      expect(ask.textContent).toContain("Something is still open since your review in run.sh");
+      expect(within(ask).queryByRole("button", { name: /^Mark/ })).toBeNull();
+      expect(world.bodies()).toHaveLength(1);
+      fireEvent.click(within(ask).getByRole("button", { name: "Go to run.sh" }));
+      await walkSettled();
+      expect(whereabouts()).toBe("unplaced bin/run.sh");
+    });
+
+    it("is marked by itself where it is still open, and leaves the change of the file", async () => {
+      const world = await show([renamed], both);
+      act(() => goToStop(1));
+      await walkSettled();
+      expect(whereabouts()).toBe("open bin/run.sh");
+      await r();
+      expect(world.bodies()).toMatchObject([{ names: [{ path: "bin/run.sh" }] }]);
+      expect(rows().find((row) => row.includes("Unplaced"))).toContain("[ ]");
+    });
+
+    it("says and shows the change of the file where only the check of it closes this", async () => {
+      const unlisted = entry(
+        [
+          group("aaaa11", [], {
+            path: "bin/run.sh",
+            viewPath: null,
+            rows: [{ side: "LEFT", start: 2, end: 2 }],
+          }),
+        ],
+        {
+          path: "bin/run.sh",
+          headPath: "bin/run.sh",
+          lines: 1,
+        },
+      );
+      const world = await show([unlisted], both);
+      act(() => goToStop(1));
+      await walkSettled();
+      expect(whereabouts()).toBe("open bin/run.sh");
+      expect(barText()).toContain("Mark run.sh reviewed, with its change in this pull request");
+      expect(page().textContent).toContain("also marks its own change in this pull request");
+      await r();
+      expect(world.bodies()).toMatchObject([{ path: "bin/run.sh", reviewed: true }]);
+    });
   });
 });

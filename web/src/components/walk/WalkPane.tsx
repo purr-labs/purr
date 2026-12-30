@@ -108,7 +108,7 @@ export const StopHead = ({
     if (first !== null) setPanelSection(pane, first);
   }, [first, pane]);
   const { swaps = [] } = stop;
-  if (!isGroup && swaps.length === 0) return null;
+  if (files.length === 0 || (!isGroup && swaps.length === 0)) return null;
 
   const all = placesOf(stop, files);
   const others = stop.kind === "rest" ? files.length : all.places - all.here;
