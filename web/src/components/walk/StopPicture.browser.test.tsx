@@ -178,6 +178,25 @@ describe("a picture that takes most of the page", () => {
       expect(await call("isLinkWhole", GUIDE)).toBe(true);
     });
 
+    it("folds the picture where a group has too many names over its code, until these are gone", async () => {
+      const names = ["reader", "writer", "queue"].map((one) => ({
+        from: `the_${one}_that_everyone_had_before_this_change`,
+        to: `the_${one}_that_everyone_has_from_now_on_instead`,
+      }));
+      const { parts } = withFirst(walk, [plain]);
+      const [part, ...others] = parts;
+      const [first, ...stops] = part!.stops;
+      const group = { ...first!, kind: "same" as const, places: 1, swaps: names };
+      const grouped = { ...walk, parts: [{ ...part!, stops: [group, ...stops] }, ...others] };
+      await open(grouped, { panel: 380, height: 660 });
+      expect(await now()).toMatchObject({ name: null, top: 0 });
+      expect(await call("wholeRows")).toBeGreaterThanOrEqual(3);
+      await call("goInto", null, 600);
+      await call("pressButton", "Show picture");
+      expect((await now()).name).toBe("Where it goes");
+      expect(await call("wholeRows")).toBeGreaterThanOrEqual(3);
+    });
+
     describe("with the choice of Rendered or Raw", () => {
       const panels = {
         active: "main",

@@ -191,6 +191,12 @@ const pathIn = ({ panels }: Pick<UiState, "panels">, panelId: string): string | 
 const isWithOpen = (walk: Walkthrough, stop: string): boolean =>
   stopsOf(walk).some(({ id, files }) => id === stop && files.some(({ isLineless }) => isLineless));
 
+/** What can be seen of what stands over the files of a stop, such as the names a group swaps. */
+const aboveFiles = (pane: HTMLElement): number => {
+  const head = pane.querySelector("[data-stop-head]")?.getBoundingClientRect();
+  return head === undefined ? 0 : Math.max(0, head.bottom - pane.getBoundingClientRect().top);
+};
+
 /** What there is over the code in a panel, for as much of it as the code can spare. */
 const roomIn = (
   header: HTMLElement,
@@ -203,7 +209,7 @@ const roomIn = (
   if (panel === 0) return ALL;
   const pane = header.parentElement?.querySelector<HTMLElement>("[data-diff-root]");
   const beside = (header.nextElementSibling?.clientHeight ?? 0) - (pane?.clientHeight ?? 0);
-  const most = panel - (pane ? beside + leastOfCode(pane, hasOpen) : 0);
+  const most = panel - (pane ? beside + aboveFiles(pane) + leastOfCode(pane, hasOpen) : 0);
   // By all that is in the header: it can be cut itself while this is measured.
   const border = header.offsetHeight - header.clientHeight;
   const around =
