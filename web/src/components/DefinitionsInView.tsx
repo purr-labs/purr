@@ -77,11 +77,27 @@ export const DefinitionsInView = ({
     if (!pane) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopWaiting: (() => void) | undefined;
+    // Rows come by themselves too: a diff that loads, a file opened in the
+    // pane, a chunk mounted. Rows a resize alone reveals wait for the next
+    // scroll: the reader's place needs the pane's one resize observer to itself.
+    const rows = new MutationObserver(() => lookSoon());
+    const watch = (): void => rows.observe(pane, { childList: true, subtree: true });
+    /** Does nothing more until the reader's hand is still: a scroll mounts rows all the time. */
+    const waitForStill = (): void => {
+      if (stopWaiting) return;
+      clearTimeout(timer);
+      timer = undefined;
+      rows.disconnect();
+      stopWaiting = onGestureIdle(() => {
+        stopWaiting = undefined;
+        watch();
+        lookSoon();
+      });
+    };
     const look = (): void => {
       timer = undefined;
       if (isGestureActive()) {
-        stopWaiting?.();
-        stopWaiting = onGestureIdle(look);
+        waitForStill();
         return;
       }
       const blocks = new Map<string, DefinitionsBlock>();
@@ -99,14 +115,11 @@ export const DefinitionsInView = ({
     };
     const onScroll = (): void => {
       queue.noteScroll();
-      lookSoon();
+      if (isGestureActive()) waitForStill();
+      else lookSoon();
     };
-    // Rows come by themselves too: a diff that loads, a file opened in the
-    // pane, a chunk mounted. Rows a resize alone reveals wait for the next
-    // scroll: the reader's place needs the pane's one resize observer to itself.
-    const rows = new MutationObserver(lookSoon);
-    rows.observe(pane, { childList: true, subtree: true });
     pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    watch();
     lookSoon();
     return () => {
       clearTimeout(timer);

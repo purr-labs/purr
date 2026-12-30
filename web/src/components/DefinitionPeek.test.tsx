@@ -2247,6 +2247,34 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(blocks()).toHaveLength(3);
     });
 
+    it("does not watch for rows during a scroll, and does again after it", async () => {
+      const calls: string[] = [];
+      const native = MutationObserver;
+      vi.stubGlobal(
+        "MutationObserver",
+        class extends native {
+          override observe(target: Node, options?: MutationObserverInit): void {
+            if (target instanceof Element && target.matches("[data-panel-id]")) calls.push("watch");
+            super.observe(target, options);
+          }
+          override disconnect(): void {
+            calls.push("stop");
+            super.disconnect();
+          }
+        },
+      );
+      show();
+      await settle();
+      expect(calls).toEqual(["watch"]);
+      for (let line = 20; line <= 100; line += 20) {
+        scrollTo(line);
+        await settle(50);
+      }
+      expect(calls).toEqual(["watch", "stop"]);
+      await settle();
+      expect(calls).toEqual(["watch", "stop", "watch"]);
+    });
+
     it("has one request under way at a time", async () => {
       const slow = Promise.withResolvers<Response>();
       answer = () => slow.promise;
