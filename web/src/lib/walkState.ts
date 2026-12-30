@@ -23,6 +23,8 @@ export interface WalkState {
   readonly skipped: readonly string[];
   /** The groups whose other files are on the page, by the id of their stop. */
   readonly opened: readonly string[];
+  /** The long excerpts that are on the page with all of their lines (`Excerpt.key`). */
+  readonly whole: readonly string[];
   /** The reader went past the last step. */
   readonly isAtEnd: boolean;
   /** What the reader asked to see; without it, the main lines of each file are lit. */
@@ -36,6 +38,7 @@ export const freshWalk = (conversation: string): WalkState => ({
   place: null,
   skipped: [],
   opened: [],
+  whole: [],
   isAtEnd: false,
   light: null,
 });

@@ -16,6 +16,7 @@ import {
   hasRowsOf,
   isLinelessIn,
   markOpen,
+  markOpenLines,
   openDiffNow,
   openFolderView,
   sayNotOnPage,
@@ -36,9 +37,11 @@ import { activePanelStop, type PanelLayout } from "./lib/panels.ts";
 import { countsForReview } from "./lib/reviewProgress.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import {
+  excerptsOf,
   isStillOpenIn,
   openEntries,
   openNextIn,
+  type Excerpt,
   type OpenNext,
   type SinceGroup,
 } from "./lib/stillOpen.ts";
@@ -294,7 +297,7 @@ const settledView = (): WalkView | null => {
   return walkViewNow();
 };
 
-/* ------------------------------------------------------------ the words of the bar */
+/* ------------------------------------------------------------ what a press would do */
 
 /** The groups of what is open in the file at `path` that some view of today shows. */
 const openGroups = ({ session, scope }: WalkView, path: string): SinceGroup[] =>
@@ -302,14 +305,22 @@ const openGroups = ({ session, scope }: WalkView, path: string): SinceGroup[] =>
     .flatMap(({ groups }) => groups)
     .filter(({ viewPath }) => viewPath !== null);
 
-const isOpenRead = (view: WalkView, path: string): boolean =>
-  openEntries(view.session, path, view.scope).length > 0 &&
-  openGroups(view, path).every((group) => openDiffNow(group) !== undefined);
+/** The excerpts of `group` on its page; none while its lines are not there. */
+const excerptsNow = ({ scope, walk }: WalkView, group: SinceGroup): Excerpt[] =>
+  excerptsOf(
+    openDiffNow(group),
+    group,
+    walkStateIn(useUi.getState(), scope, walk.conversation)?.whole ?? [],
+  );
+
+const cutIn = (view: WalkView, groups: readonly SinceGroup[]): Excerpt[] =>
+  groups.flatMap((group) => excerptsNow(view, group)).filter(({ isCut }) => isCut);
 
 /** What the next mark covers of what is open since the last review in the file at `path`. */
 export const openNextAt = (view: WalkView, path: string): OpenNext =>
   openNextIn(view.session, path, {
-    isRead: ({ group }) => openDiffNow(group) !== undefined,
+    isRead: ({ group }) => excerptsNow(view, group).length > 0,
+    isCut: ({ group }) => cutIn(view, [group]).length > 0,
     isLineless: stopsOf(view.walk).some((stop) => isLinelessIn(stop, path)),
   });
 
@@ -328,40 +339,138 @@ export const alsoOpenIn = (
 ): string[] =>
   paths.filter((path) => isLinelessIn(stop, path) && isStillOpenIn(view.session, path, view.scope));
 
+/**
+ * What a press on files of a stop would do now. The main button, `r`, every tick and what they say
+ * go by this, so that nothing is marked that was not on the page.
+ */
+export type Deed =
+  /** All of it is reviewed: a tick takes that back, the path goes on. */
+  | { does: "unmark" }
+  /** `open`: of what is still open, on its page. `withOpen`: files whose check closes that too. */
+  | {
+      does: "mark";
+      open: Extract<OpenNext, { kind: "check" | "one" }> | null;
+      withOpen: readonly string[];
+    }
+  /** `lines` are left off the page, with some of those to mark: they are shown first. */
+  | { does: "show"; lines: number; keys: readonly string[] }
+  /** Nothing, until its lines are on the page. */
+  | { does: "wait" }
+  /** Nothing here marks it. */
+  | { does: "none"; why: Extract<OpenNext, { kind: "none" }>["why"] };
+
+const showFirst = (cut: readonly Excerpt[]): Deed => ({
+  does: "show",
+  lines: cut.reduce((sum, { hidden }) => sum + hidden, 0),
+  keys: cut.map(({ key }) => key),
+});
+
+const deedOfOpen = (view: WalkView, path: string): Deed => {
+  const next = openNextAt(view, path);
+  if (next.kind === "unread") return { does: "wait" };
+  if (next.kind === "none") return { does: "none", why: next.why };
+  if (next.kind === "cut") {
+    return showFirst(
+      cutIn(
+        view,
+        next.items.map(({ group }) => group),
+      ),
+    );
+  }
+  return { does: "mark", open: next, withOpen: [] };
+};
+
+const hasRowsNow = ({ walk }: WalkView, items: readonly StopFiles[]): boolean =>
+  hasRowsOf({ walk, ws: modeOf(useUi.getState()) }, items);
+
+export const deedOf = (view: WalkView, stop: WalkStop, paths: readonly string[]): Deed => {
+  const files = stop.files.filter(({ path }) => paths.includes(path));
+  if (view.progressOf(files).isDone) return { does: "unmark" };
+  const [path] = paths;
+  if (stop.kind === "outstanding" && path !== undefined) return deedOfOpen(view, path);
+  const withOpen = alsoOpenIn(view, stop, paths);
+  const isRead = withOpen.every(
+    (one) =>
+      openEntries(view.session, one, view.scope).length > 0 &&
+      openGroups(view, one).every((group) => excerptsNow(view, group).length > 0),
+  );
+  if (!isRead) return { does: "wait" };
+  const cut = cutIn(
+    view,
+    withOpen.flatMap((one) => openGroups(view, one)),
+  );
+  if (cut.length > 0) return showFirst(cut);
+  return hasRowsNow(view, [{ stop, paths }])
+    ? { does: "mark", open: null, withOpen }
+    : { does: "wait" };
+};
+
+const NO_GROUPS: readonly SinceGroup[] = [];
+
+/** Draws again as what `deedOf` goes by comes: the rows, what is open, and how much of it is shown. */
+const useDeedInputs = (
+  view: WalkView | null,
+  stop: WalkStop | null,
+  paths: readonly string[],
+): void => {
+  const isActive = view !== null && stop !== null;
+  const open = !isActive ? [] : stop.kind === "outstanding" ? paths : alsoOpenIn(view, stop, paths);
+  useSnippetsRead(
+    view === null || open.length === 0 ? NO_GROUPS : open.flatMap((path) => openGroups(view, path)),
+  );
+  useUi((state) =>
+    view === null ? null : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
+  );
+  useSyncExternalStore(
+    subscribeReviewModels,
+    () => !isActive || hasRowsNow(view, [{ stop, paths }]),
+  );
+};
+
+/** `deedOf` for the page. */
+export const useDeed = (view: WalkView, stop: WalkStop, paths: readonly string[]): Deed => {
+  useDeedInputs(view, stop, paths);
+  return deedOf(view, stop, paths);
+};
+
+/** Why a tick is off, for one whose press would first have to show something. */
+export const whyOff = (deed: Deed): string | undefined =>
+  deed.does === "show"
+    ? `${moreLines(deed.lines)} of this ${deed.lines === 1 ? "is" : "are"} not shown yet. Show ${deed.lines === 1 ? "it" : "them"} first`
+    : undefined;
+
+const moreLines = (lines: number): string => `${String(lines)} more line${lines === 1 ? "" : "s"}`;
+
+/** Shows the excerpts `keys` with all of their lines. */
+export const showWhole = (view: WalkView, keys: readonly string[]): void => {
+  const { whole } = walkSpotNow(view).state;
+  patch(view, { whole: [...new Set([...whole, ...keys])] });
+};
+
+/* ------------------------------------------------------------ the words of the bar */
+
 /** What the main button says, does and leads to. */
 export interface StepGuide extends WalkGuide {
   /** False while something that it marks is not on the page. */
   readonly canMark: boolean;
 }
 
-/** Whether all that the main button marks of `step` is on the page, rows and what is open. */
-const isOnPage = (view: WalkView, step: WalkStep): boolean => {
+/** What the main button does with `step`; null for nothing but to go on. */
+const wordsOf = (view: WalkView, step: WalkStep, deed: Deed, mark: string): string | null => {
+  if (deed.does === "none") return null;
+  if (deed.does === "show") return `Show ${moreLines(deed.lines)}`;
   const { stop, path } = step;
-  if (stop.kind === "outstanding" && path !== null) {
-    return openNextAt(view, path).kind !== "unread";
-  }
   const paths = pathsOf(step);
-  return (
-    hasRowsOf({ walk: view.walk, ws: modeOf(useUi.getState()) }, [{ stop, paths }]) &&
-    alsoOpenIn(view, stop, paths).every((one) => isOpenRead(view, one))
-  );
-};
-
-/** What `step` marks where that is not just its files: null for nothing. */
-const markOf = (view: WalkView, step: WalkStep, mark: string): string | null => {
-  const { stop, path } = step;
   if (stop.kind !== "outstanding" || path === null) {
-    const open = alsoOpenIn(view, stop, pathsOf(step)).length;
+    const open = alsoOpenIn(view, stop, paths).length;
     if (open === 0) return mark;
-    const where = pathsOf(step).length === 1 ? "it" : `${String(open)} of them`;
-    return `${mark}, with what is still open in ${where}`;
+    return `${mark}, with what is still open in ${paths.length === 1 ? "it" : `${String(open)} of them`}`;
   }
-  const next = openNextAt(view, path);
-  if (next.kind === "none") return null;
-  if (next.kind === "one" && next.count > 1) {
+  const next = deed.does === "mark" ? deed.open : null;
+  if (next?.kind === "one" && next.count > 1) {
     return `Mark the first of ${String(next.count)} in ${baseName(path)} reviewed`;
   }
-  return next.kind === "check" && next.withFile
+  return next?.kind === "check" && next.withFile
     ? `${mark}, with its change in this pull request`
     : mark;
 };
@@ -369,30 +478,25 @@ const markOf = (view: WalkView, step: WalkStep, mark: string): string | null => 
 export const guideAt = (view: WalkView, { state, step }: WalkSpot): StepGuide | null => {
   if (step === null) return null;
   const guide = guideOf(view.walk, view.steps, step, view.isDone, new Set(state.skipped));
-  return guide.mark === null
-    ? { ...guide, canMark: true }
-    : { ...guide, mark: markOf(view, step, guide.mark), canMark: isOnPage(view, step) };
+  if (guide.mark === null) return { ...guide, canMark: true };
+  const deed = deedOf(view, step.stop, pathsOf(step));
+  return {
+    ...guide,
+    mark: wordsOf(view, step, deed, guide.mark),
+    canMark: deed.does !== "wait",
+  };
 };
-
-const NO_GROUPS: readonly SinceGroup[] = [];
 
 /** `guideAt` for the page, drawn again as the rows and what is open come. */
 export const useGuide = (view: WalkView, spot: WalkSpot): StepGuide | null => {
   const { step } = spot;
-  useSnippetsRead(
-    step === null
-      ? NO_GROUPS
-      : step.stop.kind === "outstanding"
-        ? pathsOf(step).flatMap((path) => openGroups(view, path))
-        : alsoOpenIn(view, step.stop, pathsOf(step)).flatMap((path) => openGroups(view, path)),
-  );
-  useSyncExternalStore(subscribeReviewModels, () => step === null || isOnPage(view, step));
+  useDeedInputs(view, step?.stop ?? null, step === null ? [] : pathsOf(step));
   return guideAt(view, spot);
 };
 
 /**
- * What a control marks, as it was drawn: a press that comes once something else would be marked is
- * not for that.
+ * What a control says it does, as it was drawn: a press that comes once it would do something else
+ * is not for that.
  */
 export interface Said {
   readonly walk: Walkthrough;
@@ -409,35 +513,56 @@ const saidNow = (view: WalkView, what: unknown): Said => ({
   what: JSON.stringify(what),
 });
 
-/** What the main button marks at `spot`: the step, its files, and what its words are about. */
+/** What the main button does at `spot`: with which step and files, and in which words. */
 export const saidAt = (view: WalkView, spot: WalkSpot): Said => {
   const { step } = spot;
   return saidNow(view, [
     step?.id,
     step === null ? markableFile(view) : pathsOf(step),
     guideAt(view, spot)?.mark,
-    step?.stop.kind === "outstanding" && step.path !== null ? openNextAt(view, step.path) : null,
+    step === null ? null : deedOf(view, step.stop, pathsOf(step)),
   ]);
 };
 
-/** What the tick of the file at `path` marks on the page of `stop`. */
+/** What the tick of the file at `path` does on the page of `stop`. */
 export const saidOfFile = (view: WalkView, stop: WalkStop, path: string): Said =>
-  saidNow(view, [
-    stop.id,
-    path,
-    stop.kind === "outstanding" ? openNextAt(view, path) : alsoOpenIn(view, stop, [path]),
-  ]);
+  saidNow(view, [stop.id, path, deedOf(view, stop, [path])]);
 
-/** `openNextAt` for the page, drawn again as the lines it is about come. */
-export const useOpenNext = (view: WalkView, path: string): OpenNext => {
-  useSnippetsRead(openGroups(view, path));
-  return openNextAt(view, path);
+/** What a tick of `items` is of, and whether it marks them or takes that back. */
+export const saidOfItems = (view: WalkView, items: readonly StopFiles[]): Said =>
+  saidNow(view, [items.map(({ stop, paths }) => [stop.id, paths]), isAllDone(view, items)]);
+
+const isAllDone = (view: WalkView, items: readonly StopFiles[]): boolean =>
+  view.progressOf(
+    items.flatMap(({ stop, paths }) => stop.files.filter(({ path }) => paths.includes(path))),
+  ).isDone;
+
+/** The excerpt `key` of `group` as it is now: what is open can have become less since it was drawn. */
+const openExcerpt = (
+  view: WalkView,
+  { since, viewPath }: SinceGroup,
+  key: string,
+): { group: SinceGroup; excerpt: Excerpt } | null => {
+  const group = view.session.summary.changedSinceReview
+    .flatMap(({ groups }) => groups)
+    .find((one) => one.since === since && one.viewPath === viewPath);
+  const excerpt = group && excerptsNow(view, group).find((one) => one.key === key);
+  return group === undefined || excerpt === undefined ? null : { group, excerpt };
 };
 
-/** Whether what is open in `path` is on the page too, where only a check of the file marks both. */
-export const useIsOpenRead = (view: WalkView | null, path: string, isAsked: boolean): boolean => {
-  useSnippetsRead(view === null || !isAsked ? NO_GROUPS : openGroups(view, path));
-  return !isAsked || (view !== null && isOpenRead(view, path));
+/** What the button of an excerpt marks: its lines of the group, once all of them are shown. */
+export const saidOfExcerpt = (view: WalkView, group: SinceGroup, key: string): Said => {
+  const now = openExcerpt(view, group, key);
+  return saidNow(view, [key, now?.group.viewRows, now?.excerpt.isCut]);
+};
+
+export const markExcerpt = (group: SinceGroup, key: string, said: Said): void => {
+  const view = walkViewNow();
+  const now = view === null ? null : openExcerpt(view, group, key);
+  if (view === null || now === null || now.excerpt.isCut) return;
+  if (isSaid(said, saidOfExcerpt(view, group, key))) {
+    void markOpenLines(now.group, now.excerpt.hunk);
+  }
 };
 
 /* ------------------------------------------------------------ going along the path */
@@ -663,6 +788,23 @@ export const setItemsReviewed = (
   return true;
 };
 
+/**
+ * The tick of `items`, which does what it said when it was drawn, or nothing. What the reader is to
+ * be told before that goes to `ask`.
+ */
+export const tickItems = (
+  items: readonly StopFiles[],
+  said: Said,
+  ask: (said: Said) => void,
+): void => {
+  const view = walkViewNow();
+  if (view === null || !isSaid(said, saidOfItems(view, items))) return;
+  const isMark = !isAllDone(view, items);
+  const plan = planFor(view, items);
+  if (isMark && isToBeTold(plan)) ask(saidOfPlan(view, plan));
+  else setItemsReviewed(view, items, isMark);
+};
+
 /** What a tick away from the page would mark, and what of it the reader has to be told first. */
 export interface MarkPlan {
   readonly items: readonly StopFiles[];
@@ -680,7 +822,8 @@ export const planFor = (view: WalkView, wanted: readonly StopFiles[]): MarkPlan 
   const leftOut: StopFiles[] = [];
   const items = wanted.flatMap(({ stop, paths }) => {
     const both = alsoOpenIn(view, stop, paths);
-    const isSeen = (path: string): boolean => stop.id === onPage && isOpenRead(view, path);
+    const isSeen = (path: string): boolean =>
+      stop.id === onPage && deedOf(view, stop, [path]).does === "mark";
     const out = both.filter((path) => !isSeen(path));
     withOpen.push(...both.filter(isSeen));
     if (out.length > 0) leftOut.push({ stop, paths: out });
@@ -725,23 +868,18 @@ const markAndGoOn = async (
   step: WalkStep,
   panelId?: string,
 ): Promise<void> => {
-  if (step.stop.kind !== "outstanding" || step.path === null) {
-    const withOpen = alsoOpenIn(view, step.stop, pathsOf(step));
-    if (!withOpen.every((path) => isOpenRead(view, path))) sayNotOnPage();
-    else if (setItemsReviewed(view, itemsOf([step]), true, { withOpen, panelId })) goOn(view, spot);
-    return;
-  }
-  const next = openNextAt(view, step.path);
-  if (next.kind === "unread") {
-    sayNotOnPage();
-    return;
-  }
-  if (next.kind === "none") {
-    goOn(view, spot);
+  const deed = deedOf(view, step.stop, pathsOf(step));
+  if (deed.does === "wait") sayNotOnPage();
+  if (deed.does === "show") showWhole(view, deed.keys);
+  if (deed.does === "none" || deed.does === "unmark") goOn(view, spot);
+  if (deed.does !== "mark") return;
+  const { open, withOpen } = deed;
+  if (open === null || step.path === null) {
+    if (setItemsReviewed(view, itemsOf([step]), true, { withOpen, panelId })) goOn(view, spot);
     return;
   }
   // What is open is closed one thing at a time, and only the server says when none is left.
-  await markOpen(step.path, next);
+  await markOpen(step.path, open);
   const now = walkViewNow();
   const after = now === null ? null : walkSpotNow(now);
   if (now !== null && after?.step?.id === step.id && now.isDone(after.step)) goOn(now, after);
@@ -751,8 +889,7 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
   if (spot.isAtEnd) return;
   const { step } = spot;
   if (step !== null) {
-    if (view.isDone(step)) goOn(view, spot);
-    else void markAndGoOn(view, spot, step);
+    void markAndGoOn(view, spot, step);
     return;
   }
   if (!spot.isOnStop) {
@@ -807,9 +944,12 @@ export const tickFile = (
   if (view === null || !isStopStillShown({ walk, ws })) return;
   if (!isSaid(said, saidOfFile(view, stop, path))) return;
   const step = view.steps.find((one) => one.stop.id === stop.id && pathsOf(one).includes(path));
-  if (step === undefined) return;
-  if (!reviewed || step.path === null) {
-    const withOpen = alsoOpenIn(view, step.stop, [path]).filter((one) => isOpenRead(view, one));
+  const deed = deedOf(view, stop, [path]);
+  if (deed.does === "wait") sayNotOnPage();
+  // The tick can be turned round under the hand: it is for what it said, not for the other.
+  if (step === undefined || deed.does !== (reviewed ? "mark" : "unmark")) return;
+  if (deed.does !== "mark" || step.path === null) {
+    const withOpen = deed.does === "mark" ? deed.withOpen : [];
     setItemsReviewed(view, [{ stop: step.stop, paths: [path] }], reviewed, { withOpen, panelId });
     return;
   }

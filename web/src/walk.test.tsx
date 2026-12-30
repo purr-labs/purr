@@ -406,6 +406,45 @@ describe("a press", () => {
   );
 });
 
+describe("a tick that is turned round while it is pressed", () => {
+  const inList = (): HTMLElement => tickOf("Stop two");
+  const onPage = (): HTMLElement => within(page()).getByRole("checkbox", { name: "Reviewed" });
+
+  it.each([
+    ["of the list", "marks", true, inList],
+    ["of the list", "takes back", false, inList],
+    ["of the file", "marks", true, onPage],
+    ["of the file", "takes back", false, onPage],
+  ])("%s that %s does not do the other", async (_, __, isMark, tick) => {
+    const world = await start();
+    act(() => goToStop(1));
+    if (!isMark) act(() => world.checkElsewhere(["src/b.ts"], true));
+    await walkSettled();
+    // Drawn again in the middle of a press.
+    fireEvent.pointerDown(tick());
+    act(() => world.checkElsewhere(["src/b.ts"], isMark));
+    await walkSettled();
+    fireEvent.click(tick());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    // Not drawn again yet.
+    act(() => world.checkElsewhere(["src/b.ts"], !isMark));
+    await walkSettled();
+    const drawn = tick();
+    world.checkElsewhere(["src/b.ts"], isMark);
+    fireEvent.click(drawn);
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    // The next press is for what the tick says by then.
+    fireEvent.pointerDown(tick());
+    fireEvent.click(tick());
+    await walkSettled();
+    expect(world.writes()).toEqual([
+      isMark ? { on: [], off: ["src/b.ts"] } : { on: ["src/b.ts"], off: [] },
+    ]);
+  });
+});
+
 describe("a tick of the same edit in many places, whose names are not on the screen", () => {
   const ask = (): HTMLElement | null =>
     screen.queryByRole("group", { name: "Before you mark this" });
@@ -465,6 +504,17 @@ describe("a tick of the same edit in many places, whose names are not on the scr
     fireEvent.click(mark);
     await walkSettled();
     expect(world.bodies()).toEqual([]);
+    expect(ask()).toBeNull();
+  });
+
+  it("does not ask again by itself once the filter has shown all of them again", async () => {
+    await start();
+    fireEvent.click(tickOf("Part q"));
+    expect(ask()).not.toBeNull();
+    act(() => setFileFilterQuery("!s1.ts"));
+    expect(ask()).toBeNull();
+    act(() => setFileFilterQuery(""));
+    await walkSettled();
     expect(ask()).toBeNull();
   });
 
@@ -1016,6 +1066,76 @@ describe("what is still open since the last review", () => {
     fireEvent.click(control());
     await walkSettled();
     expect(world.bodies()).toEqual([]);
+  });
+
+  describe("in more lines than the page begins with", () => {
+    const long = (count: number): Record<string, string[]> => ({
+      ...FILES,
+      "src/a.ts": [`+${String(count)}`],
+    });
+    const openLines = (to: number, over: Partial<Entry> = {}): Entry =>
+      entry([group("aaaa11", [added(1, to)])], over);
+    const tick = (): HTMLInputElement => within(page()).getByRole<HTMLInputElement>("checkbox");
+    const markLines = (): HTMLButtonElement =>
+      within(page()).getByRole<HTMLButtonElement>("button", { name: "Mark reviewed" });
+    const why = "2 more lines of this are not shown yet. Show them first";
+
+    it.each([
+      ["r", () => act(() => toggleReviewed())],
+      ["the main button", () => fireEvent.click(main())],
+    ])("shows the others by %s before it marks any", async (_, go) => {
+      const world = await show([openLines(801)], { files: long(802) });
+      expect(main().textContent).toBe("Show 2 more lines r");
+      expect(tick().disabled).toBe(true);
+      expect(tick().closest("label")!.title).toBe(why);
+      expect(markLines().disabled).toBe(true);
+      expect(markLines().title).toBe(why);
+      go();
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      expect(whereabouts()).toBe("open src/a.ts");
+      expect(page().textContent).not.toContain("more line");
+      expect(main().textContent).toContain("Mark a.ts reviewed");
+      expect(tick().disabled).toBe(false);
+      expect(markLines().disabled).toBe(false);
+      go();
+      await walkSettled();
+      expect(world.bodies()).toMatchObject([
+        {
+          scope: "since:aaaa11",
+          changes: [{ path: "src/a.ts", side: "RIGHT", start: 1, end: 801, on: true }],
+        },
+      ]);
+      expect(world.bodies()[0]!.changes).toHaveLength(1);
+    });
+
+    it("marks at once when only lines are left off that it is not of", async () => {
+      const world = await show([openLines(800)], { files: long(802) });
+      expect(page().textContent).toContain("Show 2 more lines of this change");
+      expect(main().textContent).toContain("Mark a.ts reviewed");
+      await r();
+      expect(world.bodies()).toHaveLength(1);
+    });
+
+    it("shows them before a check of the file closes them with its own change", async () => {
+      const both = walkStop("mode", [walkFile("src/a.ts", [], [], { isLineless: true })], {
+        kind: "unplaced",
+        title: "Unplaced changes",
+      });
+      const world = await show([openLines(801)], {
+        files: long(802),
+        stops: [TWO, both],
+      });
+      expect(whereabouts()).toBe("mode src/a.ts");
+      expect(main().textContent).toBe("Show 2 more lines r");
+      expect(tick().disabled).toBe(true);
+      expect(tickOf("Unplaced changes").disabled).toBe(true);
+      await r();
+      expect(world.bodies()).toEqual([]);
+      expect(tick().disabled).toBe(false);
+      expect(tickOf("Unplaced changes").disabled).toBe(false);
+      expect(main().textContent).toContain("with what is still open in it");
+    });
   });
 
   it("goes with the reader who scrolls, also when r is faster", async () => {

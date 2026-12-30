@@ -63,15 +63,15 @@ import { usePress } from "../lib/usePress.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { baseName } from "../lib/fileName.ts";
-import { coverageOf, foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
-import { filesProgress, stopsOf } from "../lib/walkPath.ts";
+import { foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
+import { isStillOpenIn } from "../lib/stillOpen.ts";
+import { stopsOf } from "../lib/walkPath.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import {
   diffKey,
   useDiffArrivals,
   useDiffShapes,
-  useMarks,
   useMoves,
   useMovedSinceReview,
   useReview,
@@ -95,9 +95,10 @@ import {
   openSteps,
   saidOfFile,
   tickFile,
-  useIsOpenRead,
+  useDeed,
   useWalkView,
-  type Said,
+  whyOff,
+  type WalkView,
 } from "../walk.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -216,47 +217,49 @@ const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
 // Where the page is narrow the name of the file needs the room, and the lines below say it.
 const withOpenClass = css({ "@media (max-width: 1200px)": { display: "none" } });
 
-const isSaidAlike = (one: Said | null, other: Said | null): boolean =>
-  one === other || (one !== null && other !== null && isSaid(one, other));
+interface StopReviewedProps {
+  at: DocumentStop;
+  part: WalkFile;
+  isWithOpen: boolean;
+  panelId?: string;
+}
 
 /** The tick of a file's section in a stop: it is of the stop's lines of the file only. */
-const StopReviewed = ({
-  at,
-  file,
-  part,
-  panelId,
-}: {
-  at: DocumentStop;
-  file: FileView;
-  part: WalkFile;
-  panelId?: string;
-}): ReactNode => {
-  const marks = useMarks(useUi((state) => state.scope)).data;
-  const { isDone, isSome } = filesProgress([part], coverageOf(file, marks));
-  const isShowingRows = useIsShowingRowsOf(at, file.path, panelId);
+const StopReviewed = (props: StopReviewedProps): ReactNode => {
   const view = useWalkView()?.view ?? null;
-  // Only a check marks one that changed without lines, and that closes what is open in it as well.
-  const isWithOpen = (file.coverage?.outstanding ?? 0) > 0 && isLinelessIn(at.stop, file.path);
-  const isOpenRead = useIsOpenRead(view, file.path, isWithOpen);
-  const said = view === null ? null : saidOfFile(view, at.stop, file.path);
-  const { props, isAsSaid } = usePress(said, isSaidAlike);
+  return view === null ? null : <StopReviewedIn view={view} {...props} />;
+};
+
+const StopReviewedIn = ({
+  view,
+  at,
+  part,
+  isWithOpen,
+  panelId,
+}: StopReviewedProps & { view: WalkView }): ReactNode => {
+  const { path } = part;
+  const { isDone, isSome } = view.progressOf([part]);
+  const isShowingRows = useIsShowingRowsOf(at, path, panelId);
+  const deed = useDeed(view, at.stop, [path]);
+  const said = saidOfFile(view, at.stop, path);
+  const { props, isAsSaid } = usePress(said, isSaid);
+  const canPress = deed.does === "mark" || deed.does === "unmark";
   return (
-    <label className={reviewedToggleClass} {...props}>
+    <label className={reviewedToggleClass} title={whyOff(deed)} {...props}>
       <input
         type="checkbox"
         checked={isDone}
-        disabled={!at.isCurrent || !isShowingRows || (!isDone && !isOpenRead)}
+        disabled={!at.isCurrent || !isShowingRows || !canPress}
         ref={(input) => {
           if (input) input.indeterminate = isSome;
         }}
-        onChange={(event) => {
-          if (said === null || !isAsSaid()) return;
-          tickFile(at, file.path, event.target.checked, { said, panelId });
+        onChange={() => {
+          if (isAsSaid()) tickFile(at, path, !isDone, { said, panelId });
         }}
       />
       <span>
         Reviewed
-        {isWithOpen && !isDone && <span className={withOpenClass}>, with what is still open</span>}
+        {isWithOpen && <span className={withOpenClass}>, with what is still open</span>}
       </span>
     </label>
   );
@@ -297,6 +300,7 @@ const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
   hasRows,
+  isWithOpen,
   onToggle,
   panelId,
 }: {
@@ -304,6 +308,8 @@ const SectionHeader = memo(function SectionHeader({
   collapsed: boolean;
   /** Its diff is on the page, not a placeholder or a bar that loads it. */
   hasRows: boolean;
+  /** Its tick closes what is still open in it as well. */
+  isWithOpen: boolean;
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
@@ -396,7 +402,7 @@ const SectionHeader = memo(function SectionHeader({
       {!countsForReview(file) ? (
         <NothingToReview />
       ) : at !== null && part !== null ? (
-        <StopReviewed at={at} file={file} part={part} panelId={panelId} />
+        <StopReviewed at={at} part={part} isWithOpen={isWithOpen} panelId={panelId} />
       ) : (
         <label className={reviewedToggleClass}>
           <input
@@ -943,7 +949,9 @@ const FolderDiffSections = memo(function FolderDiffSections({
 
   // Which files are collapsed is about the stop they were collapsed in: the next one can have other
   // lines of the same file.
-  const stop = useContext(WalkStopContext)?.stop.id;
+  const at = useContext(WalkStopContext);
+  const scope = useUi((state) => state.scope);
+  const stop = at?.stop.id;
   const [collapsedIn, setCollapsedIn] = useState(stop);
   if (collapsedIn !== stop) {
     setCollapsedIn(stop);
@@ -1138,6 +1146,11 @@ const FolderDiffSections = memo(function FolderDiffSections({
             key={`${document}\0${file.path}`}
             file={file}
             collapsed={collapsed.has(file.path)}
+            isWithOpen={
+              at !== null &&
+              isLinelessIn(at.stop, file.path) &&
+              isStillOpenIn(session, file.path, scope)
+            }
             mounted={near.has(file.path) || pinned.has(file.path)}
             isActive={activePath === file.path}
             placeholderHeight={height}
@@ -1254,6 +1267,7 @@ const BLOCK_OPTIONS = { kind: "block" } as const;
 const FileSection = memo(function FileSection({
   file,
   collapsed,
+  isWithOpen,
   mounted,
   isActive,
   placeholderHeight,
@@ -1268,6 +1282,8 @@ const FileSection = memo(function FileSection({
 }: {
   file: FileView;
   collapsed: boolean;
+  /** In a stop: only a check marks it, which closes what is still open in it as well. */
+  isWithOpen: boolean;
   /** In the near set, or pinned — i.e. renders a real `FileDiffBody`. */
   mounted: boolean;
   /** This document's active section (drives the header's accent). */
@@ -1342,11 +1358,12 @@ const FileSection = memo(function FileSection({
           file={file}
           collapsed={collapsed}
           hasRows={mounted && !gated && !collapsed}
+          isWithOpen={isWithOpen}
           onToggle={onToggle}
           panelId={panelId}
         />
       </FileTop>
-      {at !== null && !collapsed && <AlsoOpen path={path} />}
+      {isWithOpen && !collapsed && <AlsoOpen path={path} />}
       {collapsed ? null : (
         <div className="file-section-body" ref={bodyRef}>
           {mounted ? (

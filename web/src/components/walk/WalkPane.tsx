@@ -5,7 +5,6 @@ import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } f
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
-import { isLinelessIn } from "../../actions.ts";
 import { baseName } from "../../lib/fileName.ts";
 import { compilePathFilter } from "../../lib/files.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
@@ -29,9 +28,10 @@ import {
   showAllFiles,
   showLines,
   tickFile,
-  useOpenNext,
+  useDeed,
   useWalkSpot,
   useWalkView,
+  whyOff,
   type WalkView,
 } from "../../walk.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
@@ -529,21 +529,21 @@ const OpenTick = ({
   file: WalkFile;
 }): ReactNode => {
   const { isDone } = view.progressOf([file]);
-  const next = useOpenNext(view, file.path);
+  const deed = useDeed(view, at.stop, [file.path]);
   const said = saidOfFile(view, at.stop, file.path);
   const { props, isAsSaid } = usePress(said, isSaid);
-  const canMark = next.kind === "check" || next.kind === "one";
+  const next = deed.does === "mark" ? deed.open : null;
   return (
-    <label className={openTickClass} {...props}>
+    <label className={openTickClass} title={whyOff(deed)} {...props}>
       <input
         type="checkbox"
         checked={isDone}
-        disabled={isDone || !at.isCurrent || !canMark}
+        disabled={isDone || !at.isCurrent || next === null}
         onChange={() => {
           if (isAsSaid()) tickFile(at, file.path, true, { said });
         }}
       />
-      {next.kind === "one" && next.count > 1
+      {next?.kind === "one" && next.count > 1
         ? `Reviewed the first of ${String(next.count)}`
         : "Reviewed"}
     </label>
@@ -568,8 +568,8 @@ const OpenEnd = ({
   at: DocumentStop;
   path: string;
 }): ReactNode => {
-  const next = useOpenNext(view, path);
-  if (next.kind === "check" && next.withFile) {
+  const deed = useDeed(view, at.stop, [path]);
+  if (deed.does === "mark" && deed.open?.kind === "check" && deed.open.withFile) {
     return (
       <div className={openEndClass}>
         <p>Marking this file reviewed also marks its own change in this pull request:</p>
@@ -580,7 +580,7 @@ const OpenEnd = ({
       </div>
     );
   }
-  if (next.kind !== "none") return null;
+  if (deed.does !== "none") return null;
   const rest = view.steps.filter(
     (step) =>
       step.stop.id !== at.stop.id &&
@@ -590,11 +590,11 @@ const OpenEnd = ({
   return (
     <div className={openEndClass}>
       <Text tone="muted">
-        {next.why === "no-file"
+        {deed.why === "no-file"
           ? "This file is not in the pull request any more, so there is nothing here to mark."
           : "This can be marked once the rest of the file is reviewed."}
       </Text>
-      {next.why === "lines-left" && rest[0] !== undefined && (
+      {deed.why === "lines-left" && rest[0] !== undefined && (
         <Button
           size="sm"
           onClick={() => openSteps(({ id }) => rest.some((step) => step.id === id))}
@@ -624,13 +624,8 @@ const OpenOf = ({ path }: { path: string }): ReactNode => {
 
 /** What is still open in a file that only a check marks: over its change, as the check is of both. */
 export const AlsoOpen = ({ path }: { path: string }): ReactNode => {
-  const at = useContext(WalkStopContext);
-  const session = useConsumerSession();
-  const scope = useUi((state) => state.scope);
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, BLOCK);
-  if (at === null || !isLinelessIn(at.stop, path) || !isStillOpenIn(session, path, scope))
-    return null;
   return (
     <div ref={ref} className={`${openFileClass} ${openBodyClass}`}>
       <OpenOf path={path} />

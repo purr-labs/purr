@@ -1,8 +1,10 @@
 import type { ChangedSinceReviewEntry, DiffHunk } from "@purr/api-types";
 import { describe, expect, it } from "vitest";
 
+import { diffOf } from "../test/diffRows.ts";
 import { makeFile, makeSession } from "../test/fixtures.tsx";
 import {
+  excerptsOf,
   hunksOfGroup,
   isStillOpenIn,
   openChanges,
@@ -98,6 +100,13 @@ describe("what is still open in a file", () => {
       expect(openNextIn(sessionOf([entry()], WHOLE), "a.ts", unread)).toEqual({ kind: "unread" });
     });
 
+    it("is none while the page has only a part of those lines", () => {
+      const cut = { ...read, isCut: () => true };
+      const items = [{ kind: "lines", group: group(), viewPath: "a.ts" }];
+      expect(openNextIn(sessionOf([entry()]), "a.ts", cut)).toEqual({ kind: "cut", items });
+      expect(openNextIn(sessionOf([entry()], WHOLE), "a.ts", cut)).toEqual({ kind: "cut", items });
+    });
+
     it("leaves the change that another stop has of the file for last, and says it has it", () => {
       const both = { ...read, isLineless: true };
       expect(openNextIn(sessionOf([entry()], WHOLE), "a.ts", both).kind).toBe("one");
@@ -132,6 +141,30 @@ describe("what is still open in a file", () => {
       expect(openEntries(session, "a.ts", scope)).toEqual([]);
       expect(isStillOpenIn(session, "a.ts", scope)).toBe(false);
     }
+  });
+
+  describe("the excerpt of a long change", () => {
+    const lines = Array.from({ length: 1000 }, (_, index) => ({
+      type: "add" as const,
+      oldNumber: null,
+      newNumber: index + 1,
+      text: "",
+    }));
+    const diff = diffOf("a.ts", [{ header: "@@", oldStart: 0, newStart: 1, lines }]);
+    const of = (start: number, end: number, whole: string[] = []) =>
+      excerptsOf(diff, group({ viewRows: [{ side: "RIGHT", start, end }] }), whole)[0]!;
+
+    it("is cut only when a line that is marked is left off, not for those around it", () => {
+      expect(of(1, 800)).toMatchObject({ hidden: 3, isCut: false });
+      expect(of(1, 801)).toMatchObject({ hidden: 4, isCut: true });
+      // It begins close to its first line.
+      expect(of(101, 897)).toMatchObject({ hidden: 3, isCut: false });
+      expect(of(101, 897).lines[0]!.newNumber).toBe(98);
+    });
+
+    it("has all of them once they were asked for", () => {
+      expect(of(1, 801, [of(1, 801).key])).toMatchObject({ hidden: 0, isCut: false });
+    });
   });
 
   it("is marked by the changed lines the server named, and none beside them", () => {

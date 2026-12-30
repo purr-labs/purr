@@ -1,11 +1,12 @@
 // The sidebar of a walkthrough: its parts, the stops of the one the reader is in, and the files of
 // that stop. A click is a jump, a tick marks all of what it stands for in one go.
 import type { WalkFile } from "@purr/api-types";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow, Segmented } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
+import { activePanelStop } from "../../lib/panels.ts";
 import { baseName, splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
@@ -17,18 +18,20 @@ import type { WalkState } from "../../lib/walkState.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
+  deedOf,
   isSaid,
-  isToBeTold,
   itemsOf,
   markAsTold,
   nameOf,
   openSteps,
   planFor,
+  saidOfItems,
   saidOfPlan,
-  setItemsReviewed,
   setSidebarMode,
   showAllFiles,
+  tickItems,
   useWalkSpot,
+  whyOff,
   type MarkPlan,
   type Said,
   type WalkSpot,
@@ -217,6 +220,8 @@ interface Asked {
 interface Asking {
   readonly asked: Asked | null;
   readonly setAsked: (asked: Asked | null) => void;
+  /** Holds what it asks, while that is on the screen. */
+  readonly askRef: RefObject<HTMLDivElement | null>;
 }
 
 const countOf = (count: number, one: string): string =>
@@ -240,22 +245,23 @@ const markWords = ({ items, unseen, withOpen }: MarkPlan): string => {
 
 /** In the place of a tick: what it would mark that is not on the screen, and whether to. */
 const Ask = ({
+  ref,
   plan,
   onMark,
   onClose,
 }: {
+  ref: RefObject<HTMLDivElement | null>;
   plan: MarkPlan;
   onMark: () => void;
   onClose: () => void;
 }): ReactNode => {
-  const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => pushDismissible(() => close.current()), []);
   useEffect(() => {
     const list = ref.current?.closest<HTMLElement>("[data-walk-list]");
     if (list && ref.current) showInList(list, ref.current, false);
-  }, []);
+  }, [ref]);
   return (
     <div ref={ref} role="group" aria-label="Before you mark this" className={askClass}>
       {plan.unseen.map((stop) => {
@@ -310,23 +316,6 @@ const Ask = ({
   );
 };
 
-interface Drawn {
-  readonly walk: WalkView["walk"];
-  readonly items: readonly StopFiles[];
-}
-
-const isSameDrawn = (one: Drawn, other: Drawn): boolean =>
-  one.walk === other.walk &&
-  one.items.length === other.items.length &&
-  one.items.every(({ stop, paths }, index) => {
-    const its = other.items[index]!;
-    return (
-      stop.id === its.stop.id &&
-      paths.length === its.paths.length &&
-      paths.every((path, at) => path === its.paths[at])
-    );
-  });
-
 interface RowProps extends Asking {
   /** What the row is among the others. */
   id: string;
@@ -356,20 +345,25 @@ const Row = ({
   onOpen,
   asked,
   setAsked,
+  askRef,
 }: RowProps): ReactNode => {
   const { changed, isDone, isSome } = view.progressOf(files);
   // These are marked one change at a time, on their page: nothing else shows what is marked.
   const isOneByOne = files.some(({ open }) => open !== undefined);
   const name = isFile ? baseName(label) : label;
   const [start, end] = isFile ? splitName(name) : [name, ""];
-  const { props: press, isAsSaid } = usePress<Drawn>({ walk: view.walk, items }, isSameDrawn);
+  const drawn = saidOfItems(view, items);
+  const { props: press, isAsSaid } = usePress(drawn, isSaid);
   // Here the reader stays: only the page's own tick and `r` go on.
-  const tick = (reviewed: boolean): void => {
-    if (!isAsSaid()) return;
-    const plan = planFor(view, items);
-    if (reviewed && isToBeTold(plan)) setAsked({ row: id, said: saidOfPlan(view, plan) });
-    else setItemsReviewed(view, items, reviewed);
+  const tick = (): void => {
+    if (isAsSaid()) tickItems(items, drawn, (said) => setAsked({ row: id, said }));
   };
+  const onPage = useUi(({ panels }) => activePanelStop(panels));
+  const [only] = items;
+  const why =
+    items.length === 1 && only !== undefined && only.stop.id === onPage
+      ? whyOff(deedOf(view, only.stop, only.paths))
+      : undefined;
   // What it asked about can change under it: then it is not asked any more.
   const plan = asked?.row === id ? planFor(view, items) : null;
   const isAsking =
@@ -383,14 +377,14 @@ const Row = ({
       className={rowRecipe({ isCurrent })}
       data-walk-row=""
       data-current={isCurrent ? "" : undefined}
-      title={isOneByOne ? "Each of these changes is marked on its page" : undefined}
+      title={isOneByOne ? "Each of these changes is marked on its page" : why}
     >
       <span className={tickClass} {...press}>
         <TriStateTick
           label={isFile ? label : name}
           isAll={isDone}
           isSome={isSome}
-          disabled={!canMark || isOneByOne}
+          disabled={!canMark || isOneByOne || why !== undefined}
           onToggle={tick}
         />
       </span>
@@ -427,6 +421,7 @@ const Row = ({
         <Ask
           // Asked anew, it is another question.
           key={asked.said.what}
+          ref={askRef}
           plan={plan}
           onClose={() => setAsked(null)}
           onMark={() => {
@@ -583,8 +578,14 @@ export const WalkSidebar = ({
     if (listRef.current) showCurrent(listRef.current);
   }, [atId, path]);
   const [asked, setAsked] = useState<Asked | null>(null);
+  const askRef = useRef<HTMLDivElement>(null);
+  // Once its row is gone, or stands for something else, it is not asked any more: also not when all
+  // is as it was again.
+  useEffect(() => {
+    if (asked !== null && askRef.current === null) setAsked(null);
+  });
 
-  const list = { view, spot, canMark, asked, setAsked };
+  const list = { view, spot, canMark, asked, setAsked, askRef };
   const { parts } = view.walk;
   const all = view.progressOf(filesOf(view.steps));
   const { files: hidden, left: hiddenLeft } = view.hidden;
@@ -616,6 +617,7 @@ export const WalkSidebar = ({
                   canMark={canMark}
                   asked={asked}
                   setAsked={setAsked}
+                  askRef={askRef}
                   isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
                   onOpen={() => openSteps((step) => step.part?.id === part.id)}
                 />

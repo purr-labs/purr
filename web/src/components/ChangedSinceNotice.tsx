@@ -1,4 +1,11 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import type {
   ChangedSinceReviewEntry,
   DiffFile,
@@ -10,7 +17,6 @@ import type {
 
 import {
   markChangedSinceReviewed,
-  markOpenLines,
   markRenameReviewed,
   openChangedSince,
   openChangedSinceHead,
@@ -20,7 +26,15 @@ import {
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
-import { hunksOfGroup, lineInRows } from "../lib/stillOpen.ts";
+import {
+  excerptsOf,
+  fileOfGroup,
+  hunksOfGroup,
+  lineInRows,
+  type Excerpt,
+} from "../lib/stillOpen.ts";
+import { usePress } from "../lib/usePress.ts";
+import { walkStateIn } from "../lib/walkState.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { isReviewLine } from "../lib/reviewProgress.ts";
 import { isShared, type ShownStop } from "../lib/walkPart.ts";
@@ -45,6 +59,15 @@ import {
 import { HStack } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
+import {
+  isSaid,
+  markExcerpt,
+  saidOfExcerpt,
+  showWhole,
+  useWalkView,
+  whyOff,
+  type WalkView,
+} from "../walk.ts";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import { formatLocation } from "./MoveMarkers.tsx";
@@ -218,9 +241,6 @@ const sinceRecipe = sva({
     separated: false,
   },
 });
-
-/** The most lines one snippet of a page begins with; there the others open in it. */
-const PAGE_MAX_LINES = 800;
 
 /** The most lines one snippet shows; Open shows the rest in the since view. */
 const SNIPPET_MAX_LINES = 80;
@@ -570,6 +590,10 @@ const SinceEntry = ({
   const canMark = (): boolean =>
     isPage ? at !== null && isStopStillShown(at) : isFileOfStop(at, headPath);
   const isMarkable = isPage ? at?.isCurrent === true : canMark();
+  // What it is about can change under the hand.
+  const { props, isAsSaid } = usePress(
+    [headPath, entry.renamedFrom, entry.modeFrom, entry.headMode].join("\0"),
+  );
 
   return (
     <div role="listitem" className={classes.entry}>
@@ -602,8 +626,9 @@ const SinceEntry = ({
               variant="ghost"
               disabled={!isMarkable}
               title={isMarkable ? undefined : NOT_OF_STOP}
+              {...props}
               onClick={() => {
-                if (canMark()) void markRenameReviewed(headPath);
+                if (isAsSaid() && canMark()) void markRenameReviewed(headPath);
               }}
             >
               Mark reviewed
@@ -720,9 +745,7 @@ const SinceGroup = ({
     );
   }
 
-  const file = diff.data?.files.find(
-    (candidate) => candidate.path === viewPath || candidate.oldPath === viewPath,
-  );
+  const file = fileOfGroup(diff.data, group);
   // The since view lists a renamed file under its new path: Mark reviewed and Open use that.
   const fileKey = file ? (file.path ?? file.oldPath ?? viewPath) : viewPath;
   const hunks = hunksOfGroup(file, group);
@@ -741,11 +764,18 @@ const SinceGroup = ({
       </div>
     );
   } else if (hunks.length === 0) body = <div className={classes.note}>Open shows this change</div>;
-  else {
+  else if (isPage) {
+    body = (
+      <PageExcerpts
+        group={group}
+        diff={diff.data}
+        code={{ file: file ?? null, revs: diff.data.revs, session, scope: group.since }}
+      />
+    );
+  } else {
     body = hunks.map((hunk) => (
       <SinceSnippet
         key={`${hunk.oldStart}:${hunk.newStart}`}
-        page={isPage ? group : null}
         since={group.since}
         path={fileKey}
         file={file ?? null}
@@ -773,8 +803,71 @@ const SinceGroup = ({
   );
 };
 
+type ExcerptCode = Omit<ComponentProps<typeof ExcerptTable>, "excerpt">;
+
+/** The excerpts of a group on its page: all that a mark of it is of, from its first line to its last. */
+const PageExcerpts = ({
+  group,
+  diff,
+  code,
+}: {
+  group: SinceGroupPayload;
+  diff: DiffResponse;
+  code: ExcerptCode;
+}): ReactNode => {
+  const view = useWalkView()?.view ?? null;
+  const whole = useUi((state) =>
+    view === null ? undefined : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
+  );
+  if (view === null) return null;
+  return excerptsOf(diff, group, whole ?? []).map((excerpt) => (
+    <PageExcerpt key={excerpt.key} view={view} group={group} excerpt={excerpt} code={code} />
+  ));
+};
+
+const PageExcerpt = ({
+  view,
+  group,
+  excerpt: { key, lines, hidden, isCut },
+  code,
+}: {
+  view: WalkView;
+  group: SinceGroupPayload;
+  excerpt: Excerpt;
+  code: ExcerptCode;
+}): ReactNode => {
+  const classes = sinceRecipe();
+  const at = useContext(WalkStopContext);
+  const said = saidOfExcerpt(view, group, key);
+  const { props, isAsSaid } = usePress(said, isSaid);
+  return (
+    <div className={classes.snippet}>
+      <div className={classes.snippetCode}>
+        <ExcerptTable excerpt={{ lines, anchorStart: -1, anchorEnd: -1 }} {...code} />
+      </div>
+      <div className={classes.actions}>
+        {hidden > 0 && (
+          <Button variant="ghost" onClick={() => showWhole(view, [key])}>
+            Show {plural(hidden, "more line", "more lines")} of this change
+          </Button>
+        )}
+        <Button
+          variant="ghost"
+          disabled={at?.isCurrent !== true || isCut}
+          title={isCut ? whyOff({ does: "show", lines: hidden, keys: [key] }) : undefined}
+          {...props}
+          onClick={() => {
+            if (isAsSaid()) markExcerpt(group, key, said);
+          }}
+        >
+          Mark reviewed
+        </Button>
+      </div>
+    </div>
+  );
+};
+
 const SinceSnippet = ({
-  page,
   since,
   path,
   file,
@@ -783,8 +876,6 @@ const SinceSnippet = ({
   hunk,
   rows,
 }: {
-  /** The group it is a hunk of, where that is what the page is about. */
-  page: SinceGroupPayload | null;
   since: string;
   path: string;
   file: DiffFile | null;
@@ -795,20 +886,12 @@ const SinceSnippet = ({
 }): ReactNode => {
   const classes = sinceRecipe();
   const first = hunk.lines.findIndex((line) => lineInRows(line, rows));
-  const last = hunk.lines.findLastIndex((line) => lineInRows(line, rows));
   const start = Math.max(0, first - SNIPPET_CONTEXT);
-  const [isAllShown, setIsAllShown] = useState(false);
-  // On its page, all that the mark is of: from the first of its lines to the last.
-  const all = page === null ? hunk.lines : hunk.lines.slice(start, last + 1 + SNIPPET_CONTEXT);
-  const lines =
-    page === null
-      ? all.slice(start, start + SNIPPET_MAX_LINES)
-      : all.slice(0, isAllShown ? undefined : PAGE_MAX_LINES);
-  const hidden = all.length - lines.length;
+  const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
+  const hidden = hunk.lines.length - lines.length;
   const at = useContext(WalkStopContext);
-  const canMark = (): boolean =>
-    page === null ? isHunkOfStop(at, path, hunk, revs?.right) : at !== null && isStopStillShown(at);
-  const isMarkable = page === null ? canMark() : at?.isCurrent === true;
+  const canMark = (): boolean => isHunkOfStop(at, path, hunk, revs?.right);
+  const isMarkable = canMark();
   return (
     <div className={classes.snippet}>
       <div className={classes.snippetCode}>
@@ -821,12 +904,7 @@ const SinceSnippet = ({
         />
       </div>
       <div className={classes.actions}>
-        {hidden > 0 && page !== null && (
-          <Button variant="ghost" onClick={() => setIsAllShown(true)}>
-            Show {plural(hidden, "more line", "more lines")} of this change
-          </Button>
-        )}
-        {hidden > 0 && page === null && (
+        {hidden > 0 && (
           <div className={classes.note}>
             {`${plural(hidden, "more line", "more lines")} in this change; Open shows ${hidden === 1 ? "it" : "them"}`}
           </div>
@@ -836,10 +914,7 @@ const SinceSnippet = ({
           disabled={!isMarkable}
           title={isMarkable ? undefined : NOT_OF_STOP}
           onClick={() => {
-            if (!canMark()) return;
-            void (page === null
-              ? markChangedSinceReviewed(since, path, hunk)
-              : markOpenLines(page, hunk));
+            if (canMark()) void markChangedSinceReviewed(since, path, hunk);
           }}
         >
           Mark reviewed

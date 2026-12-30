@@ -304,7 +304,13 @@ import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import { isSameStop, stopFile, stopMarks, type ShownStop } from "./lib/walkPart.ts";
 import { stopsOf } from "./lib/walkPath.ts";
-import { isStillOpenIn, openChanges, type OpenNext, type SinceGroup } from "./lib/stillOpen.ts";
+import {
+  fileOfGroup,
+  isStillOpenIn,
+  openChanges,
+  type OpenNext,
+  type SinceGroup,
+} from "./lib/stillOpen.ts";
 import {
   filesOfStop,
   isOnStop,
@@ -3079,7 +3085,7 @@ export const markOpenLines = async (group: SinceGroup, hunk?: DiffHunk): Promise
   const diff = openDiffNow(group);
   const { viewPath } = group;
   if (diff === undefined || viewPath === null) return;
-  const file = diff.files.find((one) => one.path === viewPath || one.oldPath === viewPath);
+  const file = fileOfGroup(diff, group);
   const changes = openChanges(
     file?.path ?? file?.oldPath ?? viewPath,
     hunk === undefined ? (file?.hunks ?? []) : [hunk],
