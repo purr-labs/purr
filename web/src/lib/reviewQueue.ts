@@ -315,8 +315,10 @@ const attemptWrite = async <R>(
       if (err instanceof QueueReset || err instanceof Rebound) throw err;
       stillCurrent();
       // The server's offline refusal: nothing was sent.
-      if (err instanceof OfflineError || err instanceof NotSentError)
+      if (err instanceof OfflineError || err instanceof NotSentError) {
+        if (staleResends > 0) setWaitingForServer(pr, false);
         return { kind: "refused", reason: err.message, error: err };
+      }
       // Network failure, abort, non-JSON body: an unknown outcome.
       if (!(err instanceof ApiError)) return lookupOperation(pr, op, epoch);
       const code = isWriteRefusalCode(err.code) ? err.code : undefined;
