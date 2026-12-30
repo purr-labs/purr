@@ -1971,8 +1971,8 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
   });
 
   describe("⌘-hover preloads the peek", () => {
-    const definitionUrl = /^\/api\/repos\/octo\/lib\/definition\?/;
-    const highlightUrl = /^\/api\/repos\/octo\/lib\/highlight\?/;
+    const definitionUrl = /^\/api\/hosts\/github\.com\/repos\/octo\/lib\/definition\?/;
+    const highlightUrl = /^\/api\/hosts\/github\.com\/repos\/octo\/lib\/highlight\?/;
     const highlighted: HighlightPayload = {
       blob: "b-blob",
       language: "typescript",
