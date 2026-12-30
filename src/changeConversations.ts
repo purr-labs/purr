@@ -26,7 +26,7 @@ import {
   type LocalHandlers,
 } from "./changeRoutes.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
-import { resolveSince } from "./range.ts";
+import { parseSinceScope, resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
 import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
@@ -57,25 +57,29 @@ const hasLeft = (session: Session, raw: string | null): boolean => {
   );
 };
 
-/** The scope a page wrote as `raw`, as `AiView.scope` keeps it: also one of commits that are gone. */
-const inFull = (session: Session, raw: string | null): string => {
+/**
+ * The scope a page wrote as `raw`, as `AiView.scope` keeps it: also one of commits that are gone,
+ * unless it was shortened, when nobody knows any more which it was.
+ */
+const inFull = (session: Session, raw: string): string => {
   const scope = toScope(raw);
   try {
     return formatScope(validateScope(session, scope));
   } catch (error) {
-    if (error instanceof BadRequest) return formatScope(scope);
-    throw error;
+    if (parseScope(raw) === null) throw error;
+    return formatScope(scope);
   }
 };
 
-/** Whether `raw` names the scope that is `full` in full. One not begun was never checked: it may be none. */
-const isOfScope = (session: Session, raw: string | null, full: string): boolean => {
-  try {
-    return inFull(session, raw) === full;
-  } catch (error) {
-    if (error instanceof BadRequest) return false;
-    throw error;
-  }
+/**
+ * Whether `raw`, as a page wrote it, can mean the scope that is `full` in full. Which one it does
+ * mean depends on the commits its page had, and those can be others by now.
+ */
+export const canMean = (raw: string | null, full: string): boolean => {
+  if (sameScope(raw, full)) return true;
+  if (raw === null) return false;
+  if (parseSinceScope(raw) !== null) return full.startsWith(raw);
+  return raw.split("..").toReversed().join("..") === full;
 };
 
 /** What an AI route is asked of any change. */
@@ -320,7 +324,7 @@ export const createChangeConversations = (
       owner,
       (one) =>
         (feature === null || one.feature === feature) &&
-        (scope === null || isOfScope(session, one.scope, scope)),
+        (scope === null || canMean(one.scope, scope)),
     );
   };
   /** Serves what may be only in the files. */

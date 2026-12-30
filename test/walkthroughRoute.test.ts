@@ -750,6 +750,8 @@ void test("the walkthroughs of one view are deleted, and those of no other", asy
   assert.deepEqual(await left(), [null, null, since.shown, both.shown]);
   const of = (scope: string) => `?feature=${WALKTHROUGH}&scope=${scope}`;
   assert.equal((await page.send("DELETE", of("nonsense"))).status, 400);
+  // Which one it was is not known any more, so it is not said that it is deleted.
+  assert.equal((await page.send("DELETE", of("since:0000"))).status, 400);
   await ok(await page.send("DELETE", `?feature=ask&scope=head`));
   assert.equal((await left()).length, 4);
   await ok(await page.send("DELETE", of("head")));
