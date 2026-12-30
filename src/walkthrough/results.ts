@@ -474,35 +474,42 @@ const settleSwaps = async (
         `${allSame.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
       ]);
     }
-    // The reader is to see those that do more before the others are marked in one go.
-    const near = fitting(allNear, MAX_STOP_CHARS - charsOf(allSame.slice(0, LEAST_SAME)));
-    const same = fitting(allSame, MAX_STOP_CHARS - charsOf(near));
-    const sameLeft = allSame.length - same.length;
-    const over = sameLeft + allNear.length - near.length;
+    // The reader is to see every place that does more before others are marked in one go.
+    const near = fitting(allNear, MAX_STOP_CHARS);
+    const room = near.length < allNear.length ? 0 : MAX_STOP_CHARS - charsOf(near);
+    const fits = fitting(allSame, room);
+    const same = fits.length < LEAST_SAME ? [] : fits;
     const list = swapList(swaps);
     const stops = [
       ...(near.length > 0
         ? [stopOf(taken, near, { title: NEAR_TITLE, kind: "near", swaps: list })]
         : []),
-      stopOf(taken, same, { title, kind: "same", swaps: list }),
+      ...(same.length > 0 ? [stopOf(taken, same, { title, kind: "same", swaps: list })] : []),
     ];
-    const others =
-      near.length === 0
-        ? ""
-        : near.length === 1
-          ? " 1 other is not quite the same edit, and is in a stop before them."
-          : ` ${String(near.length)} others are not quite the same edit, and are in a stop before them.`;
-    const more =
-      over === 0
-        ? ""
-        : ` ${String(over)} more did not fit and ${over === 1 ? "is" : "are"} in no stop yet: ${
-            sameLeft >= LEAST_SAME
-              ? "give the same swaps again."
-              : "find what is left with list_unplaced and give it as files."
-          }`;
-    const told = `${String(same.length)} places swap these names and nothing else.${others}${more}`;
+    const sameLeft = allSame.length - same.length;
+    const over = sameLeft + allNear.length - near.length;
+    const told = [
+      ...(same.length > 0
+        ? [`${String(same.length)} places swap these names and nothing else.`]
+        : []),
+      ...(near.length > 0
+        ? [
+            `${String(near.length)} ${near.length === 1 ? "place does" : "places do"} more than swap these names, in a stop that comes first.`,
+          ]
+        : []),
+      ...(over > 0
+        ? [
+            `${String(over)} more did not fit and ${over === 1 ? "is" : "are"} in no stop yet: ${
+              sameLeft >= LEAST_SAME
+                ? "give the same swaps again."
+                : "find what is left with list_unplaced and give it as files."
+            }`,
+          ]
+        : []),
+      leftText(change, taken),
+    ].join(" ");
     const data: SavedStops = { part: of, stops };
-    return { ...answered(`${told} ${leftText(change, taken)}`), data };
+    return { ...answered(told), data };
   };
 };
 

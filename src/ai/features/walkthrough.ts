@@ -129,6 +129,12 @@ things up in the repository only when you need them for a claim, a check or a pi
 /** The most characters of what is saved that the model is told again. */
 const MAX_SAVED_CHARS = 20_000;
 
+/** Told with a stop of one edit, since the rest of its places are found by the same names. */
+const swapsText = (swaps: SavedWalk["claims"][number]["swaps"] = []): string =>
+  swaps.length === 0
+    ? ""
+    : ` (swaps ${swaps.map(({ from, to }) => `${from} for ${to}`).join(", ")})`;
+
 /** What a walkthrough has, by its titles: the latest, when there is more than fits. */
 const savedText = ({ claims, parts }: SavedWalk): string => {
   const numbers = [...new Set([...parts, ...claims].map(({ part }) => part))].toSorted(
@@ -142,7 +148,7 @@ const savedText = ({ claims, parts }: SavedWalk): string => {
     return [
       `Part ${String(number)}: ${title ?? "its title and problem are not saved yet"}`,
       ...(stops.length > 0
-        ? stops.map((stop) => `- stop: ${stop.title}`)
+        ? stops.map(({ title: its, swaps }) => `- stop: ${its}${swapsText(swaps)}`)
         : ["- no stop yet, so the reader does not see this part"]),
       ...(pictures.length > 0 ? [`- picture: ${pictures.join(", ")}`] : []),
     ];
@@ -156,7 +162,7 @@ const savedText = ({ claims, parts }: SavedWalk): string => {
 /** What to do first, by what the prompt has of the lines that are to be placed. */
 const howToBegin = ({ hasDiff, isCut, hasCutLine }: Shown): string => {
   if (!hasDiff && !isCut) {
-    return "Nothing has to be placed: purr shows all of these files by itself. If the change is about one of them, read it and give it a part and a stop. If not, save nothing and finish.";
+    return "Nothing has to be placed: purr shows all of these files by itself. If the change is about one that has a piece, read that with read_pieces and give it a part and a stop. If not, save nothing and finish.";
   }
   const wait = "The reader is waiting for the first part and its first stop";
   if (!isCut && !hasCutLine) {
@@ -174,15 +180,16 @@ const openingOf = (change: PiecedChange): string => {
 };
 
 /** What to do with what is `left`; `bare` is a part that has its words and no stop. */
-const howToGoOn = ({ texts, hasDiff, isCut }: Shown, bare: number | undefined): string => {
+const howToGoOn = ({ hasDiff, isCut, hasAside }: Shown, bare: number | undefined): string => {
   if (hasDiff || isCut) {
     const first =
       bare === undefined ? "" : ` Begin with a stop for part ${String(bare)}, which has none.`;
     return `Go on: save the stops for these pieces, in a part there is or in a new one.${first}`;
   }
-  return bare === undefined || texts.length === 0
-    ? "Nothing is left to place."
-    : `Nothing is left that has to be placed: purr shows these files by itself. If part ${String(bare)} is about one of them, read it and save it as a stop of that part. If not, leave them.`;
+  if (bare === undefined) return "Nothing is left to place.";
+  return hasAside
+    ? `Nothing is left that has to be placed: purr shows these files by itself. If part ${String(bare)} is about one that has a piece, read that with read_pieces and save it as a stop of that part. If not, leave them.`
+    : `Nothing is left to place. No stop can be made for part ${String(bare)}, so leave it as it is.`;
 };
 
 export const walkthrough = defineFeature({

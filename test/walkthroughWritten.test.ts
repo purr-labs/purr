@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import type { AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
+import type { AiTurn, AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
 
 import { resultsIn } from "../src/ai/conversations.ts";
 import { walkthrough } from "../src/ai/features/walkthrough.ts";
@@ -392,8 +392,8 @@ void test("one edit in many places is two stops: the same, and those that do mor
   taken(value[0]!);
   assert.equal(
     taken(value[1]!),
-    "Saved as add_stop-2. 2 places swap these names and nothing else. 1 other is not quite the " +
-      "same edit, and is in a stop before them. Not placed yet: pieces 6.",
+    "Saved as add_stop-2. 2 places swap these names and nothing else. 1 place does more than " +
+      "swap these names, in a stop that comes first. Not placed yet: pieces 6.",
   );
   refusedWith(value[2]!, /No place that is not in a stop/);
   const { stops } = await laidOut(repo, [{ records }]);
@@ -540,13 +540,13 @@ void test("a change without a changed line is not walked through", async (t) => 
   await assert.rejects(walked(t, { ...repo, after: repo.before }, []), /Nothing changed here/);
 });
 
-/** Goes on in what `first` left, in a purr started anew, and gives what the model was asked. */
-const promptAfter = async (
+/** Goes on in what `first` left, in a purr started anew. */
+const goesOnAfter = async (
   t: TestContext,
   repo: RepoSides,
   first: Awaited<ReturnType<typeof walked>>,
   write: (call: ScriptedTurn["call"]) => Promise<void> = async () => {},
-): Promise<string> => {
+): Promise<{ prompt: string; turns: AiTurn[] }> => {
   await first.conversations.close();
   const script: Script = async function* ({ call }) {
     await write(call);
@@ -562,8 +562,13 @@ const promptAfter = async (
   const { records, ended } = watch(later.conversations, later.owner, more);
   await ended;
   assert.equal(outcomeOf(records), "done");
-  return later.ai.prompts[0] ?? "";
+  const { turns } = later.conversations.read(later.owner, conversation);
+  return { prompt: later.ai.prompts[0] ?? "", turns };
 };
+
+/** What the model is asked then. */
+const promptAfter = async (...of: Parameters<typeof goesOnAfter>): Promise<string> =>
+  (await goesOnAfter(...of)).prompt;
 
 /** Runs `write`, then does nothing useful until a limit stops it. */
 const untilLimit = (write: (call: ScriptedTurn["call"]) => Promise<void> = async () => {}) =>
@@ -741,15 +746,23 @@ void test("a part that was saved without a stop is told of when the model goes o
     const repo = changeOf(t, { "a.ts": file(["one"]), "bun.lock": file(["one"]) }, after);
     const script = untilLimit(async (call) => {
       taken(await call("add_part", { part: 1, title: "Newer packages", problem: "Old ones." }));
+      if (Object.hasOwn(after, "icon.png")) {
+        taken(await call("add_stop", stop("One is two", { "a.ts": [1] }, 2)));
+      }
     });
-    const first = await walked(t, repo, [script], { ceilings: { steps: 2 } });
+    const first = await walked(t, repo, [script], { ceilings: { steps: 3 } });
     return await promptAfter(t, repo, first);
   };
   const lock = await asked({ "bun.lock": file(["two"]) });
   assert.match(lock, /Part 1: Newer packages\n- no stop yet, so the reader does not see this part/);
   assert.match(lock, /\nbun\.lock \(piece 1: 2 changed lines\): Lockfiles/);
-  assert.match(lock, /If part 1 is about one of them, read it and save it as a stop of that part/);
+  assert.match(lock, /If part 1 is about one that has a piece, .* save it as a stop of that part/);
   assert.doesNotMatch(lock, /Nothing is left to place/);
+  // What has no lines has no piece, so no stop can be made of it.
+  const icon = await asked({ "a.ts": file(["two"]), "icon.png": "\0" });
+  assert.match(icon, /\nicon\.png/);
+  assert.match(icon, /No stop can be made for part 1/);
+  assert.doesNotMatch(icon, /save it as/);
   const code = await asked({ "a.ts": file(["two"]) });
   assert.match(code, /Begin with a stop for part 1, which has none/);
 });
@@ -770,6 +783,11 @@ void test("what to do first fits what the model is shown", async (t) => {
     [
       { "bun.lock": file(["two"]) },
       /\nbun\.lock \(piece 1: 2 changed lines\): Lockfiles[^]*save nothing and finish/,
+      /is waiting|no reading/,
+    ],
+    [
+      { "bun.lock": file(["two"]), "icon.png": "\0" },
+      /Those changes have no piece, so no stop can have them:\nicon\.png\n[^]*about one that has a piece/,
       /is waiting|no reading/,
     ],
   ];
@@ -922,13 +940,70 @@ void test("an edit in more places than one stop can have is told what to do with
 
   // One that does more is seen before the others, also when not all of those fit.
   const near = await renamed(most, "getAccount(-1); // more\n");
-  assert.match(taken(near.answers[0]!), /1 other is not quite the same edit.* more did not fit/);
+  assert.match(
+    taken(near.answers[0]!),
+    /1 place does more than swap these names.* more did not fit/,
+  );
   const { stops } = await laidOut(near.repo, [near]);
   assert.deepEqual(
     stops.slice(0, 2).map(({ kind }) => kind),
     ["near", "same"],
   );
   await coversAll(near.repo, stops);
+});
+
+void test("every place that does more is seen before the first that is marked with others", async (t) => {
+  const folder = Array.from({ length: 15 }, () => "a".repeat(200)).join("/");
+  const renamed = async (near: number, same: number) => {
+    // Those that do more take much room each, so a few of the others still fit beside them.
+    const all = (text: string, clean: string): Files => ({
+      "a.ts": calls(clean, same),
+      ...Object.fromEntries(
+        Array.from({ length: near }, (_, index) => [
+          `${folder}/${String(index).padStart(3, "0")}.ts`,
+          text,
+        ]),
+      ),
+    });
+    const repo = changeOf(t, all("getUser();\n", "getUser"), all("getAccount(5);\n", "getAccount"));
+    const answers: string[] = [];
+    // One call, then a limit: the others come after a restart.
+    const script = untilLimit(async (call) => {
+      answers.push(taken(await call("add_stop", RENAME)));
+    });
+    const first = await walked(t, repo, [script], { ceilings: { steps: 2 } });
+    const { prompt, turns } = await goesOnAfter(t, repo, first, async (call) => {
+      for (;;) {
+        const { refused, text } = await call("add_stop", RENAME);
+        if (refused) return;
+        answers.push(text);
+      }
+    });
+    const { stops } = await laidOut(repo, turns);
+    await coversAll(repo, stops);
+    return { answers, prompt, stops: stops.map(({ kind, places }) => [kind, places] as const) };
+  };
+  const { answers, prompt, stops } = await renamed(100, 10);
+  const most = stops[0]?.[1] ?? 0;
+  assert.ok(most > 10 && most < 100);
+  assert.deepEqual(stops, [
+    ["near", most],
+    ["near", 100 - most],
+    ["same", 10],
+  ]);
+  assert.match(
+    answers[0]!,
+    new RegExp(
+      `^Saved as add_stop-1\\. ${String(most)} places do more than swap these names, in a stop that comes first\\. ` +
+        `${String(110 - most)} more did not fit and are in no stop yet: give the same swaps again\\.`,
+    ),
+  );
+  assert.match(prompt, /- stop: Places .* \(swaps getUser for getAccount\)/);
+  // All of them fit, and then nothing else does.
+  assert.deepEqual((await renamed(most, 10)).stops, [
+    ["near", most],
+    ["same", 10],
+  ]);
 });
 
 void test("the places of one edit are counted after those that are taken", async (t) => {

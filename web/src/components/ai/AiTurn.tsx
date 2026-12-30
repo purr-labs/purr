@@ -36,7 +36,8 @@ const DONE = new Map<string, (label: string) => string>([
     "read_stacked_pr",
     (label) => (label === "" ? "Listed the stack" : `Read ${label} of the stack`),
   ],
-  ["read_pieces", (label) => `Read ${label.includes("-") ? "parts" : "part"} ${label} of the diff`],
+  // Which pieces it asked for says nothing to the reader, and it can get fewer.
+  ["read_pieces", () => "Read more of the diff"],
   ["list_unplaced", () => "Checked which changes have no stop yet"],
   ["read_artifact", (title) => (title === "" ? "Listed the artifacts" : `Read “${title}”`)],
 ]);

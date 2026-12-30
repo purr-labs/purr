@@ -115,19 +115,18 @@ describe("an explanation", () => {
       { kind: "activity", id: "3", tool: "changed_files", label: "", state: "done" },
       { kind: "activity", id: "4", tool: "changed_files", label: "src", state: "done" },
       { kind: "activity", id: "5", tool: "read_diff", label: "src/a.ts", state: "done" },
-      { kind: "activity", id: "6", tool: "read_pieces", label: "3", state: "done" },
-      { kind: "activity", id: "7", tool: "read_pieces", label: "4-6", state: "done" },
-      { kind: "activity", id: "8", tool: "list_unplaced", label: "", state: "done" },
+      { kind: "activity", id: "6", tool: "read_pieces", label: "34-999", state: "done" },
+      { kind: "activity", id: "7", tool: "list_unplaced", label: "", state: "done" },
       { kind: "text", text: "It adds a widget.\n\nIt is at `src/wid" },
     );
     await screen.findByText("It adds a widget.");
-    expect(panel()).toContain("Looked at 8 places");
+    expect(panel()).toContain("Looked at 7 places");
     expect(panel()).toContain('Searched for "x" · failed');
     expect(screen.getByText("Listed the changed files")).toBeTruthy();
     expect(screen.getByText("Listed the changed files in src")).toBeTruthy();
     expect(screen.getByText("Read the diff of src/a.ts")).toBeTruthy();
-    expect(screen.getByText("Read part 3 of the diff")).toBeTruthy();
-    expect(screen.getByText("Read parts 4-6 of the diff")).toBeTruthy();
+    // Which pieces were asked for is not which were read.
+    expect(screen.getByText("Read more of the diff")).toBeTruthy();
     expect(screen.getByText("Checked which changes have no stop yet")).toBeTruthy();
     expect(screen.getByText("src/wid").tagName).toBe("CODE");
     await send(

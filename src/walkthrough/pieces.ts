@@ -240,6 +240,8 @@ export interface Shown {
   hasDiff: boolean;
   /** Whether it only names some of them. */
   isCut: boolean;
+  /** Whether it names pieces that purr sets aside, which a stop can have too. */
+  hasAside: boolean;
   /** Whether a changed line that it quotes is too long to be shown whole. */
   hasCutLine: boolean;
 }
@@ -284,7 +286,13 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
         ]
       : []),
   ];
-  return { texts, hasDiff: shown.length > 0, isCut: unshown.length > 0, hasCutLine };
+  return {
+    texts,
+    hasDiff: shown.length > 0,
+    isCut: unshown.length > 0,
+    hasAside: false,
+    hasCutLine,
+  };
 };
 
 /** What of a change is not in `taken`, for a prompt: with what purr places by itself. */
@@ -295,6 +303,7 @@ export const wholeChange = (change: PiecedChange, taken: Taken = takenIn(change.
   const toPlace = unplacedText(change, taken);
   return {
     ...toPlace,
+    hasAside: aside.length > 0,
     texts: [
       ...toPlace.texts,
       ...(aside.length > 0
@@ -304,7 +313,7 @@ export const wholeChange = (change: PiecedChange, taken: Taken = takenIn(change.
         : []),
       ...(lineless.length > 0
         ? [
-            `Files that changed without lines (renamed, binary, mode), which purr adds by itself:\n${listed(lineless.map(shownPath), MAX_LIST_CHARS)}`,
+            `Files that changed without lines (renamed, binary, mode), which purr adds by itself. Those changes have no piece, so no stop can have them:\n${listed(lineless.map(shownPath), MAX_LIST_CHARS)}`,
           ]
         : []),
     ],
