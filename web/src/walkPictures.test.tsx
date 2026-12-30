@@ -1,0 +1,327 @@
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import type { WalkMark, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { incarnationOf } from "./api.ts";
+import { readGlobal } from "./lib/uiState.ts";
+import { aiWalkthroughKey } from "./queries/keys.ts";
+import { queryClient } from "./queryClient.ts";
+import { setFileFilterQuery, useUi } from "./store.ts";
+import { fixtureRef, makeSession } from "./test/fixtures.tsx";
+import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
+import {
+  bootWalkApp,
+  walkSettled,
+  whereabouts,
+  WALK_REVS,
+  type WalkWorld,
+} from "./test/walkWorld.tsx";
+import { goToStop, isWalking } from "./walk.ts";
+
+const FILES = {
+  "src/a.ts": [" 3", "+2", " 30", "+3", " 3"],
+  "src/a.test.ts": [" 3", "+2", " 3"],
+  "src/b.ts": [" 3", "-1", "+1", " 3"],
+  "src/c.ts": ["+2", " 3"],
+};
+const after = (path: string, from: number, to = from): WalkPlace => ({
+  path,
+  side: "after",
+  from,
+  to,
+});
+
+const table = (id: string, name: string, marks: WalkMark[]): WalkPicture => ({
+  id,
+  name,
+  drawing: { kind: "table", columns: ["Now"], rows: marks.map((mark) => [mark]) },
+});
+
+const TABLE = table("cases", "Case by case", [
+  { text: "reads it", at: [after("src/a.ts", 4, 5)] },
+  { text: "reads it too", at: [after("src/a.ts", 4, 5)] },
+  { text: "drops it", at: [after("src/b.ts", 4)] },
+  { text: "was dropped", at: [{ ...after("src/b.ts", 4), side: "before" }] },
+  { text: "counts", at: [after("src/a.ts", 36, 38)] },
+  { text: "as it was", at: [after("src/a.ts", 20, 21)] },
+  { text: "in another file", at: [after("lib/far.ts", 7, 8)] },
+  { text: "<b>stores</b> it", isOutside: true, at: [after("lib/uses.ts", 2)] },
+  { text: "nobody knows" },
+]);
+const FLOW: WalkPicture = {
+  id: "way",
+  name: "Where it goes",
+  drawing: {
+    kind: "flow",
+    lanes: ["Worker"],
+    boxes: [
+      { id: "1", text: "Sender", lane: 0, column: 0, when: "both" },
+      { id: "2", text: "Reader", lane: 0, column: 1, when: "both" },
+    ],
+    arrows: [
+      { from: "1", to: "2", text: "asks", at: [after("src/a.ts", 4), after("src/b.ts", 4)] },
+    ],
+  },
+};
+const OVERALL = table("where-it-went", "Where the change went", [
+  { text: "One pile", at: [after("src/a.ts", 4, 5)] },
+]);
+
+const TEST = { change: after("src/a.ts", 4, 5), asserted: after("src/a.test.ts", 4) };
+const WALK = makeWalkthrough(
+  [
+    {
+      ...walkPart("p", [
+        walkStop("one", [
+          walkFile("src/a.ts", [[4, 5]], [], { look: after("src/a.ts", 4, 5), test: TEST }),
+          walkFile("src/a.test.ts", [[4, 5]]),
+        ]),
+        walkStop("two", [walkFile("src/b.ts", [[4, 4]], [[4, 4]]), walkFile("src/c.ts", [[1, 2]])]),
+      ]),
+      pictures: [TABLE, FLOW],
+    },
+    walkPart("q", [walkStop("three", [walkFile("src/a.ts", [[36, 38]])])]),
+  ],
+  { revs: WALK_REVS },
+);
+
+const linesAt = (path: string, rev: string): string[] =>
+  Array.from({ length: 60 }, (_, at) => `${rev} ${path} <i>${String(at + 1)}</i>`);
+
+const start = (
+  walk: Walkthrough = WALK,
+  world: Parameters<typeof bootWalkApp>[2] = { linesAt },
+): Promise<WalkWorld> => bootWalkApp(walk, FILES, world);
+
+const picture = (name = "Case by case"): HTMLElement => screen.getByRole("group", { name });
+const marks = (): string[] =>
+  [...picture().querySelectorAll("button")].map((one) => one.getAttribute("aria-label")!);
+const here = (): string[] => marks().filter((name) => name.includes("you are here"));
+const click = async (name: string | RegExp, inside = picture()): Promise<void> => {
+  fireEvent.click(within(inside).getByRole("button", { name }));
+  await walkSettled();
+};
+const press = async (key: string): Promise<void> => {
+  fireEvent.keyDown(document.body, { key });
+  await walkSettled();
+};
+const words = (path: string): string =>
+  document
+    .querySelector(`[data-section-path="${path}"] [data-in-picture]`)!
+    .textContent.replaceAll("\n", " ");
+const over = (): HTMLElement | null => document.querySelector("[data-walk-beside]");
+const peeks = (): string[] =>
+  [...over()!.querySelectorAll("[data-walk-peek] > header")].map((head) => head.textContent);
+const lit = (): string[] =>
+  [...over()!.querySelectorAll("[data-excerpt-anchor]")].map((row) => row.textContent);
+const bar = (): HTMLElement => screen.getByRole("group", { name: "Walkthrough" });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("the picture over the code of a stop", () => {
+  it("shows the reader where they are in it, at every step", async () => {
+    await start();
+    expect(here()).toEqual(["Now: reads it, you are here"]);
+    expect(words("src/a.ts")).toBe("In the picture: reads it");
+    // A test is where what it checks is.
+    expect(words("src/a.test.ts")).toBe("Belongs to: reads it");
+    act(() => goToStop(1));
+    await walkSettled();
+    expect(here()).toEqual(["Now: drops it, you are here"]);
+    expect(words("src/c.ts")).toBe("Not in the picture");
+  });
+
+  it("has its other pictures behind their names", async () => {
+    await start();
+    fireEvent.click(screen.getByRole("radio", { name: "Where it goes" }));
+    expect(picture("Where it goes")).toBeDefined();
+    // Of the whole part: the next stop shows the same one.
+    act(() => goToStop(1));
+    await walkSettled();
+    expect(picture("Where it goes")).toBeDefined();
+  });
+
+  it("is hidden for every walkthrough until it is shown again", async () => {
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: "Hide picture" }));
+    expect(screen.queryByRole("group", { name: "Case by case" })).toBeNull();
+    expect(readGlobal().showWalkPicture).toBe(false);
+    expect(document.querySelector("[data-in-picture]")).toBeNull();
+    act(() => goToStop(1));
+    await walkSettled();
+    fireEvent.click(screen.getByRole("button", { name: "Show picture" }));
+    expect(picture()).toBeDefined();
+    expect(readGlobal().showWalkPicture).toBe(true);
+  });
+
+  it("says where the change went over the first stop only, and comes late in no one's place", async () => {
+    await start();
+    act(() => {
+      queryClient.setQueryData(
+        aiWalkthroughKey(
+          fixtureRef,
+          incarnationOf(makeSession({ snapshotId: "snap-1" })),
+          "snap-1",
+          "head",
+          "shown",
+        ),
+        { revs: WALK_REVS, walkthrough: { ...WALK, overall: OVERALL } },
+      );
+    });
+    await walkSettled();
+    expect(picture()).toBeDefined();
+    fireEvent.click(screen.getByRole("radio", { name: "Where the change went" }));
+    expect(picture("Where the change went")).toBeDefined();
+    act(() => goToStop(1));
+    await walkSettled();
+    expect(screen.queryByRole("radio", { name: "Where the change went" })).toBeNull();
+  });
+
+  it("ticks what is reviewed, but not where the change went", async () => {
+    await start({ ...WALK, overall: OVERALL });
+    await press("r");
+    await press("j");
+    expect(marks().filter((name) => name.includes("reviewed"))).toEqual([
+      "Now: reads it, reviewed",
+      "Now: reads it too, reviewed",
+    ]);
+    await press("k");
+    fireEvent.click(screen.getByRole("radio", { name: "Where the change went" }));
+    act(() => useUi.setState({ path: "src/a.test.ts" }));
+    expect(
+      within(picture("Where the change went")).queryByRole("button", { name: /reviewed/ }),
+    ).toBeNull();
+  });
+});
+
+describe("a click in a picture", () => {
+  it("goes to its lines in the stop that has them, off the path, and marks nothing", async () => {
+    const world = await start();
+    await click("Now: drops it");
+    expect(whereabouts()).toBe("two src/b.ts");
+    expect(document.querySelector("tr.lit")?.getAttribute("data-right-key")).toBe("RIGHT:4");
+    expect(here()).toEqual(["Now: drops it, you are here"]);
+    expect(bar().textContent).toContain("You left the path");
+    expect(world.writes()).toEqual([]);
+    await press("Escape");
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("goes to the lines of the mark that was clicked, of two with the same ones", async () => {
+    await start();
+    await click(/reads it too/);
+    expect(here()).toEqual(["Now: reads it too, you are here"]);
+  });
+
+  it("opens a stop of another part", async () => {
+    await start();
+    await click("Now: counts, in this file");
+    expect(whereabouts()).toBe("three src/a.ts");
+  });
+
+  it("opens lines that did not change over the page, where nothing can be marked", async () => {
+    const world = await start();
+    await click("Now: as it was, in this file");
+    expect(peeks()).toEqual([
+      expect.stringMatching(/^src\/a\.tslines 20 to 21not changed in this PR/),
+    ]);
+    expect(lit().join()).toContain("head-sha src/a.ts <i>20</i>");
+    expect(lit()).toHaveLength(2);
+    expect(bar().textContent).toContain("as it was");
+    for (const key of ["r", "j", "n"]) await press(key);
+    expect(over()).not.toBeNull();
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(world.writes()).toEqual([]);
+    await press("Escape");
+    expect(over()).toBeNull();
+    expect(bar().textContent).toContain("Mark a.ts reviewed");
+    await press("r");
+    expect(world.writes()).toHaveLength(1);
+  });
+
+  it("opens a file the change does not have, by the repository", async () => {
+    await start();
+    await click("Now: in another file");
+    expect(peeks()[0]).toContain("not changed in this PR");
+    expect(lit().join()).toContain("lib/far.ts <i>7</i>");
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => (typeof url === "string" ? url : ""));
+    expect(asked.filter((url) => url.includes("/lines?") && url.includes("far.ts"))).toEqual([
+      expect.stringContaining("/repo/"),
+    ]);
+    fireEvent.click(within(over()!).getByRole("button", { name: "Open the file" }));
+    await walkSettled();
+    expect(over()).toBeNull();
+    const { panels } = useUi.getState();
+    expect(panels.panels.find(({ id }) => id === panels.active)).toMatchObject({
+      kind: "blob",
+      path: "lib/far.ts",
+    });
+  });
+
+  it("opens the line that uses something outside the repository, and says so", async () => {
+    await start();
+    await click(/stores/);
+    expect(over()!.textContent).toContain("outside the repository. These lines use it");
+    // Words of the picture and lines of a file are text, whatever is in them.
+    expect(bar().textContent).toContain("<b>stores</b> it");
+    expect(lit().join()).toContain("<i>2</i>");
+    expect(over()!.querySelector("td i")).toBeNull();
+  });
+
+  it("opens a file the filter hides, and says that", async () => {
+    await start();
+    act(() => setFileFilterQuery("a.ts"));
+    await click("Now: drops it");
+    expect(peeks()[0]).toContain("hidden by your filter");
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("says that lines cannot be read, or are not there", async () => {
+    await start(WALK, { linesAt: (path) => (path === "lib/far.ts" ? null : ["one line"]) });
+    await click("Now: in another file");
+    await vi.waitFor(() =>
+      expect(within(over()!).getByRole("alert").textContent).toContain("could not be read"),
+    );
+    // The picture stays over it, and another mark of it takes its place.
+    await click("Now: as it was, in this file");
+    expect(over()!.textContent).toContain("not in this version of the file");
+  });
+
+  it("opens both ends of an arrow, each with its name", async () => {
+    await start();
+    fireEvent.click(screen.getByRole("radio", { name: "Where it goes" }));
+    await click(/asks/, picture("Where it goes"));
+    expect(peeks()).toEqual([
+      expect.stringMatching(/^Sendersrc\/a\.tsline 4/),
+      expect.stringMatching(/^Readersrc\/b\.tsline 4/),
+    ]);
+    fireEvent.click(
+      within(over()!.querySelectorAll<HTMLElement>("[data-walk-peek]")[1]!).getByRole("button", {
+        name: "Open the file",
+      }),
+    );
+    await walkSettled();
+    expect(over()).toBeNull();
+    expect(whereabouts()).toBe("two src/b.ts");
+  });
+});
+
+describe("a change and its test", () => {
+  it("are shown one over the other, and closed to the same page", async () => {
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: "See it with its test" }));
+    await walkSettled();
+    expect(peeks()).toEqual([
+      expect.stringMatching(/^The changesrc\/a\.tslines 4 to 5/),
+      expect.stringMatching(/^What the test checkssrc\/a\.test\.tsline 4/),
+    ]);
+    fireEvent.click(within(bar()).getByRole("button", { name: /Back to your place/ }));
+    expect(over()).toBeNull();
+    expect(isWalking()).toBe(true);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+});

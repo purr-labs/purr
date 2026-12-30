@@ -2,10 +2,12 @@
 // starts in the upper third or above it. Nothing changes while they scroll.
 import { useContext, useEffect, useRef, type RefObject } from "react";
 
+import { linesInSight } from "../../lib/linesInSight.ts";
 import { isPaneScrollKey } from "../../lib/readerPlace.ts";
 import { onNavStart } from "../../navTransaction.ts";
 import { useUi } from "../../store.ts";
 import { noteScrolledTo, registerFollower } from "../../walk.ts";
+import { forgetSeen, noteSeen } from "../../walkPictures.ts";
 import { DiffScrollerContext } from "../DiffPane.tsx";
 
 /** How long the page is still before the reader is said to be at a file. */
@@ -77,6 +79,7 @@ export const usePathFollower = ({
         ui.noteForm !== null;
       if (panel.path !== path && !isBusy) activateRef.current(path);
       noteScrolledTo(panelId, path);
+      if (last !== null) noteSeen(panelId, path, linesInSight(page, last));
     };
 
     const onScroll = (): void => {
@@ -105,6 +108,7 @@ export const usePathFollower = ({
     // A jump says itself which file it goes to.
     const stopNav = onNavStart(() => {
       isReaders = false;
+      if (useUi.getState().panels.active === panelId) forgetSeen(panelId);
       if (timer !== null) clearTimeout(timer);
       timer = null;
     });

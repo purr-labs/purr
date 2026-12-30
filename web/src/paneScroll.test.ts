@@ -48,6 +48,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 6,
     scrolls: "a test page's own pane and list, as a reader does",
   },
+  "lib/pictureScroll.ts": {
+    writes: 2,
+    scrolls: "the room of a walkthrough's picture, to show the mark the reader is at",
+  },
   "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },

@@ -8,11 +8,25 @@ const AROUND = 6;
 /** The least of it: the ring alone. */
 const RING = 4;
 
+/** Up and down, a picture that is higher than its room scrolls in that room. */
+export const PICTURE_ROOM_ATTRIBUTE = "data-picture-room";
+
+const revealInRoom = (mark: Element): void => {
+  const room = mark.closest(`[${PICTURE_ROOM_ATTRIBUTE}]`);
+  if (!room) return;
+  const box = mark.getBoundingClientRect();
+  const { top } = room.getBoundingClientRect();
+  const [start, end] = [top + AROUND, top + room.clientHeight - AROUND];
+  if (box.top < start || box.height > end - start) room.scrollTop += box.top - start;
+  else if (box.bottom > end) room.scrollTop += box.bottom - end;
+};
+
 /**
  * Brings `mark` into the part of its picture that can be seen, beside the names that stay in
- * place and the cue. Only the picture scrolls, and only sideways.
+ * place and the cue. Only the picture and its room scroll, never the page.
  */
 export const revealInPicture = (mark: Element): void => {
+  revealInRoom(mark);
   const scroller = mark.closest("[data-picture]");
   if (!scroller || mark.closest("[data-stays]")) return;
   const box = mark.getBoundingClientRect();

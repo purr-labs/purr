@@ -1,13 +1,42 @@
 // Where a reader is in the walkthrough of one view. What is reviewed is not here: marks say that.
-import type { WalkPlace } from "@purr/api-types";
+import type { WalkPlace, Walkthrough } from "@purr/api-types";
 
 import type { Place } from "./visitList.ts";
+import type { ShownPlace } from "./walkPicture.ts";
 
 /** Lines of `file`, as the stop on the page has it, that something said points at. */
 export interface WalkLight {
   readonly stop: string;
   readonly file: string;
   readonly at: WalkPlace;
+  /** The mark of a picture that led here: others can have the same lines. */
+  readonly from?: { readonly picture: string; readonly mark: string } | undefined;
+}
+
+/** The lines of a file that were on screen when the reader last stopped scrolling. */
+export interface WalkSeen {
+  /** The walkthrough they were seen in: another version of it has other lines. */
+  readonly revs: Walkthrough["revs"];
+  readonly stop: string;
+  readonly file: string;
+  readonly at: readonly ShownPlace[];
+}
+
+/** Lines shown over the page of a panel, which stays as it is under them. */
+export interface WalkBeside {
+  readonly panelId: string;
+  /** What they are, for the bar. */
+  readonly title: string;
+  /** One place, or the two ends of something. */
+  readonly ends: readonly WalkEnd[];
+}
+
+export interface WalkEnd {
+  /** What it is of the two; null for the only one. */
+  readonly name: string | null;
+  readonly at: WalkPlace;
+  /** What the mark is about is outside the repository: these lines use it. */
+  readonly isOutside?: boolean;
 }
 
 export interface WalkState {
@@ -31,6 +60,8 @@ export interface WalkState {
   readonly isAtEnd: boolean;
   /** What the reader asked to see; without it, the main lines of each file are lit. */
   readonly light: WalkLight | null;
+  /** The picture the reader chose, of several; null for the first. */
+  readonly picture: string | null;
 }
 
 /** What a reader did about having a walkthrough of one view written. Without it they did nothing. */
@@ -56,6 +87,7 @@ export const freshWalk = (conversation: string): WalkState => ({
   whole: [],
   isAtEnd: false,
   light: null,
+  picture: null,
 });
 
 /**

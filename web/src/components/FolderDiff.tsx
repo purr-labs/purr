@@ -130,6 +130,7 @@ import {
   StopPage,
   StopTail,
 } from "./walk/WalkPane.tsx";
+import { InPicture } from "./walk/StopPicture.tsx";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -390,6 +391,7 @@ const SectionHeader = memo(function SectionHeader({
           )}
         </span>
       </Tooltip>
+      {at !== null && <InPicture at={at} path={file.path} panelId={panelId ?? "main"} />}
       {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
       <ChurnWidget
         additions={part === null ? file.additions : linesIn(part.lines.after)}
@@ -1364,7 +1366,7 @@ const FileSection = memo(function FileSection({
       ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
     >
-      <FileTop part={at === null ? null : stopFile(at, path)}>
+      <FileTop part={at === null ? null : stopFile(at, path)} panelId={panelId}>
         <SectionHeader
           file={file}
           collapsed={collapsed}

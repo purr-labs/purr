@@ -61,7 +61,7 @@ import {
   type WalkProgress,
   type WalkStep,
 } from "./lib/walkPath.ts";
-import { freshWalk, walkStateIn, type WalkState } from "./lib/walkState.ts";
+import { freshWalk, walkStateIn, type WalkLight, type WalkState } from "./lib/walkState.ts";
 import type { ShownStop } from "./lib/walkPart.ts";
 import type { Place } from "./lib/visitList.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
@@ -1364,7 +1364,7 @@ export const showAllFiles = (): void => {
  * Goes to lines that something said points at, and lights them: in this stop if it has the file,
  * else in the one that does, else in the file as it is at that version.
  */
-export const showLines = (stop: string, at: WalkPlace): void => {
+export const showLines = (stop: string, at: WalkPlace, from?: WalkLight["from"]): void => {
   const view = walkViewNow();
   const { pr } = useUi.getState();
   const session = pr === null ? undefined : cachedSession(queryClient, pr);
@@ -1398,7 +1398,7 @@ export const showLines = (stop: string, at: WalkPlace): void => {
     return;
   }
   bringOnPage(target.stop.id, path);
-  patch(view, { light: { stop: target.stop.id, file: path, at } });
+  patch(view, { light: { stop: target.stop.id, file: path, at, from } });
   void jump(async () => ({
     kind: "diff",
     path,
@@ -1416,3 +1416,6 @@ export const noteScrolledTo = (panelId: string, path: string): void => {
   if (step === null || step.path !== path || state.place !== null || view.isDone(step)) return;
   if (state.path !== step.id) patch(view, { path: step.id });
 };
+
+/** Which of the pictures of a part is shown. */
+export const choosePicture = (view: WalkView, picture: string): void => patch(view, { picture });

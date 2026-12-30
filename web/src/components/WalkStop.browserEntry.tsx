@@ -13,6 +13,7 @@ import { backToPlace, goToStep, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
+import { BesideArea } from "./walk/WalkBeside.tsx";
 import { WalkHeader } from "./walk/WalkHeader.tsx";
 
 export const frames = async (count: number): Promise<void> => {
@@ -55,7 +56,9 @@ export const mountWalk = (state: DehydratedState, ui: Partial<UiState>): Promise
         {counted(<Sidebar />)}
         <div style={{ flex: "1", minWidth: 0, display: "flex", flexDirection: "column" }}>
           {counted(<WalkHeader panelId="main" />)}
-          <DiffPane panelId="main" />
+          <BesideArea panelId="main">
+            <DiffPane panelId="main" />
+          </BesideArea>
           {counted(<GuideBar />)}
         </div>
       </>

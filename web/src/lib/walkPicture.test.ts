@@ -11,6 +11,8 @@ import {
   timeLayout,
   widthFor,
   wrapped,
+  type Shown,
+  type ShownPlace,
   type StripDrawing,
   type TableDrawing,
 } from "./walkPicture.ts";
@@ -20,6 +22,11 @@ const place = (path: string, from: number, to: number): WalkPlace => ({
   side: "after",
   from,
   to,
+});
+
+const showing = (...at: ShownPlace[]): Shown => ({
+  paths: at.map(({ path }) => path),
+  lines: [{ at }],
 });
 
 const pictureOf = (id: string): WalkPicture => walkPictures.find((one) => one.id === id)!;
@@ -79,7 +86,9 @@ const picture: WalkPicture = {
     arrows: [{ from: "b", to: "c", at: [place("a.ts", 60, 61), place("b.ts", 20, 21)] }],
   },
 };
-const statesAt = (shown: WalkPlace[], reviewed: WalkPlace[] = []) => {
+const statesAt = (shown: ShownPlace[], reviewed: WalkPlace[] = []) =>
+  statesIn(showing(...shown), reviewed);
+const statesIn = (shown: Shown, reviewed: WalkPlace[] = []) => {
   const states = statesOf(picture, shown, ({ path, from }) =>
     reviewed.some((other) => other.path === path && other.from === from),
   );
@@ -98,6 +107,36 @@ describe("statesOf", () => {
       "box:d": "none",
     });
     expect(statesAt([place("a.ts", 1, 9)])["box:a"]).toBe("here");
+  });
+
+  it("takes the mark in the middle of the screen, or the one closest to it", () => {
+    const at = (middle: number) => statesAt([{ ...place("a.ts", 10, 70), middle }]);
+    expect(at(20)["box:b"]).toBe("here");
+    expect(at(30)["box:a"]).toBe("here");
+    expect(at(55)["arrow:0"]).toBe("here");
+  });
+
+  it("takes the mark of the very lines before one within them", () => {
+    expect(statesAt([place("a.ts", 1, 39)])["box:a"]).toBe("here");
+  });
+
+  it("takes the mark the reader came from, while any of its lines are there", () => {
+    const from = (mark: string) => ({
+      paths: ["a.ts"],
+      lines: [{ at: [place("a.ts", 18, 22)], mark }],
+    });
+    expect(statesIn(from("box:a"))["box:a"]).toBe("here");
+    expect(statesIn(from("arrow:0"))["box:b"]).toBe("here");
+  });
+
+  it("goes on to what is less sure only where there is no mark", () => {
+    const [none, some, other] = [
+      place("a.ts", 200, 210),
+      place("a.ts", 60, 60),
+      place("a.ts", 1, 9),
+    ];
+    const lines = [none, some, other].map((at) => ({ at: [at] }));
+    expect(statesIn({ paths: ["a.ts"], lines })["arrow:0"]).toBe("here");
   });
 
   it("knows an arrow by either of its ends", () => {
@@ -161,17 +200,17 @@ describe("placeNameOf", () => {
         rows: [[{ text: "reader" }, { text: "", at }]],
       },
     };
-    expect(placeNameOf(table, at)).toBe("reader, Now");
+    expect(placeNameOf(table, showing(...at))).toBe("reader, Now");
   });
 
   it("names the mark of the lines, else the first of their file, else nothing", () => {
-    expect(placeNameOf(picture, [place("a.ts", 18, 22)])).toBe("stops");
-    expect(placeNameOf(picture, [place("a.ts", 200, 210)])).toBe("finds nothing");
-    expect(placeNameOf(picture, [place("c.ts", 1, 9)])).toBeNull();
+    expect(placeNameOf(picture, showing(place("a.ts", 18, 22)))).toBe("stops");
+    expect(placeNameOf(picture, showing(place("a.ts", 200, 210)))).toBe("finds nothing");
+    expect(placeNameOf(picture, showing(place("c.ts", 1, 9)))).toBeNull();
   });
 
   it("names an arrow without words by its ends", () => {
-    expect(placeNameOf(picture, [place("a.ts", 60, 60)])).toBe("stops to tells");
+    expect(placeNameOf(picture, showing(place("a.ts", 60, 60)))).toBe("stops to tells");
   });
 });
 

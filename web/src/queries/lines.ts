@@ -161,6 +161,32 @@ export const useBlobLines = (
 };
 
 /**
+ * Lines of any file of the repository at a revision of the open pull request, whose own route
+ * answers only for the files it changes.
+ */
+export const useLinesAt = (
+  { rev, path, from, to }: BlobLinesRequest,
+  isInChange: boolean,
+): UseQueryResult<BlobLinesPayload> => {
+  const pr = useUi((state) => state.pr);
+  const snapshotId = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
+  const repo = useSessionRepo(pr);
+  const options = useMemo(() => {
+    if (pr === null) return blobLinesDisabledQueryOptions;
+    if (isInChange) {
+      return snapshotId === undefined
+        ? blobLinesDisabledQueryOptions
+        : blobLinesQuery(pr, snapshotId, rev, path, from, to);
+    }
+    return repo === undefined
+      ? blobLinesDisabledQueryOptions
+      : repoBlobLinesQuery(prReadScope(pr), repo, rev, path, from, to);
+  }, [pr, snapshotId, repo, isInChange, rev, path, from, to]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<BlobLinesPayload>);
+};
+
+/**
  * Lines around a result, at the searched revision and the path of the result's side. In a commit
  * tab: always the repository's route, in the commit's read scope. In a PR: the repository's for a
  * whole-tree result outside the diff, which the PR's route refuses, else the PR's.

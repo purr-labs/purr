@@ -7,11 +7,11 @@ export const SURFACE_SELECTOR =
 
 /**
  * Interactive overlay surfaces (sheets, popovers, menus, modal dialogs,
- * definition peek, scope picker) that block single-key workspace shortcuts
+ * definition peek, scope picker, lines over the page of a walkthrough) that block single-key workspace shortcuts
  * underneath them while open. Passive hover tooltips/hovercards are excluded.
  */
 export const INTERACTIVE_OVERLAY_SELECTOR =
-  '[data-surface="sheet"], [data-surface="popover"], [data-surface="menu"], [role="menu"], [aria-modal="true"], [data-definition-peek], [data-scope-menu-part="menu"]';
+  '[data-surface="sheet"], [data-surface="popover"], [data-surface="menu"], [role="menu"], [aria-modal="true"], [data-definition-peek], [data-walk-beside], [data-scope-menu-part="menu"]';
 
 /**
  * Modal dialogs outside the exclusive modal switcher (`UsageNoticeDialog`,

@@ -1,31 +1,41 @@
-import type { Walkthrough, WalkPart, WalkStop } from "@purr/api-types";
-import { useState, type ReactNode } from "react";
-import { css } from "styled-system/css";
+import type { WalkPart, WalkStop } from "@purr/api-types";
+import { useRef, useState, type ReactNode } from "react";
+import { css, cva } from "styled-system/css";
 
 import { scopeWords } from "../../lib/scope.ts";
+import { partOfStop } from "../../lib/walkPath.ts";
 import { useUi } from "../../store.ts";
 import { useWalkSpot, useWalkView, type WalkView } from "../../walk.ts";
+import { PictureToggle, StopPicture, usePicture, useStillCode } from "./StopPicture.tsx";
 
-const headerClass = css({
-  flex: "none",
-  boxSizing: "border-box",
-  paddingBlockStart: "5",
-  paddingBlockEnd: "4",
-  paddingInline: "8",
-  borderBottomWidth: "1px",
-  borderBottomStyle: "solid",
-  borderBottomColor: "hairline",
-  background: "bg",
-  // Never so much of the pane that the code has no room; the words are short by their own limits.
-  maxHeight: "[40%]",
-  display: "flex",
-  flexDirection: "column",
-  gap: "2",
+const headerRecipe = cva({
+  base: {
+    flex: "none",
+    boxSizing: "border-box",
+    paddingBlockStart: "5",
+    paddingBlockEnd: "4",
+    paddingInline: "8",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "hairline",
+    background: "bg",
+    display: "flex",
+    flexDirection: "column",
+    gap: "2",
+  },
+  variants: {
+    // Never so much of the pane that the code has no room; the words are short by their own limits.
+    hasPicture: { true: { maxHeight: "[58%]" }, false: { maxHeight: "[40%]" } },
+  },
 });
+
+const topClass = css({ display: "flex", minHeight: "[0]", gap: "4" });
+const toggleClass = css({ flex: "none" });
 
 /** What the part is for. It gives way to the title of the stop, which is always in sight. */
 const partClass = css({
-  minHeight: "[0]",
+  flex: "1",
+  minWidth: "[0]",
   overflowY: "auto",
   display: "flex",
   flexDirection: "column",
@@ -69,13 +79,15 @@ const DOES = {
   "these commits": "These commits do",
 } as const;
 
-/** Room for the picture of a part, and for "you are here" in it. */
-const WalkPictureSlot = (_props: { part: WalkPart }): ReactNode => null;
-
-const partOfStop = ({ parts }: Walkthrough, id: string): WalkPart | null =>
-  parts.find(({ stops }) => stops.some((stop) => stop.id === id)) ?? null;
-
-const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode => {
+const Header = ({
+  view,
+  stop: id,
+  panelId,
+}: {
+  view: WalkView;
+  stop: string;
+  panelId: string;
+}): ReactNode => {
   const { walk } = view;
   const { isAtEnd } = useWalkSpot(view);
   // How many there are is known once all is written. Said from then on only, or the code would be
@@ -88,19 +100,48 @@ const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode
   const part = partOfStop(walk, id);
   const own = walk.last.find((stop) => stop.id === id);
   if (isAtEnd || (part === null && own === undefined)) return null;
+  return (
+    <StopHeader view={view} id={id} part={part} own={own} isCounted={isCounted} panelId={panelId} />
+  );
+};
+
+const StopHeader = ({
+  view,
+  id,
+  part,
+  own,
+  isCounted,
+  panelId,
+}: {
+  view: WalkView;
+  id: string;
+  part: WalkPart | null;
+  own: WalkStop | undefined;
+  isCounted: boolean | undefined;
+  panelId: string;
+}): ReactNode => {
   const stop = part?.stops.find((one) => one.id === id);
   const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
+  const header = useRef<HTMLElement>(null);
+  const words = useRef<HTMLDivElement>(null);
+  const over = usePicture(view, id, header, words);
+  useStillCode(header, panelId, id);
   return (
-    <header data-walk-header="" className={headerClass}>
-      <div className={partClass}>
-        <h2 className={titleClass}>
-          {isCounted &&
-            `${DOES[scopeWords(view.scope)]} ${String(walk.parts.length)} separate things. First: `}
-          {part?.title ?? own?.title}
-        </h2>
-        {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
-        {part !== null && <WalkPictureSlot part={part} />}
+    <header ref={header} data-walk-header="" className={headerRecipe({ hasPicture: over.isOpen })}>
+      <div className={topClass}>
+        <div ref={words} className={partClass}>
+          <h2 className={titleClass}>
+            {isCounted &&
+              `${DOES[scopeWords(view.scope)]} ${String(view.walk.parts.length)} separate things. First: `}
+            {part?.title ?? own?.title}
+          </h2>
+          {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
+        </div>
+        <div className={toggleClass}>
+          <PictureToggle {...over} />
+        </div>
       </div>
+      <StopPicture view={view} stop={id} panelId={panelId} over={over} />
       {stop !== undefined && stop.title !== part?.title && (
         <h3 className={stopTitleClass}>{stop.title}</h3>
       )}
@@ -111,12 +152,17 @@ const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode
 /** What the stops on the page are for, above the code while the reader is in them. */
 export const WalkHeader = ({ panelId }: { panelId: string }): ReactNode => {
   const stop = useUi((state) => state.panels.panels.find(({ id }) => id === panelId)?.stop);
-  return stop === undefined ? null : <HeaderOf stop={stop} />;
+  return stop === undefined ? null : <HeaderOf stop={stop} panelId={panelId} />;
 };
 
-const HeaderOf = ({ stop }: { stop: string }): ReactNode => {
+const HeaderOf = ({ stop, panelId }: { stop: string; panelId: string }): ReactNode => {
   const walk = useWalkView();
   return walk === null ? null : (
-    <Header key={`${walk.view.walk.conversation}\0${stop}`} view={walk.view} stop={stop} />
+    <Header
+      key={`${walk.view.walk.conversation}\0${stop}`}
+      view={walk.view}
+      stop={stop}
+      panelId={panelId}
+    />
   );
 };

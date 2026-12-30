@@ -34,6 +34,7 @@ import {
   whyOff,
   type WalkView,
 } from "../../walk.ts";
+import { openWithTest } from "../../walkPictures.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
 import { FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
@@ -368,14 +369,18 @@ const OLD_NOTE = " (from before the push)";
  */
 export const FileTop = ({
   part,
+  panelId,
   children,
 }: {
   part: WalkFile | null;
+  panelId: string | undefined;
   children: ReactNode;
 }): ReactNode => {
   const at = useContext(WalkStopContext);
-  const { sentence, check } = part ?? {};
-  if (at === null || (sentence === undefined && check === undefined)) return children;
+  const { sentence, check, test } = part ?? {};
+  if (at === null || (sentence === undefined && check === undefined && test === undefined)) {
+    return children;
+  }
   return (
     <div className={topClass} {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       {children}
@@ -394,6 +399,15 @@ export const FileTop = ({
           >
             <b>Check:</b> {check.ask}
             {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
+          </button>
+        )}
+        {test !== undefined && (
+          <button
+            type="button"
+            className={linkRecipe({ kind: "lines" })}
+            onClick={() => openWithTest(test, panelId ?? "main")}
+          >
+            See it with its test
           </button>
         )}
       </div>

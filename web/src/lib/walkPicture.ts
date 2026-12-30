@@ -81,40 +81,81 @@ export const marksOf = ({ drawing }: WalkPicture): KeyedMark[] => {
 
 /* ------------------------------------------------------------- where the reader is */
 
-/** How far the middles of two places are apart, or null when they have no line in common. */
-const apart = (one: WalkPlace, other: WalkPlace): number | null =>
-  one.path === other.path && one.side === other.side && one.from <= other.to && other.from <= one.to
-    ? Math.abs(one.from + one.to - other.from - other.to) / 2
-    : null;
+/** Lines on screen; `middle` is the one in the middle of it, where that is not theirs. */
+export interface ShownPlace extends WalkPlace {
+  middle?: number;
+}
+
+/** Something that says where the reader is; with the key of the mark they came from, if by one. */
+export interface ShownLines {
+  at: readonly ShownPlace[];
+  mark?: string | undefined;
+}
+
+/** What the reader has before them in one file. */
+export interface Shown {
+  /** Its names, before the change and after it. */
+  paths: readonly string[];
+  /** What says where in it they are, the surest first: the next one counts where that has no mark. */
+  lines: readonly ShownLines[];
+}
+
+/** How far `place` is from the middle of `shown`, or null when they have no line in common. */
+const apart = (place: WalkPlace, shown: ShownPlace): number | null => {
+  const isOnScreen =
+    place.path === shown.path &&
+    place.side === shown.side &&
+    place.from <= shown.to &&
+    shown.from <= place.to;
+  if (!isOnScreen) return null;
+  // The very lines, as when a mark was clicked.
+  if (place.from === shown.from && place.to === shown.to) return -1;
+  const middle = shown.middle ?? (shown.from + shown.to) / 2;
+  return Math.max(0, place.from - middle, middle - place.to);
+};
 
 const linesOf = (mark: PictureMark): number =>
   (mark.at ?? []).reduce((sum, { from, to }) => sum + to - from + 1, 0);
 
 /**
- * The mark of the lines on screen. Of several, the one whose middle is closest to the middle of
- * what is on screen, then the one with the fewest lines: it says more about where the reader is.
+ * The mark of the lines on screen: the one the reader came from, else the one closest to the
+ * middle, and of several there the one with the fewest lines, which says more about where they are.
  */
-const markHere = (picture: WalkPicture, onScreen: readonly WalkPlace[]): PictureMark | null =>
-  marksOf(picture)
-    .flatMap(({ mark }) => {
-      const near = (mark.at ?? []).flatMap((place) =>
-        onScreen.flatMap((shown) => apart(place, shown) ?? []),
-      );
-      return near.length > 0 ? [{ mark, distance: Math.min(...near), lines: linesOf(mark) }] : [];
-    })
-    .toSorted((one, other) => one.distance - other.distance || one.lines - other.lines)[0]?.mark ??
-  null;
+const markOf = (picture: WalkPicture, { at, mark: from }: ShownLines): PictureMark | null => {
+  const marks = marksOf(picture).flatMap(({ key, mark }) => {
+    const near = (mark.at ?? []).flatMap((place) =>
+      at.flatMap((shown) => apart(place, shown) ?? []),
+    );
+    return near.length > 0
+      ? [{ mark, isFrom: key === from, distance: Math.min(...near), lines: linesOf(mark) }]
+      : [];
+  });
+  return (
+    marks.find(({ isFrom }) => isFrom)?.mark ??
+    marks.toSorted((one, other) => one.distance - other.distance || one.lines - other.lines)[0]
+      ?.mark ??
+    null
+  );
+};
 
-const isInFiles = (mark: PictureMark, places: readonly WalkPlace[]): boolean =>
-  mark.at?.some(({ path }) => places.some((shown) => shown.path === path)) ?? false;
+const markHere = (picture: WalkPicture, { lines }: Shown): PictureMark | null => {
+  for (const each of lines) {
+    const mark = markOf(picture, each);
+    if (mark !== null) return mark;
+  }
+  return null;
+};
 
-/** The state of each mark that opens code, given the lines on screen. */
+const isInFile = (mark: PictureMark, { paths }: Shown): boolean =>
+  mark.at?.some(({ path }) => paths.includes(path)) ?? false;
+
+/** The state of each mark that opens code, for what is on screen. */
 export const statesOf = (
   picture: WalkPicture,
-  onScreen: readonly WalkPlace[],
+  shown: Shown,
   isReviewed: (place: WalkPlace) => boolean,
 ): Map<PictureMark, MarkState> => {
-  const here = markHere(picture, onScreen);
+  const here = markHere(picture, shown);
   return new Map(
     marksOf(picture)
       .filter(({ mark }) => mark.at !== undefined)
@@ -124,7 +165,7 @@ export const statesOf = (
           ? "here"
           : mark.at?.every(isReviewed)
             ? "done"
-            : isInFiles(mark, onScreen)
+            : isInFile(mark, shown)
               ? "inFile"
               : "none",
       ]),
@@ -169,13 +210,9 @@ export const wordsOf = (picture: WalkPicture, mark: PictureMark): string => {
  * What the picture calls the lines on screen, else the first thing it says of their file. Null when
  * the file has no place in it.
  */
-export const placeNameOf = (
-  picture: WalkPicture,
-  onScreen: readonly WalkPlace[],
-): string | null => {
+export const placeNameOf = (picture: WalkPicture, shown: Shown): string | null => {
   const mark =
-    markHere(picture, onScreen) ??
-    marksOf(picture).find((it) => isInFiles(it.mark, onScreen))?.mark;
+    markHere(picture, shown) ?? marksOf(picture).find((it) => isInFile(it.mark, shown))?.mark;
   return mark ? wordsOf(picture, mark) : null;
 };
 
