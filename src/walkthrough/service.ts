@@ -148,13 +148,17 @@ const beganFrom = (before: Before, { id }: Pick<AiConversation, "id">): string =
 export const walkthroughIdOf = (conversation: AiConversation): string =>
   beganFrom(beforeIn(resultsIn(conversation.turns)), conversation);
 
+/** Whether it goes on with a walkthrough in a way that only another purr reads. */
+export const isUnreadable = ({ turns }: AiConversation): boolean =>
+  beforeIn(resultsIn(turns)).kind === "unreadable";
+
 /**
  * Whether `conversation` has something to walk through, or stands for one that had: a stop, purr's
  * own stops once the model is done and found none to make, or what was there before a push.
  */
 export const hasSomethingToShow = ({ last, turns }: AiConversation): boolean => {
   const results = resultsIn(turns);
-  return last === "done" || beforeIn(results).kind !== "none" || savedIn(results).claims.length > 0;
+  return last === "done" || beforeIn(results).kind === "read" || savedIn(results).claims.length > 0;
 };
 
 /**
@@ -200,7 +204,7 @@ export const carriedTo = async (
 };
 
 /**
- * `conversation` over the view of `scope`; null when the reader asked for none there. A stop comes
+ * `conversation` over the view of `scope`. A stop comes
  * every few seconds while it is written, so only what a new one changes is worked out again.
  */
 export const walkthroughFor = async (
@@ -213,13 +217,12 @@ export const walkthroughFor = async (
   }: {
     scope: ResolvedScope;
     mode: WhitespaceMode;
-    conversation: AiConversation | null;
+    conversation: AiConversation;
     /** The code moved in the view; null while that is not all known. */
     moves: MovesResponse | null;
   },
 ): Promise<WalkthroughPayload> => {
   const revs = { left: scope.left, right: scope.right };
-  if (conversation === null) return { revs, walkthrough: null };
   const results = resultsIn(conversation.turns);
   const before = beforeIn(results);
   if (before.kind === "unreadable") return { revs, walkthrough: null };

@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 
 import type {
   AiConversation,
+  AiStarted,
   LineRange,
   MarksPayload,
   MovesResponse,
@@ -1555,6 +1556,58 @@ void test("what is new is written once: nobody goes on from a walkthrough that w
   assert.deepEqual(await walkOf(s.pr(), page), after);
 });
 
+void test("a walkthrough is where it was last gone on with, whatever else is asked in it", async (t) => {
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    walksThrough,
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Fresh", 1, "fresh.ts"));
+      yield says("done");
+    },
+  );
+  const old = await s.page();
+  const asked = old.asking(ALL);
+  const begun = await ok<AiStarted>(await old.send("POST", old.at, asked));
+  await recordsOf(await old.stream(begun));
+  const first = begun.conversation;
+  await s.push(freshPush);
+  const second = await written(await s.page(), NEW(first));
+  const isSecond = async (page: Page): Promise<void> => {
+    for (const query of ["", `?of=${first}`]) {
+      const { id, conversation } = await walkOf(s.pr(), page, query);
+      assert.deepEqual({ id, conversation }, { id: first, conversation: second }, query);
+    }
+  };
+  const staysSecond = async (page: Page): Promise<void> => {
+    await isSecond(page);
+    // Another window still shows the first, and asks it to go on.
+    for (const more of [{ text: "Go on" }, { goOn: begun.turn }, { moreOn: begun.turn }]) {
+      const reply = { start: randomUUID(), ...more };
+      await refusedAs(
+        await page.send("POST", `/${first}/turns${page.at}`, reply),
+        409,
+        "ai-view-changed",
+      );
+    }
+    await isSecond(page);
+    // The very start that began it is answered as it was, which is a use of it.
+    assert.deepEqual(await ok<AiStarted>(await page.send("POST", old.at, asked)), begun);
+    await isSecond(page);
+    await refusedAs(
+      await page.send("POST", page.at, page.asking(NEW(first))),
+      409,
+      "ai-view-changed",
+    );
+  };
+  await staysSecond(await s.page());
+  await s.restart();
+  await staysSecond(await s.page());
+  assert.equal(s.ai.prompts.length, 2, "no model was asked again");
+});
+
 void test("a reader who holds on to one of two is given what is new in it, and in no other", async (t) => {
   const s = await changeFor(
     t,
@@ -1743,7 +1796,7 @@ void test("a model is shown only the lines that no stop has as changed ones", as
   assert.match(prompt, /what the push added or edited, and what was left over before/);
 });
 
-void test("a walkthrough that another purr went on with is not shown without its stops", async (t) => {
+void test("a walkthrough another purr went on with is shown as this one last read it, and no more", async (t) => {
   const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, async function* () {
     yield says("done");
   });
@@ -1761,16 +1814,22 @@ void test("a walkthrough that another purr went on with is not shown without its
   const theirs = readFileSync(file, "utf8").replace(version, "$12");
   writeFileSync(file, theirs);
   const page = await s.page();
-  assert.equal(await read(s.pr(), page), null);
+  for (const query of ["", `?of=${first}`]) {
+    const { id, conversation, parts } = await walkOf(s.pr(), page, query);
+    assert.deepEqual({ id, conversation }, { id: first, conversation: first }, query);
+    assert.ok(parts.length > 0);
+  }
   const isRefused = async (answer: Response): Promise<void> => {
     assert.equal(answer.status, 400);
     const { error } = z.object({ error: z.string() }).parse(await answer.json());
     assert.match(error, /Another version/);
   };
-  await isRefused(await page.send("POST", page.at, page.asking(NEW(second))));
-  // Nor is it asked anything else.
-  const reply = { start: randomUUID(), text: "Go on" };
-  await isRefused(await page.send("POST", `/${second}/turns${page.at}`, reply));
+  // Nothing is asked in either: there is more to it than this purr can tell a model.
+  for (const id of [first, second]) {
+    await isRefused(await page.send("POST", page.at, page.asking(NEW(id))));
+    const reply = { start: randomUUID(), text: "Go on" };
+    await isRefused(await page.send("POST", `/${id}/turns${page.at}`, reply));
+  }
   assert.equal(s.ai.prompts.length, 2);
   assert.equal(readFileSync(file, "utf8"), theirs, "it is there for the purr that reads it");
 });
@@ -2145,6 +2204,30 @@ void test("a walkthrough whose versions are not here any more is none", async (t
   builderGit("-C", s.root, "prune", "--expire=now");
   assert.throws(() => builderGit("-C", s.root, "cat-file", "-e", head));
   assert.equal(await read(s.pr(), await s.page()), null);
+});
+
+void test("a walkthrough whose versions are gone hides no other", async (t) => {
+  const story = (title: string) => writes(storyOf(title, "keep.ts", [range(3)], [range(3)]));
+  const s = await change(t, pushBase, [pushHead], story("Of what is there"), story("Of the lost"));
+  const kept = await written(await s.page());
+  const [head = ""] = s.oids;
+  builderGit("-C", s.root, "branch", "stays", head);
+  await rewritten(s, {}, pushHead, { "more.ts": text("more();") });
+  const lost = await written(await s.page());
+  const gone = s.oids.at(-1) ?? "";
+  await rewritten(s, {}, pushHead);
+  await s.restart();
+  const refs = builderGit("-C", s.root, "for-each-ref", "--contains", gone, "--format=%(refname)");
+  for (const ref of refs.split("\n").filter(Boolean)) {
+    builderGit("-C", s.root, "update-ref", "-d", ref);
+  }
+  builderGit("-C", s.root, "reflog", "expire", "--expire=now", "--all");
+  builderGit("-C", s.root, "prune", "--expire=now");
+  assert.throws(() => builderGit("-C", s.root, "cat-file", "-e", gone));
+  const page = await s.page();
+  for (const query of ["", `?of=${kept}`, `?of=${lost}`]) {
+    assert.equal((await walkOf(s.pr(), page, query)).conversation, kept, query);
+  }
 });
 
 const swapped = (...paths: string[]): Saved => ({

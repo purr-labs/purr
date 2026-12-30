@@ -1978,7 +1978,7 @@ void test("an answer makes room as it grows, and stops when there is none left t
 });
 
 /** A feature whose conversations begin with what an earlier one saved, `chars` long. */
-const goesOn = (chars: number, isLast = (): boolean => true) => {
+const goesOn = (chars: number, mustBeLast = (): void => {}) => {
   const data = { note: "n".repeat(chars) };
   const record = {
     seq: 1,
@@ -1989,7 +1989,7 @@ const goesOn = (chars: number, isLast = (): boolean => true) => {
     data,
   } as const;
   return {
-    carried: async () => ({ record, isLast }),
+    carried: async () => ({ record, mustBeLast }),
     feature: defineFeature({
       id: "goes-on",
       subject: z.null(),
@@ -2042,7 +2042,9 @@ void test("what a conversation begins with is held, and is no part of what it ma
 
 void test("a conversation does not begin with what is not the last any more", async (t) => {
   let isLast = true;
-  const { carried: from, feature } = goesOn(10, () => isLast);
+  const { carried: from, feature } = goesOn(10, () => {
+    if (!isLast) throw new AiRefusedError("ai-view-changed");
+  });
   const { ai, conversations, repo, request } = world(t, [hello], { features: [feature] });
   const found = async () => {
     const answer = await from();
@@ -2561,6 +2563,21 @@ void test("what is prepared is of the scope that was found for it, once it was",
   assert.deepEqual(seen, ["full"]);
   opening.resolve();
   assert.equal(conversations.read(owner, (await started).conversation).scope, "full");
+});
+
+void test("a question is not asked in a conversation another one went on with meanwhile", async (t) => {
+  const { ai, askMore, conversations, owner, request } = world(t, [hello, hello]);
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  let looks = 0;
+  const mustBeLast = () => {
+    looks += 1;
+    // It still was as the question was prepared, and is not as it is to be asked.
+    if (looks === 2) throw new AiRefusedError("ai-view-changed");
+  };
+  await assert.rejects(askMore(first.conversation, { mustBeLast }), refusal("ai-view-changed"));
+  assert.equal(ai.prompts.length, 1);
+  assert.equal(conversations.read(owner, first.conversation).turns.length, 1);
 });
 
 void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {

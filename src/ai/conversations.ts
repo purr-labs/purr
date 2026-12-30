@@ -121,17 +121,22 @@ export interface StartRequest {
   prepare: (signal: AbortSignal) => Promise<PreparedChange>;
 }
 
-interface GoOnRequest extends Pick<StartRequest, "start" | "open"> {
+interface MoreInOne extends Pick<StartRequest, "start" | "open"> {
+  /** Throws once another conversation went on with this one: then nobody asks in it any more. */
+  mustBeLast?: () => void;
+}
+
+interface GoOnRequest extends MoreInOne {
   /** As `AiGoOnBody.goOn`. */
   goOn: string;
 }
 
-interface MoreRequest extends Pick<StartRequest, "start" | "open"> {
+interface MoreRequest extends MoreInOne {
   /** As `AiMoreBody.moreOn`. */
   moreOn: string;
 }
 
-export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
+export interface FollowUpRequest extends MoreInOne {
   text: string;
   /** What else of the change it is about. */
   more?: {
@@ -1287,7 +1292,7 @@ export const createAiConversations = (options: {
         const { instructions, prompt, subject = given, carried } = opening;
         const records: AiTurnRecord[] = carried ? [{ ...carried.record, seq: 1 }] : [];
         return () => {
-          if (carried && !carried.isLast()) throw new AiRefusedError("ai-view-changed");
+          carried?.mustBeLast();
           const state: ConversationState = {
             id: randomUUID(),
             owner,
@@ -1391,6 +1396,7 @@ export const createAiConversations = (options: {
           signal.throwIfAborted();
           const before = begunIn(owner, { start, asked });
           if (before !== null) return () => use(owner, before);
+          request.mustBeLast?.();
           const there = inMemory(owner, id);
           if (there !== null && there.over !== null) return refuseOver(there.over);
           if (there !== null && there.running !== null) throw new AiRefusedError("ai-turn-running");
@@ -1433,6 +1439,7 @@ export const createAiConversations = (options: {
             if (isUnlimited && !isShown(owner.saved.change)) {
               throw new AiRefusedError("ai-interrupted");
             }
+            request.mustBeLast?.();
             makeRoom({ prompt }, state);
             const conversation = there ?? openedAs(state, saidIn(turns));
             const turn = { start, asked, question, subject, prompt, isUnlimited };

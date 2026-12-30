@@ -49,8 +49,8 @@ export interface FeatureContext {
 export interface Carried {
   /** Of type `CARRIED`. */
   record: ResultRecord;
-  /** Whether that is still all there is: nothing was saved since, there or in another one. */
-  isLast: () => boolean;
+  /** Throws once that is no longer all there is: something was saved since, there or in another one. */
+  mustBeLast: () => void;
 }
 
 /** A question asked after the first, which brings more of the change to talk about. */
