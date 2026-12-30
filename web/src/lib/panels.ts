@@ -367,7 +367,8 @@ export const placeRowIn = (
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
-const parseRangeAttr = (el: Element, attr: string): [number, number] | null => {
+/** The two numbers of an attribute like `12-15`; null without them. */
+export const rangeOf = (el: Element, attr: string): [number, number] | null => {
   const raw = el.getAttribute(attr);
   if (!raw) return null;
   const dash = raw.indexOf("-");
@@ -394,7 +395,7 @@ const tbodyRangeBounds = (
   tbody: HTMLTableSectionElement,
   attr: string,
 ): [number, number] | null => {
-  const direct = parseRangeAttr(tbody, attr);
+  const direct = rangeOf(tbody, attr);
   if (direct) return direct;
   if (isPlaceholderTbody(tbody)) return null;
   const rows = tbody.rows;
@@ -404,7 +405,7 @@ const tbodyRangeBounds = (
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, attr);
+    const r = rangeOf(row, attr);
     if (r) {
       firstStart = r[0];
       break;
@@ -415,7 +416,7 @@ const tbodyRangeBounds = (
   for (let i = n - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, attr);
+    const r = rangeOf(row, attr);
     if (r) {
       lastEnd = r[1];
       break;
@@ -440,7 +441,7 @@ const binarySearchTbodyRows = (
       if (mid - d >= lo) {
         const candidate = rows[mid - d]!;
         if (!isAuxiliaryRow(candidate)) {
-          parsed = parseRangeAttr(candidate, attr);
+          parsed = rangeOf(candidate, attr);
           if (parsed) {
             probe = mid - d;
             break;
@@ -450,7 +451,7 @@ const binarySearchTbodyRows = (
       if (d > 0 && mid + d <= hi) {
         const candidate = rows[mid + d]!;
         if (!isAuxiliaryRow(candidate)) {
-          parsed = parseRangeAttr(candidate, attr);
+          parsed = rangeOf(candidate, attr);
           if (parsed) {
             probe = mid + d;
             break;
@@ -480,14 +481,14 @@ const tbodyCumulativeMax = (
     const m = Number(rawMax);
     if (Number.isFinite(m)) return m;
   }
-  const direct = parseRangeAttr(tbody, rangeAttr);
+  const direct = rangeOf(tbody, rangeAttr);
   if (direct) return direct[1];
   if (isPlaceholderTbody(tbody)) return 0;
   const rows = tbody.rows;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, rangeAttr);
+    const r = rangeOf(row, rangeAttr);
     if (r) return r[1];
   }
   return 0;
@@ -615,6 +616,61 @@ const hunkHeadOver = (el: Element): Element | null => {
     at = before ?? at.parentElement?.previousElementSibling?.lastElementChild ?? null;
   }
   return null;
+};
+
+/** The index of the first of `rows` that ends below `edge`; all of them when none does. */
+const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number): number => {
+  let low = 0;
+  let high = rows.length - 1;
+  let first = rows.length;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const row = rows[mid]!;
+    // A STUCK hunk header reports a top pinned to the scrollport rather than
+    // its own place in the flow (`position: sticky`, styles/diff-canvas.css), so it
+    // is not monotonic with its neighbours and can send the search the wrong
+    // way. Step off it to the nearest ordinary row instead of probing it.
+    const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
+    if (probe.getBoundingClientRect().bottom > edge) {
+      first = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return first;
+};
+
+/** The rows of a section that can be seen in a pane, and which is in the middle of it. */
+export interface RowsInSight {
+  rows: HTMLTableRowElement[];
+  /** The index of the last one that starts above the middle of what the heads leave of the pane. */
+  middle: number;
+}
+
+/** The rows below the sticky heads of `section`; without a layout, the first ones. */
+export const rowsInSight = (section: HTMLElement, pane: DOMRect): RowsInSight => {
+  const all = section.getElementsByTagName("tr");
+  if (pane.height <= 0) return { rows: [...all].slice(0, 50), middle: 0 };
+  const headsBottom = pane.top + fileHeadsHeight(section, pane);
+  const half = (headsBottom + pane.bottom) / 2;
+  const rows: HTMLTableRowElement[] = [];
+  let middle = 0;
+  let index = firstRowBelow(all, headsBottom);
+  const first = all[index];
+  let top = headsBottom + (first ? heightOf(hunkHeadOver(first)) : 0);
+  for (; index < all.length; index++) {
+    const row = all[index]!;
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= pane.bottom - STICKY_TOLERANCE_PX) break;
+    if (isHunkHead(row)) {
+      top = headsBottom + rect.height;
+    } else if (rect.bottom > top + STICKY_TOLERANCE_PX) {
+      if (rect.top <= half) middle = rows.length;
+      rows.push(row);
+    }
+  }
+  return { rows, middle };
 };
 
 /**
@@ -868,24 +924,7 @@ export const captureContextAnchors = (
   const scan = (scope: HTMLElement): void => {
     const rows = scope.getElementsByTagName("tr");
     const headsBottom = containerRect.top + fileHeadsHeight(scope, containerRect);
-    let low = 0;
-    let high = rows.length - 1;
-    let firstVisible = rows.length;
-    while (low <= high) {
-      const mid = (low + high) >> 1;
-      const row = rows[mid]!;
-      // A STUCK hunk header reports a top pinned to the scrollport rather than
-      // its own place in the flow (`position: sticky`, styles/diff-canvas.css), so it
-      // is not monotonic with its neighbours and can send the search the wrong
-      // way. Step off it to the nearest ordinary row instead of probing it.
-      const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
-      if (probe.getBoundingClientRect().bottom > headsBottom) {
-        firstVisible = mid;
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
+    const firstVisible = firstRowBelow(rows, headsBottom);
     const first = rows[firstVisible];
     if (!first) {
       lastCovered(rows, rows.length);
