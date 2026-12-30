@@ -99,7 +99,7 @@ describe("the line a reader has before them", () => {
     }
   });
 
-  it("stays where it is where the heads over it are lower without the picture, too", async () => {
+  it("stays where it is when the picture is hidden and shown, with what the heads over it say", async () => {
     await open(world([pictureOf("cases")]), { width: 700 + SIDEBAR });
     await call("walkTo", "two", 0);
     for (const line of [
@@ -108,14 +108,13 @@ describe("the line a reader has before them", () => {
     ]) {
       await call("scrollAsReader", line);
       const before = await seenAt(line);
-      const heads: unknown[] = [];
+      const said = await call("saidOf", line.path);
+      expect(said).toMatchObject({ isReadable: true });
       for (const name of ["Hide picture", "Show picture", "Hide picture", "Show picture"]) {
         await call("pressButton", name);
         expect(Math.abs((await seenAt(line)) - before)).toBeLessThanOrEqual(0.5);
-        heads.push(await call("saidOf", line.path));
+        expect(await call("saidOf", line.path)).toEqual(said);
       }
-      expect(heads[0]).toBeNull();
-      expect(heads[1]).toMatchObject({ isReadable: true });
     }
   });
 

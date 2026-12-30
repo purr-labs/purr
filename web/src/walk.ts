@@ -82,6 +82,7 @@ import {
 import {
   isOfSession,
   isOnStop,
+  isPageCovered,
   isStopOpened,
   isStopStillShown,
   pathsOnPage,
@@ -307,6 +308,27 @@ const useSpotIn = (view: WalkView | null): WalkSpot | null => {
 
 export const useWalkSpot = (view: WalkView): WalkSpot => useSpotIn(view)!;
 
+const onScreenIn = (
+  view: WalkView,
+  { isAtEnd }: WalkSpot,
+  ui: Pick<UiState, "panels" | "walkBeside">,
+): string | null => {
+  const at = activePanelStopRef(ui.panels);
+  return at?.walk === view.walk.id && !isAtEnd && !isPageCovered(ui) ? at.id : null;
+};
+
+/**
+ * The stop whose page the reader has before them; null at the end of the walkthrough, which takes
+ * its place, and under what a picture opened over it. Only of this one are the names that are
+ * swapped, and what is still open, on the screen.
+ */
+export const stopOnScreen = (view: WalkView): string | null =>
+  onScreenIn(view, walkSpotNow(view), useUi.getState());
+
+/** `stopOnScreen` for the page, which has the reader's `spot` already. */
+export const useStopOnScreen = (view: WalkView, spot: WalkSpot): string | null =>
+  useUi((ui) => onScreenIn(view, spot, ui));
+
 const patch = ({ scope, walk }: WalkView, change: Partial<Omit<WalkState, "id">>): void =>
   patchWalk(scope, walk.id, change);
 
@@ -438,7 +460,10 @@ const closedBy = (view: WalkView, deed: Deed, paths: readonly string[]): SinceGr
 /** `deedOf` for a press, which is only for what is drawn. */
 const deedNow = (view: WalkView, stop: WalkStop, paths: readonly string[]): Deed => {
   const deed = deedOf(view, stop, paths);
-  return areDrawn(view, closedBy(view, deed, paths)) ? deed : { does: "wait" };
+  if (deed.does !== "mark") return deed;
+  return !isPageCovered(useUi.getState()) && areDrawn(view, closedBy(view, deed, paths))
+    ? deed
+    : { does: "wait" };
 };
 
 const deedOfOpen = (view: WalkView, path: string): Deed => {
@@ -1005,13 +1030,13 @@ export interface MarkPlan {
 }
 
 export const planFor = (view: WalkView, wanted: readonly StopFiles[]): MarkPlan => {
-  const onPage = stopOfPanel()?.id;
+  const onScreen = stopOnScreen(view);
   const withOpen: string[] = [];
   const leftOut: StopFiles[] = [];
   const items = wanted.flatMap(({ stop, paths }) => {
     const both = alsoOpenIn(view, stop, paths);
     const isSeen = (path: string): boolean =>
-      stop.id === onPage && deedOf(view, stop, [path]).does === "mark";
+      stop.id === onScreen && deedNow(view, stop, [path]).does === "mark";
     const out = both.filter((path) => !isSeen(path));
     withOpen.push(...both.filter(isSeen));
     if (out.length > 0) leftOut.push({ stop, paths: out });
@@ -1019,7 +1044,7 @@ export const planFor = (view: WalkView, wanted: readonly StopFiles[]): MarkPlan 
     return left.length > 0 ? [{ stop, paths: left }] : [];
   });
   const unseen = items.flatMap(({ stop, paths }) => {
-    if (stop.kind !== "same" || stop.id === onPage) return [];
+    if (stop.kind !== "same" || stop.id === onScreen) return [];
     const files = stop.files.filter(({ path }) => paths.includes(path));
     return view.progressOf(files).isDone ? [] : [{ ...stop, files }];
   });

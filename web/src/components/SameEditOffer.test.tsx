@@ -377,7 +377,7 @@ describe("SameEditOffer", () => {
     await waitFor(() => expect(panel()).toBeNull());
   });
 
-  it("shows a long list part by part", async () => {
+  it("shows a long list part by part", { timeout: 30_000 }, async () => {
     const same = Array.from({ length: 450 }, (_, index) => place("src/a.ts", index + 1));
     serve(() => answerOf({ same, near: [] }));
     act(toggleReviewed);

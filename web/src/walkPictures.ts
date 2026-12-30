@@ -33,7 +33,7 @@ import { pathsAt, sideOf, wayTo, type WayInputs, type WhyNoRow } from "./lib/way
 import { modeOf } from "./lib/whitespaceMode.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import type { LinesInSight } from "./lib/linesInSight.ts";
-import { walkNow } from "./shownStop.ts";
+import { isPageCovered, walkNow } from "./shownStop.ts";
 import { setActivePanel, useUi, type UiState } from "./store.ts";
 import { choosePicture, showLines, walkViewNow, type WalkView } from "./walk.ts";
 
@@ -450,10 +450,6 @@ export const openWithTest = (
 
 /** What is over the page of a panel, while its reader is in that panel. */
 export const useBeside = (panelId?: string): WalkBeside | null =>
-  useUi(({ walkBeside, panels }) =>
-    walkBeside !== null &&
-    walkBeside.panelId === panels.active &&
-    walkBeside.panelId === (panelId ?? panels.active)
-      ? walkBeside
-      : null,
+  useUi((ui) =>
+    isPageCovered(ui) && (panelId ?? ui.panels.active) === ui.panels.active ? ui.walkBeside : null,
   );

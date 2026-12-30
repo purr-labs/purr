@@ -529,12 +529,14 @@ const inPictureClass = css({
   "& b": { color: "text", fontWeight: "semibold" },
 });
 
-/** The picture over the stop `at` that says something of each file under it; null for none. */
+/**
+ * The picture over the stop `at` that says something of each file under it; null for none. Also one
+ * that is folded or hidden: the words by the name of a file take no room from the code.
+ */
 const useSpeaking = (at: DocumentStop | null, panelId: string): WalkPicture | null => {
   const scope = useUi((state) => state.scope);
-  const isWanted = useUi((state) => state.showWalkPicture);
-  const over = usePicturesOver(at === null ? null : { walk: at.walk, scope }, at?.stop.id, panelId);
-  return isWanted ? over.picture : null;
+  return usePicturesOver(at === null ? null : { walk: at.walk, scope }, at?.stop.id, panelId)
+    .picture;
 };
 
 export const useIsSpokenOf = (at: DocumentStop | null, panelId: string): boolean =>
@@ -573,10 +575,5 @@ export const InPicture = ({
 };
 
 /** Whether a picture over the stop `at` can say where its reader is. */
-export const useIsPictured = (at: DocumentStop | null): boolean => {
-  const isWanted = useUi((state) => state.showWalkPicture);
-  return useMemo(
-    () => at !== null && isWanted && picturesOver(at.walk, at.stop.id).length > 0,
-    [at, isWanted],
-  );
-};
+export const useIsPictured = (at: DocumentStop | null): boolean =>
+  useMemo(() => at !== null && picturesOver(at.walk, at.stop.id).length > 0, [at]);

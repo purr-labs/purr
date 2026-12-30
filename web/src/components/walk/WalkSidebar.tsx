@@ -6,7 +6,7 @@ import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
-import { activePanelStop, type StopRef } from "../../lib/panels.ts";
+import type { StopRef } from "../../lib/panels.ts";
 import { splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
@@ -28,6 +28,7 @@ import {
   saidOfPlan,
   showAllFiles,
   tickItems,
+  useStopOnScreen,
   useWalkSpot,
   whyOff,
   type MarkPlan,
@@ -199,6 +200,8 @@ interface Asking {
   readonly setAsked: (asked: Asked | null) => void;
   /** Holds what it asks, while that is on the screen. */
   readonly askRef: RefObject<HTMLDivElement | null>;
+  /** The stop whose page is before the reader: a tick of another one asks about more. */
+  readonly onScreen: string | null;
 }
 
 const countOf = (count: number, one: string): string =>
@@ -326,6 +329,7 @@ const Row = ({
   asked,
   setAsked,
   askRef,
+  onScreen,
 }: RowProps): ReactNode => {
   const { changed, isDone, isSome } = view.progressOf(files);
   // These are marked one change at a time, on their page: nothing else shows what is marked.
@@ -338,10 +342,9 @@ const Row = ({
   const tick = (): void => {
     if (isAsSaid()) tickItems(items, drawn, (said) => setAsked({ row: id, said }));
   };
-  const onPage = useUi(({ panels }) => activePanelStop(panels));
   const [only] = items;
   const why =
-    items.length === 1 && only !== undefined && only.stop.id === onPage
+    items.length === 1 && only !== undefined && only.stop.id === onScreen
       ? whyOff(deedOf(view, only.stop, only.paths))
       : undefined;
   // What it asked about can change under it: then it is not asked any more.
@@ -563,13 +566,14 @@ export const WalkSidebar = ({
   }, [atId, path]);
   const [asked, setAsked] = useState<Asked | null>(null);
   const askRef = useRef<HTMLDivElement>(null);
+  const onScreen = useStopOnScreen(view, spot);
   // Once its row is gone, or stands for something else, it is not asked any more: also not when all
   // is as it was again.
   useEffect(() => {
     if (asked !== null && askRef.current === null) setAsked(null);
   });
 
-  const list = { view, spot, canMark, asked, setAsked, askRef };
+  const list = { view, spot, canMark, asked, setAsked, askRef, onScreen };
   const { parts, isWriting = false, last } = view.walk;
   const all = view.progressOf([
     ...filesOf(view.steps),
@@ -612,6 +616,7 @@ export const WalkSidebar = ({
                 asked={asked}
                 setAsked={setAsked}
                 askRef={askRef}
+                onScreen={onScreen}
                 isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
                 onOpen={() => openSteps((step) => step.part?.id === part.id)}
               />

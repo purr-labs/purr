@@ -43,6 +43,14 @@ export const marked = (): MarkChange[] =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own requests
   sent.flatMap((body) => (JSON.parse(body) as { changes?: MarkChange[] }).changes ?? []);
 
+/** The files that were sent to be checked whole. */
+export const checked = (): string[] =>
+  sent.flatMap((body) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own requests
+    const { path, reviewed } = JSON.parse(body) as { path?: string; reviewed?: boolean };
+    return path !== undefined && reviewed === true ? [path] : [];
+  });
+
 const showPage = async (
   state: DehydratedState,
   ui: Partial<UiState>,
@@ -178,6 +186,47 @@ export const scrollListAway = async (): Promise<number> => {
 export const learn = async (state: DehydratedState): Promise<void> => {
   hydrate(queryClient, state);
   await frames(30);
+};
+
+/** Where a reader is, by all that says so, and how far down the pane the row of a line is. */
+export interface Painted {
+  /** The files on the page. */
+  files: string[];
+  path: string | null;
+  bar: string;
+  here: string | null;
+  top: number | null;
+}
+
+/** `learn`, with each different thing that was painted meanwhile; `row` is the one to look at. */
+export const paintedWhile = async (state: DehydratedState, row: Place): Promise<Painted[]> => {
+  const painted: Painted[] = [];
+  const look = (): void => {
+    const now: Painted = {
+      files: [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].map(
+        ({ dataset }) => dataset.sectionPath!,
+      ),
+      path: useUi.getState().path,
+      bar: bar().text,
+      here: pictureNow().here?.words ?? null,
+      top: (rowOf(row)?.getBoundingClientRect().top ?? NaN) - paneTop(),
+    };
+    if (JSON.stringify(now) !== JSON.stringify(painted.at(-1))) painted.push(now);
+  };
+  hydrate(queryClient, state);
+  for (let turn = 0; turn < 60; turn++) {
+    await frames(1);
+    // The last thing before a frame is painted: it is told after every observer there was.
+    await new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        look();
+        resolve();
+      });
+      observer.observe(pane());
+    });
+  }
+  return painted;
 };
 
 /** Scrolls the list of stops to `top`; where it is then. */

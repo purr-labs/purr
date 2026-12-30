@@ -6,6 +6,7 @@ import {
   laterThan,
   walkthroughIdOf,
   type AiConversationSummary,
+  type WalkFile,
   type Walkthrough,
   type WalkStop,
 } from "@purr/api-types";
@@ -504,6 +505,7 @@ export const useStayInWalk = (): void => {
   const id = isPlaceholder ? null : (walk?.id ?? null);
   const panels = useUi((state) => state.panels);
   const scope = useUi((state) => state.scope);
+  const filter = useUi((state) => state.filter);
   const lost = useLostWalkthrough();
   const isPast = useUi((state) => id !== null && walkStateIn(state, scope, id)?.isAtEnd === true);
   const booted = useUi((state) => state.booted);
@@ -515,6 +517,8 @@ export const useStayInWalk = (): void => {
     if (live.current?.of !== of) live.current = liveIn(of);
     if (isPlaceholder || read === undefined) return;
     const { kept, stops } = live.current;
+    const compiled = compilePathFilter(filter);
+    const isShown = (file: WalkFile): boolean => compiled.test(file.path);
     const isOther = ({ stop }: PanelState): boolean =>
       (held !== null || isSettled) && stop?.walk !== (held ?? read);
     const isGone = ({ id: panel, path, stop: at }: PanelState): boolean => {
@@ -527,7 +531,10 @@ export const useStayInWalk = (): void => {
         if (hasFile && (isSettled || !kept.has(at))) {
           stops.set(at, { kind: stop.kind, conversation: walk.conversation });
         }
-        return isSettled && !hasFile && seen === undefined;
+        if (!isSettled || hasFile) return false;
+        if (seen === undefined) return true;
+        // The stop goes on without it, and the page with it, at another file that it shows.
+        if (stop.files.some(isShown)) return false;
       }
       // What was new is being told, or was: its page says how that goes.
       if (!isSettled || (seen?.kind === "new" && seen.conversation !== walk.conversation)) {
@@ -544,7 +551,7 @@ export const useStayInWalk = (): void => {
     // A jump that is under way is not over with that.
     if (leaveStops(panels, isLeft) !== panels) navMutate(() => leavePanelStops(isLeft));
     if (isTold) toast(NOT_IN_STOP);
-  }, [held, isPlaceholder, isSettled, walk, read, panels, of, isPast]);
+  }, [held, isPlaceholder, isSettled, walk, read, panels, of, isPast, filter]);
   useEffect(() => {
     // As the panels are after that.
     if (held === null && id !== null && hasStop(useUi.getState().panels)) stayIn(id);

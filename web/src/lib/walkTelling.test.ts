@@ -81,6 +81,8 @@ const HOWS: readonly How[] = [
   early("limit", FAILED("Why")),
   early("failed", READ, true),
   early("stopped", { ...READ, canGoOn: false }, true),
+  early("limit", { state: "pending" }, true),
+  early("failed", FAILED("Why"), true),
   { kind: "done", isClosed: false },
   { kind: "done", isClosed: true },
 ];
@@ -271,6 +273,20 @@ const RULES: Record<string, (facts: Facts, telling: Telling) => boolean> = {
     writtenIn(facts)
       .filter((one) => !isOpenEnd(one))
       .every(({ its }) => !telling.blocks.some(({ key }) => key === `end:${its.id}:t1`)),
+  "what ended early can go on, or has the read that this needs": ({ shown, start }, telling) => {
+    const how = shown.written?.how;
+    const isLeft = shown.found.state === "there" && how?.kind === "early";
+    if (!isLeft || telling.state !== "still") return true;
+    // What was refused is said first; closed, it leads on.
+    const isRefused = start?.state === "refused";
+    const ways = ["goOn", "begin", "read", "setUp", ...(isRefused ? ["closeStart"] : [])];
+    if (actsIn(telling).some(({ does }) => ways.includes(does))) return true;
+    // Or it is on its way, which is said, or drawn as the button that comes.
+    if (telling.blocks.some(({ kind }) => kind === "busy")) return true;
+    if (how.why.state === "pending") return offersIn(telling).some(({ act }) => act === null);
+    // Only a whole new one is left then, which the menu has.
+    return how.why.state === "read" && !how.why.canGoOn && telling.menu?.canWrite === true;
+  },
   "See why leads to a reason, or reads what it needs": (facts, telling) =>
     allActs(telling).every(
       (act) =>

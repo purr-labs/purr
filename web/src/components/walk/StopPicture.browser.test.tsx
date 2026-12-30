@@ -5,15 +5,17 @@ import { describe, expect, it } from "vitest";
 import type { MarkChange, WalkFile, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
 
 import { marksOf } from "../../lib/walkPicture.ts";
+import { freshWalk } from "../../lib/walkState.ts";
 import type { UiState } from "../../store.ts";
 import { atStop, walkFile } from "../../test/walkFixtures.ts";
-import type { MarkAt, PeekHead, Place, WordsNow } from "../WalkStop.browserEntry.tsx";
+import type { MarkAt, Painted, PeekHead, Place, WordsNow } from "../WalkStop.browserEntry.tsx";
 import {
   EDITOR,
   linesFor,
   pictureOf,
   small,
   at,
+  seeded,
   world,
   withFirst,
   SIDEBAR,
@@ -420,6 +422,69 @@ describe("where the reader is", () => {
   });
 });
 
+describe("a stop that loses the file the reader is at", () => {
+  const PLACES = { "The queue": at(QUEUE, 10), "Its test": at(TEST, 4) };
+  const only = (...paths: string[]): Walkthrough =>
+    withFirst(
+      world([small("p", PLACES)]),
+      paths.map((path) => walkFile(path, path === TEST ? [[4, 5]] : linesFor("one"))),
+    );
+  const ofTest = { path: TEST, key: "RIGHT:4" };
+
+  it.each([
+    ["at its start", [QUEUE, TEST], 10],
+    ["far down in it", [QUEUE, TEST], 600],
+    ["with another one before it", [NOTICE, QUEUE, TEST], 10],
+  ])(
+    "goes on with the page, the bar and the picture to the one there, %s",
+    async (_, files, line) => {
+      await open(only(...files));
+      await call("scrollAsReader", { path: QUEUE, key: `RIGHT:${String(line)}` });
+      expect(await call("bar")).toMatchObject({ path: QUEUE });
+      const left = only(...files.filter((path) => path !== QUEUE));
+      const painted = await call<Painted[]>("paintedWhile", seeded(left), ofTest);
+      const after = painted.filter((one) => !one.files.includes(QUEUE));
+      expect(after.length).toBeGreaterThan(0);
+      // In no frame is one of them behind the others.
+      for (const one of after) {
+        expect(one.path).toBe(TEST);
+        expect(one.bar).toContain("Mark queue.test.ts reviewed");
+        expect(one.here ?? "Its test").toContain("Its test");
+      }
+      expect(after.at(-1)!.here).toContain("Its test");
+      // Nor does the page move once it is drawn.
+      const tops = new Set(after.flatMap(({ top }) => top ?? []));
+      expect(tops.size).toBe(1);
+      await call("markIt");
+      expect(await call("checked")).toEqual([TEST]);
+      expect(await call("marked")).toEqual([]);
+    },
+  );
+
+  it.each(["story", "rest"] as const)(
+    "leaves the lines of the one before where they are, that are over it: %s",
+    async (kind) => {
+      const all = only(NOTICE, QUEUE, TEST);
+      const of = (walk: Walkthrough): Walkthrough => {
+        const [part, ...parts] = walk.parts;
+        const [stop, ...stops] = part!.stops;
+        return { ...walk, parts: [{ ...part!, stops: [{ ...stop!, kind }, ...stops] }, ...parts] };
+      };
+      // All of its files are shown, also of what was put aside.
+      await open(of(all), { ui: { walks: { head: { ...freshWalk(all.id), opened: ["one"] } } } });
+      await call("scrollAsReader", { path: QUEUE, key: "RIGHT:10" });
+      await call("drawnInScroll", -150, 4);
+      const line = await call<Place>("firstSeen");
+      expect(line.path).toBe(NOTICE);
+      const top = await call<number>("topOf", line);
+      expect(await call("bar")).toMatchObject({ path: QUEUE });
+      const painted = await call<Painted[]>("paintedWhile", seeded(of(only(NOTICE, TEST))), line);
+      expect(new Set(painted.map((one) => one.top))).toEqual(new Set([top]));
+      expect(await call("bar")).toMatchObject({ path: TEST });
+    },
+  );
+});
+
 describe("the lines on screen", () => {
   it("are not those of a fold between them", async () => {
     const [seen, folded] = [at(QUEUE, 10, 15), at(QUEUE, 30, 37)];
@@ -469,18 +534,18 @@ describe("the lines on screen", () => {
     async (panel, link) => {
       const label = "Open editor to Highlighted range";
       await open(editorWith(label), { panel, ui: EDITOR_AT });
-      expect(await call("isHeadCut", EDITOR)).toBe(false);
-      expect(await call("saidOf", EDITOR)).toEqual({
-        text: `In this file: ${label}`,
-        isReadable: true,
-      });
-      expect(await call("headWords", EDITOR)).toContain(link);
-      expect(await call("isLinkWhole", EDITOR)).toBe(true);
+      const isWhole = async (): Promise<void> => {
+        expect(await call("isHeadCut", EDITOR)).toBe(false);
+        expect(await call("saidOf", EDITOR)).toEqual({
+          text: `In this file: ${label}`,
+          isReadable: true,
+        });
+        expect(await call("headWords", EDITOR)).toContain(link);
+        expect(await call("isLinkWhole", EDITOR)).toBe(true);
+      };
+      await isWhole();
       await call("pressButton", "Hide picture");
-      expect(await call("saidOf", EDITOR)).toBeNull();
-      expect(await call("isHeadCut", EDITOR)).toBe(false);
-      expect(await call("isLinkWhole", EDITOR)).toBe(true);
-      expect(await call("headWords", EDITOR)).toContain(link);
+      await isWhole();
     },
   );
 

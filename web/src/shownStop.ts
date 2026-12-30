@@ -50,6 +50,13 @@ export const stopOfPanel = (panelId?: string): StopRef | undefined => {
 
 export const isOnStop = (panelId?: string): boolean => stopOfPanel(panelId) !== undefined;
 
+/** Whether something a picture opened lies over the page of the active panel. */
+export const isPageCovered = ({
+  walkBeside,
+  panels,
+}: Pick<UiState, "walkBeside" | "panels">): boolean =>
+  walkBeside !== null && walkBeside.panelId === panels.active;
+
 /** The stop a panel (the active one, unless named) shows; null when it shows none now. */
 export const shownStop = (panelId?: string): ShownStop | null => {
   const at = stopOfPanel(panelId);

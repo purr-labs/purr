@@ -368,16 +368,23 @@ const reasonOf = (
 
 const WRITE: Offer<Begin> = { label: "Write a new one", act: { does: "begin", subject: ALL } };
 
+/**
+ * Whether the same conversation goes on, if it can. Without a stop there is nothing to go on from,
+ * and whoever answers may be another one by now; but after a limit only the same one goes on without it.
+ */
+const isToGoOn = (one: Early): boolean => hasOwn(one) || one.how.outcome === "limit";
+
+const goOnLabel = (one: Early): string =>
+  isToGoOn(one) && one.how.outcome !== "failed" ? "Continue" : "Try again";
+
 /** How there can be more of one that ended early; null while that is not known. */
 const wayOnOf = (one: Early): Offer<Begin> | null => {
   const { its, how } = one;
-  const { outcome, why } = how;
+  const { why } = how;
   if (why.state !== "read") return null;
-  // Without a stop there is nothing to go on from, and whoever answers may be another one by now.
-  // After a limit only the same conversation goes on without it.
-  if (why.canGoOn && (hasOwn(one) || outcome === "limit")) {
-    const label = outcome === "failed" ? "Try again" : "Continue";
-    return { label, act: { does: "goOn", conversation: its.id, turn: its.turn } };
+  if (why.canGoOn && isToGoOn(one)) {
+    const act = { does: "goOn", conversation: its.id, turn: its.turn } as const;
+    return { label: goOnLabel(one), act };
   }
   if (hasOwn(one)) return WRITE;
   // The same once more, after what was there.
@@ -665,11 +672,13 @@ const noticeIn = <A extends Act = never>(
 interface Next {
   readonly of: "refused" | "older" | "push" | "other" | "own" | "nothing";
   readonly text?: string;
-  readonly offer: Offer<Begin> | null;
+  readonly offer: Offer<Begin | Free> | null;
 }
 
 /** What a push left to be told; also when what is on screen is not all that was written. */
-const afterPush = ({ shown: { found, written } }: Facts): Next | null => {
+const afterPush = ({
+  shown: { found, written },
+}: Facts): (Next & { readonly offer: Offer<Begin> }) | null => {
   if (found.state !== "there" || written === null) return null;
   const { isOlder, push, conversation } = found.walk;
   if (isOlder === true) {
@@ -704,9 +713,13 @@ const nextIn = (facts: Facts): Next | null => {
     return shown.found.state === "none" ? { of: "nothing", offer } : null;
   }
   if (!isEarly(own)) return null;
+  // The reader closed the reason, and not the work: how that goes on is known by the same read.
+  const { why } = own.how;
+  if (why.state === "failed") return { of: "own", offer: readOffer(why.problem) };
+  if (why.state === "pending") return { of: "own", offer: { label: goOnLabel(own), act: null } };
   const offer = wayOnOf(own);
-  // Another one can be had by the menu.
-  return offer === WRITE ? null : { of: "own", offer };
+  // Another one can be had by the menu, once anyone answers.
+  return offer === WRITE && facts.isReady ? null : { of: "own", offer };
 };
 
 /** What is said of `one` once it ended, with `next`, which can be begun of it. */
@@ -734,10 +747,14 @@ const endedBlocks = (one: One | null, facts: Facts, next: readonly Offer[]): Blo
   if (next.length === 0) return [];
   // In the place of a reason that was closed.
   const left = leftIn(found);
-  const text =
+  const words =
     left > 0
       ? `${String(left)}% of the change has no stop yet.`
       : "This walkthrough was not finished.";
+  const text =
+    how.kind === "early" && how.why.state === "failed"
+      ? `${words} How it can go on could not be read. ${how.why.problem.text}`
+      : words;
   return [{ kind: "left", key, text, offers: next }];
 };
 

@@ -103,12 +103,13 @@ export const StopHead = ({
   }, [stop, filter]);
   const isGroup = stop.kind === "same" || stop.kind === "rest";
   // The file the panel has open can leave the page, as when the others are hidden again: the
-  // keys and the list are of one that is there.
+  // keys and the list are of one that is there. One that left the stop is `usePathFollower`'s.
   const first = useUi((state) => {
     if (!isGroup) return null;
     const open = state.panels.panels.find(({ id }) => id === pane)?.path;
     const onPage = pathsOnPage(stop, filter, isOpened);
-    return open == null || onPage.includes(open) ? null : (onPage[0] ?? null);
+    const isHidden = stop.files.some(({ path }) => path === open) && !onPage.includes(open!);
+    return isHidden ? (onPage[0] ?? null) : null;
   });
   useEffect(() => {
     if (first !== null) setPanelSection(pane, first);

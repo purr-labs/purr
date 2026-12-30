@@ -320,6 +320,7 @@ import {
 import {
   filesOfStop,
   isOnStop,
+  isPageCovered,
   isShowingRowsOf,
   isStopStillShown,
   shownStop,
@@ -5673,8 +5674,14 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, focusLine, lineSelection } = useUi.getState();
+  const ui = useUi.getState();
+  const { pr, path, focusLine, lineSelection } = ui;
   if (!pr || !path) return;
+  // The command palette opens over anything, so it can ask for this while the lines are covered.
+  if (isPageCovered(ui)) {
+    sayNotOnPage();
+    return;
+  }
 
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head, false);

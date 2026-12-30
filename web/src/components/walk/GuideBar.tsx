@@ -239,10 +239,16 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   // The filter hides the file the reader was at, or more is written and this may get a stop.
   if (step === null || guide === null) {
     const isYetToCome = at !== undefined && isYetToBePlaced(view.walk, at.id);
+    const { path } = useUi.getState();
+    const isHidden = path !== null && !view.isShown(path);
     return (
       <Bar>
         <span className={placeClass}>
-          {isYetToCome ? "These changes have no stop yet" : "The filter hides this file"}
+          {isYetToCome
+            ? "These changes have no stop yet"
+            : isHidden
+              ? "The filter hides this file"
+              : "This file is not in this stop any more"}
         </span>
         <Spacer />
         <MainButton words="Go on" said={said} disabled={!isCurrent} />

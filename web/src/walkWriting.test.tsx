@@ -13,7 +13,7 @@ import { queryClient } from "./queryClient.ts";
 import { readPr } from "./lib/uiState.ts";
 import { setFileFilterQuery, useUi, type UiState } from "./store.ts";
 import { makeConversation, NOBODY, ONE_RUNS } from "./test/aiFixtures.ts";
-import { fixtureRef } from "./test/fixtures.tsx";
+import { fixtureRef, stubResizeObserver } from "./test/fixtures.tsx";
 import { atStop, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import { NOT_IN_STOP } from "./shownStop.ts";
 import { walkSettled, whereabouts } from "./test/walkWorld.tsx";
@@ -706,6 +706,45 @@ describe("a read that fails", () => {
     expect(world.ai.of("POST", "/turns")).toHaveLength(0);
     expect(begun(world)).toBe(1);
   });
+
+  it.each(["now", "before the page is opened again"])(
+    "of how it goes on keeps the way on for who closed why it ended, %s",
+    async (closed) => {
+      const world = await start(AFTER_ONE);
+      await press("Go to stop 1");
+      if (closed === "now") world.ai.next("conversations/c1", broken, "GET");
+      await world.ends("limit");
+      if (closed !== "now") {
+        await closeSaid();
+        cleanup();
+        queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey.includes("c1") });
+        // A page that opens asks as its first part is drawn, and once more with the rest of it.
+        for (let reads = 0; reads < 2; reads++) world.ai.next("conversations/c1", broken, "GET");
+        await reload({ ...AT_ONE, walkKnown: readPr(fixtureRef.locator).walkKnown ?? [] });
+        await openWalkTab();
+      } else {
+        expect(side()).toContain("why could not be read. It is broken.");
+        await closeSaid();
+      }
+      const quiet = "82% of the change has no stop yet.";
+      expect(side()).toContain(`${quiet} How it can go on could not be read. It is broken.`);
+      expect(side()).not.toContain("stopped early");
+      expect(has("Close")).toBe(false);
+      expect(button("Try again").dataset["variant"]).toBe("default");
+      expect(notice()).toBeNull();
+
+      const reads = world.ai.of("GET", "conversations/c1").length;
+      await press("Try again");
+      expect(world.ai.of("GET", "conversations/c1")).toHaveLength(reads + 1);
+      expect(paid(world)).toEqual([1, 0]);
+      expect(side()).toContain(quiet);
+      expect(side()).not.toMatch(/stopped early|could not be read/);
+      expect(has("Try again")).toBe(false);
+      await press("Continue");
+      expect(paid(world)).toEqual([1, 1]);
+      expect(side()).toContain("is writing your walkthrough");
+    },
+  );
 
   it.each(["failed", "stopped"] as const)(
     "of what one has that ended early asks for nothing new: %s",
@@ -1498,11 +1537,48 @@ describe("the walkthrough the reader is in", () => {
   it("leaves a reader at a stop whose file went out of it, and not at one that is gone", async () => {
     const world = await startWritten();
     const parts = [walkPart("p", [walkStop("one", THREE.files), TWO])];
+    const { resize } = stubResizeObserver();
     await world.becomes({ parts, last: [REST] });
-    expect(whereabouts()).toContain("one ");
+    act(() => resize(800));
+    // The page, the bar and the keys are all of the file that is there now.
+    expect(whereabouts()).toBe("one src/c.ts");
+    const bar = screen.getByRole("group", { name: "Walkthrough" });
+    expect(bar.textContent).toContain("Mark c.ts reviewed");
     expect(useUi.getState().toast).toBeNull();
     await world.becomes({ parts: [walkPart("p", [TWO])], last: [REST] });
     expect(whereabouts()).toMatch(/^files /);
+    expect(useUi.getState().toast?.message).toBe(NOT_IN_STOP);
+  });
+
+  it("marks the file that is in the stop now for who presses r before the page is drawn", async () => {
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+        takeRecords(): IntersectionObserverEntry[] {
+          return [];
+        }
+      },
+    );
+    const world = await startWritten();
+    const parts = [walkPart("p", [walkStop("one", THREE.files), TWO])];
+    await world.becomes({ parts, last: [REST] });
+    // Nothing is measured here, so the page does not say yet what is on it.
+    const bar = screen.getByRole("group", { name: "Walkthrough" });
+    expect(bar.textContent).toContain("This file is not in this stop any more");
+    await markHere();
+    expect(Object.keys(world.marked())).toEqual(["src/c.ts"]);
+  });
+
+  it("leaves a reader at their file where the filter hides all that the stop has left", async () => {
+    const world = await startWritten();
+    act(() => setFileFilterQuery("a.ts"));
+    await walkSettled();
+    const parts = [walkPart("p", [walkStop("one", THREE.files), TWO])];
+    await world.becomes({ parts, last: [REST] });
+    expect(whereabouts()).toBe("files src/a.ts");
     expect(useUi.getState().toast?.message).toBe(NOT_IN_STOP);
   });
 
