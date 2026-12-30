@@ -897,7 +897,12 @@ import {
   type SideRevs,
 } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
-import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
+import {
+  awaitRows,
+  publishReviewModel,
+  reviewModel,
+  subscribeReviewModels,
+} from "../lib/reviewModels.ts";
 import {
   effectiveCoverage,
   hunkProgress,
@@ -4232,11 +4237,13 @@ const PlacementsProvider = <F extends PlacementFile>({
                   </>
                 )}
                 <WalkStopContext.Provider value={at}>
-                  {typeof children !== "function"
-                    ? children
-                    : part === null
-                      ? loading
-                      : children(part)}
+                  {typeof children !== "function" ? (
+                    children
+                  ) : part === null ? (
+                    <ReplacedRows path={filePath}>{loading}</ReplacedRows>
+                  ) : (
+                    children(part)
+                  )}
                 </WalkStopContext.Provider>
               </SymbolMetaContext.Provider>
             </DependencyItemsContext.Provider>
@@ -9716,6 +9723,13 @@ const hiddenMarkdownFile = (
   };
 };
 
+/** `children` where rows were, until others take their place: nothing marks the file meanwhile. */
+const ReplacedRows = ({ path, children }: { path: string; children: ReactNode }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  useLayoutEffect(() => awaitRows(panelId, path), [panelId, path]);
+  return children;
+};
+
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
@@ -10169,7 +10183,9 @@ export const FileDiffBody = memo(function FileDiffBody({
         </PlaceBlock>
       </>
     );
-  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
+  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) {
+    return shownRows.current ? <ReplacedRows path={path}>{loading}</ReplacedRows> : loading;
+  }
   const isSnapshotChanged = isSnapshotChangedError(diff.error);
   if (diff.isError && !diff.isPlaceholderData && !(isSnapshotChanged && file && diff.data)) {
     const isLocalCopyGone = diff.error instanceof ApiError && diff.error.code === "local-copy-gone";

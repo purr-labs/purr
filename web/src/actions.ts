@@ -374,6 +374,9 @@ import {
   closeFileComposer,
   openFileComposer,
   openSinceNotice,
+  askedNow,
+  isStillAt,
+  type AskedAt,
   openSplitPanel,
   openTab,
   openTabBackground,
@@ -2319,7 +2322,7 @@ const setReviewedFor = (
   pr: PrLocated,
   path: string,
   reviewed: boolean,
-  advance: boolean,
+  { advance, asked }: { advance: boolean; asked: AskedAt },
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
@@ -2335,7 +2338,7 @@ const setReviewedFor = (
 
   const { base, head } = scopeRevs(cached, scope);
   const noteMarked =
-    reviewed && base !== null
+    reviewed && base !== null && asked.stop === undefined
       ? offerSameEdits(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
       : undefined;
 
@@ -2360,7 +2363,7 @@ const setReviewedFor = (
         operation.binding,
       ),
     (result, writeToken) => {
-      landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
+      landedReviewed(pr, path, reviewed, result, asked, syncStatusUrl, writeToken);
       noteMarked?.(result);
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
@@ -2439,7 +2442,8 @@ const withRemovedLines = (marked: string, removedLines: number): string =>
  * When a standing entry still blocks files it checked, the toast says what
  * is left: in All changes the panel opens on them and the toast offers
  * Undo; elsewhere its Show opens it there. A check that wrote nothing
- * offers no Undo.
+ * offers no Undo. The panel does not open over a stop the reader went to since, or over the
+ * files after a stop: it is about what was `asked` where they were.
  */
 const landedCheck = (
   pr: PrLocated,
@@ -2447,6 +2451,7 @@ const landedCheck = (
   remainder: string,
   blocked: readonly string[],
   transactionId: string,
+  asked: AskedAt,
   undoInfo?: OfferedUndoInfo,
 ): void => {
   if (blocked.length === 0) {
@@ -2456,7 +2461,7 @@ const landedCheck = (
   const text = transactionId === "" ? remainder : `${marked}; ${remainder}`;
   if (isActive(pr) && useUi.getState().scope === "head") {
     offerUndo(pr, text, transactionId, undoInfo);
-    openSinceNotice(blocked);
+    if (isStillAt(useUi.getState(), asked)) openSinceNotice(blocked, asked);
     return;
   }
   toast(text, {
@@ -2475,6 +2480,7 @@ const landedReviewed = (
   path: string,
   reviewed: boolean,
   result: ReviewedResult,
+  asked: AskedAt,
   syncStatusUrl: string,
   writeToken?: number,
 ): void => {
@@ -2494,6 +2500,7 @@ const landedReviewed = (
       remainder,
       blocked,
       result.transactionId,
+      asked,
       undoInfo,
     );
   } else {
@@ -2909,10 +2916,10 @@ export const undoLastReview = async (
 export const setReviewed = (
   path: string,
   reviewed: boolean,
-  { advance = false }: { advance?: boolean } = {},
+  { advance = false, panelId }: { advance?: boolean; panelId?: string | undefined } = {},
 ): Promise<void> => {
   flushActiveDrafts();
-  return setReviewedFor(activePr(), path, reviewed, advance);
+  return setReviewedFor(activePr(), path, reviewed, { advance, asked: askedNow(panelId) });
 };
 
 /**
@@ -2930,7 +2937,7 @@ export const setStopFileReviewed = async (
   if (!isStopStillShown(at) || !isShowingRowsOf(at, path, panelId)) return;
   if (stopFile(at, path) === null) return;
   if (!isShared(at, path)) {
-    await setReviewed(path, reviewed, { advance: true });
+    await setReviewed(path, reviewed, { advance: true, panelId });
     return;
   }
   flushActiveDrafts();
@@ -3000,6 +3007,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
   }
   const scope = currentCommit();
   const mode = modeOf(useUi.getState());
+  const asked = askedNow();
   return queueCheck(
     pr,
     cached,
@@ -3038,6 +3046,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
             : `${blockedCount} of them still changed since your review`,
           result.blocked,
           result.transactionId,
+          asked,
           undoInfo,
         );
       } else {
@@ -5187,14 +5196,16 @@ const writeToggle = async (
 ): Promise<void> => {
   const { pr, scope } = useUi.getState();
   const { path, revs } = model;
+  // Not in a stop: the walkthrough has its own stops for edits that repeat, and those others are
+  // no part of this one.
   const noteMarked =
-    pr !== null && on && revs
+    pr !== null && on && revs && !model.stop
       ? offerSameEdits(pr, {
           scope: model.scope ?? scope,
           path,
           lines: changes,
           revs,
-          mode: model.stop?.ws ?? modeOf(useUi.getState()),
+          mode: modeOf(useUi.getState()),
         })
       : undefined;
   await writeOn(model, changes, noteMarked);

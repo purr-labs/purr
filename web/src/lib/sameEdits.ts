@@ -51,14 +51,18 @@ export interface SameEdits {
 /** Fewer places than this are marked by hand as fast as an offer is read. */
 export const MIN_SAME_EDITS = 3;
 
-/** Whether what `source` was made on is still what the reader has on screen, as the same reviewer. */
+/**
+ * Whether what `source` was made on is still what the reader has on screen, as the same reviewer.
+ * It is not in a stop of a walkthrough: the other places are no part of that one.
+ */
 export const isStillShown = (
   source: EditSource,
-  state: Pick<UiState, "pr" | "scope" | "activeCommit" | "hideWhitespace">,
+  state: Pick<UiState, "pr" | "scope" | "activeCommit" | "hideWhitespace" | "panels">,
   session: SessionPayload | undefined,
 ): boolean =>
   session !== undefined &&
   state.activeCommit === null &&
+  state.panels.panels.find(({ id }) => id === state.panels.active)?.stop === undefined &&
   state.pr?.locator === source.prKey &&
   state.scope === source.scope &&
   modeOf(state) === source.mode &&

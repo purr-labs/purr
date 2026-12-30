@@ -299,11 +299,12 @@ const OfferPanel = ({
 const Offers = (): ReactNode => {
   const { newest, offer } = useUi((state) => state.sameEdits);
   const view = useUi(
-    useShallow(({ pr, scope, activeCommit, hideWhitespace }) => ({
+    useShallow(({ pr, scope, activeCommit, hideWhitespace, panels }) => ({
       pr,
       scope,
       activeCommit,
       hideWhitespace,
+      panels,
     })),
   );
   const session = useCachedSession(view.pr);

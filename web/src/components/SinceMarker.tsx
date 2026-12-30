@@ -3,7 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { css } from "styled-system/css";
 
 import { useSession } from "../queries.ts";
-import { openSinceNotice } from "../store.ts";
+import { askedNow, openSinceNotice } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const sinceMarkerClass = css({
@@ -80,7 +80,7 @@ export const SinceMarker = ({
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
-          openSinceNotice([path], panelId);
+          openSinceNotice([path], askedNow(panelId));
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.stopPropagation();

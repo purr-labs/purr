@@ -3612,22 +3612,34 @@ export interface SinceNoticeStop {
   readonly panelId: string;
 }
 
-export const isOnStopOf = ({ panels }: UiState, { stop, panelId }: SinceNoticeStop): boolean =>
+/** Where something was asked for: a panel, and the stop it was on, if any. */
+export interface AskedAt {
+  readonly panelId: string;
+  readonly stop: string | undefined;
+}
+
+/** What is asked for now is asked from here: the active panel, unless one is named. */
+export const askedNow = (panelId?: string): AskedAt => {
+  const { active, panels } = useUi.getState().panels;
+  const id = panelId ?? active;
+  return { panelId: id, stop: panels.find((panel) => panel.id === id)?.stop };
+};
+
+/** Whether the panel something was asked from is still there, on the stop, or off one, it was. */
+export const isStillAt = ({ panels }: UiState, { stop, panelId }: AskedAt): boolean =>
   panels.panels.some((panel) => panel.id === panelId && panel.stop === stop);
 
 /**
  * Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head
- * paths'. These are asked for from a panel (the active one, unless named), and from a stop there
- * the panel marks nothing of other stops.
+ * paths'. Asked for from a stop, it marks nothing of other stops.
  */
-export const openSinceNotice = (only: readonly string[] | null = null, panelId?: string): void => {
-  const { pr, panels } = useUi.getState();
+export const openSinceNotice = (
+  only: readonly string[] | null = null,
+  { panelId, stop }: Partial<AskedAt> = {},
+): void => {
+  const { pr } = useUi.getState();
   if (!pr) return;
-  const asking = panels.panels.find(({ id }) => id === (panelId ?? panels.active));
-  const from =
-    only === null || asking?.stop === undefined
-      ? undefined
-      : { stop: asking.stop, panelId: asking.id };
+  const from = stop === undefined || panelId === undefined ? undefined : { stop, panelId };
   useUi.setState({
     sinceNotice: { prKey: pr.locator, only, ...(from === undefined ? {} : { from }) },
   });

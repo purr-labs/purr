@@ -8,7 +8,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { filesInScope } from "./lib/files.ts";
 import { sameMarksRevs } from "./lib/pendingReview.ts";
-import { reviewModel, subscribeReviewModels } from "./lib/reviewModels.ts";
+import { isAwaitingRows, reviewModel, subscribeReviewModels } from "./lib/reviewModels.ts";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { stopFiles } from "./lib/sectionOrder.ts";
 import { isOfRevs, isSameStop, type ShownStop } from "./lib/walkPart.ts";
@@ -62,12 +62,15 @@ export const isStopStillShown = (at: ShownStop): boolean =>
 /**
  * Whether the rows a panel (the active one, unless named) shows of `path` are those of `at`. Rows
  * from before stay on screen while others are read, and marking the file would mark those others.
- * True where there are no rows: for a file without lines, or one that is not opened.
+ * So would it once those before are gone and the others are not there yet. True where there are no
+ * rows to come: for a file without lines, or one that is folded or not opened.
  */
 export const isShowingRowsOf = (at: ShownStop, path: string, panelId?: string): boolean => {
   const { panels, scope } = useUi.getState();
-  const model = reviewModel(panelId ?? panels.active, path) ?? reviewModel(undefined, path);
-  if (model === undefined || model.scope !== scope) return true;
+  const pane = panelId ?? panels.active;
+  const model = reviewModel(pane, path) ?? reviewModel(undefined, path);
+  if (model === undefined) return !isAwaitingRows(pane, path) && !isAwaitingRows(undefined, path);
+  if (model.scope !== scope) return true;
   return Boolean(model.stop && isSameStop(model.stop, at));
 };
 

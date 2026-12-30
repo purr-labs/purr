@@ -669,6 +669,21 @@ describe("SameEditOffer", () => {
     expect(panel()).toBeNull();
   });
 
+  it("goes when the page becomes a stop of a walkthrough, and does not come back", async () => {
+    act(toggleReviewed);
+    await offered();
+    const { offer } = useUi.getState().sameEdits;
+    const files = useUi.getState().panels;
+    const [main] = files.panels;
+    act(() => useUi.setState({ panels: { ...files, panels: [{ ...main!, stop: "one" }] } }));
+    expect(panel()).toBeNull();
+    await act(() => markSameEdits(offer!));
+    expect(sent("/marks/batch")).toEqual([]);
+    act(() => useUi.setState({ panels: files }));
+    await settle();
+    expect(panel()).toBeNull();
+  });
+
   it("goes to the line of a place that the view draws", async () => {
     const nine = { start: 1, end: 9 };
     const drawn = (path: string, goal: SameEditPlace["at"]): SameEditPlace => ({

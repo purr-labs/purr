@@ -22,6 +22,7 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { isReviewLine } from "../lib/reviewProgress.ts";
 import { isShared, type ShownStop } from "../lib/walkPart.ts";
+import { ownerOf } from "../lib/walkPath.ts";
 import {
   filesOfStop,
   isOfShownStop,
@@ -32,7 +33,7 @@ import {
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
 import {
   closeSinceNotice,
-  isOnStopOf,
+  isStillAt,
   openHelpTab,
   openSinceNotice,
   showAllSince,
@@ -254,7 +255,7 @@ const FromStop = ({
 
 const InStop = ({ from, children }: { from: SinceNoticeStop; children: ReactNode }): ReactNode => {
   const { at } = useDocumentStop(from.stop);
-  const isThere = useUi((state) => isOnStopOf(state, from));
+  const isThere = useUi((state) => isStillAt(state, from));
   return at === null || !isThere ? null : (
     <WalkStopContext.Provider value={at}>{children}</WalkStopContext.Provider>
   );
@@ -269,7 +270,8 @@ const isFileOfStop = (at: ShownStop | null, path: string): boolean =>
 
 /**
  * Whether the changes of `hunk`, up to the head `right`, are all lines of `at`. A removed one never
- * is: it was in an older version, which no stop is of.
+ * is: it was in an older version, which no stop is of. Nor is one that is no change of the PR, put
+ * back as it was: no stop shows it as something to review.
  */
 const isHunkOfStop = (
   at: ShownStop | null,
@@ -285,8 +287,11 @@ const isHunkOfStop = (
       ? [{ path, side: "RIGHT" as const, start: line, end: line, on: true }]
       : [],
   );
+  const owner = ownerOf(at.walk, path);
   return (
-    added.length === changed.length && isOfShownStop(at, added, { left: at.walk.revs.left, right })
+    added.length === changed.length &&
+    added.every(({ side, start }) => owner(side, start)?.id === at.stop.id) &&
+    isOfShownStop(at, added, { left: at.walk.revs.left, right })
   );
 };
 
@@ -306,6 +311,7 @@ export const ChangedSinceNotice = (): ReactNode => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [compared, setCompared] = useState<{
     witness: MovedSinceReview;
+    prKey: string | undefined;
     from: SinceNoticeStop | undefined;
   } | null>(null);
   const entries = session?.summary.changedSinceReview ?? [];
@@ -313,7 +319,7 @@ export const ChangedSinceNotice = (): ReactNode => {
   const carryOver = session?.summary.carryOver ?? null;
   const visible = scope === "head" && (entries.length > 0 || unplaced > 0 || carryOver !== null);
   const from = notice?.from;
-  const hasLeftStop = useUi((state) => from !== undefined && !isOnStopOf(state, from));
+  const hasLeftStop = useUi((state) => from !== undefined && !isStillAt(state, from));
   const open = visible && pr !== null && notice?.prKey === pr.locator && !hasLeftStop;
   const only = notice?.only ?? null;
   const matching =
@@ -345,6 +351,18 @@ export const ChangedSinceNotice = (): ReactNode => {
   useEffect(() => {
     if (open && only !== null && matching.length === 0) showAllSince();
   }, [open, only, matching.length]);
+
+  // So does a comparison opened from it: it does not come back with the stop.
+  const isCompared = useUi(
+    (state) =>
+      compared !== null &&
+      visible &&
+      state.pr?.locator === compared.prKey &&
+      (compared.from === undefined || isStillAt(state, compared.from)),
+  );
+  useEffect(() => {
+    if (!isCompared) setCompared(null);
+  }, [isCompared]);
 
   if (!visible || !session) return null;
 
@@ -417,7 +435,9 @@ export const ChangedSinceNotice = (): ReactNode => {
                         entry={entry}
                         commits={session.commits}
                         witnesses={witnesses}
-                        onCompareWitness={(witness) => setCompared({ witness, from })}
+                        onCompareWitness={(witness) =>
+                          setCompared({ witness, prKey: pr?.locator, from })
+                        }
                       />
                     ))}
                   </div>
@@ -474,7 +494,7 @@ export const ChangedSinceNotice = (): ReactNode => {
           </Popover.Positioner>
         </Popover.Portal>
       )}
-      {compared && (
+      {compared !== null && isCompared && (
         <FromStop from={compared.from}>
           <MoveComparison
             witness={compared.witness}
