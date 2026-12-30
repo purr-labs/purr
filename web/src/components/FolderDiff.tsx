@@ -81,6 +81,7 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
+import { useCommitsLoading, useRoutedPr } from "../queries/session.ts";
 import {
   isStopOpened,
   pathsOnPage,
@@ -1303,10 +1304,11 @@ const StopDocument = ({
   const { at, walk, read } = useDocumentStop(id);
   const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
-  if (at === null && isPending && (isFetching || provider.isPending)) {
+  const isWaiting = useCommitsLoading(useRoutedPr());
+  if (at === null && isPending && (isFetching || isWaiting || provider.isPending)) {
     return (
       <EmptyState>
-        <KrakenLoadingLine text="Loading…" />
+        <KrakenLoadingLine text={isWaiting ? "The change is still loading…" : "Loading…"} />
       </EmptyState>
     );
   }

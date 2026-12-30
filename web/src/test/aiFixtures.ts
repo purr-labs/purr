@@ -141,8 +141,8 @@ export interface FakeAiServer {
   follow: (place: AiAskedPlace) => AiFollowed;
   /** The view they are found in. */
   view: AiPlacesPayload["view"];
-  /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
-  next: (path: string, response: () => Response | Promise<Response>) => void;
+  /** Answers the next request to `path`, by `method` if one is named, with `response` (or fails to), in place of its own. */
+  next: (path: string, response: () => Response | Promise<Response>, method?: string) => void;
   /** Adds records to the running turn of the last conversation; whoever follows it gets them. */
   send: (...parts: Sent[]) => void;
   /** The same of the conversation `id`. */
@@ -163,7 +163,11 @@ const withLine = (all: readonly AiConversation[], subject: unknown): unknown => 
 /** Puts it behind `fetch`. */
 export const fakeAiServer = (): FakeAiServer => {
   let followers: { of: AiTurn; to: ReadableStreamDefaultController<Uint8Array> }[] = [];
-  const replaced: { path: string; response: () => Response | Promise<Response> }[] = [];
+  const replaced: {
+    path: string;
+    response: () => Response | Promise<Response>;
+    method: string | undefined;
+  }[] = [];
   /** How many conversations: a deleted one's id is not given again. */
   let begun = 0;
   const line = (record: AiTurnRecord): Uint8Array =>
@@ -185,7 +189,7 @@ export const fakeAiServer = (): FakeAiServer => {
     options: makeAiOptions(),
     follow: (place) => ({ place }),
     view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
-    next: (path, response) => void replaced.push({ path, response }),
+    next: (path, response, method) => void replaced.push({ path, response, method }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
     sendTo: (id, ...parts) => {
       const conversation = server.conversations.find((one) => one.id === id);
@@ -342,7 +346,9 @@ export const fakeAiServer = (): FakeAiServer => {
         body: typeof init.body === "string" ? JSON.parse(init.body) : {},
       };
       server.asked.push(asked);
-      const at = replaced.findIndex((one) => one.path === path.split("?")[0]);
+      const at = replaced.findIndex(
+        (one) => one.path === path.split("?")[0] && (one.method ?? asked.method) === asked.method,
+      );
       const [other] = at === -1 ? [] : replaced.splice(at, 1);
       return other ? await other.response() : answer(asked);
     }),

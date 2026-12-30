@@ -1,14 +1,15 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { WalkPart, WalkStop, Walkthrough } from "@purr/api-types";
-import { afterEach, describe, expect, it } from "vitest";
+import type { SessionPayload, WalkPart, WalkStop, Walkthrough } from "@purr/api-types";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { toggleReviewed } from "./actions.ts";
 import { freshWalk } from "./lib/walkState.ts";
-import { isArea } from "./queries/keys.ts";
+import { isArea, sessionKey } from "./queries/keys.ts";
 import { walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import { setFileFilterQuery, useUi, type UiState } from "./store.ts";
 import { NOBODY } from "./test/aiFixtures.ts";
+import { fixtureRef } from "./test/fixtures.tsx";
 import { walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import { walkSettled, whereabouts } from "./test/walkWorld.tsx";
 import {
@@ -85,6 +86,7 @@ const AT_ONE: Partial<UiState> = {
   walks: { head: { ...freshWalk("before"), mode: "walk" } },
   panels: { active: "main", panels: [{ id: "main", path: "src/a.ts", dir: "", stop: "one" }] },
 };
+const broken = (): Response => Response.json({ error: "It is broken." }, { status: 400 });
 const END = "[data-walk-end]";
 const endPage = (): string | null => document.querySelector(END)?.textContent ?? null;
 
@@ -396,7 +398,102 @@ describe("a first stop that cannot be gone to", () => {
   });
 });
 
+describe("a read that fails", () => {
+  const begun = (world: WritingWorld): number => world.ai.of("POST", "conversations").length;
+
+  it("of what there is offers to read again, not to write one", async () => {
+    const world = writingWorld(FILES);
+    world.ai.next("conversations", broken, "GET");
+    await showWritingPage("src/a.ts");
+    // It is asked for again as the tab is opened.
+    world.ai.next("conversations", broken, "GET");
+    await openWalkTab();
+    expect(side()).toContain("It is broken.");
+    expect(has("Walk me through it")).toBe(false);
+    await press("Try again");
+    expect(has("Walk me through it")).toBe(true);
+  });
+
+  it("just after one was begun keeps that one, and begins no other", async () => {
+    const world = await open();
+    world.ai.next("conversations", broken, "GET");
+    await press("Walk me through it");
+    expect(side()).toContain("how far it is could not be read. It is broken.");
+    expect(has("Walk me through it")).toBe(false);
+    expect(has("Stop")).toBe(true);
+    await press("Try again");
+    expect(side()).toContain("Claude Code is writing your walkthrough");
+    expect(side()).not.toContain("could not be read");
+    expect(begun(world)).toBe(1);
+    await world.ends("stopped");
+    expect(has("Walk me through it")).toBe(true);
+  });
+
+  it("of why it ended offers to read that again", async () => {
+    const world = await start(AFTER_ONE);
+    world.ai.next("conversations/c1", broken, "GET");
+    await world.ends("failed", { kind: "error", message: "There is no credit left." });
+    expect(side()).toContain("why could not be read. It is broken.");
+    await press("Try again");
+    expect(side()).toContain("There is no credit left.");
+    expect(world.ai.of("POST", "/turns")).toHaveLength(0);
+    expect(begun(world)).toBe(1);
+  });
+
+  it("waits, with the stop on screen, for the commits of a new version", async () => {
+    const world = await startWritten();
+    const change = async (over: Partial<SessionPayload>): Promise<void> => {
+      act(() => {
+        queryClient.setQueryData<SessionPayload>(
+          sessionKey(fixtureRef),
+          (session) => session && { ...session, ...over },
+        );
+      });
+      await walkSettled();
+    };
+    const reads = (): number =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => typeof url === "string" && url.includes("/ai/walkthrough"))
+        .length;
+    const before = reads();
+    act(() => useUi.setState({ hideWhitespace: false }));
+    await change({ snapshotId: "snap-2", commitsLoading: true });
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(titles()).toContain("Stop one");
+    expect(reads()).toBe(before);
+    expect(document.querySelector("[data-guide-bar]")!.textContent).toContain(
+      "The change is still loading",
+    );
+    await change({ commitsLoading: false });
+    expect(reads()).toBeGreaterThan(before);
+    expect(document.querySelector("[data-guide-bar]")!.textContent).not.toContain("still loading");
+    expect(world.written()).toHaveLength(1);
+  });
+
+  it("says that one that is there cannot be shown, and offers another", async () => {
+    const world = await start();
+    await world.ends("done");
+    expect(side()).toContain("cannot be shown for this version any more");
+    expect(has("Write a new one")).toBe(true);
+  });
+});
+
 describe("when it ends early", () => {
+  it("says why it cannot go on, and offers a new one beside what there is", async () => {
+    const world = await start(AFTER_ONE);
+    await world.ends("failed", { kind: "error", message: "The model is gone." });
+    Object.assign(world.written()[0]!, { canGoOn: false, over: "Its versions are gone." });
+    await world.heard();
+    expect(side()).toContain("The model is gone. Its versions are gone.");
+    expect(titles()).toContain("Stop one");
+    expect(has("Try again")).toBe(false);
+    expect(has("Continue")).toBe(false);
+    await press("Write a new one");
+    expect(world.ai.of("POST", "conversations")).toHaveLength(2);
+    expect(titles()).toContain("Stop one");
+  });
+
   it("says why nothing was written, and begins anew", async () => {
     const world = await start();
     await world.ends("failed", { kind: "error", message: "There is no credit left." });

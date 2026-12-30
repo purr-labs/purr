@@ -8,6 +8,7 @@ import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
 import { isYetToBePlaced, nameIn } from "../../lib/walkPath.ts";
+import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
 import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -182,6 +183,8 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   // The file open off the path; the bar is drawn again with every change of it.
   useUi(({ path }) => path);
   const said = saidAt(view, spot);
+  // Its lines are of the version before: where they are now is known once all commits are.
+  const isWaiting = useCommitsLoading(useRoutedPr()) && !isCurrent;
   if (state.mode === "files" && !isOnStop) {
     return state.path === null ? null : (
       <Bar>
@@ -263,7 +266,11 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         )
       )}
       <Spacer />
-      {guide.next !== null && <span className={nextClass}>{guide.next}</span>}
+      {isWaiting ? (
+        <span className={nextClass}>The change is still loading…</span>
+      ) : (
+        guide.next !== null && <span className={nextClass}>{guide.next}</span>
+      )}
       <MainButton
         words={guide.mark ?? (guide.next === null ? "Finish" : "Go on")}
         said={said}
