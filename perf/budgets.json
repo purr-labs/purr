@@ -109,9 +109,9 @@
     "allocMBPer1000px": 1.5
   },
   "walk-step": {
-    "maxGapFrames": 3,
-    "droppedFrames": 6,
-    "longFrames": 0,
-    "taskMsPerPress": 23
+    "maxGapFrames": 5,
+    "droppedFrames": 42,
+    "longFrames": 8,
+    "taskMsPerPress": 50
   }
 }

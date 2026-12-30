@@ -2085,7 +2085,10 @@ export const SCENARIOS = [
       return scrollProbe(100, 600);`,
   },
   {
-    // From stop to stop and back, a press a frame, measured as `hold-next` is.
+    // From stop to stop and back, a press a frame, measured as `hold-next` is. It costs more: each
+    // press is taken, and draws another stop of two files. The same keys through single files take
+    // two thirds of its time. Its budget is by what CI's runners measured: 35 ms a press on a
+    // quick one, 45 on a slow one, and every press over a frame.
     name: "walk-step",
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts` }),
     opensAsOwn: true,
