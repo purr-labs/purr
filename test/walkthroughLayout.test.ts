@@ -533,6 +533,9 @@ void test("a group says only the names its places swap, and is none when they ar
     const rows = (count: number) => many(count).map(([from, to]) => [`-${from}`, `+${to}${end}`]);
     assert.equal(of(rows(6), many(6), kind)?.places, 6);
     assert.equal(of(rows(7), many(7), kind), undefined);
+    // Nobody would see what is swapped, whatever was saved.
+    const alike = ["user", "us\u200Cer"];
+    assert.equal(of([[`-${alike[0]}`, `+${alike[1]}${end}`]], [alike], kind), undefined);
   }
 });
 

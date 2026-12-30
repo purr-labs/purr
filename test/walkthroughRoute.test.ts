@@ -2098,6 +2098,88 @@ void test("one that cannot be read any more as it is about to go on does not run
   assert.deepEqual((await listOf(page)).unread, []);
 });
 
+void test("a model that goes on has the lines the reader sees in no stop", async (t) => {
+  const paths = ["a.ts", "b.ts", "c.ts", "d.ts"];
+  const each = (content: string): Commit =>
+    Object.fromEntries(paths.map((path) => [path, text(content)]));
+  const swapped = { part: 1, title: "Renamed", swaps: [{ from: "user", to: "client" }] };
+  let prompt = "";
+  const answers: ToolAnswer[] = [];
+  const s = await changeFor(
+    t,
+    realFeature,
+    each("go(user);"),
+    [each("go(client);")],
+    async function* ({ call }) {
+      await call("add_part", { part: 1, title: "Clients", problem: "They were users." });
+      await call("add_stop", swapped);
+      yield says("so far");
+      throw new Error("The model is down");
+    },
+    async function* ({ call, prompt: asked }) {
+      prompt = asked;
+      const picture = (...opened: string[]) => ({
+        part: 1,
+        picture: {
+          kind: "table",
+          of: "cases",
+          columns: ["File", "Order"],
+          rows: opened.map((path, nth) => [
+            { text: path, at: [at(path, 1)] },
+            { text: String(nth) },
+          ]),
+        },
+      });
+      for (const [tool, input] of [
+        ["list_unplaced", {}],
+        ["add_stop", stopOf(prompt, "By hand", 1, "a.ts", "b.ts")],
+        ["add_stop", swapped],
+        ["add_picture", picture("a.ts", "c.ts")],
+        ["add_picture", picture("c.ts", "d.ts")],
+      ] as const) {
+        answers.push(await call(tool, input));
+      }
+      yield says("done");
+    },
+  );
+  t.mock.method(console, "error", () => {});
+  const before = await s.page();
+  const { conversation, turn } = await before.start(ALL);
+  await recordsOf(await before.stream({ conversation, turn }));
+  const shown = async (page: Page) =>
+    stopsOf(await walkOf(s.pr(), page)).map(({ title, files }) => [
+      title,
+      ...files.map(({ path }) => path),
+    ]);
+  assert.deepEqual(await shown(before), [["Renamed", ...paths]]);
+
+  // What was saved says of the lines what they do not do, as when a later purr looks closer.
+  await s.restart();
+  const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
+  const name = names.find((one) => one.endsWith(`${conversation}.json`)) ?? assert.fail();
+  const file = join(s.stateDirectory(), name);
+  const saved = readFileSync(file, "utf8");
+  assert.match(saved, /"to":"client"/);
+  writeFileSync(file, saved.replaceAll('"to":"client"', '"to":"someone"'));
+  const page = await s.page();
+  assert.deepEqual(await shown(page), [["Unplaced changes", ...paths]]);
+
+  const goOn = { start: randomUUID(), goOn: turn };
+  const further = await page.send("POST", `/${conversation}/turns${page.at}`, goOn);
+  await recordsOf(await page.stream(await ok<AiStarted>(further)));
+  assert.match(prompt, /Part 1: Clients\n- no stop yet/);
+  for (const path of paths) assert.match(answers[0]?.text ?? "", new RegExp(`of ${path}: `));
+  assert.deepEqual(
+    answers.map(({ refused }) => refused),
+    [false, false, false, false, true],
+  );
+  assert.match(answers[4]?.text ?? "", /changed lines of the first stop, "By hand"/);
+  assert.deepEqual(await shown(page), [
+    ["By hand", "a.ts", "b.ts"],
+    ["Renamed", "c.ts", "d.ts"],
+  ]);
+});
+
 void test("what is shown is what was saved last, also when what came before it was lost", async (t) => {
   const isShut = Promise.withResolvers<void>();
   const s = await changeFor(

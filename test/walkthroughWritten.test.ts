@@ -14,8 +14,9 @@ import type { ToolAnswer } from "../src/ai/tools/tool.ts";
 import { rawDiffOrNull } from "../src/git.ts";
 import { changedLinesOf } from "../src/marks.ts";
 import { shownDiffFiles } from "../src/shownDiff.ts";
+import { takenIn } from "../src/walkthrough/claims.ts";
 import { layOut } from "../src/walkthrough/layout.ts";
-import { piecesOf, takenBy, wholeChange } from "../src/walkthrough/pieces.ts";
+import { piecesOf, wholeChange } from "../src/walkthrough/pieces.ts";
 import { restOf } from "../src/walkthrough/rest.ts";
 import { claimed, wantedIn } from "../src/walkthrough/results.ts";
 import { savedIn } from "../src/walkthrough/saved.ts";
@@ -858,7 +859,7 @@ void test("a piece that is named a thousand times is gone through as if it was n
     wanted?.pieces.map(({ lines }) => lines),
     [{ before: [], after: [{ start: 1, end: size - 1 }] }],
   );
-  const lines = takenBy(change, []);
+  const lines = takenIn(change.files);
   const owners = lines.get("big.ts")!.after;
   let looks = 0;
   const get = owners.get.bind(owners);

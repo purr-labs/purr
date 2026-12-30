@@ -12,9 +12,9 @@ import { changedLinesOf, setToIntervals } from "../marks.ts";
 import { BadRequest } from "../scope.ts";
 import { shownDiffFiles } from "../shownDiff.ts";
 import { untilAborted } from "../untilAborted.ts";
-import { claimLines, takenIn, type Claim, type Taken } from "./claims.ts";
+import { takenIn, type Taken } from "./claims.ts";
 import { REST_WORDS, restOf } from "./rest.ts";
-import { savedIn } from "./saved.ts";
+import { settledIn } from "./settle.ts";
 
 /** The lines around a change that the model sees; which lines are changed does not depend on it. */
 const CONTEXT = 3;
@@ -133,18 +133,6 @@ export const isShownIn = (file: PiecedFile, { path, side, from, to }: WalkPlace)
       return line !== null && line >= from && line <= to;
     }),
   );
-
-/** The lines of `change` with those the saved stops have, each with the first that claimed it. */
-export const takenBy = (
-  { files }: PiecedChange,
-  claims: readonly Pick<Claim, "title" | "files">[],
-): Taken => {
-  const taken = takenIn(files);
-  for (const { title, files: its } of claims) {
-    for (const { path, lines } of its) claimLines(taken, { path, lines, by: title });
-  }
-  return taken;
-};
 
 /** Which of these changed lines of a file no stop has; null for none. */
 export const freeIn = (
@@ -431,7 +419,7 @@ const listUnplaced = (repo: RepoSides): Tool =>
       return {
         ...answered(""),
         settle: (saved) => {
-          const taken = takenBy(change, savedIn(saved).claims);
+          const { taken } = settledIn(change.files, saved);
           const left = unplacedIn(change, taken);
           if (left.length === 0) return answered("Nothing is left to place.");
           const lines = function* () {

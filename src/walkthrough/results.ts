@@ -36,12 +36,12 @@ import {
   leftText,
   nameOn,
   piecesOf,
-  takenBy,
   type Piece,
   type PiecedChange,
   type PiecedFile,
 } from "./pieces.ts";
 import { SAVED, savedIn, type SavedPicture, type SavedStop, type SavedStops } from "./saved.ts";
+import { settledIn } from "./settle.ts";
 
 /** Plain words. A little more than the instructions ask for is taken, and more is refused. */
 const words = (most: number, what: string) =>
@@ -345,8 +345,7 @@ const settleFiles = async (
     ...(await placeProblems(repo, named, signal)),
   ];
   return (saved) => {
-    const { claims } = savedIn(saved);
-    const taken = takenBy(change, claims);
+    const { claims, taken } = settledIn(change.files, saved);
     const problems = [...wrong];
     const got: SavedStop["files"][number][] = [];
     for (const { wanted } of each) {
@@ -494,8 +493,7 @@ const settleSwaps = async (
   }
   const list = swapList(swaps);
   return (saved) => {
-    const { claims } = savedIn(saved);
-    const taken = takenBy(change, claims);
+    const { claims, taken } = settledIn(change.files, saved);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
     const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
     if (allSame.length < LEAST_SAME) {
@@ -624,7 +622,7 @@ const addPicture = defineResult({
     const opened = openersIn(picture).flatMap(({ at = [] }) => at);
     const wrong = [...pictureProblems(picture), ...(await placeProblems(repo, opened, signal))];
     return (saved) => {
-      const stops = savedIn(saved).claims.filter((claim) => claim.part === of);
+      const stops = settledIn(change.files, saved).claims.filter((claim) => claim.part === of);
       const [first] = stops;
       if (first === undefined) {
         return refusedFor([`Part ${String(of)} has no stop yet. Save its stops first.`]);

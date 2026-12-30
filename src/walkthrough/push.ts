@@ -590,7 +590,7 @@ export const pushed = async (
       }),
     );
 
-  const settled = settle(push.filesThen, saved.claims);
+  const { settled } = settle(push.filesThen, saved.claims);
   const claims = settled.flatMap(({ claim, files: had }): Claim[] => {
     const moved = had.flatMap((file) => movedOf(push, file, (path) => linelessNow.has(path)));
     if (claim.kind === "story") {

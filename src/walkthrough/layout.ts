@@ -138,9 +138,9 @@ export const layOut = ({
   const onScreen = takenIn(files);
   const names = namesIn(files);
   const stops = new Map<number, WalkStop[]>();
-  for (const settled of settle(shown, claims)) {
-    const stop = stopOf(onScreen, names, settled);
-    const { part } = settled.claim;
+  for (const one of settle(shown, claims).settled) {
+    const stop = stopOf(onScreen, names, one);
+    const { part } = one.claim;
     if (stop !== null) stops.set(part, [...(stops.get(part) ?? []), stop]);
   }
   const kinds = new Map(rest.flatMap(({ kind, paths }) => paths.map((path) => [path, kind])));

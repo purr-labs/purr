@@ -8,7 +8,6 @@ import { LINE_CUT } from "../tools/repo.ts";
 import {
   piecesOf,
   pieceTools,
-  takenBy,
   unplacedText,
   wholeChange,
   type PiecedChange,
@@ -20,10 +19,10 @@ import {
   hasSomethingToShow,
   MADE_BY_ANOTHER,
   READS,
-  savedIn,
   WALKTHROUGH,
   type SavedWalk,
 } from "../../walkthrough/saved.ts";
+import { settledIn } from "../../walkthrough/settle.ts";
 import { defineFeature } from "./feature.ts";
 
 const INSTRUCTIONS = `
@@ -235,8 +234,8 @@ export const walkthrough = defineFeature({
     }
     if (subject.about === "new") {
       const before = await carried(subject.after);
-      const walk = savedIn([before.record]);
-      const left = unplacedText(change, takenBy(change, walk.claims));
+      const { taken, ...walk } = settledIn(change.files, [before.record]);
+      const left = unplacedText(change, taken);
       if (left.texts.length === 0) {
         throw new BadRequest("Every changed line is in a stop already, so nothing is new.");
       }
@@ -253,11 +252,10 @@ export const walkthrough = defineFeature({
   },
   goOn: async ({ repo, saved, signal }) => {
     const change = await piecesOf(repo, signal);
-    const walk = savedIn(saved);
+    const { taken, ...walk } = settledIn(change.files, saved);
     if (walk.claims.length + walk.parts.length === 0) {
       return `You were stopped before you saved anything.\n\n${openingOf(change)}`;
     }
-    const taken = takenBy(change, walk.claims);
     const hasStop = new Set(walk.claims.map(({ part }) => part));
     const [bare] = walk.parts.filter(({ part }) => !hasStop.has(part));
     // A part can be about what purr sets aside, so while one has no stop that is shown too.
