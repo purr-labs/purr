@@ -310,7 +310,7 @@ void test("a turn keeps who answered it, with the names it had then", async (t) 
     ],
   );
   assert.deepEqual(read().answeredBy, { ...BY_FAKE, ...large });
-  assert.equal(conversations.list(owner)[0]?.answeredBy.modelName, "Large");
+  assert.equal(conversations.listAll(owner).conversations[0]?.answeredBy.modelName, "Large");
 });
 
 void test("who gave an answer stays, whatever changes while its places are looked for", async (t) => {
@@ -344,7 +344,7 @@ void test("what is asked for again while it is answered is the last used, whatev
   const other = { path: "src/a.ts", line: 1 };
   const first = await conversations.start(request({ view }));
   const between = await conversations.start(request({ view, subject: other }));
-  const listed = (): string[] => conversations.list(owner).map(({ id }) => id);
+  const listed = (): string[] => conversations.listAll(owner).conversations.map(({ id }) => id);
   assert.deepEqual(listed(), [first.conversation, between.conversation]);
   const start = newStart();
   assert.deepEqual(await conversations.start(request({ view, start })), first);
@@ -961,7 +961,7 @@ void test("a reload reads the whole conversation at once, and following from the
     ...summary
   } = read;
   const over = { last: "done", isNew: true, turn: started.turn, running: null };
-  assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
+  assert.deepEqual(conversations.listAll(owner).conversations, [{ ...summary, ...over }]);
 });
 
 void test("a turn nobody watches is stopped, from its very start and after the last follower leaves", async (t) => {
@@ -1009,7 +1009,7 @@ void test("a feature that runs on unwatched finishes, and a late follower sees a
   const started = await conversations.start(
     request({ feature: "outline", subject: { depth: "short" } }),
   );
-  await until(() => conversations.list(owner)[0]?.running === null, "the end");
+  await until(() => conversations.listAll(owner).conversations[0]?.running === null, "the end");
   const { records } = watch(conversations, owner, started);
   assert.deepEqual(kinds(records), ["text", "result", "text", "result", "text", "end"]);
   const results = records.filter((record) => record.kind === "result");
@@ -1661,7 +1661,7 @@ void test("a conversation goes with its owner: followers are cut, the model stop
     () => conversations.read(owner, started.conversation),
     refusal("ai-conversation-gone"),
   );
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
 });
 
 /** A tool that answers only once `go` resolves, whatever its signal says. */
@@ -1829,7 +1829,7 @@ void test("a sweep ends the conversations whose owner is gone, and only those", 
   conversations.sweep();
   assert.equal(await cut.ended, "cut");
   await until(() => ai.closed === 1, "the model let go");
-  assert.equal(conversations.list(other).length, 1);
+  assert.equal(conversations.listAll(other).conversations.length, 1);
 });
 
 void test("another change's page reaches nothing of a conversation", async (t) => {
@@ -1838,7 +1838,7 @@ void test("another change's page reaches nothing of a conversation", async (t) =
   const other = ownerOf("octo/smoke#2");
   const { conversation, turn } = started;
   const gone = refusal("ai-conversation-gone");
-  assert.deepEqual(conversations.list(other), []);
+  assert.deepEqual(conversations.listAll(other).conversations, []);
   assert.throws(() => conversations.read(other, conversation), gone);
   assert.throws(() => watch(conversations, other, started), gone);
   assert.throws(() => conversations.stop(other, conversation, turn), gone);
@@ -1863,7 +1863,7 @@ void test("removing a conversation stops its turn and closes its model", async (
   conversations.remove(owner, started.conversation);
   assert.equal(await watched.ended, "cut");
   await until(() => ai.closed === 1, "the model let go");
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
   assert.deepEqual([...conversations.dirs()], []);
 });
 
@@ -1901,7 +1901,7 @@ void test("an idle conversation goes before a running one that is older", async 
   await watch(conversations, owner, idle).ended;
   const third = await conversations.start(request());
   assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
+    conversations.listAll(owner).conversations.map(({ id }) => id),
     [running, idle, third].map(({ conversation }) => conversation),
     "in the order they were used, in memory or not",
   );
@@ -2099,7 +2099,7 @@ void test("a question that leaves its answer no room is refused before it is sen
   );
   assert.equal(ai.prompts.length, 1);
   assert.equal(ai.opened.length, 1);
-  assert.equal(conversations.list(owner).length, 1, "nothing made room for it");
+  assert.equal(conversations.listAll(owner).conversations.length, 1, "nothing made room for it");
 });
 
 void test("the room a turn starts with for its answer is not given to another", async (t) => {
@@ -2504,9 +2504,9 @@ void test("deleting all an account asked in a change leaves other changes and ot
   await refused;
   assert.equal(await ended, "cut");
   await until(() => ai.closed === 2, "both models let go");
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
   assert.deepEqual(files.list(owner.saved), []);
-  for (const other of others) assert.equal(conversations.list(other).length, 1);
+  for (const other of others) assert.equal(conversations.listAll(other).conversations.length, 1);
 });
 
 void test("deleting what was asked of one kind ends what is prepared of it, and of no other", async (t) => {
@@ -2526,11 +2526,11 @@ void test("deleting what was asked of one kind ends what is prepared of it, and 
   ];
   const { feature } = request();
   conversations.removeAll(owner, (one) => one.feature !== feature);
-  assert.equal(conversations.list(owner).length, 1, "not what was asked to go");
+  assert.equal(conversations.listAll(owner).conversations.length, 1, "not what was asked to go");
   const refused = assert.rejects(mine.started, refusal("ai-interrupted"));
   conversations.removeAll(owner, (one) => one.feature === feature && one.scope === null);
   await refused;
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
   for (const { open, started } of [elsewhere, others]) {
     open();
     assert.ok((await started).conversation);
@@ -2613,6 +2613,6 @@ void test("closing a change lets its idle models go too, and none of another", a
   conversations.closed(owner.saved.change);
   await until(() => ai.closed === 1, "its model let go");
   assert.deepEqual(inMemory(conversations, owner), []);
-  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(conversations.listAll(owner).conversations.length, 1);
   assert.equal(inMemory(conversations, other).length, 1);
 });

@@ -323,10 +323,10 @@ void test("nothing is said of how one is that does not open now, unless its head
   for (const index of [1, 2, 4]) chmodSync(pathOf(index), 0);
   for (let nth = 0; nth < 2; nth++) {
     assert.deepEqual(listed(), [[idOf(4), true]]);
-    const { feature, subject, view } = conversationOf(1);
+    const { feature, view } = conversationOf(1);
     assert.deepEqual(
       later.listAll(PR).unread.toSorted((one, other) => one.id.localeCompare(other.id)),
-      [1, 2].map((index) => ({ id: idOf(index), feature, subject, scope: view.scope })),
+      [1, 2].map((index) => ({ id: idOf(index), feature, scope: view.scope })),
     );
   }
   for (const index of [1, 2, 4]) chmodSync(pathOf(index), 0o600);

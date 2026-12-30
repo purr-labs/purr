@@ -60,7 +60,7 @@ void test("after a restart the questions are there, with their answers, and can 
   const now = world(t, [hello], { after: before });
   const { ai, askMore, conversations, owner } = now;
   const { conversation } = before.started;
-  const [listed, ...others] = conversations.list(owner);
+  const [listed, ...others] = conversations.listAll(owner).conversations;
   assert.equal(others.length, 0);
   assert.equal(listed?.id, conversation);
   assert.deepEqual([listed.running, listed.over, listed.last], [null, null, "done"]);
@@ -95,7 +95,7 @@ void test("an answer purr was killed in is cut off, with what was saved", async 
   const now = world(t, [hello], { after: killed(t, first) });
   const { ai, conversations, owner, askMore } = now;
   assert.deepEqual(turnsOf(now, started), [[null, "ended", "Hello"]]);
-  const [listed] = conversations.list(owner);
+  const [listed] = conversations.listAll(owner).conversations;
   assert.deepEqual([listed?.last, listed?.running], ["cut", null]);
   assert.equal(outcomeOf(conversations.read(owner, started.conversation).turns[0]!.records), "cut");
   assert.equal(ai.prompts.length, 0, "nothing is asked again by itself");
@@ -205,7 +205,7 @@ void test("what cannot be saved is not asked: it could be paid for again after a
   // A follow-up of one that is in no memory, and then of one that is.
   const reply = { start: newStart(), text: "And?" };
   await assert.rejects(askMore(conversation, reply), refused);
-  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(conversations.listAll(owner).conversations.length, 1);
   assert.equal(conversations.read(owner, conversation).turns.length, 1);
   await until(() => ai.closed === 2, "both models let go");
   disk.isFull = false;
@@ -381,7 +381,7 @@ void test("of all that are deleted, one that cannot be keeps none of the others"
     left,
   );
   assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
+    conversations.listAll(owner).conversations.map(({ id }) => id),
     left,
   );
   assert.notEqual(second.conversation, stuck);
@@ -399,7 +399,7 @@ void test("another command answers the next question, told what was said to the 
   const first = world(t, [hello, talksUntilStopped]);
   const { ai, askMore, conversations, owner, request } = first;
   const { conversation } = await conversations.start(request());
-  await until(() => conversations.list(owner)[0]?.last === "done", "its answer");
+  await until(() => conversations.listAll(owner).conversations[0]?.last === "done", "its answer");
   const running = await askMore(conversation, { text: "And?" });
   const { records, ended } = watch(conversations, owner, running);
   await until(() => records.length === 1, "the first words");
@@ -429,7 +429,7 @@ void test("a removed key keeps its conversations, which go on once there is one 
     whyNot: (provider) => (provider === "custom" ? problem : null),
   });
   const { conversation } = before.started;
-  assert.equal(conversations.list(owner)[0]?.over, problem);
+  assert.equal(conversations.listAll(owner).conversations[0]?.over, problem);
   assert.equal(conversations.read(owner, conversation).turns.length, 1);
   await assert.rejects(askMore(conversation), (error: unknown) => {
     assert.ok(refusal("ai-conversation-over")(error));
@@ -439,7 +439,7 @@ void test("a removed key keeps its conversations, which go on once there is one 
   });
   assert.equal(ai.opened.length, 0);
   problem = null;
-  assert.equal(conversations.list(owner)[0]?.over, null);
+  assert.equal(conversations.listAll(owner).conversations[0]?.over, null);
   await askMore(conversation);
   assert.equal(ai.prompts.length, 1);
 });
@@ -471,7 +471,10 @@ void test("a model that is gone for good ends the conversation, also after a res
   await assert.rejects(first.askMore(started.conversation), refusal("ai-conversation-over"));
   await first.conversations.close();
   const { askMore, conversations, owner } = world(t, [hello], { after: first });
-  assert.match(conversations.list(owner)[0]?.over ?? "", /no longer has the model/);
+  assert.match(
+    conversations.listAll(owner).conversations[0]?.over ?? "",
+    /no longer has the model/,
+  );
   await assert.rejects(askMore(started.conversation), refusal("ai-conversation-over"));
 });
 
@@ -486,7 +489,7 @@ void test("another account sees none of them, and they are there when the first 
   assert.equal(await ended, "cut");
   const { conversation } = started;
   const gone = refusal("ai-conversation-gone");
-  assert.deepEqual(conversations.list(other), []);
+  assert.deepEqual(conversations.listAll(other).conversations, []);
   assert.throws(() => conversations.read(other, conversation), gone);
   assert.throws(() => conversations.remove(other, conversation), gone);
   assert.throws(() => conversations.seen(other, conversation, started.turn), gone);
@@ -496,12 +499,12 @@ void test("another account sees none of them, and they are there when the first 
     gone,
   );
   // Nor does the first, through a binding that is over.
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
   assert.throws(() => conversations.read(owner, conversation), gone);
   await assert.rejects(askMore(conversation), refusal("ai-interrupted"));
 
   const back = ownerOf(owner.saved.change);
-  await until(() => conversations.list(back)[0]?.last === "stopped", "it stopped");
+  await until(() => conversations.listAll(back).conversations[0]?.last === "stopped", "it stopped");
   assert.equal(text(conversations.read(back, conversation).turns[0]!.records), "Hello");
   const more = { start: newStart(), text: "?", open };
   assert.equal((await conversations.reply(back, conversation, more)).conversation, conversation);
@@ -608,7 +611,7 @@ void test("a change keeps only so many, but each that is answered or being asked
   await watch(conversations, owner, await more).ended;
   conversations.stop(owner, running.conversation, running.turn);
   // The one used longest ago by now, whatever the files say of it: it was only looked at again.
-  await until(() => conversations.list(owner)[0]?.running === null, "it stopped");
+  await until(() => conversations.listAll(owner).conversations[0]?.running === null, "it stopped");
   await conversations.start(request());
   assert.equal(saved().length, 3);
   assert.ok(!saved().includes(running.conversation));
@@ -696,7 +699,7 @@ void test("a change is let go only once its answers are saved", async (t) => {
   // Another purr has it from here on.
   const now = world(t, [hello], { after: first });
   assert.deepEqual(turnsOf(now, started), [[null, "ended", "Hello"]]);
-  assert.equal(now.conversations.list(owner)[0]?.last, "stopped");
+  assert.equal(now.conversations.listAll(owner).conversations[0]?.last, "stopped");
   assert.equal(first.files.list(other.saved).length, 1);
   assert.deepEqual(inMemory(conversations, other), [idle.conversation], "nothing of another goes");
   assert.deepEqual(inMemory(conversations, owner), []);
@@ -870,11 +873,11 @@ void test("a version git no longer has leaves the answers, and takes no more que
     const sides = { ...file.sides, [side]: "1".repeat(40) };
     before.files.write(before.owner.saved, { ...file, sides });
     const { ai, askMore, conversations, owner } = world(t, [hello], { after: before });
-    assert.equal(conversations.list(owner)[0]?.over, null, "not known yet");
+    assert.equal(conversations.listAll(owner).conversations[0]?.over, null, "not known yet");
     await assert.rejects(askMore(conversation), refusal("ai-version-gone"));
     assert.equal(ai.opened.length, 0);
     const again = world(t, [hello], { after: before });
-    assert.match(again.conversations.list(owner)[0]?.over ?? "", /no longer/);
+    assert.match(again.conversations.listAll(owner).conversations[0]?.over ?? "", /no longer/);
     assert.equal(again.conversations.read(owner, conversation).turns.length, 1);
     await assert.rejects(
       again.askMore(conversation, { open: async () => "/nowhere" }),
@@ -895,7 +898,7 @@ void test("what left memory is still listed, read and asked more", async (t) => 
   }
   const [first, second, third] = all.map(({ conversation }) => conversation);
   assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
+    conversations.listAll(owner).conversations.map(({ id }) => id),
     [first, second, third],
   );
   assert.deepEqual(inMemory(conversations, owner), [second, third]);
@@ -903,7 +906,7 @@ void test("what left memory is still listed, read and asked more", async (t) => 
   await watch(conversations, owner, await askMore(first!)).ended;
   assert.deepEqual(inMemory(conversations, owner), [third, first]);
   assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
+    conversations.listAll(owner).conversations.map(({ id }) => id),
     [second, third, first],
   );
   assert.deepEqual(ai.opened.at(-1)?.said, [{ prompt: FIRST, answer: "Hello." }]);
@@ -927,7 +930,7 @@ void test("what a conversation holds counts when it comes back to memory", async
     askMore(second.conversation, { text: "?".repeat(400) }),
     refusal("ai-turn-limit"),
   );
-  assert.equal(conversations.list(owner).length, 2);
+  assert.equal(conversations.listAll(owner).conversations.length, 2);
 });
 
 void test("results go on being numbered, and turns counted, where they were", async (t) => {
@@ -972,7 +975,7 @@ void test("an answer is new until it was seen, and the next one again", async (t
   };
   const { askMore, conversations, dir, owner, repo, request } = world(t, [hello, waits]);
   const { conversation, turn } = await conversations.start(request());
-  const isNew = () => conversations.list(owner)[0]?.isNew;
+  const isNew = () => conversations.listAll(owner).conversations[0]?.isNew;
   await watch(conversations, owner, { conversation, turn }).ended;
   assert.equal(isNew(), true);
   conversations.seen(owner, conversation, turn);
@@ -989,15 +992,19 @@ void test("an answer is new until it was seen, and the next one again", async (t
   // The same from its file.
   const after = { repo, dir };
   const later = world(t, [hello], { after });
-  assert.equal(later.conversations.list(owner)[0]?.isNew, true);
+  assert.equal(later.conversations.listAll(owner).conversations[0]?.isNew, true);
   later.conversations.seen(owner, conversation, turn);
-  assert.equal(later.conversations.list(owner)[0]?.isNew, true, "an older one");
+  assert.equal(later.conversations.listAll(owner).conversations[0]?.isNew, true, "an older one");
   later.conversations.seen(owner, conversation, next.turn);
-  assert.equal(later.conversations.list(owner)[0]?.isNew, false);
+  assert.equal(later.conversations.listAll(owner).conversations[0]?.isNew, false);
   later.conversations.seen(owner, conversation, turn);
-  assert.equal(later.conversations.list(owner)[0]?.isNew, false, "nor does that make it new");
+  assert.equal(
+    later.conversations.listAll(owner).conversations[0]?.isNew,
+    false,
+    "nor does that make it new",
+  );
   const again = world(t, [hello], { after });
-  assert.equal(again.conversations.list(owner)[0]?.isNew, false);
+  assert.equal(again.conversations.listAll(owner).conversations[0]?.isNew, false);
 });
 
 void test("an answer the reader stopped is not new", async (t) => {
@@ -1006,10 +1013,10 @@ void test("an answer the reader stopped is not new", async (t) => {
   const { ended } = watch(conversations, owner, started);
   conversations.stop(owner, started.conversation, started.turn);
   await ended;
-  assert.equal(conversations.list(owner)[0]?.isNew, false);
+  assert.equal(conversations.listAll(owner).conversations[0]?.isNew, false);
   await conversations.close();
   const later = world(t, [hello], { after: { repo, dir } });
-  assert.equal(later.conversations.list(owner)[0]?.isNew, false);
+  assert.equal(later.conversations.listAll(owner).conversations[0]?.isNew, false);
 });
 
 void test("what is deleted is gone from the files, and a failure to deletes nothing", async (t) => {
@@ -1032,20 +1039,20 @@ void test("what is deleted is gone from the files, and a failure to deletes noth
   for (const { conversation } of [idle, running]) {
     assert.throws(() => conversations.remove(owner, conversation), /in use/);
   }
-  assert.equal(conversations.list(owner).length, 2);
+  assert.equal(conversations.listAll(owner).conversations.length, 2);
   assert.equal(conversations.read(owner, running.conversation).turns[0]?.state, "running");
   isBroken = false;
   for (const { conversation } of [idle, running]) conversations.remove(owner, conversation);
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
   await until(() => ai.closed === 2, "their models let go");
   await conversations.close();
   const later = world(t, [hello], { after: { repo, dir } });
-  assert.deepEqual(later.conversations.list(owner), []);
+  assert.deepEqual(later.conversations.listAll(owner).conversations, []);
   // One that is only in its file.
   const before = await quit(t);
   const now = world(t, [hello], { after: before });
   now.conversations.remove(owner, before.started.conversation);
-  assert.deepEqual(now.conversations.list(owner), []);
+  assert.deepEqual(now.conversations.listAll(owner).conversations, []);
   assert.throws(
     () => now.conversations.remove(owner, before.started.conversation),
     refusal("ai-conversation-gone"),
@@ -1074,10 +1081,10 @@ void test("those of one kind are deleted together, or none while one of them can
         listAll: (whose) => {
           const { heads, unread } = store.listAll(whose);
           if (fails !== "list") return { heads, unread };
-          const { feature, subject } = heads.find(({ id }) => id === last)!;
+          const { feature } = heads.find(({ id }) => id === last)!;
           return {
             heads: heads.filter(({ id }) => id !== last),
-            unread: [...unread, { id: last, feature, subject, scope: null }],
+            unread: [...unread, { id: last, feature, scope: null }],
           };
         },
         read: (whose, id) => {
@@ -1131,7 +1138,7 @@ void test("deleting stops a follow-up that is being prepared for a saved one", a
   found.resolve();
   await sleep(5);
   assert.equal(ai.opened.length, 0);
-  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(conversations.listAll(owner).conversations, []);
 });
 
 void test("the versions of saved conversations are known, and their clones not kept", async (t) => {

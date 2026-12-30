@@ -186,8 +186,8 @@ export const world = (
 /** Which of the owner's conversations are in memory, the least recently used first. */
 export const inMemory = (conversations: AiConversations, owner: ConversationOwner): string[] =>
   conversations
-    .list(owner)
-    .map(({ id }) => id)
+    .listAll(owner)
+    .conversations.map(({ id }) => id)
     .filter((id) => {
       const turn = conversations.read(owner, id).turns.at(-1)?.id ?? "";
       try {

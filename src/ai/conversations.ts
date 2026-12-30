@@ -19,6 +19,7 @@ import type {
   AiAskedPlace,
   AiFollowed,
   AiConversation,
+  AiConversationsPayload,
   AiConversationSummary,
   AiOutcome,
   AiPart,
@@ -60,7 +61,6 @@ import {
   type SavedLeft,
   type SavedOwner,
   type SavedTurn,
-  type SavedUnread,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
 import {
@@ -172,12 +172,6 @@ export interface ConversationKind {
   scope: string | null;
 }
 
-export interface ConversationList {
-  /** The least recently used first. */
-  conversations: AiConversationSummary[];
-  unread: SavedUnread[];
-}
-
 export interface AiConversations {
   start(request: StartRequest): Promise<AiStarted>;
   reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
@@ -190,10 +184,7 @@ export interface AiConversations {
    * those none goes while one of them cannot be read.
    */
   removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
-  /** The least recently used first. */
-  list(owner: ConversationOwner): AiConversationSummary[];
-  /** The same, beside those that are there and could not be read now. */
-  listAll(owner: ConversationOwner): ConversationList;
+  listAll(owner: ConversationOwner): AiConversationsPayload;
   /**
    * The conversations that `is` holds of: all there are, or an error while one of them could not be
    * read. What the others say of such a view is not known to be so: that one can have gone on from
@@ -1750,7 +1741,7 @@ export const createAiConversations = (options: {
     ...(running !== null || hasContent === undefined ? {} : { hasContent }),
   });
 
-  const listAll = (owner: ConversationOwner): ConversationList => {
+  const listAll = (owner: ConversationOwner): AiConversationsPayload => {
     if (closed || !owner.stands()) return { conversations: [], unread: [] };
     const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
     const ids = new Set(mine.map(({ id }) => id));
@@ -1853,7 +1844,6 @@ export const createAiConversations = (options: {
       }
       for (const error of stuck.values()) throw error;
     },
-    list: (owner) => listAll(owner).conversations,
     listAll,
     allOf,
     read: (owner, id) => {

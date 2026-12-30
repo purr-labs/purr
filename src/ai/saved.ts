@@ -26,7 +26,13 @@ import {
 import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-import type { AiAnsweredBy, AiOutcome, AiTurnRecord, AiView } from "@purr/api-types";
+import type {
+  AiAnsweredBy,
+  AiOutcome,
+  AiTurnRecord,
+  AiUnreadConversation,
+  AiView,
+} from "@purr/api-types";
 import { z } from "zod";
 
 import { defaultDiskCacheDeps, writeFileAtomic, type DiskCacheDeps } from "../diskCache.ts";
@@ -91,22 +97,14 @@ export interface SavedHead extends Omit<SavedConversation, "turns" | "instructio
   of: string;
 }
 
-/**
- * One whose file does not open now, and whose head is not of that file as it is: only what stays
- * true of it whatever was written since. It is no head, so nothing is decided by when it was used
- * or how it ended.
- */
-export interface SavedUnread {
-  id: string;
-  feature: string;
-  subject: unknown;
-  scope: string | null;
-}
-
 export interface SavedList {
   /** The least recently used first. */
   heads: SavedHead[];
-  unread: SavedUnread[];
+  /**
+   * Those whose file does not open now, and whose head is not of that file as it is. That is no
+   * head, so nothing is decided by when one was used or how it ended.
+   */
+  unread: AiUnreadConversation[];
 }
 
 /** What a start id began. */
@@ -466,7 +464,7 @@ export const createSavedConversations = (options: {
    */
   const headsIn = (folder: string): SavedList => {
     const heads: SavedHead[] = [];
-    const unread: SavedUnread[] = [];
+    const unread: AiUnreadConversation[] = [];
     const names = entriesOf(folder).map(({ name }) => name);
     const has = new Set(names);
     for (const name of names) {
@@ -495,8 +493,7 @@ export const createSavedConversations = (options: {
         conversation = readIn(folder, id);
       } catch {
         if (head === null) continue;
-        const { feature, subject, view } = head;
-        unread.push({ id, feature, subject, scope: view.scope });
+        unread.push({ id, feature: head.feature, scope: head.view.scope });
         continue;
       }
       if (conversation === null || conversation === "later") continue;

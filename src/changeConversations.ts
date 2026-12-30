@@ -444,13 +444,9 @@ export const createChangeConversations = (
 
   return {
     handlers: {
-      "GET ai/conversations": fromFiles((owner): AiConversationsPayload => {
-        const { conversations: all, unread } = conversations.listAll(owner);
-        return {
-          conversations: all,
-          unread: unread.map(({ id, feature, scope }) => ({ id, feature, scope })),
-        };
-      }),
+      "GET ai/conversations": fromFiles((owner): AiConversationsPayload =>
+        conversations.listAll(owner),
+      ),
       "POST ai/conversations": { change: startConversation },
       "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.
