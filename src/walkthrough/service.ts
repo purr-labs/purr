@@ -1,5 +1,5 @@
 /** The walkthrough of a view: `GET ai/walkthrough`, what was saved laid over the marks' diff. */
-import { walkthroughIdOf } from "@purr/api-types";
+import { newsStopOf, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
   ChangedSinceReviewEntry,
@@ -28,7 +28,7 @@ import type { ResolvedScope } from "../scopeResolver.ts";
 import { layOut } from "./layout.ts";
 import { pushBetween, pushed, type Push, type Revs } from "./push.ts";
 import { restOf, type RestRow } from "./rest.ts";
-import { beforeIn, MADE_BY_ANOTHER, SAVED, savedIn, type SavedWalk } from "./saved.ts";
+import { beforeIn, MADE_BY_ANOTHER, SAVED, savedIn, type CarriedWalk } from "./saved.ts";
 import { whereItWent } from "./whereItWent.ts";
 
 interface LaidOut {
@@ -176,7 +176,10 @@ export const carriedTo = async (
       : await pushed(session, pushedTo.push, saved, shown.files, conversation.id);
   const stops = claims.filter(({ files }) => files.length > 0);
   const kept = new Set(stops.map(({ part }) => part));
-  const walk: SavedWalk = {
+  // An attempt that told nothing leaves what it was asked about to the next one.
+  const hasTold = before.kind === "none" || saved.claims.some(({ isNew }) => isNew);
+  const walk: CarriedWalk = {
+    untold: [...(hasTold ? [] : before.walk.untold), newsStopOf(conversation.id)],
     claims: stops,
     parts: parts.filter(({ part }) => kept.has(part)),
   };
@@ -254,6 +257,7 @@ export const walkthroughFor = async (
     rest,
     outstanding,
     changedThen: push?.changedThen ?? null,
+    conversation: conversation.id,
   });
   const walkthrough: Walkthrough = {
     conversation: conversation.id,

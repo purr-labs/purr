@@ -70,7 +70,15 @@ const openAt = (path: string, headPath: string | null = path): ChangedSinceRevie
 });
 
 const laidOut = (files: readonly DiffFileInput[], input: Partial<LayoutInput> = {}) =>
-  layOut({ files, claims: [], parts: [], rest: [], outstanding: [], ...input });
+  layOut({
+    files,
+    claims: [],
+    parts: [],
+    rest: [],
+    outstanding: [],
+    conversation: "c1",
+    ...input,
+  });
 
 const stopsOf = ({ parts, last }: ReturnType<typeof layOut>): WalkStop[] => [
   ...parts.flatMap(({ stops }) => stops),
@@ -214,7 +222,7 @@ const nonsense = (seed: number): LayoutInput => {
             .filter(() => random() < 0.7)
             .map((path) => [path, { before: numbers(), after: numbers(), whole: random() < 0.5 }]),
         );
-  return { files, claims, parts, rest, outstanding, changedThen };
+  return { files, claims, parts, rest, outstanding, changedThen, conversation: "c1" };
 };
 
 /** What is changed in `files`: each line by a name of its own, and each file without one. */
@@ -277,16 +285,16 @@ void test("every changed line and every file without one is in one stop, whateve
       // What nobody has is new just where it was no change then.
       for (const [one, stop] of placed) {
         const [path = "", side = "", line = ""] = one.split(" ");
-        if (!["new", "unplaced"].includes(stop) || twice.has(path)) continue;
+        if (!["new-c1", "unplaced"].includes(stop) || twice.has(path)) continue;
         const was = input.changedThen?.get(path);
         const sides = { before: was?.before, after: was?.after }[side];
         const isKnown = side === "whole" ? was?.whole === true : sides?.has(Number(line)) === true;
         assert.equal(
-          stop === "new",
+          stop === "new-c1",
           input.changedThen !== null && !isKnown,
           `seed ${seed}: ${one}`,
         );
-        counts.added += Number(stop === "new");
+        counts.added += Number(stop === "new-c1");
       }
       // A file that became another kind is all in one of them.
       for (const path of twice) {

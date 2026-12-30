@@ -1,6 +1,7 @@
 // Walking through a pull request: which step the reader is at, what its button marks, and where
 // that leads. The server says what is in the walkthrough and the marks what is reviewed; here is
 // only the way through it. What is on the page of a stop is `shownStop.ts`'s.
+import { isNewsStop } from "@purr/api-types";
 import type {
   MarksPayload,
   Side,
@@ -208,7 +209,7 @@ export interface WalkSpot {
   readonly step: WalkStep | null;
   /** Whether the active panel shows a stop. */
   readonly isOnStop: boolean;
-  /** They went past the last step there was. */
+  /** They went past the last step there was, or past the last new one while a place is kept. */
   readonly isAtEnd: boolean;
   /** They jumped to another stop, or out of all of them. */
   readonly isOffPath: boolean;
@@ -238,7 +239,10 @@ const spotIn = (
     isAtEnd:
       state.isAtEnd &&
       at !== undefined &&
-      (left === undefined || state.skipped.includes(left.id) || isOver(view, state, left)),
+      (state.place !== null ||
+        left === undefined ||
+        state.skipped.includes(left.id) ||
+        isOver(view, state, left)),
     isOffPath:
       at === undefined ||
       (state.place !== null &&
@@ -730,7 +734,9 @@ export const openSteps = (isAskedFor: (step: WalkStep) => boolean): void => {
   const view = walkViewNow();
   const step = view === null ? null : entryOf(view, view.steps.filter(isAskedFor));
   if (view === null || step === null) return;
-  if (walkSpotNow(view).state.path === null) {
+  const { state, step: here } = walkSpotNow(view);
+  // Who opened the page at a stop leaves that one, also before they went anywhere.
+  if (state.path === null && here === null) {
     goToStep(step.id);
     return;
   }
@@ -795,9 +801,14 @@ const goOnFrom = (view: WalkView, at: string | null, skipped: readonly string[])
 
 /**
  * What is open for a reader at the end: a stop written since they came there, one that opened again,
- * or, once all is written, one they skipped.
+ * or, once all is written, one they skipped. Past what is new, only more of that.
  */
-export const openAtEnd = (view: WalkView, state: WalkState): WalkStep | null => {
+export const openAtEnd = (view: WalkView, spot: WalkSpot): WalkStep | null => {
+  const { state } = spot;
+  if (state.place !== null) {
+    const next = nextNews(view, spot);
+    return next === "wait" ? null : next;
+  }
   const next = onwardFrom(
     view.walk,
     view.steps,
@@ -808,10 +819,14 @@ export const openAtEnd = (view: WalkView, state: WalkState): WalkStep | null => 
   return typeof next === "object" ? next : null;
 };
 
-/** From the end, to what is open. */
+/** From the end, to what is open; past what is new, back to the kept place once all of it is told. */
 export const goToOpenAtEnd = (view: WalkView): void => {
-  const next = openAtEnd(view, walkSpotNow(view).state);
-  if (next !== null) goToStep(next.id);
+  const spot = walkSpotNow(view);
+  const next = openAtEnd(view, spot);
+  if (spot.state.place === null) {
+    if (next !== null) goToStep(next.id);
+  } else if (next !== null) openSteps(({ id }) => id === next.id);
+  else if (view.walk.isWriting !== true) backToPlace();
 };
 
 export const skipStep = (): void => {
@@ -827,7 +842,11 @@ export const skipStep = (): void => {
 export const goToPreviousStep = (): void => {
   const view = settledView();
   if (view === null) return;
-  const { step, isAtEnd } = walkSpotNow(view);
+  const { step, state, isAtEnd } = walkSpotNow(view);
+  if (isAtEnd && state.place !== null) {
+    patch(view, { isAtEnd: false });
+    return;
+  }
   const at = isAtEnd ? view.steps.length : view.steps.findIndex(({ id }) => id === step?.id);
   const before = view.steps[at - 1];
   if (before !== undefined) goToStep(before.id);
@@ -1023,27 +1042,54 @@ export const markAsTold = (items: readonly StopFiles[], said: Said): void => {
   setItemsReviewed(view, plan.items, true, { withOpen: plan.withOpen });
 };
 
+const isNews = ({ stop }: WalkStep): boolean => stop.isNew === true;
+
 /**
- * Of a reader who jumped to what is new since a push: the next open step of that. They asked to be
- * walked through it, so it comes before the way back.
+ * Where what a push brought goes on for a reader who jumped to it: the next open step of that, or
+ * the wait for it while more is told. They asked to be walked through it, so it comes before the way
+ * back; null when that is next.
  */
-export const nextNews = (view: WalkView, { state, step, isOffPath }: WalkSpot): WalkStep | null => {
-  if (!isOffPath || step?.stop.isNew !== true) return null;
+export const nextNews = (
+  view: WalkView,
+  { state, step, isOffPath, isAtEnd }: WalkSpot,
+): WalkStep | "wait" | null => {
+  if (!isAtEnd && (!isOffPath || step === null || !isNews(step))) return null;
   const isOpen = (one: WalkStep): boolean =>
-    one.id !== step.id && !isOver(view, state, one) && !state.skipped.includes(one.id);
-  const news = view.steps.filter(({ stop }) => stop.isNew === true);
-  return nextStep(news, step.id, (one) => !isOpen(one), new Set());
+    (isAtEnd || one.id !== step?.id) &&
+    !isOver(view, state, one) &&
+    !state.skipped.includes(one.id);
+  const next = nextStep(
+    view.steps.filter(isNews),
+    step?.id ?? null,
+    (one) => !isOpen(one),
+    new Set(),
+  );
+  return next ?? (view.walk.isWriting === true ? "wait" : null);
 };
 
 /** Whether the reader is at what a push brought, or on a page that offers to go there. */
 export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
-  const { step, isAtEnd, state } = useWalkSpot(view);
+  const spot = useWalkSpot(view);
   const at = useUi(({ panels }) => activePanelStopRef(panels));
   const path = useUi((ui) => ui.path);
-  if (isAtEnd) return openAtEnd(view, state)?.stop.isNew === true ? "offered" : null;
-  if (step !== null) return step.stop.isNew === true ? "at" : null;
+  if (spot.isAtEnd) {
+    if (spot.state.place !== null) return "at";
+    const next = openAtEnd(view, spot);
+    return next !== null && isNews(next) ? "offered" : null;
+  }
+  if (spot.step !== null) return isNews(spot.step) ? "at" : null;
   if (at === undefined || stopAt(view.walk, at) !== null) return null;
-  return insteadOf(view, at.id, path).kind === "told" ? "offered" : null;
+  return ["told", "hidden"].includes(insteadOf(view, at.id, path).kind) ? "offered" : null;
+};
+
+/** To what a push brought, for one who asks for it: a jump, that keeps the place it left. */
+export const openNews = (): void => {
+  const view = walkViewNow();
+  if (view === null) return;
+  const id = goneStop(view);
+  const instead = id === null ? null : insteadOf(view, id, useUi.getState().path);
+  if (instead?.kind === "told") goInstead();
+  else openSteps(isNews);
 };
 
 /** Through what is new, then back to the kept place, or along the path when there is none. */
@@ -1053,7 +1099,8 @@ const goOn = (view: WalkView, spot: WalkSpot): void => {
     patch(view, { passed: passedIn(view, state, step?.id ?? null) });
     const next = nextNews(view, spot);
     if (next === null) backToPlace();
-    else openSteps(({ id }) => id === next.id);
+    else if (next !== "wait") openSteps(({ id }) => id === next.id);
+    else patch(view, { isAtEnd: true, light: null });
   } else goOnFrom(view, step?.id ?? state.path, state.skipped);
 };
 
@@ -1094,7 +1141,7 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
     void markAndGoOn(view, spot, step);
     return;
   }
-  if (!spot.isOffPath && goneStop(view) !== null) {
+  if (goneStop(view) !== null) {
     goInstead();
     return;
   }
@@ -1315,29 +1362,33 @@ export const goToNextOpen = (): void => {
 export type Instead =
   /** Its lines have stops of their own by now: `step` is in the first of those. */
   | { kind: "told"; step: WalkStep }
+  /** They have, and the filter shows none of these. */
+  | { kind: "hidden" }
   /** They are being put into stops. */
   | { kind: "coming" }
   /** Whoever wrote the stops left them out. */
   | { kind: "left"; step: WalkStep }
   | { kind: "gone" };
 
-/** What a push brought is in one stop of purr's until it is told: then nothing has that name. */
-const NEWS = "new";
-
 /** What became of the stop `id`, for a reader who was in it at the file `path`. */
 export const insteadOf = ({ walk, steps }: WalkView, id: string, path: string | null): Instead => {
-  if (id !== NEWS) return { kind: "gone" };
-  const news = steps.filter(({ stop }) => stop.isNew === true);
+  if (!isNewsStop(id)) return { kind: "gone" };
+  const isOf = ({ wasIn }: WalkStop): boolean => wasIn?.includes(id) === true;
   const isTheirs = ({ stop }: WalkStep): boolean => stop.files.some((file) => file.path === path);
   const isAt = (one: WalkStep): boolean =>
     one.path === path || (one.path === null && isTheirs(one));
-  const told = news.find(isAt);
-  if (told !== undefined) return { kind: "told", step: told };
-  if (walk.isWriting === true) return { kind: "coming" };
-  const left = steps.filter(({ stop }) => stop.kind === "unplaced");
-  const step = left.find(isAt) ?? news[0] ?? left[0];
-  if (step === undefined) return { kind: "gone" };
-  return { kind: step.stop.isNew === true ? "told" : "left", step };
+  const told = steps.filter(({ stop }) => isOf(stop));
+  const step = told.find(isAt);
+  if (step !== undefined) return { kind: "told", step };
+  const all = stopsOf(walk).filter(isOf);
+  // What is told now can be of another push: of this one all is told once that began.
+  if (walk.isWriting === true && all.every(({ isNew }) => isNew)) return { kind: "coming" };
+  const left = steps.filter(({ stop }) => stop.kind === "unplaced" || stop.kind === "new");
+  const leftHere = left.find(isAt);
+  if (leftHere !== undefined) return { kind: "left", step: leftHere };
+  if (told[0] !== undefined) return { kind: "told", step: told[0] };
+  if (all.length > 0) return { kind: "hidden" };
+  return left[0] === undefined ? { kind: "gone" } : { kind: "left", step: left[0] };
 };
 
 /** Where the path leads a reader whose stop is there no more; null when no step is shown at all. */
@@ -1379,10 +1430,16 @@ export const goInstead = (): void => {
   const id = view === null ? null : goneStop(view);
   if (view === null || id === null) return;
   const instead = insteadOf(view, id, useUi.getState().path);
-  if (instead.kind === "gone") backToPath();
-  if (!("step" in instead)) return;
-  if (walkSpotNow(view).state.place === null) goToStep(instead.step.id);
-  else openSteps(({ id: one }) => one === instead.step.id);
+  const hasPlace = walkSpotNow(view).state.place !== null;
+  if (instead.kind === "hidden") showAllFiles();
+  else if (instead.kind === "gone") {
+    if (hasPlace) backToPlace();
+    else backToPath();
+  } else if (instead.kind !== "coming") {
+    const { id: to } = instead.step;
+    if (hasPlace) openSteps((one) => one.id === to);
+    else goToStep(to);
+  }
 };
 
 /** `Files | Walkthrough`: both keep the line the reader is at. */

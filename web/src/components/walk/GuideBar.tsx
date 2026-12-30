@@ -194,22 +194,24 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
       </Bar>
     );
   }
-  if (view.steps.length === 0 || isAtEnd) return null;
+  // Past the last new stop, the place they came from is still kept.
+  if (view.steps.length === 0 || (isAtEnd && state.place === null)) return null;
   const kept = view.steps.find(({ id }) => id === state.place?.step);
 
-  if (isOffPath) {
+  if (isOffPath || isAtEnd) {
     const file = isOnStop ? null : markableFile(view);
-    const mark =
-      guide === null
-        ? file === null
-          ? null
-          : `Mark ${nameIn(view.walk, file)} reviewed`
-        : guide.mark;
+    const ofFile = file === null ? null : `Mark ${nameIn(view.walk, file)} reviewed`;
+    const mark = isAtEnd ? null : guide === null ? ofFile : guide.mark;
     const news = nextNews(view, spot);
     const nameOf = ({ path, stop }: WalkStep, isFile: boolean): string =>
       isFile && path !== null ? nameIn(view.walk, path) : stop.title;
     const back = kept === undefined ? null : nameOf(kept, true);
-    const to = news === null ? back : nameOf(news, news.stop.id === step?.stop.id);
+    const to =
+      news === null
+        ? back
+        : news === "wait"
+          ? "the stop that is being written"
+          : nameOf(news, news.stop.id === step?.stop.id);
     return (
       <Bar isOffPath>
         <span className={placeClass}>You left the path</span>

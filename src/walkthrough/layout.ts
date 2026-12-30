@@ -1,5 +1,6 @@
 // A walkthrough over a diff: every changed line of it, and every file that changed without one, is
 // in one stop, whatever was claimed. What no stop has is unplaced, or in The rest by purr's rules.
+import { newsStopOf } from "@purr/api-types";
 import type {
   ChangedSinceReviewEntry,
   WalkFile,
@@ -41,6 +42,8 @@ export interface LayoutInput {
   outstanding: readonly ChangedSinceReviewEntry[];
   /** After a push: what was changed when the walkthrough was written. */
   changedThen?: ReadonlyMap<string, ChangedThen> | null;
+  /** The conversation it is in, which what a push brought since is named after. */
+  conversation: string;
 }
 
 /** The name each file has on both sides, by its path in the walkthrough. */
@@ -70,7 +73,7 @@ const isIn = (
 /** What the reader sees of a stop: the lines it has that are on screen; null for none. */
 const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | null => {
   const { claim } = settled;
-  const { id, title, kind, isNew } = claim;
+  const { id, title, kind, isNew, wasIn } = claim;
   const places = seenOf(onScreen, settled.places);
   const its = kind === "story" ? settled.files : filesWith(settled.files, places);
   const placesIn = Map.groupBy(places, ({ path }) => path);
@@ -90,7 +93,7 @@ const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | nul
     ];
   });
   if (files.length === 0) return null;
-  const news = isNew === undefined ? {} : { isNew };
+  const news = { ...(isNew ? { isNew } : {}), ...(wasIn ? { wasIn } : {}) };
   return { id, title, kind, ...news, ...(kind === "story" ? {} : toldOf(claim, places)), files };
 };
 
@@ -131,6 +134,7 @@ export const layOut = ({
   rest,
   outstanding,
   changedThen = null,
+  conversation,
 }: LayoutInput): Pick<Walkthrough, "parts" | "last"> => {
   const onScreen = takenIn(files);
   const names = namesIn(files);
@@ -155,7 +159,7 @@ export const layOut = ({
       files: openIn(onScreen, outstanding),
     },
     {
-      id: "new",
+      id: newsStopOf(conversation),
       kind: "new",
       title: "New since this walkthrough",
       files: cut.flatMap(({ added }) => added),

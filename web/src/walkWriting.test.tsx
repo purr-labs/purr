@@ -1094,6 +1094,12 @@ describe("after a push", () => {
     await world.becomes(PUSHED);
     return world;
   };
+  /** Opens it by its row in the list. */
+  const openRow = async (title: string): Promise<void> => {
+    const list = within(screen.getByRole("navigation", { name: "Walkthrough" }));
+    fireEvent.click(list.getByRole("button", { name: new RegExp(`^${title}`) }));
+    await walkSettled();
+  };
   const tell = async (): Promise<void> => {
     fireEvent.click(screen.getAllByRole("button", { name: TELL })[0]!);
     await walkSettled();
@@ -1171,9 +1177,9 @@ describe("after a push", () => {
     expect(bar()).toContain("then on to Stop second");
     await markHere();
     expect(whereabouts()).toBe("second src/c.ts");
+    await world.ends("done");
     expect(bar()).toContain("then back to a.ts");
     expect(has(/^Back to your place/)).toBe(true);
-    await world.ends("done");
     expect(notice()).toBeNull();
     await press(/^Back to your place/);
     expect(whereabouts()).toBe("one src/a.ts");
@@ -1267,9 +1273,9 @@ describe("after a push", () => {
   /** At the new lines, having asked to be told of them. */
   const askedAtNew = async (): Promise<WritingWorld> => {
     const world = await pushed();
-    act(() => goToStep("new\0src/c.ts"));
+    act(() => goToStep("new-c1\0src/c.ts"));
     await walkSettled();
-    expect(whereabouts()).toBe("new src/c.ts");
+    expect(whereabouts()).toBe("new-c1 src/c.ts");
     await tell();
     expect(world.written()).toHaveLength(2);
     return world;
@@ -1288,6 +1294,102 @@ describe("after a push", () => {
     await press("Back");
     await world.ends("done");
     expect(notice()).toBeNull();
+  });
+
+  it("leads from there and back to where they came from, by the key as by the button", async () => {
+    const world = await pushed();
+    // By the list: a jump, that keeps the place it left.
+    await openRow("New since this walkthrough");
+    expect(whereabouts()).toBe("new-c1 src/c.ts");
+    await tell();
+    expect(page()).toBe("What is new here is being put into stops…");
+    expect(has("Back to the walkthrough")).toBe(false);
+    expect(has(/^Back to your place/)).toBe(true);
+    await markHere();
+    expect(whereabouts()).toBe("new-c1 src/c.ts");
+    await world.brings(TOLD);
+    expect(has("Back to the walkthrough")).toBe(false);
+    await markHere();
+    expect(whereabouts()).toBe("first src/c.ts");
+    await press(/^Back to your place/);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("offers nothing there while the change is still loading", async () => {
+    const world = await askedAtNew();
+    await world.brings(TOLD);
+    expect(has(/^Go to it/)).toBe(true);
+    await change(LOADING);
+    expect(page()).toBe("The change is still loading…");
+    expect(has(/^Go to it/)).toBe(false);
+    expect(has("Back to the walkthrough")).toBe(false);
+    await change({ commitsLoading: false });
+    await press(/^Go to it/);
+    expect(whereabouts()).toBe("first src/c.ts");
+  });
+
+  it("has them wait for the lines they asked about, whatever another push brings", async () => {
+    const world = await askedAtNew();
+    await world.brings(TOLD);
+    await world.ends("done");
+    const added = walkStop("new", [restOfA], { kind: "new", title: "New since this walkthrough" });
+    await world.becomes({ ...TOLD, last: [added], push: { added: 3, gone: 0, old: 0 } });
+    expect(titles()).toContain("New since this walkthrough");
+    expect(page()).toBe("What is new here has its stops now");
+    expect(whereabouts()).toBe("new-c1 src/c.ts");
+    await markHere();
+    expect(whereabouts()).toBe("first src/c.ts");
+  });
+
+  it("says there that the filter hides their stops, and shows them", async () => {
+    const world = await askedAtNew();
+    act(() => setFileFilterQuery("a.ts"));
+    await world.brings(TOLD);
+    await world.ends("done");
+    expect(page()).toBe("What is new here has its stops now, but your filter hides them");
+    await press(/^Show all files/);
+    await press(/^Go to it/);
+    expect(whereabouts()).toBe("first src/c.ts");
+  });
+
+  it("leads back to the stop that a page opened at", async () => {
+    const world = await pushed();
+    await tell();
+    await world.brings(TOLD);
+    await world.ends("done");
+    await reload(AT_ONE);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(notice()).toContain("What is new is ready");
+    await press("Go to it");
+    expect(whereabouts()).toBe("first src/c.ts");
+    await press(/^Back to your place/);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("has a reader at the last new stop wait for the next one, and says when it is there", async () => {
+    const world = await pushed();
+    await tell();
+    const last = unplaced(...SECOND.files);
+    await world.brings({ ...TOLD, last, parts: [...AFTER_TWO.parts, walkPart("q", [FIRST])] });
+    await press("Go to it");
+    expect(bar()).toContain("then on to the stop that is being written");
+    await markHere();
+    expect(endPage()).toContain("You are through what is new so far");
+    expect(has(/^Back to your place/)).toBe(true);
+    expect(bar()).not.toContain("Mark");
+    await markHere();
+    expect(endPage()).toContain("You are through what is new so far");
+    await world.brings(TOLD);
+    expect(endPage()).toContain("The next stop is readyStop second");
+    expect(notice()).toBeNull();
+    await markHere();
+    expect(whereabouts()).toBe("second src/c.ts");
+    await markHere();
+    expect(endPage()).toContain("You are through what is new so far");
+    await world.ends("done");
+    expect(endPage()).toContain("You are through what is newGo back to your place");
+    await markHere();
+    expect(whereabouts()).toBe("one src/a.ts");
   });
 
   it("leads back from there to a stop that is open", async () => {

@@ -65,7 +65,14 @@ const laidOut = async (
   );
   const rest = await restOf({ base: repo.before, dir: repo.dir }, files);
   const { claims, parts: said } = savedIn(resultsIn(turns));
-  const { parts, last } = layOut({ files, claims, parts: said, rest, outstanding: [] });
+  const { parts, last } = layOut({
+    files,
+    claims,
+    parts: said,
+    rest,
+    outstanding: [],
+    conversation: "c1",
+  });
   return { parts, stops: [...parts.flatMap(({ stops }) => stops), ...last] };
 };
 

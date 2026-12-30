@@ -14,6 +14,7 @@ import {
   showAllFiles,
   stepsLeft,
   useWalkSpot,
+  useWalkView,
   type WalkView,
 } from "../../walk.ts";
 import { WithKey } from "./GuideBar.tsx";
@@ -52,10 +53,12 @@ const leftNameClass = css({
 
 /** After the last step there is: more to go to, more to come, or the end. */
 export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
-  const { state } = useWalkSpot(view);
-  const next = openAtEnd(view, state);
+  const spot = useWalkSpot(view);
+  const next = openAtEnd(view, spot);
+  const isOfNews = spot.state.place !== null;
   if (next !== null) return <GoToOpen view={view} step={next} />;
-  return view.walk.isWriting === true ? <MoreToCome /> : <AllReviewed view={view} />;
+  if (view.walk.isWriting === true) return <MoreToCome isOfNews={isOfNews} />;
+  return isOfNews ? <NewsRead /> : <AllReviewed view={view} />;
 };
 
 /** The reader went through all there was, and something is open again or was written since. */
@@ -66,16 +69,31 @@ const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode
     </h2>
     <p className={wordsClass}>{step.stop.title}</p>
     <HStack gap="3">
-      <Button variant="primary" onClick={() => goToOpenAtEnd(view)}>
+      <Button
+        variant="primary"
+        // Where it is in the versions that are read now is not known yet.
+        disabled={useWalkView()?.isCurrent !== true}
+        onClick={() => goToOpenAtEnd(view)}
+      >
         <WithKey words="Go on" />
       </Button>
     </HStack>
   </div>
 );
 
-const MoreToCome = (): ReactNode => (
+/** What a push brought is all told: the bar has the way back to the place that was kept. */
+const NewsRead = (): ReactNode => (
   <div data-walk-end="" className={endClass}>
-    <h2 className={titleClass}>You are through what is written so far</h2>
+    <h2 className={titleClass}>You are through what is new</h2>
+    <p className={wordsClass}>Go back to your place to read on from there.</p>
+  </div>
+);
+
+const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
+  <div data-walk-end="" className={endClass}>
+    <h2 className={titleClass}>
+      {isOfNews ? "You are through what is new so far" : "You are through what is written so far"}
+    </h2>
     <p className={wordsClass}>The next stop shows up here as soon as it is ready.</p>
     <HStack gap="3">
       <Button variant="ghost" onClick={goToPreviousStep}>

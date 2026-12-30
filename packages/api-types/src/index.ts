@@ -6064,6 +6064,8 @@ export interface WalkStop {
   title: string;
   /** It tells what a push brought, and was written after that: no reader of what was there has it. */
   isNew?: true;
+  /** The `new` stops its lines were in before this was written, by their `id`. */
+  wasIn?: string[];
   /** Of a `rest` stop: the rule that put it there. */
   rule?: string;
   files: WalkFile[];

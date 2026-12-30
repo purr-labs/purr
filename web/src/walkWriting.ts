@@ -57,7 +57,7 @@ import { leavePanelStops, patchWalk, patchWalkAsk, toast, useUi } from "./store.
 import {
   goToEnd,
   goToStep,
-  openSteps,
+  openNews,
   setSidebarMode,
   useIsWalking,
   useWalkView,
@@ -553,7 +553,7 @@ export const closeNotice = (conversation: string): void => {
 /** Goes to what a push brought, once it is told: a jump, that keeps the place it left. */
 export const goToNews = (conversation: string): void => {
   closeNotice(conversation);
-  openSteps(({ stop }) => stop.isNew === true);
+  openNews();
 };
 
 /** Names what a push made of `walk`: it is told once. */

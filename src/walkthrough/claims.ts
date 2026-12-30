@@ -13,7 +13,10 @@ export interface ClaimedFile extends Omit<WalkFile, "isLineless" | "open"> {
 }
 
 /** A stop as it was saved. The diff decides which of its lines it has. */
-export interface Claim extends Pick<WalkStop, "id" | "title" | "isNew" | "swaps" | "places"> {
+export interface Claim extends Pick<
+  WalkStop,
+  "id" | "title" | "isNew" | "wasIn" | "swaps" | "places"
+> {
   /** The number of its part, from 1. */
   part: number;
   kind: "story" | "same" | "near";
