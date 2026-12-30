@@ -36,7 +36,7 @@ import {
 } from "../../walk.ts";
 import { openWithTest } from "../../walkPictures.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
-import { FileDiffBody } from "../DiffPane.tsx";
+import { DiffScrollerContext, FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
 import { usePathFollower } from "./usePathFollower.ts";
 import { WalkEnd } from "./WalkEnd.tsx";
@@ -172,10 +172,36 @@ export const StopHead = ({
   );
 };
 
+/** Until the page is measured. */
 const tailClass = css({ height: "[70vh]" });
 
-/** Room under the last file, for it to reach the top of the page like any other. */
-export const StopTail = (): ReactNode => <div className={tailClass} aria-hidden="true" />;
+/**
+ * Room under the last file, for it to reach the top of the page like any other, and no more: at its
+ * end the page would have no code on it. The page is lower under a picture than without one.
+ */
+export const StopTail = (): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  const scroller = useContext(DiffScrollerContext);
+  // Not in a layout effect: the page around this has no ref yet in the commit that brings both.
+  useEffect(() => {
+    const [tail, page] = [ref.current, scroller?.current];
+    const files = tail?.previousElementSibling;
+    if (!tail || !page || !files) return undefined;
+    const measure = (): void => {
+      const last = files.lastElementChild ?? files;
+      const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top;
+      if (page.clientHeight > 0) {
+        tail.style.height = `${String(Math.max(0, page.clientHeight - used))}px`;
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    observer.observe(files);
+    return () => observer.disconnect();
+  });
+  return <div ref={ref} className={tailClass} aria-hidden="true" />;
+};
 
 /** The page of a stop, or the end of the walkthrough in its place. */
 export const StopPage = ({
