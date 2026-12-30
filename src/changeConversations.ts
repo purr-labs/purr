@@ -13,7 +13,7 @@ import type {
   WalkthroughPayload,
 } from "@purr/api-types";
 import { formatScope, parseScope, sameScope } from "@purr/scope";
-import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
+import type { AiConversations, ConversationKind, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
@@ -194,6 +194,25 @@ export const createChangeConversations = (
     };
   };
   /**
+   * The conversations that `is` holds of: all there are, or an error while one of them could not be
+   * read. What the others say of such a view is not known to be so: that one can have gone on from
+   * them, or be the one that was meant.
+   */
+  const allOf = (
+    owner: ConversationOwner,
+    is: (one: ConversationKind) => boolean,
+  ): AiConversationSummary[] => {
+    const { conversations: all, unread } = conversations.listAll(owner);
+    if (unread.some(is)) throw unreadable();
+    return all.filter(is);
+  };
+  /** The walkthroughs of view `scope`: whatever is asked about those goes by this. */
+  const walkthroughsOf = (
+    owner: ConversationOwner,
+    scope: string | null,
+  ): AiConversationSummary[] =>
+    allOf(owner, (one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope));
+  /**
    * What there is to show of view `scope`, the best first: the walkthrough named `of`, then the last
    * used. Of each it is the conversation it is in now, then those before that, which are `isOlder`.
    */
@@ -202,12 +221,7 @@ export const createChangeConversations = (
     scope: string,
     of: string | null,
   ): Generator<{ conversation: AiConversation; isOlder: boolean }> {
-    const isHere = (one: Pick<AiConversationSummary, "feature" | "scope">): boolean =>
-      one.feature === WALKTHROUGH && sameScope(one.scope, scope);
-    const { conversations: all, unread } = conversations.listAll(owner);
-    // Another one in its place would be taken for the end of the one that was asked for.
-    if (unread.some((one) => isHere(one) && walkthroughIdOf(one) === of)) throw unreadable();
-    const its = all.filter(isHere);
+    const its = walkthroughsOf(owner, scope);
     const last = its.filter(({ id }) => laterThan(its, id) === undefined).toReversed();
     const isNamed = (one: AiConversationSummary): boolean => walkthroughIdOf(one) === of;
     for (const one of [...last.filter(isNamed), ...last.filter((other) => !isNamed(other))]) {
@@ -224,36 +238,32 @@ export const createChangeConversations = (
    * than `but` runs over `scope`.
    */
   const mustRunAlone = (owner: ConversationOwner, scope: string | null, but?: string): void => {
-    const runs = conversations
-      .list(owner)
-      .some(
-        (one) =>
-          one.feature === WALKTHROUGH &&
-          one.running !== null &&
-          one.id !== but &&
-          sameScope(one.scope, scope),
-      );
-    if (runs) throw new AiRefusedError("ai-turn-running", ONE_RUNS);
+    const its = walkthroughsOf(owner, scope);
+    if (its.some(({ id, running }) => running !== null && id !== but))
+      throw new AiRefusedError("ai-turn-running", ONE_RUNS);
   };
-  /** Why nothing is asked in conversation `id` any more: its walkthrough went on in another. */
-  const whyOver = (owner: ConversationOwner, id: string): Error | null => {
-    const { conversations: all, unread } = conversations.listAll(owner);
-    // It did, whatever can be read of that now.
-    if (laterThan(unread, id) !== undefined) return unreadable();
-    const later = laterThan(all, id);
+  /** Why nothing is asked in a conversation any more: its walkthrough went on in another. */
+  const whyOver = (
+    owner: ConversationOwner,
+    { id, feature, scope }: AiConversation,
+  ): Error | null => {
+    if (feature !== WALKTHROUGH) return null;
+    const later = laterThan(walkthroughsOf(owner, scope), id);
     if (later === undefined) return null;
     return isUnreadable(conversations.read(owner, later.id))
       ? new BadRequest(MADE_BY_ANOTHER)
       : new AiRefusedError("ai-view-changed");
   };
-  const mustBeLast = (owner: ConversationOwner, id: string): void => {
-    const why = whyOver(owner, id);
+  const mustBeLast = (owner: ConversationOwner, conversation: AiConversation): void => {
+    const why = whyOver(owner, conversation);
     if (why !== null) throw why;
   };
   /** A conversation, with what can still be asked in it. */
   const readConversation = (owner: ConversationOwner, id: string): AiConversation => {
     const conversation = conversations.read(owner, id);
-    const isOver = isUnreadable(conversation) || whyOver(owner, id) !== null;
+    // One that runs is there to follow and to stop, whatever is known of the others.
+    if (!conversation.canGoOn && !conversation.canAskMore) return conversation;
+    const isOver = isUnreadable(conversation) || whyOver(owner, conversation) !== null;
     return isOver ? { ...conversation, canGoOn: false, canAskMore: false } : conversation;
   };
   /**
@@ -323,7 +333,7 @@ export const createChangeConversations = (
             }
             // Another window may have gone on with it already, or be asking it something.
             const isStillLast = (): void => {
-              mustBeLast(owner, of);
+              mustBeLast(owner, before);
               if (conversations.read(owner, of).turns.length !== before.turns.length) {
                 throw new AiRefusedError("ai-view-changed");
               }
@@ -348,9 +358,9 @@ export const createChangeConversations = (
     const opened = {
       open: async () => (await sessionOf()).dir,
       mustBeLast: () => {
-        mustBeLast(owner, id);
-        const one = conversations.list(owner).find((its) => its.id === id);
-        if (one?.feature === WALKTHROUGH) mustRunAlone(owner, one.scope, id);
+        const one = conversations.read(owner, id);
+        mustBeLast(owner, one);
+        if (one.feature === WALKTHROUGH) mustRunAlone(owner, one.scope, id);
       },
     };
     if (!("text" in reply)) return await conversations.reply(owner, id, { ...reply, ...opened });
@@ -430,12 +440,11 @@ export const createChangeConversations = (
     if (feature === null && named === null) return conversations.removeAll(owner);
     const session = await sessionOf();
     const scope = named === null ? null : inFull(session, named);
-    conversations.removeAll(
-      owner,
-      (one) =>
-        (feature === null || one.feature === feature) &&
-        (scope === null || canMean(one.scope, scope)),
-    );
+    const is = (one: ConversationKind): boolean =>
+      (feature === null || one.feature === feature) &&
+      (scope === null || canMean(one.scope, scope));
+    allOf(owner, is);
+    conversations.removeAll(owner, is);
   };
   /** Serves what may be only in the files. */
   const fromFiles = (

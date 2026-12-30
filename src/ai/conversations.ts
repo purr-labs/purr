@@ -52,15 +52,14 @@ import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
-import {
-  unreadable,
-  type SavedConversation,
-  type SavedConversations,
-  type SavedHead,
-  type SavedLeft,
-  type SavedOwner,
-  type SavedTurn,
-  type SavedUnread,
+import type {
+  SavedConversation,
+  SavedConversations,
+  SavedHead,
+  SavedLeft,
+  SavedOwner,
+  SavedTurn,
+  SavedUnread,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
 import {
@@ -1752,16 +1751,11 @@ export const createAiConversations = (options: {
     };
   };
 
-  /**
-   * Deletes the conversations `is` holds of, as many as can be: none while one of those could not
-   * be read, as it would stay with nothing left of what it goes on from.
-   */
+  /** Deletes the conversations `is` holds of, as many as can be. */
   const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
-    const { conversations: read, unread } = listAll(owner);
-    if (unread.some(is)) throw unreadable();
     giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
     const failures: unknown[] = [];
-    for (const one of read) {
+    for (const one of listAll(owner).conversations) {
       if (!is(one)) continue;
       try {
         remove(owner, one.id);

@@ -1918,91 +1918,184 @@ void test("the list says which walkthroughs have something to go to, without ope
   await closed(async () => assert.deepEqual(await listed(), filled));
 });
 
-void test("nothing is asked or deleted by a list that could not read what a walkthrough went on in", async (t) => {
+/**
+ * Makes conversation `id` one that could not be read: `head`, or what a purr wrote that did not say
+ * all yet, is no head of its file, and that does not open until the answer is called.
+ */
+const shut = (stateDirectory: string, id: string, head?: string): (() => void) => {
+  const names = readdirSync(stateDirectory, { recursive: true, encoding: "utf8" });
+  const pathOf = (name: string): string =>
+    join(stateDirectory, names.find((one) => one.endsWith(name)) ?? assert.fail(name));
+  const headAt = pathOf(`${id}.head.json`);
+  const { content, ...rest } = JSON.parse(readFileSync(headAt, "utf8"));
+  assert.ok(content);
+  writeFileSync(headAt, head ?? JSON.stringify(rest));
+  const file = pathOf(`${id}.json`);
+  chmodSync(file, 0);
+  return () => chmodSync(file, 0o600);
+};
+
+const listOf = async (page: Page) => {
+  const { conversations, unread } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  return {
+    ids: conversations.map(({ id }) => id),
+    unread: unread.map(({ id }) => id),
+    running: conversations.flatMap(({ id, running }) => (running === null ? [] : [id])),
+  };
+};
+
+const isUnread = async (response: Response): Promise<void> => {
+  assert.equal(response.status, 500, await response.clone().text());
+  assert.match((await json<{ error: string }>(response)).error, /could not read a saved AI/);
+};
+
+void test("nothing is said, begun or deleted in a view of which one walkthrough could not be read", async (t) => {
   const s = await changeFor(
     t,
     realFeature,
     pushBase,
     [pushHead],
-    async function* ({ call, prompt, signal }) {
+    async function* ({ call, prompt }) {
+      await call("add_part", { part: 1, title: "Numbers", problem: "They were digits." });
       await call("add_stop", stopOf(prompt, "Eight is a word", 1, "keep.ts", "move.ts"));
       yield says("so far");
-      await aborted(signal);
+      throw new Error("The model is down");
     },
     walksThrough,
+    walksThrough,
     async function* ({ call, prompt }) {
-      await call("add_stop", stopOf(prompt, "Fresh", 1, "drop.ts", "fresh.ts"));
+      await call("add_stop", stopOf(prompt, "Fresh", 1, "drop.ts", "fresh.ts", "other.ts"));
       yield says("done");
+    },
+    walksThrough,
+  );
+  const before = await s.page();
+  const started = await before.start(ALL);
+  await recordsOf(await before.stream(started));
+  const first = started.conversation;
+  const other = await written(before, ALL);
+  const [scope = ""] = s.oids;
+  const inCommit = { ...ALL, scope, resolution: before.session.identities?.commits[scope] };
+  const aside = await written(before, inCommit);
+  await s.push(freshPush);
+  const news = await written(await s.page(), NEW(first));
+  const ids = [first, other, aside, news];
+  const reopen = shut(s.stateDirectory(), news);
+  assert.deepEqual((await listOf(await s.page())).ids, ids, "what is in memory is known");
+  reopen();
+  await s.restart();
+  t.mock.method(console, "error", () => {});
+
+  const page = await s.page();
+  const goOn = { start: randomUUID(), goOn: started.turn };
+  const further = `/${first}/turns${page.at}`;
+  const titlesOf = async (query: string) => {
+    const { conversation, parts, last } = await walkOf(s.pr(), page, query);
+    const stops = [...parts.flatMap((one) => one.stops), ...last];
+    return [conversation, ...stops.map(({ title }) => title)];
+  };
+  const current = [news, "Eight is a word", "Fresh"];
+  assert.deepEqual(await titlesOf(""), current);
+
+  // What went on from the other, and what that went on from.
+  for (const one of [news, first]) {
+    const open = shut(s.stateDirectory(), one);
+    const rest = { ids: ids.filter((id) => id !== one), unread: [one], running: [] };
+    assert.deepEqual(await listOf(page), rest);
+    const prompts = s.ai.prompts.length;
+    for (const query of ["", `?of=${first}`, `?of=${other}`]) {
+      await isUnread(await ask(s.pr(), page, query));
+    }
+    await isUnread(await page.send("GET", `/${first}`));
+    await isUnread(await page.send("POST", further, goOn));
+    for (const asked of [ALL, NEW(first), NEW(news)]) {
+      await isUnread(await page.send("POST", page.at, page.asking(asked)));
+    }
+    for (const named of ["", "&scope=head"]) {
+      await isUnread(await page.send("DELETE", `?feature=${WALKTHROUGH}${named}`));
+    }
+    assert.equal(s.ai.prompts.length, prompts);
+    // Other views and features are not touched by it.
+    assert.equal((await titlesOf(`?scope=${scope}`))[0], aside);
+    await ok(await page.send("DELETE", "?feature=line"));
+    assert.deepEqual(await listOf(page), rest);
+    open();
+    assert.deepEqual(await titlesOf(""), current);
+    assert.deepEqual(await titlesOf(`?of=${first}`), current);
+    assert.deepEqual(await listOf(page), { ids, unread: [], running: [] });
+  }
+
+  const open = shut(s.stateDirectory(), news);
+  await written(page, inCommit);
+  await ok(await page.send("DELETE", `?feature=${WALKTHROUGH}&scope=${scope}`));
+  assert.deepEqual(await listOf(page), { ids: [first, other], unread: [news], running: [] });
+  open();
+  await refusedAs(await page.send("POST", further, goOn), 409, "ai-view-changed");
+  await ok(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
+  assert.deepEqual(await listOf(page), { ids: [], unread: [], running: [] });
+  await refusedAs(await page.send("POST", further, goOn), 404, "ai-conversation-gone");
+});
+
+void test("one that cannot be read any more as it is about to go on does not run beside another", async (t) => {
+  const reached = Promise.withResolvers<void>();
+  const goes = Promise.withResolvers<void>();
+  const paused: Feature = {
+    ...realFeature,
+    goOn: async (context) => {
+      const prompt = await realFeature.goOn!(context);
+      reached.resolve();
+      await goes.promise;
+      return prompt;
+    },
+  };
+  const s = await changeFor(
+    t,
+    paused,
+    pushBase,
+    [pushHead],
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Eight is a word", 1, "keep.ts", "move.ts"));
+      yield says("so far");
+      throw new Error("The model is down");
+    },
+    async function* ({ signal }) {
+      yield says("Hello");
+      await aborted(signal);
     },
   );
   const before = await s.page();
   const started = await before.start(ALL);
-  const first = started.conversation;
-  const other = await (async () => {
-    for (let nth = 0; !(await read(s.pr(), before).catch(() => null)); nth += 1) {
-      assert.ok(nth < 200, "timed out waiting for the first stop");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    await ok(await before.send("POST", `/${first}/turns/${started.turn}/stop`, {}));
-    await recordsOf(await before.stream(started));
-    return await written(before, ALL);
-  })();
-  await s.push(freshPush);
-  const news = await written(await s.page(), NEW(first));
-  const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
-  const pathOf = (name: string): string =>
-    join(s.stateDirectory(), names.find((one) => one.endsWith(name)) ?? assert.fail(name));
-  // Its head is of a purr that did not say all yet.
-  const headAt = pathOf(`${news}.head.json`);
-  const { content, ...head } = JSON.parse(readFileSync(headAt, "utf8"));
-  assert.ok(content.isThere);
-  writeFileSync(headAt, JSON.stringify(head));
-  chmodSync(pathOf(`${news}.json`), 0);
+  await recordsOf(await before.stream(started));
+  const { conversation: first, turn } = started;
+  await s.restart();
   t.mock.method(console, "error", () => {});
 
-  const listed = async () => {
-    const page = await s.page();
-    const { conversations, unread } = await ok<AiConversationsPayload>(await page.send("GET", ""));
-    return { ids: conversations.map(({ id }) => id), unread };
-  };
-  assert.deepEqual(await listed(), { ids: [first, other, news], unread: [] }, "it is in memory");
-  await s.restart();
   const page = await s.page();
-  const { scope } = head.view;
-  const without = { ids: [first, other], unread: [{ id: news, feature: WALKTHROUGH, scope }] };
-  assert.deepEqual(await listed(), without);
-  const canGoOn = async (id: string) =>
-    (await ok<AiConversation>(await page.send("GET", `/${id}`))).canGoOn;
-  assert.equal(await canGoOn(first), false);
+  const goOn = { start: randomUUID(), goOn: turn };
+  const going = page.send("POST", `/${first}/turns${page.at}`, goOn);
+  await reached.promise;
+  const other = await page.start(ALL);
+  const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
+  const headAt = names.find((name) => name.endsWith(`${first}.head.json`)) ?? assert.fail();
+  const head = readFileSync(join(s.stateDirectory(), headAt), "utf8");
+  await ok(await page.send("POST", `/${first}/seen`, { turn }));
+  const open = shut(s.stateDirectory(), first, head);
+  const onlyOther = { ids: [other.conversation], unread: [first], running: [other.conversation] };
+  assert.deepEqual(await listOf(page), onlyOther);
+  goes.resolve();
+  await isUnread(await going);
+  assert.equal(s.ai.prompts.length, 2);
+  assert.deepEqual(await listOf(page), onlyOther);
 
-  const unreadable = async (response: Response): Promise<void> => {
-    assert.equal(response.status, 500);
-    assert.match((await json<{ error: string }>(response)).error, /could not read a saved AI/);
-  };
-  const prompts = s.ai.prompts.length;
-  const goOn = { start: randomUUID(), goOn: started.turn };
-  await unreadable(await page.send("POST", `/${first}/turns${page.at}`, goOn));
-  await unreadable(await page.send("POST", page.at, page.asking(NEW(first))));
-  await unreadable(await page.send("POST", page.at, page.asking(NEW(news))));
-  await unreadable(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
-  assert.equal(s.ai.prompts.length, prompts);
-  // Another walkthrough is not affected, and is not shown in the place of this one.
-  await unreadable(await ask(s.pr(), page, `?of=${first}`));
-  assert.equal((await walkOf(s.pr(), page, `?of=${other}`)).id, other);
-  // Nor are those of another feature.
-  await ok(await page.send("DELETE", "?feature=line"));
-  assert.deepEqual(await listed(), without);
-
-  chmodSync(pathOf(`${news}.json`), 0o600);
-  assert.deepEqual(await listed(), { ids: [first, other, news], unread: [] });
-  assert.equal((await walkOf(s.pr(), page, `?of=${first}`)).conversation, news);
-  await refusedAs(
-    await page.send("POST", `/${first}/turns${page.at}`, goOn),
-    409,
-    "ai-view-changed",
-  );
-  await ok(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
-  assert.deepEqual(await listed(), { ids: [], unread: [] });
+  // What runs is known, to follow and to stop.
+  const tail = `/${other.conversation}`;
+  const { turns } = await ok<AiConversation>(await page.send("GET", tail));
+  assert.equal(turns[0]?.state, "running");
+  await ok(await page.send("POST", `${tail}/turns/${other.turn}/stop`, {}));
+  await recordsOf(await page.stream(other));
+  assert.deepEqual((await listOf(page)).running, []);
+  open();
+  assert.deepEqual((await listOf(page)).unread, []);
 });
 
 void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {
