@@ -21,6 +21,8 @@ export interface WalkState {
   readonly place: { readonly step: string; readonly at: Place } | null;
   /** The steps put off, by id. */
   readonly skipped: readonly string[];
+  /** The steps the reader went on from although nothing there can be marked, by id. */
+  readonly passed: readonly string[];
   /** The groups whose other files are on the page, by the id of their stop. */
   readonly opened: readonly string[];
   /** The long excerpts that are on the page with all of their lines (`Excerpt.key`). */
@@ -37,6 +39,7 @@ export const freshWalk = (conversation: string): WalkState => ({
   path: null,
   place: null,
   skipped: [],
+  passed: [],
   opened: [],
   whole: [],
   isAtEnd: false,

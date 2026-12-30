@@ -6,7 +6,7 @@ import { COMMAND_HANDLERS } from "../../lib/commandPalette.ts";
 import { sessionOffers } from "../../actions.ts";
 import { baseName } from "../../lib/fileName.ts";
 import { scopeWords } from "../../lib/scope.ts";
-import { goToPreviousStep, goToStep, showAllFiles, type WalkView } from "../../walk.ts";
+import { goToPreviousStep, goToStep, showAllFiles, stepsLeft, type WalkView } from "../../walk.ts";
 
 const endClass = css({
   boxSizing: "border-box",
@@ -26,29 +26,54 @@ const wordsClass = css({
   color: "text.muted",
 });
 
+const leftClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  "& > li": { display: "flex", alignItems: "center", gap: "4" },
+});
+
+const leftNameClass = css({
+  minWidth: "[0]",
+  overflowWrap: "anywhere",
+  fontFamily: "mono",
+  fontSize: "code",
+});
+
 /** After the last step: what was reviewed, what was not, and the way out. */
 export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
   const { left } = view.hidden;
   const isAll = left === 0;
-  const stuck = view.steps.filter((step) => !view.isDone(step));
-  const [first] = stuck;
+  const stuck = stepsLeft(view);
+  const hasStuck = stuck.length > 0;
   return (
     <div data-walk-end="" className={endClass}>
       <h2 className={titleClass}>
-        {first !== undefined
+        {hasStuck
           ? "Everything else is reviewed"
           : isAll
             ? "Everything is reviewed"
             : "Everything shown is reviewed"}
       </h2>
-      {first !== undefined && (
-        <p className={wordsClass}>
-          Lines you reviewed are gone from{" "}
-          {stuck.map(({ path, stop }) => (path === null ? stop.title : baseName(path))).join(", ")}.
-          No diff of today shows them, so they cannot be marked here.
-        </p>
+      {hasStuck && (
+        <>
+          <p className={wordsClass}>
+            These are still open since your last review. The lines you reviewed are gone, and no
+            diff of today shows them, so they cannot be marked here.
+          </p>
+          <ul className={leftClass}>
+            {stuck.map(({ id, path, stop }) => (
+              <li key={id}>
+                <span className={leftNameClass}>{path ?? stop.title}</span>
+                <Button size="sm" onClick={() => goToStep(id)}>
+                  {path === null ? "Look at it" : `Look at ${baseName(path)}`}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-      {(first === undefined || !isAll) && (
+      {(!hasStuck || !isAll) && (
         <p className={wordsClass}>
           {isAll
             ? `You have been through every change of ${scopeWords(view.scope)}.`
@@ -69,11 +94,6 @@ export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
             onClick={() => void COMMAND_HANDLERS["pr.openReviewBar"].run()}
           >
             Submit review
-          </Button>
-        )}
-        {first !== undefined && (
-          <Button onClick={() => goToStep(first.id)}>
-            {first.path === null ? "Look at it" : `Look at ${baseName(first.path)}`}
           </Button>
         )}
         {view.steps.length > 0 && (

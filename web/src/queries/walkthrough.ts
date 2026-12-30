@@ -92,8 +92,8 @@ export const walkOf = (payload: WalkthroughPayload | undefined): Walkthrough | n
   return isOfView ? walk : null;
 };
 
-const payloadNow = (): WalkthroughPayload | undefined => {
-  const { pr, scope, hideWhitespace } = useUi.getState();
+const payloadNow = (scope = useUi.getState().scope): WalkthroughPayload | undefined => {
+  const { pr, hideWhitespace } = useUi.getState();
   const session = pr === null ? undefined : queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (pr === null || session?.snapshotId === undefined) return undefined;
   const { queryKey } = walkthroughQuery(
@@ -103,8 +103,8 @@ const payloadNow = (): WalkthroughPayload | undefined => {
   return queryClient.getQueryData(queryKey);
 };
 
-/** `walkOf` for what is on screen, with no placeholder: what was read of it by now. */
-export const walkthroughNow = (): Walkthrough | null => walkOf(payloadNow());
+/** `walkOf` for what is on screen, or over `scope`, with no placeholder: what was read by now. */
+export const walkthroughNow = (scope?: string): Walkthrough | null => walkOf(payloadNow(scope));
 
 /** Which conversation wrote it: null when there is none, undefined while that is not read. */
 export const conversationOf = (

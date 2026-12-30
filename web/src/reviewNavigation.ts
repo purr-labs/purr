@@ -16,7 +16,7 @@ import {
   selectFile,
   switchScope,
 } from "./actions.ts";
-import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { compilePathFilter, filesInScope } from "./lib/files.ts";
 import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
   commitStep,
@@ -62,9 +62,10 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { isOnStop, isStopOpened, isStopStillShown, shownStop, walkNow } from "./shownStop.ts";
+import { isOnStop, isStopStillShown, pathsOfStop, shownStop } from "./shownStop.ts";
 import { stopById } from "./lib/walkPath.ts";
-import { openBeyond } from "./walk.ts";
+import { walkthroughNow } from "./queries/walkthrough.ts";
+import { bringOnPage, openBeyond, openHere } from "./walk.ts";
 import { leavingFrom, noteJump } from "./walkPlace.ts";
 import { isDoneIn, isShared, type ShownStop } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
@@ -596,6 +597,7 @@ const NONE_TOASTS = {
   reviewed: "Everything in this view is reviewed",
   "not-shown": "No unreviewed changes are shown",
   only: "This is the only unreviewed change",
+  closed: "What is left of this group is not shown",
 } as const;
 
 /** At most this many restarts when the data under a navigation changes (spec §3.3). */
@@ -615,14 +617,18 @@ const stepBeyond = async (
   from: ShownStop,
   direction: 1 | -1,
 ): Promise<NavOutcome | null> => {
-  const beyond = openBeyond(from.stop.id, direction);
+  const beyond = openBeyond(from.stop, direction);
   if (beyond === null) return null;
   const { path } = beyond;
   const file = filesInScope(getSessionNow()!, useUi.getState().scope).find(
     (one) => one.path === path,
   );
-  // What is left closed for its size is opened by the reader, at its head.
-  const isClosed = file === undefined || isGated(file, useUi.getState().loadedLargeDiffs);
+  // What is left closed for its size is opened by the reader, at its head. What is still open since
+  // the last review is no row of the file.
+  const isClosed =
+    file === undefined ||
+    beyond.stop.kind === "outstanding" ||
+    isGated(file, useUi.getState().loadedLargeDiffs);
   const targets = isClosed ? [] : ((await rowsIn(from.walk, beyond.stop, path))?.targets ?? []);
   if (!isCurrent(tx)) return "cancelled";
   if (!isStopStillShown(from)) {
@@ -632,12 +638,7 @@ const stepBeyond = async (
   if (beyond.isWrapped) toast(WRAPPED_TOASTS[direction]);
   navMutate(beyond.enter);
   // A row of The rest shows no file until the reader looks.
-  if (
-    beyond.stop.kind === "rest" &&
-    !isStopOpened(useUi.getState(), { walk: from.walk, stop: beyond.stop })
-  ) {
-    return "landed";
-  }
+  if (pathsOfStop({ walk: from.walk, stop: beyond.stop }).length === 0) return "landed";
   const key = direction === 1 ? targets[0] : targets.at(-1);
   const target: NavTarget =
     key === undefined ? { kind: "file", path } : { kind: "line", path, ...targetOfKey(key) };
@@ -667,6 +668,11 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     let result: NavResult | null = null;
     let restart = false;
     for (;;) {
+      if (i.stop?.stop.kind === "outstanding") {
+        // Each file there is a step of its own (`openBeyond`).
+        result = { kind: "none", reason: openHere() === null ? "reviewed" : "only" };
+        break;
+      }
       const { files, nav } = navFiles(i);
       const byPath = new Map(files.map((file) => [file.path, file]));
       // Where the walk starts is read once per pass: a capture measures the pane.
@@ -720,8 +726,16 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
       if (beyond !== null) return beyond;
     }
     if (result.kind === "none") {
-      toast(NONE_TOASTS[result.reason]);
-      return "failed";
+      const here = i.stop === null ? null : openHere();
+      if (here === null || (result.reason === "only" && !here.isClosed)) {
+        toast(NONE_TOASTS[result.reason]);
+        return "failed";
+      }
+      // What is left is here, where no line of it is shown: the reader is taken to the start of it.
+      toast(NONE_TOASTS[here.isClosed ? "closed" : "not-shown"]);
+      if (here.path === null) return "landed";
+      const landed = await landOn(tx, { kind: "file", path: here.path }, activePanelId());
+      return landed === "ok" ? "landed" : landed;
     }
     if (result.wrapped) toast(WRAPPED_TOASTS[direction]);
     const outcome = await landOn(tx, targetOf(result), activePanelId());
@@ -793,7 +807,8 @@ export const navigateHunk = (path: string, hunk: DiffHunk, panelId: string): Pro
 
 // ------------------------------------------------------------- Back / Forward
 
-type Validity = "ok" | "gone-scope" | "gone-file" | "failed";
+/** `hidden`: the filter takes its file out, and nothing else is in the way. */
+type Validity = "ok" | "gone-scope" | "gone-file" | "hidden" | "failed";
 
 /** Whether a Place can still be restored (spec §2.7): its view still in the PR, its file still in that view. */
 const placeValid = async (place: Place): Promise<Validity> => {
@@ -819,14 +834,19 @@ const placeValid = async (place: Place): Promise<Validity> => {
   }
   const composed = getSessionNow();
   if (!composed) return "failed";
-  const files = visibleFiles(filesInScope(composed, place.scope), useUi.getState().filter, false);
-  if (files.some((file) => file.path === place.path)) return "ok";
-  // What is open since the last review can be in a file that is in the diff no more.
-  const walk = place.stop === undefined ? null : walkNow();
+  const { test } = compilePathFilter(useUi.getState().filter);
+  const walk = place.stop === undefined ? null : walkthroughNow(place.scope);
   const stop = walk === null || place.stop === undefined ? null : stopById(walk, place.stop);
-  return stop?.kind === "outstanding" && stop.files.some((file) => file.path === place.path)
-    ? "ok"
-    : "gone-file";
+  // The page of a stop with no file on it is there while the filter shows one of them.
+  if (place.kind === "page" && stop !== null) {
+    return stop.files.some((file) => test(file.path)) ? "ok" : "hidden";
+  }
+  // What is open since the last review can be in a file that is in the diff no more.
+  const isThere =
+    filesInScope(composed, place.scope).some((file) => file.path === place.path) ||
+    (stop?.kind === "outstanding" && stop.files.some((file) => file.path === place.path));
+  if (!isThere) return "gone-file";
+  return test(place.path) ? "ok" : "hidden";
 };
 
 /** Puts the reader back at `place` (switching view and panel first), acknowledged by the pane. */
@@ -862,7 +882,15 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     }
     if (place.dir !== null) setActivePanelLocation(place.path, place.dir, place.stop);
     else setActivePanelPath(place.path);
+    // Of a group that was closed since, or of which another file stands for all now.
+    if (place.stop !== undefined && place.kind !== "page") bringOnPage(place.stop, place.path);
   });
+  if (place.kind === "page") {
+    const at = shownStop();
+    const [first] = at === null ? [] : pathsOfStop(at);
+    // The reader can have opened the group since: then its page begins with a file.
+    return first === undefined ? "ok" : landOn(tx, { kind: "file", path: first }, panelId);
+  }
   if (place.kind === "file-start") return landOn(tx, { kind: "file", path: place.path }, panelId);
   const now = useUi.getState();
   const i: NavInputs = {
@@ -921,20 +949,31 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
   return landOn(tx, { kind: "file", path: place.path }, panelId);
 };
 
-/** Puts the reader back at a place that was kept for them; it is no step of the history. */
-export const returnTo = async (place: Place): Promise<void> => {
+/**
+ * Puts the reader back at a place that was kept for them; it is no step of the history. `begin`
+ * runs once it is known to be there. `hidden` is for the caller to say; the others are said.
+ */
+export const returnTo = async (
+  place: Place,
+  begin?: () => void,
+): Promise<AckOutcome | "gone" | "hidden"> => {
   const tx = beginNav("history", { record: false, departure: null });
   const validity = await placeValid(place);
-  if (!isCurrent(tx)) return;
+  if (!isCurrent(tx)) return "cancelled";
   if (validity !== "ok") {
-    toast(
-      validity === "failed" ? FAILED_TOAST : "The place you left is no longer in this pull request",
-    );
     endNav(tx, "failed");
-    return;
+    if (validity === "hidden") return "hidden";
+    if (validity === "failed") {
+      toast(FAILED_TOAST);
+      return "failed";
+    }
+    toast("The place you left is no longer in this pull request");
+    return "gone";
   }
+  begin?.();
   const outcome = await restorePlace(tx, place);
   endNav(tx, outcome === "ok" ? "landed" : outcome);
+  return outcome;
 };
 
 /** What the rows of `path` in `stop` are, once its diff is there; null when it does not come. */
@@ -985,7 +1024,7 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
     const place = visits.stack[to]!;
     const validity = await placeValid(place);
     if (!isCurrent(tx)) return;
-    if (validity === "gone-scope" || validity === "gone-file") {
+    if (validity === "gone-scope" || validity === "gone-file" || validity === "hidden") {
       useUi.setState((s) => ({ visits: dropAt(s.visits, to) }));
       toast(
         validity === "gone-scope"

@@ -60,6 +60,7 @@ import {
 } from "./lib/walkPath.ts";
 import { freshWalk, walkStateIn, type WalkState } from "./lib/walkState.ts";
 import type { ShownStop } from "./lib/walkPart.ts";
+import type { Place } from "./lib/visitList.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, composedMarks, useConsumerSession, useMarks } from "./queries.ts";
 import { useSnippetsRead } from "./queries/diff.ts";
@@ -81,7 +82,14 @@ import {
   stopOfPanel,
   walkNow,
 } from "./shownStop.ts";
-import { patchWalk, setActivePanel, setActivePanelLocation, useUi, type UiState } from "./store.ts";
+import {
+  patchWalk,
+  setActivePanel,
+  setActivePanelLocation,
+  toast,
+  useUi,
+  type UiState,
+} from "./store.ts";
 import { capturePlace } from "./navRegistry.ts";
 import { leavingFrom, noteJump } from "./walkPlace.ts";
 
@@ -211,10 +219,7 @@ const spotIn = (
     state,
     step,
     isOnStop: id !== null,
-    isAtEnd:
-      state.isAtEnd &&
-      id !== null &&
-      view.steps.every((one) => view.isDone(one) || isStuck(view, one)),
+    isAtEnd: state.isAtEnd && id !== null && view.steps.every((one) => isOver(view, state, one)),
     isOffPath:
       id === null ||
       (state.place !== null &&
@@ -323,13 +328,6 @@ export const openNextAt = (view: WalkView, path: string): OpenNext =>
     isCut: ({ group }) => cutIn(view, [group]).length > 0,
     isLineless: stopsOf(view.walk).some((stop) => isLinelessIn(stop, path)),
   });
-
-/** Whether nothing here can mark `step`: what is open in it is of a file that is gone. */
-export const isStuck = (view: WalkView, { stop, path }: WalkStep): boolean => {
-  if (stop.kind !== "outstanding" || path === null) return false;
-  const next = openNextAt(view, path);
-  return next.kind === "none" && next.why === "no-file";
-};
 
 /** Those files of `stop` that only a check marks, which closes what is open in them as well. */
 export const alsoOpenIn = (
@@ -447,6 +445,21 @@ export const showWhole = (view: WalkView, keys: readonly string[]): void => {
   patch(view, { whole: [...new Set([...whole, ...keys])] });
 };
 
+/** Whether nothing here can mark `step` as things are. */
+const isUnmarkable = (view: WalkView, { stop, path }: WalkStep): boolean =>
+  stop.kind === "outstanding" && path !== null && openNextAt(view, path).kind === "none";
+
+/**
+ * Whether the path is through with `step`: it is reviewed, or the reader went on from it and nothing
+ * there can be marked. What is left of these the end names.
+ */
+const isOver = (view: WalkView, { passed }: Pick<WalkState, "passed">, step: WalkStep): boolean =>
+  view.isDone(step) || (passed.includes(step.id) && isUnmarkable(view, step));
+
+/** The steps that are not reviewed. With none, and only then, everything shown is. */
+export const stepsLeft = (view: WalkView): WalkStep[] =>
+  view.steps.filter((step) => !view.isDone(step));
+
 /* ------------------------------------------------------------ the words of the bar */
 
 /** What the main button says, does and leads to. */
@@ -477,7 +490,9 @@ const wordsOf = (view: WalkView, step: WalkStep, deed: Deed, mark: string): stri
 
 export const guideAt = (view: WalkView, { state, step }: WalkSpot): StepGuide | null => {
   if (step === null) return null;
-  const guide = guideOf(view.walk, view.steps, step, view.isDone, new Set(state.skipped));
+  const isDone = (one: WalkStep): boolean =>
+    one.id === step.id ? view.isDone(one) : isOver(view, state, one);
+  const guide = guideOf(view.walk, view.steps, step, isDone, new Set(state.skipped));
   if (guide.mark === null) return { ...guide, canMark: true };
   const deed = deedOf(view, step.stop, pathsOf(step));
   return {
@@ -577,6 +592,15 @@ const onPageOf = (walk: Walkthrough, { stop }: WalkStep): string[] => {
 const pathOf = (walk: Walkthrough, step: WalkStep): string | null =>
   step.path ?? onPageOf(walk, step)[0] ?? step.stop.files[0]?.path ?? null;
 
+/** As `pathOf`, but the nearest file with something to review for one who comes from that side. */
+const pathFrom = (view: WalkView, step: WalkStep, direction: 1 | -1): string | null => {
+  const onPage = new Set(step.path === null ? onPageOf(view.walk, step) : []);
+  const left = [...onPage].filter(
+    (path) => !view.progressOf(step.stop.files.filter((file) => file.path === path)).isDone,
+  );
+  return left.at(direction === 1 ? 0 : -1) ?? pathOf(view.walk, step);
+};
+
 /**
  * Shows the start of `step`: its first unreviewed change, so that nothing its button marks was
  * scrolled past.
@@ -657,12 +681,23 @@ const goToEnd = (view: WalkView): void => {
   if (last !== undefined && !isOnStop()) showStep(view, last, true);
 };
 
+/** `state` once the reader goes on from the step `at`: what nothing can mark there is passed. */
+const passedIn = (view: WalkView, { passed }: WalkState, at: string | null): readonly string[] => {
+  const step = view.steps.find(({ id }) => id === at);
+  return step === undefined || passed.includes(step.id) || !isUnmarkable(view, step)
+    ? passed
+    : [...passed, step.id];
+};
+
 /** To the next open step, or one that was passed over; to the end once there is none. */
 const goOnFrom = (view: WalkView, at: string | null, skipped: readonly string[]): void => {
+  const { state } = walkSpotNow(view);
+  const passed = passedIn(view, state, at);
+  if (passed !== state.passed) patch(view, { passed });
   const next = nextStep(
     view.steps,
     at,
-    (step) => step.id === at || view.isDone(step),
+    (step) => step.id === at || isOver(view, { passed }, step),
     new Set(skipped),
   );
   if (next !== null) goToStep(next.id);
@@ -715,17 +750,22 @@ export interface OpenBeyond {
   readonly enter: () => void;
 }
 
-/** The nearest step with something to review in another stop than `from`, on that side of it. */
-export const openBeyond = (from: string, direction: 1 | -1): OpenBeyond | null => {
+/**
+ * The nearest step with something to review in another stop than `from`, on that side of it. Of what
+ * is still open since the last review each file is a step by itself: it has no rows to go through.
+ */
+export const openBeyond = (from: WalkStop, direction: 1 | -1): OpenBeyond | null => {
   const view = walkViewNow();
   if (view === null) return null;
   const steps = direction === 1 ? view.steps : view.steps.toReversed();
-  const isHere = ({ stop }: WalkStep): boolean => stop.id === from;
+  const here = from.kind === "outstanding" ? walkSpotNow(view).step?.id : undefined;
+  const isHere = ({ stop, id }: WalkStep): boolean =>
+    here === undefined ? stop.id === from.id : id === here;
   const last = steps.findLastIndex(isHere);
   const isOpen = (step: WalkStep): boolean => !isHere(step) && !view.isDone(step);
   const after = steps.slice(last + 1).find(isOpen);
   const step = after ?? steps.slice(0, last + 1).find(isOpen);
-  const path = step === undefined ? null : pathOf(view.walk, step);
+  const path = step === undefined ? null : pathFrom(view, step, direction);
   if (step === undefined || path === null) return null;
   return {
     stop: step.stop,
@@ -736,6 +776,22 @@ export const openBeyond = (from: string, direction: 1 | -1): OpenBeyond | null =
       setActivePanelLocation(path, "", step.stop.id);
     },
   };
+};
+
+/**
+ * Where `n` and `p` go when no other place has something to review and no line shows it: the first
+ * file on the page of the stop they are in, null for a page without one. `isClosed`: some of what
+ * is left there is in files of a group that are not on its page. Null when nothing is left.
+ */
+export const openHere = (): { path: string | null; isClosed: boolean } | null => {
+  const view = walkViewNow();
+  const here = view === null ? null : walkSpotNow(view).step;
+  if (view === null || here === null || view.isDone(here)) return null;
+  const onPage = onPageOf(view.walk, here);
+  const isClosed = filesOfStep(here).some(
+    (file) => !onPage.includes(file.path) && !view.progressOf([file]).isDone,
+  );
+  return { path: here.path ?? onPage[0] ?? null, isClosed };
 };
 
 /* ------------------------------------------------------------ marking */
@@ -857,11 +913,16 @@ export const markAsTold = (items: readonly StopFiles[], said: Said): void => {
 
 /** Back to the kept place, or along the path when there is none. */
 const goOn = (view: WalkView, { state, step, isOffPath }: WalkSpot): void => {
-  if (isOffPath) backToPlace();
-  else goOnFrom(view, step?.id ?? state.path, state.skipped);
+  if (isOffPath) {
+    patch(view, { passed: passedIn(view, state, step?.id ?? null) });
+    backToPlace();
+  } else goOnFrom(view, step?.id ?? state.path, state.skipped);
 };
 
-/** Marks `step`, and once all of it is, goes where the button says. What is refused goes nowhere. */
+/**
+ * Does with `step` what the button says, and once all of it is marked, goes where that leads. What
+ * is refused, or only shown, goes nowhere.
+ */
 const markAndGoOn = async (
   view: WalkView,
   spot: WalkSpot,
@@ -986,6 +1047,30 @@ export const useKeptScope = (): string | null => {
   return useUi((state) => keptIn(state, conversation));
 };
 
+/** Back to the `place` kept in the walkthrough over `scope`, which is kept until that is done. */
+const returnToKept = async (
+  scope: string,
+  conversation: string,
+  place: NonNullable<WalkState["place"]>,
+): Promise<void> => {
+  const keep = (change: Partial<Omit<WalkState, "conversation">>): void =>
+    patchWalk(scope, conversation, change);
+  const outcome = await returnTo(place.at, () =>
+    keep({ mode: "walk", place: null, isAtEnd: false, light: null }),
+  );
+  if (outcome === "gone") keep({ place: null });
+  if (outcome === "failed" && keptIn(useUi.getState(), conversationNow()) === null) keep({ place });
+  if (outcome === "hidden") {
+    toast(`${baseName(place.at.path)} is hidden by your filter`, {
+      label: "Show it",
+      run: () => {
+        useUi.setState({ filter: EMPTY_FILE_FILTER });
+        backToPlace();
+      },
+    });
+  }
+};
+
 /**
  * Back to the line and the offset the reader left the path at. Without a place, as when they went
  * to another panel, back to the step where the path stands.
@@ -995,9 +1080,7 @@ export const backToPlace = (): void => {
   const scope = keptIn(state, conversationNow());
   const kept = scope === null ? null : state.walks[scope];
   if (scope !== null && kept?.place) {
-    const { at } = kept.place;
-    patchWalk(scope, kept.conversation, { mode: "walk", place: null, isAtEnd: false, light: null });
-    void returnTo(at);
+    void returnToKept(scope, kept.conversation, kept.place);
     return;
   }
   const view = walkViewNow();
@@ -1032,6 +1115,14 @@ export const backToPath = (): void => {
   else goOnFrom(view, null, state.skipped);
 };
 
+/** `at` in the document of all files, not in its stop. */
+const asFile = (at: Exclude<Place, { kind: "blob" }>): Place => ({
+  ...at,
+  ...(at.kind === "page" ? { kind: "file-start" } : {}),
+  dir: "",
+  stop: undefined,
+});
+
 /** `Files | Walkthrough`: both keep the line the reader is at. */
 export const setSidebarMode = (mode: WalkState["mode"]): void => {
   const view = walkViewNow();
@@ -1052,9 +1143,15 @@ export const setSidebarMode = (mode: WalkState["mode"]): void => {
     ...(left === null || state.place !== null ? {} : { place: { step: left.step, at: left.at } }),
   });
   if (activePanelStop(useUi.getState().panels) === null) return;
-  // Every file of the pull request, at the line the stop was at.
-  if (at === null || at.kind === "blob") openFolderView("");
-  else void returnTo({ ...at, dir: "", stop: undefined });
+  // Every file of the pull request, at the line the stop was at: or at another file, when that one
+  // is gone, or hidden.
+  const isListed =
+    at !== null &&
+    at.kind !== "blob" &&
+    fileInScope(view.session, view.scope, at.path) !== null &&
+    compilePathFilter(useUi.getState().filter).test(at.path);
+  if (isListed) void returnTo(asFile(at));
+  else openFolderView("");
 };
 
 /* ------------------------------------------------------------ what the page shows */

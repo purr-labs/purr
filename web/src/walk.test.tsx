@@ -680,6 +680,19 @@ describe("a way out", () => {
     expect(page().querySelectorAll("[data-section-path]").length).toBeGreaterThan(3);
   });
 
+  it.each([
+    ["is hidden by the filter", "!a.ts", /^files src\/a\.test\.ts$/],
+    ["is hidden with all others", "nothing-has-this", /^files $/],
+  ])("leads to a file that is shown when the one of the stop %s", async (_, filter, where) => {
+    await start();
+    act(() => setFileFilterQuery(filter));
+    await walkSettled();
+    act(() => setSidebarMode("files"));
+    await walkSettled();
+    expect(whereabouts()).toMatch(where);
+    expect(useUi.getState().toast).toBeNull();
+  });
+
   it("leads back to the walkthrough when only the stop is gone", async () => {
     await start();
     gone(makeWalkthrough([walkPart("p", [TWO])], { revs: WALK_REVS }));
@@ -861,6 +874,21 @@ describe("the path of a walkthrough", () => {
     fireEvent.click(within(page()).getByRole("button", { name: "Show them" }));
     await walkSettled();
     expect(whereabouts()).toBe("same src/s1.ts");
+  });
+
+  it("does not end with a mark that the server refuses", async () => {
+    await start(makeWalkthrough([walkPart("p", [TWO])], { revs: WALK_REVS }));
+    const answer = fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Promise.resolve(Response.json({ error: "No" }, { status: 500 }))
+        : answer(url, init),
+    );
+    act(() => toggleReviewed());
+    await walkSettled();
+    expect(document.querySelector("[data-walk-end]")).toBeNull();
+    expect(whereabouts()).toBe("two src/b.ts");
+    expect(barText()).toContain("Mark b.ts reviewed");
   });
 
   it("opens the review from its end", async () => {
@@ -1265,6 +1293,63 @@ describe("what is still open since the last review", () => {
       expect(end.textContent).toContain("gone.ts");
       fireEvent.click(within(end).getByRole("button", { name: "Look at gone.ts" }));
       await walkSettled();
+      expect(whereabouts()).toBe("open src/gone.ts");
+    });
+
+    const goneFile = (path: string): Entry =>
+      entry(
+        [group("aaaa11", [], { path, viewPath: null, rows: [{ side: "LEFT", start: 7, end: 7 }] })],
+        {
+          path,
+          headPath: null,
+          status: "removed",
+          lines: 1,
+        },
+      );
+
+    it("is passed once for each file, after which what was skipped comes, and the end", async () => {
+      const world = await show([goneFile("src/gone.ts"), goneFile("src/removed.ts")], {
+        stops: [TWO, THREE],
+      });
+      act(() => goToStop(-1));
+      act(() => goToStop(-1));
+      await walkSettled();
+      expect(whereabouts()).toBe("two src/b.ts");
+      await press("Skip for now");
+      const been: string[] = [];
+      const next: string[] = [];
+      while (document.querySelector("[data-walk-end]") === null && been.length < 9) {
+        been.push(whereabouts());
+        next.push(/Next: (?:back to )?(.*?)(?:, which|Mark|Go on|$)/.exec(barText())?.[1] ?? "");
+        await r();
+      }
+      expect(been).toEqual([
+        "three src/a.ts",
+        "open src/gone.ts",
+        "open src/removed.ts",
+        "two src/b.ts",
+      ]);
+      // The words lead where the button does.
+      expect(next).toEqual(["Still open", "removed.ts", "Stop two", ""]);
+      expect(world.writes()).toHaveLength(2);
+      const end = document.querySelector<HTMLElement>("[data-walk-end]")!;
+      expect(end.textContent).toContain("src/gone.ts");
+      expect(end.textContent).toContain("src/removed.ts");
+      fireEvent.click(within(end).getByRole("button", { name: "Look at removed.ts" }));
+      await walkSettled();
+      expect(whereabouts()).toBe("open src/removed.ts");
+      await r();
+      expect(document.querySelector("[data-walk-end]")).not.toBeNull();
+    });
+
+    it("leads to a file that is there when the reader goes to the files", async () => {
+      await show([goneFile("src/gone.ts")]);
+      expect(whereabouts()).toBe("open src/gone.ts");
+      act(() => setSidebarMode("files"));
+      await walkSettled();
+      expect(whereabouts()).toBe("files src/a.ts");
+      expect(useUi.getState().toast).toBeNull();
+      await press("Back to the walkthrough");
       expect(whereabouts()).toBe("open src/gone.ts");
     });
   });

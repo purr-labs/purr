@@ -106,6 +106,7 @@ import {
 import { nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
+  matchesPathQuery,
   directoryOf,
   fileInScope,
   filesInScope,
@@ -1992,7 +1993,10 @@ export const goToFileLine = (path: string, line: number | null): void => {
  */
 export const openFolderView = (dir: string): void => {
   flushOpenDiffDrafts();
-  const { path: current, focusLine, pr, panels } = useUi.getState();
+  const { path: open, focusLine, pr, panels, filter } = useUi.getState();
+  // From a stop, the file can be one that is gone, or that the filter hides: no section is its own.
+  const isThere = !isOnStop() || (fileEntry(open) !== null && matchesPathQuery(open!, filter));
+  const current = isThere ? open : null;
   const prKey = pr ? pr.locator : "none";
   const currentPanelId = panels.active;
   const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);

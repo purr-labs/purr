@@ -31,7 +31,7 @@ export type RestoreAnchor =
       covered?: boolean;
     };
 
-/** A reading position inside a loaded diff, a file's start, or a pinned blob snapshot. */
+/** A reading position inside a loaded diff, a start, or a pinned blob snapshot. */
 export type Place =
   | (PlaceLocation & {
       kind: "anchored";
@@ -42,6 +42,11 @@ export type Place =
     })
   | (PlaceLocation & {
       kind: "file-start";
+      contextOverride?: number | null;
+    })
+  | (PlaceLocation & {
+      /** The page of a stop with none of its files on it, as of a closed group. */
+      kind: "page";
       contextOverride?: number | null;
     })
   | {

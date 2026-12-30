@@ -103,17 +103,19 @@ export const pathsOnPage = (
   return filesOnPage(stop, shown, isOpened).map(({ path }) => path);
 };
 
+/** The paths of `at` on its page now: also one that is in no diff of today. */
+export const pathsOfStop = (at: StopView): string[] => {
+  const ui = useUi.getState();
+  return pathsOnPage(at.stop, ui.filter, isStopOpened(ui, at));
+};
+
 /** The files of `at` on its page, in its order; none while there is no stop to show. */
 export const filesOfStop = (at: ShownStop | null): FileView[] => {
   const state = useUi.getState();
   const { pr, scope, filter } = state;
   const session = pr === null ? undefined : cachedSession(queryClient, pr);
   if (at === null || session === undefined) return [];
-  return stopFiles(
-    filesInScope(session, scope),
-    filter,
-    pathsOnPage(at.stop, filter, isStopOpened(state, at)),
-  );
+  return stopFiles(filesInScope(session, scope), filter, pathsOfStop(at));
 };
 
 /**
