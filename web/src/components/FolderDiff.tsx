@@ -90,7 +90,6 @@ import {
   type DocumentStop,
 } from "../shownStop.ts";
 import {
-  backToPath,
   isSaid,
   openSteps,
   saidOfFile,
@@ -100,6 +99,7 @@ import {
   whyOff,
   type WalkView,
 } from "../walk.ts";
+import { retryOf } from "../walkWriting.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -133,6 +133,7 @@ import {
 } from "./walk/WalkPane.tsx";
 import { InPicture, useIsPictured, useIsSpokenOf } from "./walk/StopPicture.tsx";
 import { useLinesSeen } from "./walk/useLinesSeen.ts";
+import { GoneStop } from "./walk/GoneStop.tsx";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -1302,6 +1303,7 @@ const StopDocument = ({
   ...props
 }: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
   const { at, walk, read } = useDocumentStop(id);
+  const view = useWalkView()?.view ?? null;
   const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
   const isWaiting = useCommitsLoading(useRoutedPr());
@@ -1313,24 +1315,26 @@ const StopDocument = ({
     );
   }
   if (at === null && isError) {
+    const { label, onClick } = retryOf(error, () => void refetch());
     return (
       <EmptyState>
         Couldn't load the walkthrough: {error.message}
-        <Button size="sm" onClick={() => void refetch()}>
-          Retry
+        <Button size="sm" onClick={onClick}>
+          {label}
         </Button>
       </EmptyState>
     );
   }
   if (at === null) {
-    const isThere = walk !== null && stopsOf(walk).length > 0;
-    return (
+    return view !== null && walk !== null && stopsOf(walk).length > 0 ? (
+      <StopPage panelId={props.panelId}>
+        <GoneStop view={view} stop={id} panelId={props.panelId} />
+      </StopPage>
+    ) : (
       <EmptyState>
-        {isThere
-          ? "This stop is not in the walkthrough any more"
-          : "There is no walkthrough here any more"}
-        <Button size="sm" onClick={isThere ? backToPath : () => openFolderView("")}>
-          {isThere ? "Back to the walkthrough" : "Show all files"}
+        There is no walkthrough here any more
+        <Button size="sm" onClick={() => openFolderView("")}>
+          Show all files
         </Button>
       </EmptyState>
     );

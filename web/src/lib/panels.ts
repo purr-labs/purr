@@ -106,16 +106,22 @@ export const setActiveLocation = (
   stop?: string,
 ): PanelLayout => setLocation(layout, layout.active, path, dir, stop);
 
-/** Leaves every stop for its current file alone: a walkthrough is of one scope. */
-export const leaveStops = (layout: PanelLayout): PanelLayout =>
-  layout.panels.some((panel) => panel.stop !== undefined)
+/** Whether any panel shows a stop. */
+export const hasStop = ({ panels }: PanelLayout): boolean =>
+  panels.some(({ stop }) => stop !== undefined);
+
+/** Leaves every stop for its current file alone, but in the panel `except`: a walkthrough is of one scope. */
+export const leaveStops = (layout: PanelLayout, except?: string): PanelLayout => {
+  const isLeft = ({ id, stop }: PanelState): boolean => stop !== undefined && id !== except;
+  return layout.panels.some(isLeft)
     ? {
         ...layout,
         panels: layout.panels.map((panel) =>
-          panel.stop === undefined ? panel : { ...panel, dir: null, stop: undefined },
+          isLeft(panel) ? { ...panel, dir: null, stop: undefined } : panel,
         ),
       }
     : layout;
+};
 
 /** Makes `path` the current file of the document panel `id` shows; a panel of one file stays. */
 export const setSection = (layout: PanelLayout, id: string, path: string): PanelLayout => {

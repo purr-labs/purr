@@ -51,9 +51,11 @@ import {
   filesProgress,
   guideOf,
   nameIn,
+  nextStep,
   onwardFrom,
   ownerOf,
   stepsOf,
+  stopById,
   stopsOf,
   type WalkCoverage,
   type WalkGuide,
@@ -1018,11 +1020,37 @@ export const markAsTold = (items: readonly StopFiles[], said: Said): void => {
   setItemsReviewed(view, plan.items, true, { withOpen: plan.withOpen });
 };
 
-/** Back to the kept place, or along the path when there is none. */
-const goOn = (view: WalkView, { state, step, isOffPath }: WalkSpot): void => {
+/**
+ * Of a reader who jumped to what is new since a push: the next open step of that. They asked to be
+ * walked through it, so it comes before the way back.
+ */
+export const nextNews = (view: WalkView, { state, step, isOffPath }: WalkSpot): WalkStep | null => {
+  if (!isOffPath || step?.stop.isNew !== true) return null;
+  const isOpen = (one: WalkStep): boolean =>
+    one.id !== step.id && !isOver(view, state, one) && !state.skipped.includes(one.id);
+  const news = view.steps.filter(({ stop }) => stop.isNew === true);
+  return nextStep(news, step.id, (one) => !isOpen(one), new Set());
+};
+
+/** Whether the reader is at what a push brought, or on a page that offers to go there. */
+export const useIsAtNews = (view: WalkView): "at" | "offered" | null => {
+  const { step, isAtEnd, state } = useWalkSpot(view);
+  const gone = useUi(({ panels }) => activePanelStop(panels));
+  const path = useUi((ui) => ui.path);
+  if (isAtEnd) return openAtEnd(view, state)?.stop.isNew === true ? "offered" : null;
+  if (step !== null) return step.stop.isNew === true ? "at" : null;
+  if (gone === null || stopById(view.walk, gone) !== null) return null;
+  return insteadOf(view, gone, path).kind === "told" ? "offered" : null;
+};
+
+/** Through what is new, then back to the kept place, or along the path when there is none. */
+const goOn = (view: WalkView, spot: WalkSpot): void => {
+  const { state, step, isOffPath } = spot;
   if (isOffPath) {
     patch(view, { passed: passedIn(view, state, step?.id ?? null) });
-    backToPlace();
+    const next = nextNews(view, spot);
+    if (next === null) backToPlace();
+    else openSteps(({ id }) => id === next.id);
   } else goOnFrom(view, step?.id ?? state.path, state.skipped);
 };
 
@@ -1061,6 +1089,10 @@ const markAt = (view: WalkView, spot: WalkSpot): void => {
   const { step } = spot;
   if (step !== null) {
     void markAndGoOn(view, spot, step);
+    return;
+  }
+  if (!spot.isOffPath && goneStop(view) !== null) {
+    goInstead();
     return;
   }
   if (!spot.isOnStop) {
@@ -1282,14 +1314,78 @@ export const goToNextOpen = (): void => {
   goOnFrom(view, state.path, state.skipped);
 };
 
+/** What a page offers in place of a stop that is there no more. */
+export type Instead =
+  /** Its lines have stops of their own by now: `step` is in the first of those. */
+  | { kind: "told"; step: WalkStep }
+  /** They are being put into stops. */
+  | { kind: "coming" }
+  /** Whoever wrote the stops left them out. */
+  | { kind: "left"; step: WalkStep }
+  | { kind: "gone" };
+
+/** What a push brought is in one stop of purr's until it is told: then nothing has that name. */
+const NEWS = "new";
+
+/** What became of the stop `id`, for a reader who was in it at the file `path`. */
+export const insteadOf = ({ walk, steps }: WalkView, id: string, path: string | null): Instead => {
+  if (id !== NEWS) return { kind: "gone" };
+  const news = steps.filter(({ stop }) => stop.isNew === true);
+  const isTheirs = ({ stop }: WalkStep): boolean => stop.files.some((file) => file.path === path);
+  const isAt = (one: WalkStep): boolean =>
+    one.path === path || (one.path === null && isTheirs(one));
+  const told = news.find(isAt);
+  if (told !== undefined) return { kind: "told", step: told };
+  if (walk.isWriting === true) return { kind: "coming" };
+  const left = steps.filter(({ stop }) => stop.kind === "unplaced");
+  const step = left.find(isAt) ?? news[0] ?? left[0];
+  if (step === undefined) return { kind: "gone" };
+  return { kind: step.stop.isNew === true ? "told" : "left", step };
+};
+
+/** Where the path leads a reader whose stop is there no more; null when no step is shown at all. */
+const pathBack = (view: WalkView, state: WalkState): WalkStep | null => {
+  const open = onwardFrom(
+    view.walk,
+    view.steps,
+    null,
+    (step) => isOver(view, state, step),
+    new Set(state.skipped),
+  );
+  return (
+    view.steps.find(({ id }) => id === state.path) ??
+    (typeof open === "object" ? open : view.steps.at(-1)) ??
+    null
+  );
+};
+
+/** Whether there is somewhere to go back to from a stop that is there no more. */
+export const useHasPathBack = (view: WalkView): boolean =>
+  pathBack(view, useWalkSpot(view).state) !== null;
+
 /** From a stop that is there no more: to where the path stands, or the next open step. */
 export const backToPath = (): void => {
   const view = walkViewNow();
-  if (view === null) return;
-  const { state } = walkSpotNow(view);
-  const step = view.steps.find(({ id }) => id === state.path);
-  if (step !== undefined) goToStep(step.id);
-  else goOnFrom(view, null, state.skipped);
+  const step = view === null ? null : pathBack(view, walkSpotNow(view).state);
+  if (step !== null) goToStep(step.id);
+};
+
+/** The stop the active panel is on, while the walkthrough does not have it. */
+const goneStop = ({ walk }: WalkView): string | null => {
+  const id = stopOfPanel();
+  return id === undefined || stopById(walk, id) !== null ? null : id;
+};
+
+/** Does what the page in place of a stop that is there no more offers first; nothing while it waits. */
+export const goInstead = (): void => {
+  const view = walkViewNow();
+  const id = view === null ? null : goneStop(view);
+  if (view === null || id === null) return;
+  const instead = insteadOf(view, id, useUi.getState().path);
+  if (instead.kind === "gone") backToPath();
+  if (!("step" in instead)) return;
+  if (walkSpotNow(view).state.place === null) goToStep(instead.step.id);
+  else openSteps(({ id: one }) => one === instead.step.id);
 };
 
 /** `at` in the document of all files, not in its stop. */

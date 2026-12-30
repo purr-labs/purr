@@ -7,6 +7,7 @@ import type {
   SessionPayload,
   Walkthrough,
   WalkthroughPayload,
+  WalkStop,
 } from "@purr/api-types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
@@ -44,6 +45,8 @@ export interface WritingWorld extends WalkWorld {
   readonly beginsElsewhere: (walk?: Shown, subject?: unknown) => Promise<string>;
   /** Another window deletes the conversations `ids`. */
   readonly deletedElsewhere: (...ids: string[]) => Promise<void>;
+  /** From now on the walkthrough cannot be read, for this reason; with null it can again. */
+  readonly unreadable: (why: { error: string; code?: string } | null) => void;
   /** What another window did is read: `rereadAiConversations`, as purr's event has it. */
   readonly heard: () => Promise<void>;
   /** Ends its turn. */
@@ -56,6 +59,21 @@ export interface WritingWorld extends WalkWorld {
 const Ready = ({ children }: { children: ReactNode }): ReactNode => (
   <AiReadyContext value={useAiProvider().data?.provider != null}>{children}</AiReadyContext>
 );
+
+const idOf = ({ id }: WalkStop): string => id;
+
+/** `last` with the lines of New among those that no stop has, after the ones that were there. */
+const unplaced = (last: readonly WalkStop[]): WalkStop[] => {
+  const files = last
+    .filter(({ kind }) => kind === "new" || kind === "unplaced")
+    .toSorted((one, other) => other.kind.localeCompare(one.kind))
+    .flatMap((stop) => stop.files);
+  const stop = { id: "unplaced", kind: "unplaced", title: "Unplaced changes", files } as const;
+  return [
+    ...(files.length === 0 ? [] : [stop]),
+    ...last.filter(({ kind }) => kind !== "new" && kind !== "unplaced"),
+  ];
+};
 
 export const writingWorld = (
   files: Runs,
@@ -74,6 +92,24 @@ export const writingWorld = (
   const shownIn = (one: AiConversation): Shown | undefined =>
     [one.id, ...earlierOf(one).toReversed()].map((id) => walks.get(id)).find(Boolean);
 
+  /** What `one` shows by now. What a push brought has no stop of its own once it is being told. */
+  const laidOut = (one: AiConversation): Shown => {
+    const shown = shownIn(one)!;
+    if (!walks.has(one.id)) return { ...shown, last: unplaced(shown.last), push: null };
+    const before = earlierOf(one)
+      .toReversed()
+      .find((id) => walks.has(id));
+    const had = new Set(walks.get(before ?? "")?.parts.flatMap(({ stops }) => stops.map(idOf)));
+    if (before === undefined) return shown;
+    const parts = shown.parts.map((part) => ({
+      ...part,
+      stops: part.stops.map((stop) =>
+        had.has(stop.id) ? stop : { ...stop, isNew: true as const },
+      ),
+    }));
+    return { ...shown, parts };
+  };
+
   const read = (url: string): WalkthroughPayload => {
     const query = new URL(url, "http://purr").searchParams;
     const its = written()
@@ -87,9 +123,8 @@ export const writingWorld = (
       walkthrough:
         one === undefined
           ? null
-          : makeWalkthrough(shownIn(one)!.parts, {
-              ...shownIn(one)!,
-              ...(walks.has(one.id) ? {} : { push: null }),
+          : makeWalkthrough(laidOut(one).parts, {
+              ...laidOut(one),
               conversation: one.id,
               id: walkthroughIdOf(one),
               revs: WALK_REVS,
@@ -97,10 +132,17 @@ export const writingWorld = (
             }),
     };
   };
+  let failure: { error: string; code?: string } | null = null;
   vi.stubGlobal(
     "fetch",
     vi.fn((input: string, init?: RequestInit) => {
-      if (input.includes("/ai/walkthrough")) return Promise.resolve(Response.json(read(input)));
+      if (input.includes("/ai/walkthrough")) {
+        return Promise.resolve(
+          failure === null
+            ? Response.json(read(input))
+            : Response.json(failure, { status: failure.code === undefined ? 400 : 409 }),
+        );
+      }
       return input.includes("/ai/") ? asked(input, init) : page(input, init);
     }),
   );
@@ -133,6 +175,9 @@ export const writingWorld = (
     deletedElsewhere: async (...ids) => {
       ai.conversations = ai.conversations.filter(({ id }) => !ids.includes(id));
       await heard();
+    },
+    unreadable: (why) => {
+      failure = why;
     },
     heard,
     ends: async (outcome, ...before) => {

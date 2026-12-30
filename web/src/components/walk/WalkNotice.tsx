@@ -1,6 +1,6 @@
 // Says once that a walkthrough has its first stop, or that it did not get one, wherever the reader
 // is by then. It takes no focus and goes nowhere by itself.
-import type { Walkthrough } from "@purr/api-types";
+import { walkthroughIdOf, type Walkthrough } from "@purr/api-types";
 import { X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { cva } from "styled-system/css";
@@ -8,7 +8,10 @@ import { cva } from "styled-system/css";
 import { Button, IconButton, Text } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { useAiConversation, useAiReady, useSeenAi, type AiOwner } from "../../queries/ai.ts";
+import { stopsOf } from "../../lib/walkPath.ts";
+import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
 import { useUi } from "../../store.ts";
+import { useIsAtNews, useWalkView, type WalkView } from "../../walk.ts";
 import { useShownWalk } from "../../queries/walkthrough.ts";
 import {
   clearFilter,
@@ -16,7 +19,12 @@ import {
   closeNotice,
   closePush,
   goToFirstStop,
+  goToNews,
+  isOfPush,
   isUnderWay,
+  isUnsettled,
+  readableIn,
+  retryOf,
   showWriting,
   useHasEntered,
   useIsPushNews,
@@ -118,62 +126,140 @@ const Panel = ({
 
 type Followed = Extract<Writing, { kind: "writing" | "early" | "done" }>;
 
+interface NoticeOf {
+  owner: AiOwner;
+  writing: Followed;
+  /** What is said when there is nothing new of this one. */
+  children?: ReactNode;
+}
+
 const WritingNotice = ({
   owner,
   writing,
   isBeside,
   children,
-}: {
-  owner: AiOwner;
-  writing: Followed;
-  isBeside: boolean;
-  /** What is said when there is nothing new of this one. */
-  children?: ReactNode;
-}): ReactNode => {
-  const { its, read, standing, kind } = writing;
-  const { walk } = read;
-  const isEntered = useHasEntered(walk?.id ?? its.id);
-  const isClosed = useWalkAsk().closed === its.id;
+}: NoticeOf & { isBeside: boolean }): ReactNode => {
+  const { its, found, kind } = writing;
+  const isLoading = useCommitsLoading(useRoutedPr());
+  const before = readableIn(found);
+  const isEntered = useHasEntered(walkthroughIdOf(its));
+  const isClosed = useWalkAsk().closed.includes(its.id);
   const mode = useSidebarMode();
+  const hasStop = before !== null && stopsOf(before).length > 0;
   // Under the switch it says why, and what can be done.
-  const isSaid = kind === "early" && standing === "none" && mode === "walk";
+  const isSaid = mode === "walk" && (found.state === "failed" || (kind === "early" && !hasStop));
   if (isEntered || isClosed || isSaid) {
+    // Of one beside theirs the reader says so themselves: it stays there until then.
+    const isTold = isEntered || isClosed || !isBeside;
     return (
       <>
-        {its.isNew && <Seen owner={owner} id={its.id} />}
+        {its.isNew && isTold && <Seen owner={owner} id={its.id} />}
         {children}
       </>
     );
   }
   // One that ended before, and was seen then, is news to nobody.
   if (kind !== "writing" && !its.isNew) return children;
-  if (walk !== null && standing !== "none") {
-    const [whole, first] = isBeside
-      ? ["The new walkthrough is ready", "Stop 1 of the new walkthrough is ready"]
-      : ["Your walkthrough is ready", "Stop 1 is ready"];
-    const words = kind === "done" ? whole : first;
-    return standing === "hidden" ? (
+  const close = (): void => closeNotice(its.id);
+  const [whole, first] = isBeside
+    ? ["The new walkthrough is ready", "Stop 1 of the new walkthrough is ready"]
+    : ["Your walkthrough is ready", "Stop 1 is ready"];
+  const words = kind === "done" ? whole : first;
+  if (found.state === "there" && found.standing !== "none") {
+    const { walk } = found;
+    return found.standing === "hidden" ? (
       <Panel
         words={`${words}, but your filter hides all of it`}
         action="Show all files"
         onAction={clearFilter}
-        onClose={() => closeNotice(its.id)}
+        onClose={close}
       />
     ) : (
       <Panel
         words={words}
         action="Go to stop 1"
         onAction={() => goToFirstStop(walk)}
-        onClose={() => closeNotice(its.id)}
+        onClose={close}
       />
     );
   }
-  return kind === "early" ? (
+  if (found.state === "pending" && hasStop) {
+    const wait = isLoading ? "The change is still loading…" : "Loading…";
+    return <Panel words={`${words}. ${wait}`} onClose={close} />;
+  }
+  if (found.state === "failed" && (hasStop || kind !== "writing")) {
+    const { label, onClick } = retryOf(found.error, found.readAgain);
+    return (
+      <Panel
+        words={`${isBeside ? "The new" : "Your"} walkthrough could not be read`}
+        action={label}
+        onAction={onClick}
+        onClose={close}
+      />
+    );
+  }
+  return kind === "early" && found.state !== "pending" ? (
     <Panel
       words={`The ${isBeside ? "new " : ""}walkthrough could not be written`}
       action="See why"
       onAction={showWriting}
-      onClose={() => closeNotice(its.id)}
+      onClose={close}
+    />
+  ) : (
+    children
+  );
+};
+
+/** That what a push brought, which the reader asked to be told, can be gone to. */
+const NewsNotice = ({
+  owner,
+  writing: { its, found, kind },
+  view,
+  children,
+}: NoticeOf & { view: WalkView }): ReactNode => {
+  const { id } = its;
+  const at = useIsAtNews(view);
+  const isClosed = useWalkAsk().closed.includes(id);
+  const mode = useSidebarMode();
+  const news = found.state === "there" ? found.news : "none";
+  // Once they were there, by whatever way, they know.
+  useEffect(() => {
+    if (at === "at" && !isClosed) closeNotice(id);
+  }, [at, isClosed, id]);
+  const isSaid = kind === "early" && news === "none" && mode === "walk";
+  if (isClosed || at !== null || isSaid) {
+    return (
+      <>
+        {its.isNew && <Seen owner={owner} id={id} />}
+        {children}
+      </>
+    );
+  }
+  if (kind !== "writing" && !its.isNew) return children;
+  const close = (): void => closeNotice(id);
+  if (news !== "none") {
+    return news === "hidden" ? (
+      <Panel
+        words="What is new is ready, but your filter hides all of it"
+        action="Show all files"
+        onAction={clearFilter}
+        onClose={close}
+      />
+    ) : (
+      <Panel
+        words="What is new is ready"
+        action="Go to it"
+        onAction={() => goToNews(id)}
+        onClose={close}
+      />
+    );
+  }
+  return kind === "early" && (found.state === "there" || found.state === "none") ? (
+    <Panel
+      words="What is new could not be told"
+      action="See why"
+      onAction={showWriting}
+      onClose={close}
     />
   ) : (
     children
@@ -185,7 +271,8 @@ const LostNotice = ({ id }: { id: string }): ReactNode => {
   const isKept = useIsStillKept(id);
   const now = useShownWalk().walk;
   const { own } = useWritings();
-  const canGo = now !== null && "standing" in own && own.standing === "ready";
+  const canGo =
+    now !== null && "found" in own && own.found.state === "there" && own.found.standing === "ready";
   const why = isKept
     ? "The walkthrough you were in cannot be shown any more"
     : "The walkthrough you were in was deleted";
@@ -214,7 +301,8 @@ const PushNotice = ({ walk, own }: { walk: Walkthrough; own: Writing }): ReactNo
     ...(old > 0 ? [explanations(old, "are from before that", "is from before that")] : []),
     ...(gone > 0 ? [explanations(gone, "are gone", "is gone")] : []),
   ];
-  const canTell = added > 0 && isReady && walk.isOlder !== true && !isUnderWay(own);
+  const canTell =
+    added > 0 && isReady && walk.isOlder !== true && !isUnderWay(own) && !isUnsettled(own);
   return (
     <Panel
       words={`The change was updated: ${said.join(", ")}`}
@@ -232,15 +320,22 @@ const PushNotice = ({ walk, own }: { walk: Walkthrough; own: Writing }): ReactNo
 export const WalkNotice = (): ReactNode => {
   useStayInWalk();
   const owner = useWalkOwner();
-  const { lost } = useWalkAsk();
+  const { lost, held } = useWalkAsk();
+  const isHeld = held !== null;
+  const view = useWalkView()?.view;
   const { own, other, isBeside } = useWritings();
   const walk = useShownWalk().walk;
   const isPush = useIsPushNews(walk);
   if (owner === null) return null;
   if (lost !== null) return <LostNotice id={lost} />;
   const push = isPush && walk !== null && <PushNotice walk={walk} own={own} />;
+  const isTelling = isHeld && "its" in own && isOfPush(own.its);
   const ofOwn =
-    "its" in own ? (
+    isTelling && view !== undefined ? (
+      <NewsNotice key={own.its.id} owner={owner} writing={own} view={view}>
+        {push}
+      </NewsNotice>
+    ) : "its" in own ? (
       <WritingNotice key={own.its.id} owner={owner} writing={own} isBeside={false}>
         {push}
       </WritingNotice>

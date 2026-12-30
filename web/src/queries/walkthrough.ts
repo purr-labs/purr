@@ -7,7 +7,13 @@ import {
   type WalkthroughPayload,
   type WhitespaceMode,
 } from "@purr/api-types";
-import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQueries,
+  useQuery,
+  type DefaultError,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { incarnationOf } from "../api.ts";
@@ -74,8 +80,13 @@ const NO_WALKTHROUGH = {
 
 type AskedView = ReturnType<typeof walkthroughQuery> | typeof NO_WALKTHROUGH;
 
-/** The view on screen, with the walkthrough `of`. */
-const useAskedView = (of: string | null): { asked: AskedView; enabled: boolean } => {
+interface Asked {
+  asked: AskedView;
+  enabled: boolean;
+}
+
+/** The view on screen, with each of the walkthroughs `ofs`. */
+const useAskedViews = (ofs: readonly (string | null)[]): Asked[] => {
   const pr = useRoutedPr();
   const snapshotId = useSnapshotId(pr);
   const incarnation = useSessionIncarnation(pr);
@@ -85,13 +96,27 @@ const useAskedView = (of: string | null): { asked: AskedView; enabled: boolean }
   // Where its lines went with a push is not known before all commits are.
   const isWaiting = useCommitsLoading(pr);
   const isKnown = pr !== null && snapshotId !== undefined && incarnation !== undefined;
-  return {
+  return ofs.map((of) => ({
     asked: isKnown
       ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws, of })
       : NO_WALKTHROUGH,
     enabled: isKnown && canBeAny && !isWaiting,
-  };
+  }));
 };
+
+const useAskedView = (of: string | null): Asked => useAskedViews([of])[0]!;
+
+/**
+ * While another version or whitespace setting of the same scope is read, the one before stays: the
+ * page of a stop would empty under its reader. It says which versions its lines are of.
+ */
+const beforeOf =
+  ({ queryKey }: AskedView) =>
+  (
+    previous: WalkthroughPayload | undefined,
+    query: { queryKey: readonly unknown[] } | undefined,
+  ): WalkthroughPayload | undefined =>
+    query !== undefined && isSameAiWalkthrough(query.queryKey, queryKey) ? previous : undefined;
 
 /**
  * `payload` for a reader who is in the walkthrough `held`: asked for one that it does not have, the
@@ -106,21 +131,13 @@ const useHeld = (): string | null => useUi(({ walkAsks, scope }) => walkAsks[sco
 
 /**
  * The read of the walkthrough of the scope on screen: of the one its reader is in, or else of the one
- * the server picks; what there is of it is `useShownWalk`. Read again when the turn that writes it brings a result or ends (`aiTurnQuery`). While
- * another version or whitespace setting of the same scope is read, the one before stays: the page
- * of a stop would empty under its reader. It says which versions its lines are of.
+ * the server picks; what there is of it is `useShownWalk`, and what is known of it `useWalkRead`. Read
+ * again when the turn that writes it brings a result or ends (`aiTurnQuery`).
  */
 export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
   const held = useHeld();
   const { asked, enabled } = useAskedView(held);
-  return useQuery({
-    ...asked,
-    placeholderData: (previous, query) =>
-      query !== undefined && isSameAiWalkthrough(query.queryKey, asked.queryKey)
-        ? previous
-        : undefined,
-    enabled,
-  });
+  return useQuery({ ...asked, placeholderData: beforeOf(asked), enabled });
 };
 
 export interface ShownWalk {
@@ -154,23 +171,70 @@ export const useLostWalkthrough = (): string | null => {
   return isLost ? held : null;
 };
 
-/** A walkthrough as far as it is read, and why it could not be. */
-export interface WalkRead {
-  readonly walk: Walkthrough | null;
-  readonly error: Error | null;
-  readonly readAgain: () => void;
-}
+/**
+ * What is known of a walkthrough. That it is not read yet, that it could not be read, and that there
+ * is none are three answers: only the last says that there is nothing to go to or to go on from.
+ * What was read `before`, of another version or by an earlier read, can still be looked at.
+ */
+export type WalkRead =
+  | { readonly state: "pending"; readonly before: Walkthrough | null }
+  | {
+      readonly state: "failed";
+      readonly before: Walkthrough | null;
+      readonly error: Error;
+      readonly readAgain: () => void;
+    }
+  | { readonly state: "none" }
+  | {
+      readonly state: "there";
+      readonly walk: Walkthrough;
+      /** Whether it is being read again, as more of it can have come. */
+      readonly isReading: boolean;
+      readonly readAgain: () => void;
+    };
 
-/** The walkthrough `id` over the scope on screen, beside the one its reader is in. */
-export const useWalkthroughBeside = (id: string | null): WalkRead => {
+/** Nobody asked. */
+export const NOT_READ: WalkRead = { state: "pending", before: null };
+
+type Answer = Pick<
+  UseQueryResult<WalkthroughPayload>,
+  "data" | "error" | "isPlaceholderData" | "isFetching" | "refetch"
+>;
+
+/** What `answer` says of the walkthrough `id`; null for the one that the server picks. */
+const readIn = (
+  { data, error, isPlaceholderData, isFetching, refetch }: Answer,
+  id: string | null,
+): WalkRead => {
+  const walk = walkOf(data && asHeld(data, id));
+  const readAgain = (): void => void refetch();
+  if (isPlaceholderData || (data === undefined && error === null)) {
+    return { state: "pending", before: walk };
+  }
+  if (error !== null) return { state: "failed", before: walk, error, readAgain };
+  if (walk !== null) return { state: "there", walk, isReading: isFetching, readAgain };
+  // It is asked for again once there can be one.
+  return isFetching ? { state: "pending", before: null } : { state: "none" };
+};
+
+/** What is known of the walkthrough whose reader is in it, or of the one the server picks. */
+export const useWalkRead = (): WalkRead => readIn(useWalkthrough(), useHeld());
+
+/** The same of the walkthrough `id` over the scope on screen, beside that one. */
+export const useWalkBeside = (id: string | null): WalkRead => {
   const { asked, enabled } = useAskedView(id);
-  const { data, error, refetch } = useQuery({ ...asked, enabled: enabled && id !== null });
-  const walk = walkOf(data);
-  return {
-    walk: walk !== null && walk.id === id ? walk : null,
-    error,
-    readAgain: () => void refetch(),
-  };
+  const answer = useQuery({
+    ...asked,
+    placeholderData: beforeOf(asked),
+    enabled: enabled && id !== null,
+  });
+  return id === null ? NOT_READ : readIn(answer, id);
+};
+
+/** The same of each of `ids`, with nothing from before while another version of them is read. */
+export const useWalksBeside = (ids: readonly string[]): readonly WalkRead[] => {
+  const queries = useAskedViews(ids).map(({ asked, enabled }) => ({ ...asked, enabled }));
+  return useQueries({ queries }).map((answer, at) => readIn(answer, ids[at] ?? null));
 };
 
 /** What there is to walk through: nothing when its lines are of other versions than the view. */

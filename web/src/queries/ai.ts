@@ -447,6 +447,10 @@ export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
 
 /** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
+/** Whether purr stopped reading the commits of the change, which only a refresh begins again. */
+export const isCommitsUnread = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-commits-unread";
+
 export const aiErrorText = (error: Error): string => {
   if (isViewChanged(error))
     return "The pull request was refreshed meanwhile, so nothing was asked.";
@@ -959,32 +963,6 @@ const forget = async (
     (read) => read && { conversations: read.conversations.filter((one) => !isGone(one)) },
   );
   void client.invalidateQueries(list);
-};
-
-/** Deletes conversations of the change, one after the other, stopping what runs in them. */
-export const useDeleteAiConversations = (
-  owner: AiOwner,
-): UseMutationResult<unknown, Error, readonly string[]> => {
-  const client = useQueryClient();
-  return useMutation({
-    networkMode: "always",
-    mutationFn: async (ids) => {
-      for (const id of ids) {
-        await send(
-          "DELETE",
-          `${conversationsPath(owner.ref)}/${id}`,
-          {},
-          captureWriteBinding(prKey(owner.ref)),
-        );
-      }
-    },
-    onSuccess: async (_, deleted) => {
-      await forget(client, owner, ({ id }) => deleted.includes(id));
-      await rereadWalkthroughs(client, owner.ref);
-    },
-    // Some of them can be gone.
-    onError: () => void rereadAiConversations(prKey(owner.ref)),
-  });
 };
 
 /** Deletes a conversation of the change, stopping what runs in it. */

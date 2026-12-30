@@ -7,7 +7,7 @@ import { Button, Kbd, Spacer } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
-import { isYetToBePlaced, nameIn } from "../../lib/walkPath.ts";
+import { isYetToBePlaced, nameIn, stopById, type WalkStep } from "../../lib/walkPath.ts";
 import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
 import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
@@ -17,6 +17,7 @@ import {
   isSaid,
   markableFile,
   markSaid,
+  nextNews,
   noteDrawn,
   saidAt,
   setSidebarMode,
@@ -204,12 +205,11 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
           ? null
           : `Mark ${nameIn(view.walk, file)} reviewed`
         : guide.mark;
-    const to =
-      kept === undefined
-        ? null
-        : kept.path === null
-          ? kept.stop.title
-          : nameIn(view.walk, kept.path);
+    const news = nextNews(view, spot);
+    const nameOf = ({ path, stop }: WalkStep, isFile: boolean): string =>
+      isFile && path !== null ? nameIn(view.walk, path) : stop.title;
+    const back = kept === undefined ? null : nameOf(kept, true);
+    const to = news === null ? back : nameOf(news, news.stop.id === step?.stop.id);
     return (
       <Bar isOffPath>
         <span className={placeClass}>You left the path</span>
@@ -221,7 +221,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         <Spacer />
         {mark !== null && to !== null && (
           <span className={nextClass}>
-            then back to <b>{to}</b>
+            {news === null ? "then back to" : "then on to"} <b>{to}</b>
           </span>
         )}
         {mark !== null && (
@@ -234,6 +234,8 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   // The filter hides the file the reader was at, or more is written and this may get a stop.
   if (step === null || guide === null) {
     const stop = stopOfPanel();
+    // Its page says what became of it, and where to go.
+    if (stop !== undefined && stopById(view.walk, stop) === null) return null;
     const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop);
     return (
       <Bar>

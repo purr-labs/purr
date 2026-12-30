@@ -87,6 +87,35 @@ const AT_ONE: Partial<UiState> = {
   walks: { head: { ...freshWalk("before"), mode: "walk" } },
   panels: { active: "main", panels: [{ id: "main", path: "src/a.ts", dir: "", stop: "one" }] },
 };
+/** The session changes under the page. */
+const change = async (over: Partial<SessionPayload>): Promise<void> => {
+  act(() => {
+    queryClient.setQueryData<SessionPayload>(
+      sessionKey(fixtureRef),
+      (session) => session && { ...session, ...over },
+    );
+  });
+  await walkSettled();
+};
+const LOADING = { snapshotId: "snap-2", commitsLoading: true };
+const BROKEN = { error: "It is broken." };
+const closeNotice = (): void => {
+  fireEvent.click(within(screen.getByLabelText("Your walkthrough")).getByLabelText("Close"));
+};
+/** How many conversations this page began, and how many it went on with. */
+const paid = ({ ai }: WritingWorld): [number, number] => [
+  ai.of("POST", "conversations").length,
+  ai.of("POST", "/turns").length,
+];
+const deleted = ({ ai }: WritingWorld): number =>
+  ai.asked.filter(({ method }) => method === "DELETE").length;
+const seen = ({ ai }: WritingWorld): string[] => ai.of("POST", "/seen").map(({ path }) => path);
+/** Opened again, the page knows nothing of what it read or was told. */
+const reload = async (over: Partial<UiState> = {}): Promise<void> => {
+  cleanup();
+  queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey.includes("walkthrough") });
+  await showWritingPage("src/a.ts", over);
+};
 const broken = (): Response => Response.json({ error: "It is broken." }, { status: 400 });
 const END = "[data-walk-end]";
 const endPage = (): string | null => document.querySelector(END)?.textContent ?? null;
@@ -459,17 +488,82 @@ describe("a read that fails", () => {
     expect(begun(world)).toBe(1);
   });
 
+  it.each(["failed", "stopped"] as const)(
+    "of what one has that ended early asks for nothing new: %s",
+    async (outcome) => {
+      const world = await start(AFTER_ONE);
+      await world.ends(outcome, { kind: "error", message: "There is no credit left." });
+      world.unreadable(BROKEN);
+      await reload();
+      await openWalkTab();
+      expect(side()).toContain("It is broken.");
+      expect(has("Walk me through it")).toBe(false);
+      expect(has("Continue")).toBe(false);
+      await press("Try again");
+      expect(side()).toContain("It is broken.");
+      expect(paid(world)).toEqual([1, 0]);
+      world.unreadable(null);
+      await press("Try again");
+      expect(paid(world)).toEqual([1, 0]);
+      expect(titles()).toContain("Stop one");
+      await press(outcome === "failed" ? "Try again" : "Continue");
+      expect(paid(world)).toEqual([1, 1]);
+    },
+  );
+
+  it.each([
+    ["on the page of a stop", 1],
+    ["in the sidebar", 0],
+  ])("because purr stopped reading the commits offers to refresh, %s", async (_, nth) => {
+    const world = await start(AFTER_ONE);
+    await world.ends("done");
+    world.unreadable({ error: "Not all commits could be read.", code: "ai-commits-unread" });
+    await reload(AT_ONE);
+    await openWalkTab();
+    const again = screen.getAllByRole("button", { name: "Refresh" });
+    expect(again).toHaveLength(2);
+    expect(side()).toContain("Not all commits could be read.");
+    expect(has("Try again")).toBe(false);
+    vi.mocked(fetch).mockClear();
+    fireEvent.click(again[nth]!);
+    await walkSettled();
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => url);
+    expect(asked.filter((url) => typeof url === "string" && url.endsWith("/refresh"))).toHaveLength(
+      1,
+    );
+  });
+
+  it("of a new version leaves a ready stop to be gone to once that is there", async () => {
+    const world = await start(AFTER_ONE);
+    fireEvent.click(screen.getByRole("radio", { name: "Files" }));
+    await walkSettled();
+    expect(has("Go to stop 1")).toBe(true);
+    await change(LOADING);
+    expect(notice()).toContain("Stop 1 is ready. The change is still loading…");
+    expect(has("Go to stop 1")).toBe(false);
+    await change({ commitsLoading: false });
+    await press("Go to stop 1");
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(world.written()).toHaveLength(1);
+  });
+
+  it("of a new version leaves the new one beside theirs to be shown once that is there", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    await world.brings({ parts: [walkPart("n", [THREE])], last: [] });
+    await world.ends("done");
+    closeNotice();
+    expect(has("Show the new one")).toBe(true);
+    await change(LOADING);
+    expect(has("Show the new one")).toBe(false);
+    expect(side()).toContain("The new walkthrough is written. The change is still loading…");
+    await change({ commitsLoading: false });
+    await press("Show the new one");
+    expect(whereabouts()).toBe("three src/c.ts");
+  });
+
   it("waits, with the stop on screen, for the commits of a new version", async () => {
     const world = await startWritten();
-    const change = async (over: Partial<SessionPayload>): Promise<void> => {
-      act(() => {
-        queryClient.setQueryData<SessionPayload>(
-          sessionKey(fixtureRef),
-          (session) => session && { ...session, ...over },
-        );
-      });
-      await walkSettled();
-    };
     const reads = (): number =>
       vi
         .mocked(fetch)
@@ -477,7 +571,7 @@ describe("a read that fails", () => {
         .length;
     const before = reads();
     act(() => useUi.setState({ hideWhitespace: false }));
-    await change({ snapshotId: "snap-2", commitsLoading: true });
+    await change(LOADING);
     expect(whereabouts()).toBe("one src/a.ts");
     expect(titles()).toContain("Stop one");
     expect(reads()).toBe(before);
@@ -643,7 +737,9 @@ describe("one that is written", () => {
     expect(whereabouts()).toBe("one src/a.ts");
     expect(side()).toContain("There is no credit left.");
     await press("Keep the old one");
-    expect(world.written()).toHaveLength(1);
+    expect(deleted(world)).toBe(0);
+    expect(world.written()).toHaveLength(2);
+    expect(seen(world)).toContain("conversations/c2/seen");
     expect(side()).not.toContain("There is no credit left.");
     expect(whereabouts()).toBe("one src/a.ts");
   });
@@ -658,19 +754,48 @@ describe("one that is written", () => {
     await press("Keep the old one");
     expect(side()).not.toContain("broke");
     expect(has("Keep the old one")).toBe(false);
-    expect(world.written().map(({ id }) => id)).toEqual(["c1"]);
+    expect(deleted(world)).toBe(0);
     expect(whereabouts()).toBe("one src/a.ts");
+    // Purr knows that they know: it is not brought up in another page either.
+    await reload(AT_ONE);
+    await openWalkTab();
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(side()).not.toContain("broke");
+    expect(notice()).toBeNull();
   });
 
-  it("says when what came to nothing could not be let go", async () => {
+  it("is kept beside one that has stops, which stays there to go to", async () => {
     const world = await startWritten();
     await pick("Write a new one");
+    await world.brings({ parts: [walkPart("n", [THREE])], last: [] });
+    await world.ends("limit");
+    closeNotice();
+    await pick("Write a new one");
     await world.ends("failed", { kind: "error", message: "It broke." });
-    world.ai.next("conversations/c2", broken, "DELETE");
-    await press("Keep the old one");
-    expect(useUi.getState().toast?.message).toContain("Couldn't let go of the new walkthrough");
     expect(side()).toContain("It broke.");
-    expect(has("Keep the old one")).toBe(true);
+    await press("Keep the old one");
+    expect(deleted(world)).toBe(0);
+    expect(world.written().map(({ id }) => id)).toEqual(["c1", "c2", "c3"]);
+    expect(side()).not.toContain("It broke.");
+    expect(side()).toContain("The new walkthrough stopped early.");
+    expect(has("Keep the old one")).toBe(false);
+    await press("Show the new one");
+    expect(whereabouts()).toBe("three src/c.ts");
+    await press("Continue");
+    expect(world.ai.of("POST", "conversations/c2/turns")).toHaveLength(1);
+  });
+
+  it("lets go of what came to nothing while the list of them cannot be read", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    // The page still has the list in which it runs.
+    for (let nth = 0; nth < 3; nth++) world.ai.next("conversations", broken, "GET");
+    await world.ends("failed", { kind: "error", message: "It broke." });
+    expect(side()).toContain("It broke.");
+    await press("Keep the old one");
+    expect(seen(world)).toContain("conversations/c2/seen");
+    expect(side()).not.toContain("It broke.");
+    expect(has("Keep the old one")).toBe(false);
   });
 
   it("is deleted with one request, also what this page had not heard of, and nothing else", async () => {
@@ -770,6 +895,67 @@ describe("the walkthrough the reader is in", () => {
     expect(side()).toContain("Other one");
   });
 
+  it("leaves no stop of its own open beside another one, whose stops have the same names", async () => {
+    const world = await startWritten();
+    act(() =>
+      useUi.setState(({ panels }) => ({
+        path: "src/b.ts",
+        panels: {
+          active: "side",
+          panels: [...panels.panels, { id: "side", path: "src/b.ts", dir: null }],
+        },
+      })),
+    );
+    await world.beginsElsewhere(OTHER);
+    await press("Go to stop 1");
+    expect(whereabouts()).toBe("one src/c.ts");
+    const [main, beside] = useUi.getState().panels.panels;
+    expect([main?.path, main?.stop, main?.dir]).toEqual(["src/a.ts", undefined, null]);
+    expect(beside?.stop).toBe("one");
+  });
+
+  it("is that of a stop in any panel, whichever the reader is in", async () => {
+    const world = await written();
+    await showWritingPage("src/a.ts", {
+      ...AT_ONE,
+      path: "src/b.ts",
+      panels: {
+        active: "side",
+        panels: [...AT_ONE.panels!.panels, { id: "side", path: "src/b.ts", dir: null }],
+      },
+    });
+    await world.beginsElsewhere(OTHER);
+    expect(walkthroughNow()?.id).toBe("c1");
+  });
+
+  it("has the other one's Stop, also when what that was began from was used last", async () => {
+    const world = await startWritten();
+    const other = await world.beginsElsewhere(OTHER);
+    await world.ends("done");
+    await world.beginsElsewhere(undefined, { about: "new", after: other });
+    const [own, first, next] = world.written();
+    // Its first start is asked for again, as by a page whose answer was lost.
+    world.ai.conversations = [own!, next!, { ...first!, usedAt: 99 }];
+    await world.heard();
+    expect(side()).toContain("Claude Code is writing a new walkthrough");
+    expect(has("Stop")).toBe(true);
+    expect(side()).not.toContain("The new walkthrough is ready");
+  });
+
+  it("is left for no other when that one cannot be shown, which is said", async () => {
+    const world = await startWritten();
+    const other = await world.beginsElsewhere(OTHER);
+    await world.ends("done");
+    await world.becomes(null, other);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(side()).toContain("cannot be shown for this version any more");
+    expect(side()).not.toContain("Loading");
+    expect(has("Write a new one")).toBe(true);
+    await press("Keep the old one");
+    expect(side()).not.toContain("cannot be shown");
+    expect(world.written()).toHaveLength(2);
+  });
+
   it("is left for the files once it was deleted elsewhere, before another one is offered", async () => {
     const world = await startWritten();
     await world.beginsElsewhere(OTHER);
@@ -845,9 +1031,6 @@ describe("after a push", () => {
     world.ai.of("POST", "conversations").map(({ body }) => body.subject);
   const about = (after: string) => ({ about: "new", after });
   const bar = (): string => document.querySelector("[data-guide-bar]")!.textContent;
-  const close = (): void => {
-    fireEvent.click(within(screen.getByLabelText("Your walkthrough")).getByLabelText("Close"));
-  };
   const pushed = async (): Promise<WritingWorld> => {
     const world = await startWritten();
     await world.becomes(PUSHED);
@@ -864,7 +1047,7 @@ describe("after a push", () => {
     expect(notice()).toContain(
       "The change was updated: 4 lines are new, 2 explanations are from before that, 1 explanation is gone",
     );
-    close();
+    closeNotice();
     await world.heard();
     expect(notice()).toBeNull();
     expect(side()).toContain("4 lines are new since this was written.");
@@ -900,20 +1083,179 @@ describe("after a push", () => {
     expect(bar()).toContain("Next: part 2: Part q");
     expect(side()).toContain("skipped");
     await world.ends("done");
-    expect(notice()).toBeNull();
+    closeNotice();
     await markHere();
     expect(whereabouts()).toBe("three src/c.ts");
   });
 
-  it("takes a reader of the new lines to where their stop comes", async () => {
+  const [FIRST, SECOND] = [
+    walkStop("first", [walkFile("src/c.ts", [[1, 2]])]),
+    walkStop("second", [walkFile("src/c.ts", [[3, 4]])]),
+  ];
+  const TOLD = {
+    parts: [...AFTER_TWO.parts, walkPart("q", [FIRST, SECOND])],
+    last: [],
+    push: null,
+  };
+
+  it("says once that what is new can be gone to, and leads back to where they were", async () => {
+    const world = await pushed();
+    await tell();
+    expect(notice()).toBeNull();
+    await world.brings({ ...TOLD, parts: [...AFTER_TWO.parts, walkPart("q", [FIRST])] });
+    expect(notice()).toContain("What is new is ready");
+    expect(whereabouts()).toBe("one src/a.ts");
+    await world.brings(TOLD);
+    await press("Go to it");
+    expect(whereabouts()).toBe("first src/c.ts");
+    expect(notice()).toBeNull();
+    // On through what is new first, and from its last stop back.
+    expect(bar()).toContain("then on to Stop second");
+    await markHere();
+    expect(whereabouts()).toBe("second src/c.ts");
+    expect(bar()).toContain("then back to a.ts");
+    expect(has(/^Back to your place/)).toBe(true);
+    await world.ends("done");
+    expect(notice()).toBeNull();
+    await press(/^Back to your place/);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(notice()).toBeNull();
+  });
+
+  it("says nothing of that to who is at a new stop already", async () => {
+    const world = await pushed();
+    await tell();
+    fireEvent.click(screen.getByRole("radio", { name: "Files" }));
+    await walkSettled();
+    await world.brings(TOLD);
+    expect(notice()).toContain("What is new is ready");
+    act(() => goToStep("first\0src/c.ts"));
+    await walkSettled();
+    expect(notice()).toBeNull();
+    act(() => goToStep("one\0src/a.ts"));
+    await walkSettled();
+    await world.ends("done");
+    expect(notice()).toBeNull();
+  });
+
+  it("says when the filter hides all that is new, and shows it", async () => {
+    const world = await pushed();
+    await tell();
+    act(() => setFileFilterQuery("a.ts"));
+    await world.brings(TOLD);
+    expect(notice()).toContain("What is new is ready, but your filter hides all of it");
+    expect(has("Go to it")).toBe(false);
+    const panel = within(screen.getByLabelText("Your walkthrough"));
+    fireEvent.click(panel.getByRole("button", { name: "Show all files" }));
+    await walkSettled();
+    await press("Go to it");
+    expect(whereabouts()).toBe("first src/c.ts");
+  });
+
+  it("says that what is new could not be told, and shows why", async () => {
+    const world = await pushed();
+    await tell();
+    fireEvent.click(screen.getByRole("radio", { name: "Files" }));
+    await walkSettled();
+    await world.ends("failed", { kind: "error", message: "There is no credit left." });
+    expect(notice()).toContain("What is new could not be told");
+    await press("See why");
+    expect(side()).toContain("There is no credit left.");
+    expect(notice()).toBeNull();
+  });
+
+  it("keeps a stop that is open beside, since it is of the same walkthrough", async () => {
+    const world = await pushed();
+    act(() =>
+      useUi.setState(({ panels }) => ({
+        path: "src/b.ts",
+        panels: {
+          active: "side",
+          panels: [...panels.panels, { id: "side", path: "src/b.ts", dir: null }],
+        },
+      })),
+    );
+    await tell();
+    await world.brings(TOLD);
+    await press("Go to it");
+    expect(useUi.getState().panels.panels.map(({ stop }) => stop)).toEqual(["one", "first"]);
+  });
+
+  it("offers no start from before what was told while that cannot be read", async () => {
+    const world = await pushed();
+    world.unreadable(BROKEN);
+    await tell();
+    const isWithheld = (): void => {
+      expect(side()).toContain("It is broken.");
+      expect(side()).not.toContain("are new since");
+      expect(has(TELL)).toBe(false);
+      expect(titles()).toContain("Stop one");
+    };
+    isWithheld();
+    expect(has("Stop")).toBe(true);
+    await world.ends("done");
+    isWithheld();
+    fireEvent.click(button("More about this walkthrough"));
+    const item = await screen.findByRole("menuitem", { name: "Write a new one" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(item, { key: "Escape" });
+    world.unreadable(null);
+    await press("Try again");
+    expect(side()).not.toContain("It is broken.");
+    expect(paid(world)).toEqual([2, 0]);
+  });
+
+  const page = (): string | null => document.querySelector("[data-walk-gone]")?.textContent ?? null;
+  /** At the new lines, having asked to be told of them. */
+  const askedAtNew = async (): Promise<WritingWorld> => {
     const world = await pushed();
     act(() => goToStep("new\0src/c.ts"));
     await walkSettled();
     expect(whereabouts()).toBe("new src/c.ts");
     await tell();
-    // Stop one was passed over.
-    expect(endPage()).toContain("Stop one");
     expect(world.written()).toHaveLength(2);
+    return world;
+  };
+
+  it("has a reader of the new lines wait for their stop, with the way back", async () => {
+    const world = await askedAtNew();
+    expect(page()).toBe("What is new here is being put into stops…");
+    // It is no filter that hides them.
+    expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    await world.brings(TOLD);
+    expect(page()).toBe("What is new here has its stops now");
+    expect(notice()).toBeNull();
+    await press(/^Go to it/);
+    expect(whereabouts()).toBe("first src/c.ts");
+    await press("Back");
+    await world.ends("done");
+    expect(notice()).toBeNull();
+  });
+
+  it("leads back from there to a stop that is open", async () => {
+    await askedAtNew();
+    await press("Back to the walkthrough");
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+
+  it("offers no way back while no other step is shown, and goes on once theirs is", async () => {
+    const world = await askedAtNew();
+    act(() => setFileFilterQuery("c/c.ts"));
+    await walkSettled();
+    expect(page()).toBe("What is new here is being put into stops…");
+    expect(has("Back to the walkthrough")).toBe(false);
+    await world.brings(TOLD);
+    await world.ends("done");
+    await markHere();
+    expect(whereabouts()).toBe("first src/c.ts");
+  });
+
+  it("takes them to what no stop has, when theirs came to nothing", async () => {
+    const world = await askedAtNew();
+    await world.ends("failed", { kind: "error", message: "There is no credit left." });
+    expect(page()).toBe("What is new here got no stop of its own");
+    await press(/^Go to Unplaced changes/);
+    expect(whereabouts()).toBe("unplaced src/c.ts");
   });
 
   it("says of one that comes while what is new is told, and tells that after it", async () => {
@@ -921,6 +1263,9 @@ describe("after a push", () => {
     await tell();
     const parts = [...AFTER_TWO.parts, walkPart("q", [THREE])];
     await world.becomes({ parts, last: [NEW], push: { added: 2, gone: 0, old: 3 } });
+    // One thing at a time.
+    expect(notice()).toContain("What is new is ready");
+    closeNotice();
     expect(notice()).toContain("2 lines are new");
     // One at a time: it is offered once this one is done.
     expect(has(TELL)).toBe(false);

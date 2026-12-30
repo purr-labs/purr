@@ -110,8 +110,8 @@ export interface WalkAsk {
   readonly since: number | null;
   /** The one they are in and had deleted, until it is gone. */
   readonly letGo: string | null;
-  /** The conversation whose notice they closed, or went on from. */
-  readonly closed: string | null;
+  /** The conversations whose notice they closed, or went on from. */
+  readonly closed: readonly string[];
   /** The conversation and the versions whose notice of a push they closed, or went on from. */
   readonly told: string | null;
   /** The walkthrough they were in that purr does not show any more, until they were told. */
@@ -123,7 +123,7 @@ export const NOT_ASKED: WalkAsk = {
   held: null,
   since: null,
   letGo: null,
-  closed: null,
+  closed: [],
   told: null,
   lost: null,
 };
