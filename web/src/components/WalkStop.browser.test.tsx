@@ -11,7 +11,7 @@ import { dehydrate, QueryClient } from "@tanstack/react-query";
 import react from "@vitejs/plugin-react";
 import { build, type Rollup } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { DiffLine, WalkFile } from "@purr/api-types";
+import type { ChangedSinceReviewEntry, DiffLine, WalkFile } from "@purr/api-types";
 
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { incarnationOf } from "../api.ts";
@@ -30,7 +30,7 @@ import {
   makeSession,
 } from "../test/fixtures.tsx";
 import { generatePandaCss } from "../test/pandaCss.ts";
-import type { Place } from "./WalkStop.browserEntry.tsx";
+import type { headParts, Place } from "./WalkStop.browserEntry.tsx";
 import {
   makeWalkthrough,
   walkFile,
@@ -100,11 +100,32 @@ const STOPS = makeWalkthrough(
   { revs: REVS },
 );
 
-const seeded = (walk = STOPS): unknown => {
+/** What is open since the last review in the walkthroughs that have any. */
+const openIn = (path: string): ChangedSinceReviewEntry => ({
+  path,
+  headPath: path,
+  status: "changed",
+  lines: 0,
+  groups: [],
+  modeFrom: "100644",
+  headMode: "100755",
+});
+
+const seeded = (walk = STOPS, open: ChangedSinceReviewEntry[] = []): unknown => {
   const client = new QueryClient();
+  const base = makeSession();
   const session = makeSession({
+    summary: { ...base.summary, changedSinceReview: open },
     snapshotId: "snap-1",
-    headFiles: FILES.map((path) => makeFile(path, { additions: 240, deletions: 36 })),
+    headFiles: FILES.map((path) =>
+      makeFile(path, {
+        additions: 240,
+        deletions: 36,
+        ...(open.some((one) => one.path === path)
+          ? { coverage: { covered: 0, total: 276, outstanding: 1 } }
+          : {}),
+      }),
+    ),
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -165,7 +186,12 @@ const evaluate = async <T,>(expression: string): Promise<T> => {
 const call = <T,>(name: string, ...args: unknown[]): Promise<T> =>
   evaluate<T>(`purrStopTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
 
-const mount = async (name = "mount", walk = STOPS, ui = UI): Promise<void> => {
+const mount = async (
+  name = "mount",
+  walk = STOPS,
+  ui = UI,
+  open: ChangedSinceReviewEntry[] = [],
+): Promise<void> => {
   await chrome.send("Page.navigate", { url }, sessionId);
   const start = Date.now();
   while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
@@ -173,7 +199,7 @@ const mount = async (name = "mount", walk = STOPS, ui = UI): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await evaluate(`${script}\n;globalThis.purrStopTest = purrStopTest; 0`);
-  await call(name, seeded(walk), ui);
+  await call(name, seeded(walk, open), ui);
 };
 
 beforeAll(async () => {
@@ -254,6 +280,8 @@ afterAll(async () => {
   await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
   if (profile) rmSync(profile, { recursive: true, force: true });
 });
+
+type HeadParts = ReturnType<typeof headParts>;
 
 interface Seen extends Place {
   top: number;
@@ -393,6 +421,28 @@ describe("the page of a walkthrough", () => {
     },
   );
 
+  it.each([
+    [860, true],
+    [1360, false],
+  ])(
+    "has all the words of a tick that closes more, at %i px, also when it is folded",
+    async (width, isUnder) => {
+      await widen(width);
+      const mode = walkStop("one", [walkFile(LONG, [], [], { isLineless: true })]);
+      const walk = makeWalkthrough([walkPart("p", [mode])], { revs: REVS });
+      await mount("mountWalk", walk, AT_LONG, [openIn(LONG)]);
+      for (const isFolded of [false, true]) {
+        if (isFolded) await call("foldFirst");
+        const { name, tick, head, under } = await call<HeadParts>("headParts");
+        expect(tick).toMatchObject({ words: "Reviewed, with what is still open", isCut: false });
+        expect(tick.right).toBeLessThanOrEqual(head.right);
+        expect(tick.bottom).toBeLessThanOrEqual(head.bottom);
+        expect(tick.top >= name.bottom).toBe(isUnder);
+        expect(under).toBeGreaterThanOrEqual(head.bottom);
+      }
+    },
+  );
+
   describe("with a long word on what it is for", () => {
     const words = "Every request checks who asks before it reads what was asked for. ".repeat(40);
     const titled = makeWalkthrough(
@@ -496,6 +546,23 @@ describe("the page of a walkthrough", () => {
       }
     }
   }, 120_000);
+
+  it("says which file with something open is read, once it was scrolled to", async () => {
+    await widen(1360);
+    const mode = walkStop(
+      "one",
+      FILES.map((path) => walkFile(path, [], [], { open: [] })),
+      { kind: "outstanding", title: "Still open" },
+    );
+    const walk = makeWalkthrough([], { revs: REVS, last: [mode] });
+    await mount("mountWalk", walk, UI, FILES.map(openIn));
+    expect((await call<{ text: string }>("bar")).text).toContain("Mark first.ts reviewed");
+    const { during } = await call<{ during: number }>("scrollToFile", LONG);
+    expect(during).toBe(0);
+    expect((await call<{ text: string }>("bar")).text).toContain(
+      "Mark PullRequestConversationThreadComposer.browser.test.tsx reviewed",
+    );
+  });
 
   it("draws nothing but the lines while it is scrolled, and then says which file is read", async () => {
     await widen(1360);

@@ -214,8 +214,19 @@ const stopPathClass = css({
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
-// Where the page is narrow the name of the file needs the room, and the lines below say it.
-const withOpenClass = css({ "@media (max-width: 1200px)": { display: "none" } });
+// Where the page is narrow, the tick that says more has a line of its own under the name of the
+// file. What sticks below the head goes by the same height.
+const twoLinesClass = css({
+  "@media (max-width: 1200px)": { "--file-section-head-h": "[62px]" },
+});
+const twoLineHeadClass = css({
+  "@media (max-width: 1200px)": {
+    flexWrap: "wrap",
+    alignContent: "space-between",
+    // After all of the others, in a row by itself.
+    "& > label": { flexBasis: "full", paddingInlineStart: "8" },
+  },
+});
 
 interface StopReviewedProps {
   at: DocumentStop;
@@ -257,10 +268,7 @@ const StopReviewedIn = ({
           if (isAsSaid()) tickFile(at, path, !isDone, { said, panelId });
         }}
       />
-      <span>
-        Reviewed
-        {isWithOpen && <span className={withOpenClass}>, with what is still open</span>}
-      </span>
+      {isWithOpen ? "Reviewed, with what is still open" : "Reviewed"}
     </label>
   );
 };
@@ -316,7 +324,10 @@ const SectionHeader = memo(function SectionHeader({
   const at = useContext(WalkStopContext);
   const part = at === null ? null : stopFile(at, file.path);
   return (
-    <header className="file-section-head" {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
+    <header
+      className={`file-section-head${isWithOpen ? ` ${twoLineHeadClass}` : ""}`}
+      {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}
+    >
       <button
         type="button"
         className="file-section-chevron"
@@ -1348,7 +1359,7 @@ const FileSection = memo(function FileSection({
   const style = useMemo(() => ({ height }), [height]);
   return (
     <section
-      className={`file-section ${isActive ? "active" : ""}`}
+      className={`file-section ${isActive ? "active" : ""}${isWithOpen ? ` ${twoLinesClass}` : ""}`}
       data-section-path={path}
       ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
@@ -1363,7 +1374,8 @@ const FileSection = memo(function FileSection({
           panelId={panelId}
         />
       </FileTop>
-      {isWithOpen && !collapsed && <AlsoOpen path={path} />}
+      {/* Folded too: the tick is still there, and closes it. */}
+      {isWithOpen && <AlsoOpen path={path} />}
       {collapsed ? null : (
         <div className="file-section-body" ref={bodyRef}>
           {mounted ? (

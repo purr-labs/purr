@@ -1376,6 +1376,13 @@ describe("what is still open since the last review", () => {
       expect(rows().at(-1)).toContain("[x] Still open");
     });
 
+    it("stays on the page of a file that is folded, whose tick closes it", async () => {
+      await show([renamed], both);
+      fireEvent.click(within(page()).getByRole("button", { name: "Collapse bin/run.sh" }));
+      expect(page().querySelector("[data-also-open]")?.textContent).toContain("Mode changed");
+      expect(page().textContent).toContain("Reviewed, with what is still open");
+    });
+
     it("is left as it is by the tick of a part, that says so", async () => {
       const world = await show([renamed], both);
       fireEvent.click(tickOf("Stop two"));

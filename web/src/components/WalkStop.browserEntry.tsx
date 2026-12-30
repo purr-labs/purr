@@ -82,6 +82,14 @@ export const drawnInScroll = async (
   return { during, after: commits - before - during };
 };
 
+/** `drawnInScroll`, to where the section of `path` is the first thing on the page. */
+export const scrollToFile = (path: string): Promise<{ during: number; after: number }> => {
+  const section = [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].find(
+    ({ dataset }) => dataset.sectionPath === path,
+  )!;
+  return drawnInScroll(section.getBoundingClientRect().top - paneTop(), 10);
+};
+
 /** Clicks the row of the list that begins with `title`; the file and the scroll of the page after. */
 export const clickRow = async (title: string): Promise<{ path: string | null; top: number }> => {
   [...document.querySelectorAll<HTMLElement>("[data-walk-row] button")]
@@ -255,4 +263,35 @@ export const headHeights = (): { heads: number[]; folds: number[] } => {
     ...new Set([...pane().querySelectorAll(rows)].map((row) => row.getBoundingClientRect().height)),
   ];
   return { heads: heights("[data-hunk-head]"), folds: heights("[data-elsewhere-fold]") };
+};
+
+/** Where the parts of the first head of a file are, by their words, and what of them is cut. */
+export const headParts = (): {
+  name: { left: number; top: number; bottom: number };
+  tick: { left: number; right: number; top: number; bottom: number; words: string; isCut: boolean };
+  head: { right: number; bottom: number };
+  under: number;
+} => {
+  const head = pane().querySelector<HTMLElement>("[data-section-head]")!;
+  const box = (one: Element) => {
+    const { left, right, top, bottom } = one.getBoundingClientRect();
+    return { left, right, top, bottom };
+  };
+  const tick = head.querySelector("label")!;
+  return {
+    name: box(head.querySelector("[data-section-path-title]")!),
+    tick: {
+      ...box(tick),
+      words: tick.innerText,
+      isCut: tick.scrollWidth > tick.clientWidth + 1 || tick.scrollHeight > tick.clientHeight + 1,
+    },
+    head: box(head),
+    under: head.closest("section")!.querySelector("[data-also-open]")!.getBoundingClientRect().top,
+  };
+};
+
+/** Folds the first file, or shows it again. */
+export const foldFirst = async (): Promise<void> => {
+  pane().querySelector<HTMLElement>("[data-section-head] button")!.click();
+  await frames(12);
 };
