@@ -75,6 +75,7 @@ import { isCancelledError } from "@tanstack/react-query";
 import {
   ApiError,
   api,
+  apiContent,
   captureWriteBinding,
   isCloneBusyError,
   isOfflineError,
@@ -7193,7 +7194,7 @@ export const refreshPr = async (
   let refreshed: SessionPayload | undefined;
   try {
     refreshed = await runSessionRefresh(client, pr, () =>
-      post<SessionPayload>(prUrl(pr, "/refresh")),
+      apiContent<SessionPayload>(prUrl(pr, "/refresh"), { method: "POST" }),
     );
   } catch (error) {
     // `clone_busy` is neither offline nor a failure: nothing was attempted,

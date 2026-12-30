@@ -24,7 +24,7 @@ import type {
   SearchResult,
   UndoResult,
 } from "@purr/api-types";
-import { prApiPath } from "@purr/api-types";
+import { BINDING_INCARNATION_HEADER, prApiPath } from "@purr/api-types";
 
 import {
   uploadAttachment,
@@ -561,6 +561,31 @@ describe("refresh in tree mode", () => {
       await refresh();
       expect(useUi.getState().path).toBe("src/a.ts");
       expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // What is read of the change under its account (its images, its AI) is cached by it.
+  it("keeps the incarnation the new session was answered under", async () => {
+    resetUi({ scope: "head", path: "src/a.ts" });
+    const session = makeSession({ headFiles: [makeFile("src/a.ts")] });
+    seedSession(queryClient, fixtureRef, session);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          headers: new Headers({ [BINDING_INCARNATION_HEADER]: "inc-7" }),
+          json: () => Promise.resolve(url.includes("/review") ? emptyReview : session),
+        }),
+      ),
+    );
+    try {
+      await refresh();
+      expect(queryClient.getQueryData(sessionKey(fixtureRef))).toMatchObject({
+        incarnation: "inc-7",
+      });
     } finally {
       vi.unstubAllGlobals();
     }
