@@ -22,6 +22,7 @@ import {
   pictureIn,
   pictureProblems,
   placeIn,
+  plainText,
 } from "./pictures.ts";
 import {
   freeIn,
@@ -38,9 +39,7 @@ import { SAVED, savedIn, type SavedPicture, type SavedStop, type SavedStops } fr
 
 /** Plain words. A little more than the instructions ask for is taken, and more is refused. */
 const words = (most: number, what: string) =>
-  z
-    .string()
-    .trim()
+  plainText
     .min(1)
     .max(most * 20)
     .refine((text) => text.split(/\s+/).length <= most, `At most ${String(most)} words: ${what}.`);

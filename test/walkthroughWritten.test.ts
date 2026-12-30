@@ -323,6 +323,8 @@ void test("nonsense is refused with what is wrong, and saves nothing", async (t)
     [{ part: 1, title: "Neither" }, /either files or swaps/],
     [{ ...good, swaps: [{ from: "a", to: "b" }] }, /either files or swaps/],
     [{ ...good, title: "a ".repeat(13) }, /At most 12 words: the title of a stop/],
+    [{ ...good, title: "It is \u202Eefas\u202C now" }, /characters that cannot be seen/],
+    [{ ...good, title: "It is\u0000 safe" }, /characters that cannot be seen/],
     [stop("No such", { "src/a.ts": [99] }), /There is no piece 99/],
     [stop("Another's", { "src/a.ts": [2] }), /Piece 2 is of src\/a\.test\.ts, not src\/a\.ts/],
     [stop("Unchanged", { "src/same.ts": [3] }), /src\/same\.ts has no changed line/],

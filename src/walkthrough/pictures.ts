@@ -39,7 +39,19 @@ export const MOST = {
   text: { lane: 18, mark: 34, column: 40, cell: 60, id: 40, arrow: 22, unit: 18 },
 } as const;
 
-const label = (most: number) => z.string().trim().min(1).max(most);
+/**
+ * Text that is read as it is written. A change can bring its reader to repeat what turns the letters
+ * around or cannot be seen, and that could say one thing to the model and another to the reader.
+ */
+export const plainText = z
+  .string()
+  .trim()
+  .refine(
+    (text) => !/[^\P{Cc}\s]|[\u202a-\u202e\u2066-\u2069]/u.test(text),
+    "It has characters that cannot be seen. Write it without them.",
+  );
+
+const label = (most: number) => plainText.min(1).max(most);
 const lane = label(MOST.text.lane);
 const when = z.enum(["both", "before", "now"]);
 
@@ -78,9 +90,7 @@ const table = z.strictObject({
   columns: z.array(label(MOST.text.column)).min(2).max(MOST.columns),
   rows: z
     .array(
-      z
-        .array(z.strictObject({ ...mark, text: z.string().trim().max(MOST.text.cell) }))
-        .max(MOST.columns),
+      z.array(z.strictObject({ ...mark, text: plainText.max(MOST.text.cell) })).max(MOST.columns),
     )
     .min(2)
     .max(MOST.rows),
