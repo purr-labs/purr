@@ -1010,3 +1010,77 @@ void test("a block whose opener ends on its closing line has both brackets there
   const blocks = await blocksOf("typescript", text);
   assert.deepEqual({ lines, blocks }, pinnedAnswer("oneLineBlocks.json"));
 });
+
+// For the rows of opening lines that stay pinned (web/src/lib/pinRow.test.ts).
+const OPENERS: Record<string, { language: string; text: string }> = {
+  typescript: {
+    language: "typescript",
+    text: `function f(a: string, b: string) {
+  if (
+    a &&
+    b
+  ) {
+    one();
+  } else if (a === "<i>&") two();
+  else if (b) {
+    three();
+  } else {
+    four();
+  }
+\tconst 名 = "𝒳", go = (
+\t\tx: Map<string, "a&b">, // why
+
+\t\ty = "<i>",\t
+\t) => {
+\t\trun(x);
+\t};
+	if (名 === "𝒳") { // both
+    five();
+  }
+}
+`,
+  },
+  crlf: {
+    language: "typescript",
+    text: "if (\r\n  a\r\n) {\r\n  one();\r\n} else {\r\n  two();\r\n}\r\n",
+  },
+  tsx: {
+    language: "tsx",
+    text: "const menu = (\n  <Menu.Item\n    wide\n  >\n    {name}\n  </Menu.Item>\n);\n",
+  },
+  python: {
+    language: "python",
+    text: `if a: one()
+elif b == {}:
+    two()
+elif c: three()
+elif d: four()
+else:
+    five()
+`,
+  },
+  // The branch on line 3 can't be read.
+  cut: {
+    language: "python",
+    text: `if a:
+    one()
+elif b:
+    two(x y)
+elif c:
+    three()
+else:
+    four()
+`,
+  },
+};
+
+void test("openers over several lines and else chains, as the pinned rows get them", async () => {
+  const answer: Record<string, unknown> = {};
+  for (const [name, { language, text }] of Object.entries(OPENERS)) {
+    answer[name] = {
+      lines: await engine.highlightLines(text, language),
+      blocks: await blocksOf(language, text),
+    };
+  }
+  assert.deepEqual(answer, pinnedAnswer("openerBlocks.json"));
+});

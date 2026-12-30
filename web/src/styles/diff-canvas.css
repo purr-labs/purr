@@ -1826,3 +1826,141 @@ table.diff-table.md-diff-table.split td.empty {
 .md-diff-table.split td.md-table-gap {
   background: var(--bg-sunken);
 }
+
+/* ---------- Pinned opening lines ----------
+   Rows of the lines a hunk's code is inside of (lib/pinRow.ts). Not diff rows, so they share no
+   class or attribute with those: what is found, selected, marked or measured by them skips these.
+   One line high whatever they hold. In split view a side without a pinned line is see-through. */
+
+table.diff-table tr[data-pin-row] > td {
+  --pin-bg: var(--bg-raised);
+  position: relative;
+  height: 20px;
+  padding: 0;
+  vertical-align: top;
+  overflow: hidden;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-line] {
+  background: var(--pin-bg);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* Split view's lane is beside both sides, and an arrow in it would seem to point at the row. */
+table.diff-table.split tr[data-pin-row] > td[data-pin-cell="lane"] {
+  background: var(--bg);
+}
+
+/* The tints of the diff's own added and deleted lines, which are opaque in every theme. */
+table.diff-table tr[data-pin-row] > td[data-pin-tint="add"]:not([data-pin-cell="blame"]) {
+  --pin-bg: var(--add-bg);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-tint="del"]:not([data-pin-cell="blame"]) {
+  --pin-bg: var(--del-bg);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-cell="gutter"][data-pin-tint="add"] {
+  --pin-bg: var(--add-gutter);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-cell="gutter"][data-pin-tint="del"] {
+  --pin-bg: var(--del-gutter);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-cell="gutter"] {
+  padding: 0 8px;
+  border-right: 1px solid transparent;
+  text-align: right;
+  color: var(--line-number-color);
+  font-size: var(--fs-small);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-cell="gutter"][data-pin-line] {
+  border-right-color: var(--border-muted);
+}
+
+table.diff-table tr[data-pin-row] > td[data-pin-cell="blame"][data-pin-line] {
+  border-right: 1px solid var(--hairline);
+}
+
+/* Frozen where the diff's own gutters and lane are. */
+table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="gutter"] {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+table.diff-table.nowrap:not(.split)
+  tr[data-pin-row]
+  > td[data-pin-cell="gutter"]
+  + td[data-pin-cell="gutter"] {
+  left: 56px;
+}
+
+table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] {
+  position: sticky;
+  left: 112px;
+  z-index: 3;
+}
+
+/* Out of the flow, so a long line neither wraps nor widens the table. */
+[data-pin-row] button {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  tab-size: inherit;
+  user-select: none;
+  overflow: clip;
+  cursor: pointer;
+}
+
+[data-pin-row] button:focus-visible {
+  outline-offset: -3px;
+}
+
+[data-pin-body] {
+  display: block;
+  white-space: pre;
+}
+
+table.diff-table.split.nowrap td[data-pin-side="LEFT"] [data-pin-body] {
+  transform: translateX(calc(-1 * var(--split-scroll-left, 0px)));
+}
+
+table.diff-table.split.nowrap td[data-pin-side="RIGHT"] [data-pin-body] {
+  transform: translateX(calc(-1 * var(--split-scroll-right, 0px)));
+}
+
+[data-pin-marker],
+[data-pin-else],
+[data-pin-omitted] {
+  color: var(--text-muted);
+}
+
+[data-pin-marker]:not(:empty) {
+  display: inline-block;
+  width: 1ch;
+}
+
+[data-pin-else]:not(:empty) {
+  margin-left: 2ch;
+}
+
+[data-pin-omitted] {
+  position: absolute;
+  left: 4px;
+}

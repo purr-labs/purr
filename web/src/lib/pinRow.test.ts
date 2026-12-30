@@ -1,0 +1,369 @@
+import type { CodeBlock, Side } from "@purr/api-types";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+// The block extractor's own answers (test/blocksExtract.test.ts pins them).
+import oneLine from "../../../test/fixtures/oneLineBlocks.json";
+import openers from "../../../test/fixtures/openerBlocks.json";
+import { SplitColgroup, UnifiedColgroup } from "../components/DiffPane.tsx";
+import type { PinnedRow } from "./hunkPins.ts";
+import { decodeHtmlText } from "./markRanges.ts";
+import { fillPinRow, type PinColumns, pinRowContent, type PinRowContent } from "./pinRow.ts";
+
+interface Source {
+  lines: string[];
+  blocks: CodeBlock[];
+}
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON has no literal types
+const SOURCES = { ...openers, oneLine } as unknown as Record<
+  keyof typeof openers | "oneLine",
+  Source
+>;
+
+const pinned = (block: number, omittedBefore = false, side: Side = "RIGHT"): PinnedRow => ({
+  block: { side, block, depth: 0, openRow: null, closeRow: 1, named: false },
+  omittedBefore,
+});
+
+const contentAt = (
+  name: keyof typeof SOURCES,
+  line: number,
+  over: { side?: Side; omittedBefore?: boolean; tint?: PinRowContent["tint"] } = {},
+): PinRowContent => {
+  const { blocks, lines } = SOURCES[name];
+  const index = blocks.findIndex((block) => block.start.line === line);
+  expect(index, `a block opens on line ${line}`).toBeGreaterThanOrEqual(0);
+  return pinRowContent(
+    pinned(index, over.omittedBefore, over.side),
+    blocks,
+    lines,
+    over.tint ?? null,
+  );
+};
+
+/** `lines` with a hole where line `number` was. */
+const without = (lines: readonly string[], number: number): string[] => {
+  const some: string[] = [];
+  for (const [at, line] of lines.entries()) if (at !== number - 1) some[at] = line;
+  return some;
+};
+
+const UNIFIED: PinColumns = { view: "unified", blame: false, moveLane: true };
+const SPLIT: PinColumns = { view: "split", blame: false, moveLane: true };
+
+const newRow = (): HTMLTableRowElement => document.createElement("tr");
+const rowOf = (content: PinRowContent, columns: PinColumns = UNIFIED): HTMLTableRowElement => {
+  const tr = newRow();
+  fillPinRow(tr, content, columns);
+  return tr;
+};
+const buttonIn = (tr: Element): HTMLButtonElement => {
+  const buttons = tr.querySelectorAll("button");
+  expect(buttons).toHaveLength(1);
+  return buttons[0]!;
+};
+const cellsOf = (tr: Element, kind: string): HTMLElement[] => [
+  ...tr.querySelectorAll<HTMLElement>(`[data-pin-cell="${kind}"]`),
+];
+const textOf = (tr: Element, part: string): string =>
+  tr.querySelector(`[data-pin-${part}]`)?.textContent ?? "";
+const bracketsIn = (html: string): (string | null)[] => {
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  return [...holder.querySelectorAll("[data-pin-bracket]")].map((mark) => mark.textContent);
+};
+
+describe("an opener's text", () => {
+  it("joins one written over several lines, with its indentation and colours", () => {
+    const { html, fullText, line, side } = contentAt("typescript", 2);
+    expect(decodeHtmlText(html)).toBe("  if ( a && b ) {");
+    expect(html).toContain('<span class="hl-keyword">if</span>');
+    expect(fullText).toBe("if (a && b) {");
+    expect([side, line]).toEqual(["RIGHT", 2]);
+  });
+
+  it("keeps the whole line of one that starts or ends inside it", () => {
+    expect(decodeHtmlText(contentAt("typescript", 10).html)).toBe("  } else {");
+    expect(contentAt("typescript", 10).fullText).toBe("} else {");
+    expect(decodeHtmlText(contentAt("typescript", 20).html)).toBe('\tif (名 === "𝒳") { // both');
+  });
+
+  it("leaves out blank lines and the space at the ends of lines", () => {
+    const { html, fullText } = contentAt("typescript", 13);
+    expect(decodeHtmlText(html)).toBe(
+      '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, // why y = "<i>", ) => {',
+    );
+    expect(fullText).toBe('const 名 = "𝒳", go = (x: Map<string, "a&b">, // why y = "<i>",) => {');
+  });
+
+  it("has no carriage returns", () => {
+    expect(contentAt("crlf", 1).html).not.toContain("\r");
+    expect(decodeHtmlText(contentAt("crlf", 1).html)).toBe("if ( a ) {");
+    expect(contentAt("crlf", 1).fullText).toBe("if (a) {");
+    expect(contentAt("crlf", 5)).toMatchObject({ fullText: "} else {", elseOf: "if (a)" });
+  });
+
+  it("stops at a line that is missing, as the rest would read as the whole", () => {
+    const { blocks, lines } = SOURCES.typescript;
+    const some = without(lines, 3);
+    expect(pinRowContent(pinned(1), blocks, some, null).fullText).toBe("if (");
+    const none = pinRowContent(pinned(1), blocks, [], null);
+    expect(none).toMatchObject({ line: 2, html: "", fullText: "" });
+    expect(buttonIn(rowOf(none)).getAttribute("aria-label")).toBe("Go to line 2");
+  });
+});
+
+describe("an opener's bracket", () => {
+  it.each([
+    ["typescript", 1, "{", "function f(a: string, b: string) "],
+    ["typescript", 2, "{", "  if ( a && b ) "],
+    [
+      "typescript",
+      13,
+      "{",
+      '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, // why y = "<i>", ) => ',
+    ],
+    ["typescript", 20, "{", '\tif (名 === "𝒳") '],
+    ["crlf", 1, "{", "if ( a ) "],
+    ["oneLine", 1, "{", "if (aaa && b) "],
+    ["tsx", 2, "<Menu.Item", "  "],
+  ] as const)("is one element: %s, line %i", (name, line, bracket, before) => {
+    const { html } = contentAt(name, line);
+    expect(bracketsIn(html)).toEqual([bracket]);
+    expect(decodeHtmlText(html.slice(0, html.indexOf("<span data-pin-bracket")))).toBe(before);
+  });
+
+  it("is not there without marks, or when its line is missing", () => {
+    expect(bracketsIn(contentAt("python", 6).html)).toEqual([]);
+    const { blocks, lines } = SOURCES.typescript;
+    const { html } = pinRowContent(pinned(1), blocks, lines.slice(0, 4), null);
+    expect(decodeHtmlText(html)).toBe("  if ( a && b");
+    expect(bracketsIn(html)).toEqual([]);
+  });
+});
+
+describe("what an else is the alternative to", () => {
+  it("lists the branches before it in order, those that are no blocks too", () => {
+    expect(contentAt("typescript", 10).elseOf).toBe(
+      'if (a && b), else if (a === "<i>&"), else if (b)',
+    );
+    expect(contentAt("typescript", 8).elseOf).toBe('if (a && b), else if (a === "<i>&")');
+    expect(contentAt("typescript", 2).elseOf).toBeNull();
+  });
+
+  it("reads as written in Python", () => {
+    expect(contentAt("python", 2).elseOf).toBe("if a");
+    expect(contentAt("python", 6).elseOf).toBe("if a, elif b == {}, elif c, elif d");
+  });
+
+  it("is left out when any branch on the way can't be trusted", () => {
+    const { blocks } = SOURCES.cut;
+    expect(blocks.map(({ elseCut }) => elseCut)).toEqual([true, undefined]);
+    expect(contentAt("cut", 5).elseOf).toBeNull();
+    expect(contentAt("cut", 7).elseOf).toBeNull();
+  });
+
+  it("is left out when the text of a branch is missing", () => {
+    const { blocks, lines } = SOURCES.typescript;
+    const some = without(lines, 4);
+    expect(pinRowContent(pinned(3), blocks, some, null).elseOf).toBeNull();
+  });
+});
+
+describe("a pinned row", () => {
+  it("has one button, named after the line it goes to", () => {
+    const button = buttonIn(rowOf(contentAt("typescript", 2)));
+    expect(button.type).toBe("button");
+    expect(button.title).toBe("if (a && b) {");
+    expect(button.getAttribute("aria-label")).toBe("Go to line 2: if (a && b) {");
+  });
+
+  it("shows the conditions after an else, and names them", () => {
+    const tr = rowOf(contentAt("typescript", 10));
+    expect(textOf(tr, "code")).toBe("  } else {");
+    expect(textOf(tr, "else")).toBe('if (a && b), else if (a === "<i>&"), else if (b)');
+    expect(buttonIn(tr).getAttribute("aria-label")).toBe(
+      'Go to line 10: } else { if (a && b), else if (a === "<i>&"), else if (b)',
+    );
+    expect(textOf(rowOf(contentAt("typescript", 2)), "else")).toBe("");
+  });
+
+  it("says beside its number where levels were left out", () => {
+    const guttersOf = (omittedBefore: boolean, columns: PinColumns) =>
+      cellsOf(rowOf(contentAt("typescript", 2, { omittedBefore }), columns), "gutter").map(
+        (cell) => cell.textContent,
+      );
+    expect(guttersOf(true, UNIFIED)).toEqual(["", "⋯2"]);
+    expect(guttersOf(true, SPLIT)).toEqual(["", "⋯2"]);
+    expect(guttersOf(false, UNIFIED)).toEqual(["", "2"]);
+  });
+
+  it("never makes markup of the source", () => {
+    const tr = rowOf(contentAt("typescript", 13));
+    expect(textOf(tr, "code")).toContain('y = "<i>"');
+    expect(tr.querySelector("i")).toBeNull();
+    expect(rowOf(contentAt("typescript", 10)).querySelector("i")).toBeNull();
+  });
+
+  it("is no diff row to anything that looks for one", () => {
+    for (const columns of [UNIFIED, SPLIT, { ...SPLIT, blame: true }]) {
+      const tr = rowOf(contentAt("typescript", 2, { omittedBefore: true, tint: "add" }), columns);
+      const names = [tr, ...tr.querySelectorAll("*")].flatMap((el) => el.getAttributeNames());
+      const own = names.filter((name) => name.startsWith("data-"));
+      expect(own).toContain("data-pin-row");
+      expect(own.filter((name) => !name.startsWith("data-pin-"))).toEqual([]);
+      // The widths of the diff's own code are measured by these.
+      expect(tr.querySelector("td[class]")).toBeNull();
+    }
+  });
+
+  it("says on every cell of its side where a click goes, and its tint", () => {
+    const tr = rowOf(contentAt("typescript", 2, { side: "LEFT", tint: "del" }));
+    const cells = [...tr.children].map((cell) => [
+      cell.getAttribute("data-pin-side"),
+      cell.getAttribute("data-pin-line"),
+      cell.getAttribute("data-pin-tint"),
+    ]);
+    expect(cells).toEqual(Array.from({ length: 4 }, () => ["LEFT", "2", "del"]));
+    expect(textOf(tr, "marker")).toBe("−");
+  });
+
+  it("has its number in its side's gutter", () => {
+    const numbersOf = (side: Side, columns: PinColumns) =>
+      cellsOf(rowOf(contentAt("typescript", 2, { side }), columns), "gutter").map(
+        (cell) => cell.textContent,
+      );
+    expect(numbersOf("LEFT", UNIFIED)).toEqual(["2", ""]);
+    expect(numbersOf("RIGHT", UNIFIED)).toEqual(["", "2"]);
+    expect(numbersOf("LEFT", SPLIT)).toEqual(["2", ""]);
+    expect(numbersOf("RIGHT", SPLIT)).toEqual(["", "2"]);
+    expect(numbersOf("LEFT", { ...UNIFIED, view: "one-column" })).toEqual(["2"]);
+    expect(numbersOf("RIGHT", { ...UNIFIED, view: "one-column" })).toEqual(["2"]);
+  });
+
+  it("fills one side of a split row, and leaves the other alone", () => {
+    const tr = rowOf(contentAt("typescript", 2, { side: "LEFT" }), SPLIT);
+    const sides = () => [...tr.children].map((cell) => cell.getAttribute("data-pin-side"));
+    expect(sides()).toEqual(["LEFT", "LEFT", null, null, null]);
+    expect(textOf(tr, "marker")).toBe("");
+    const button = buttonIn(tr);
+    fillPinRow(tr, contentAt("typescript", 10, { side: "RIGHT" }), SPLIT);
+    expect(sides()).toEqual(["LEFT", "LEFT", null, "RIGHT", "RIGHT"]);
+    const [left, right] = tr.querySelectorAll("button");
+    expect(left).toBe(button);
+    expect(left!.title).toBe("if (a && b) {");
+    expect(right!.title).toContain("} else {");
+  });
+});
+
+describe("a pinned row's cells", () => {
+  const KINDS = new Map([
+    ["200px", "blame"],
+    ["56px", "gutter"],
+    ["16px", "lane"],
+  ]);
+  const columnsOf = (colgroup: ReactElement): string[] => {
+    const table = document.createElement("table");
+    table.innerHTML = renderToStaticMarkup(colgroup);
+    return [...table.querySelectorAll("col")].map((col) => KINDS.get(col.style.width) ?? "code");
+  };
+
+  for (const blame of [false, true]) {
+    for (const moveLane of [false, true]) {
+      it.each([
+        ["unified", createElement(UnifiedColgroup, { blameOpen: blame, oneSided: null, moveLane })],
+        [
+          "one-column",
+          createElement(UnifiedColgroup, { blameOpen: blame, oneSided: "added", moveLane }),
+        ],
+        [
+          "split",
+          createElement(SplitColgroup, {
+            ratio: 50,
+            tableWidthPx: 1000,
+            blameOpen: blame,
+            moveLane,
+          }),
+        ],
+      ] as const)(`are the diff's columns: %s, blame ${blame}, lane ${moveLane}`, (view, group) => {
+        const tr = rowOf(contentAt("typescript", 2), { view, blame, moveLane });
+        const kinds = [...tr.children].map((cell) => cell.getAttribute("data-pin-cell"));
+        expect(kinds).toEqual(columnsOf(group));
+      });
+    }
+  }
+});
+
+describe("refilling a pinned row", () => {
+  const changesOf = (tr: HTMLTableRowElement, change: () => void): MutationRecord[] => {
+    const observer = new MutationObserver(() => {});
+    observer.observe(tr, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    change();
+    const records = observer.takeRecords();
+    observer.disconnect();
+    return records;
+  };
+
+  it("writes nothing when nothing changed", () => {
+    const tr = rowOf(contentAt("typescript", 10));
+    const again = contentAt("typescript", 10);
+    expect(changesOf(tr, () => fillPinRow(tr, again, { ...UNIFIED }))).toEqual([]);
+  });
+
+  it("writes only what changed", () => {
+    const tr = rowOf(contentAt("typescript", 10));
+    const omitted = contentAt("typescript", 10, { omittedBefore: true });
+    const records = changesOf(tr, () => fillPinRow(tr, omitted, UNIFIED));
+    expect(records).toHaveLength(1);
+    expect(tr.textContent).toContain("⋯");
+  });
+
+  it.each([UNIFIED, SPLIT, { ...UNIFIED, view: "one-column" as const }])(
+    "keeps its elements, and is as a new one: $view",
+    (columns) => {
+      const contents = [
+        contentAt("typescript", 10, { tint: "add", omittedBefore: true }),
+        // The same line, in another version of the file.
+        { ...contentAt("typescript", 10), elseOf: "if (z)" },
+        { ...contentAt("typescript", 10), fullText: "else {", elseOf: "if (z)" },
+        contentAt("typescript", 2),
+        contentAt("typescript", 13, { tint: "add" }),
+        // Another side's only where a row has no sides of its own.
+        ...(columns.view === "split"
+          ? []
+          : [contentAt("typescript", 10, { side: "LEFT", tint: "del", omittedBefore: true })]),
+        contentAt("python", 6),
+      ];
+      const tr = rowOf(contents[0]!, columns);
+      const cells = [...tr.children];
+      const button = buttonIn(tr);
+      for (const content of contents) {
+        fillPinRow(tr, content, columns);
+        expect(tr.outerHTML).toBe(rowOf(content, columns).outerHTML);
+      }
+      expect([...tr.children]).toEqual(cells);
+      expect(buttonIn(tr)).toBe(button);
+    },
+  );
+
+  it("has other cells for other columns", () => {
+    const content = contentAt("typescript", 2);
+    const tr = rowOf(content, SPLIT);
+    for (const columns of [
+      UNIFIED,
+      { ...UNIFIED, moveLane: false },
+      { ...UNIFIED, moveLane: false, blame: true },
+      SPLIT,
+    ]) {
+      fillPinRow(tr, content, columns);
+      expect(tr.outerHTML).toBe(rowOf(content, columns).outerHTML);
+    }
+  });
+});
