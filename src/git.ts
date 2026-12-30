@@ -51,6 +51,7 @@ import { createCache, createDisposerScope, type Cache, type DisposerScope } from
 import { cacheDir } from "./hostStorage.ts";
 import { defaultSshHostOf, isGitUrl, parseRepoUrl } from "./repoResolve.ts";
 import { canonicalPath } from "./canonicalPath.ts";
+import { mapBounded } from "./mapBounded.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
 const execFileAsync = promisify(execFile);
@@ -405,6 +406,14 @@ export const gitEnv = (): NodeJS.ProcessEnv => ({
   LANGUAGE: "",
 });
 
+/** Git said more than purr reads of one run, and would again. */
+class OutputTooLargeError extends Error {
+  constructor(args: readonly string[]) {
+    super(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`);
+    this.name = "OutputTooLargeError";
+  }
+}
+
 /**
  * One git run: its exit status and raw output, without blocking the event
  * loop. Settles on the child's `close` (every pipe drained), never `exit`.
@@ -468,7 +477,7 @@ export const gitRaw = (
     stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BUFFER) {
-        stop(new Error(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`));
+        stop(new OutputTooLargeError(args));
         return;
       }
       out.push(chunk);
@@ -673,17 +682,21 @@ export const hasObject = async (oid: string, dir?: string): Promise<boolean> => 
  * other way: a git failure answers "all of them", so the caller treats every
  * one as gone rather than present.
  */
-export const missingObjects = async (
+export const missingObjects = async (oids: readonly string[], dir?: string): Promise<Set<string>> =>
+  (await missingObjectsChecked(oids, dir)) ?? new Set(oids);
+
+/** `missingObjects`, or null when git did not say. */
+export const missingObjectsChecked = async (
   oids: readonly string[],
   dir?: string,
-): Promise<Set<string>> => {
+): Promise<Set<string> | null> => {
   if (oids.length === 0) return new Set();
   try {
     const r = await runGit(
       inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
       `${oids.join("\n")}\n`,
     );
-    if (r.status !== 0) return new Set(oids);
+    if (r.status !== 0) return null;
     const missing = new Set<string>();
     for (const line of r.stdout.split("\n")) {
       const m = /^(\S+) missing$/.exec(line);
@@ -691,7 +704,7 @@ export const missingObjects = async (
     }
     return missing;
   } catch {
-    return new Set(oids);
+    return null;
   }
 };
 
@@ -2234,6 +2247,18 @@ export async function fetchPullRequest(
   return local;
 }
 
+/** `mergeBaseOf` where null says that there is none; rejects when git did not say. */
+export const mergeBaseChecked = async (
+  a: string,
+  b: string,
+  dir?: string,
+): Promise<string | null> => {
+  const { status, stdout, stderr } = await runGit(inDir(dir, ["merge-base", a, b]));
+  if (status === 0) return stdout.trim();
+  if (status === 1 && stderr === "") return null;
+  throw new Error(`git merge-base failed for ${a} and ${b}`);
+};
+
 /**
  * The best common ancestor of two revs, or null when either is unknown
  * locally (the force-push case: the reviewed commit's object may be gone) or
@@ -2360,8 +2385,9 @@ export const patchIds = async (
       if (pid && oid) out.set(oid, pid);
     }
     return out;
-  } catch {
-    return null;
+  } catch (error) {
+    // Asked again it would be too large again: its commits have none.
+    return error instanceof OutputTooLargeError ? new Map() : null;
   }
 };
 
@@ -2425,20 +2451,22 @@ const BLOB_OID_RE = /^[0-9a-f]{40}$/;
  * every caller passes paths from git output or requireKnownPath.
  */
 export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> =>
-  (await lsTreeBlob(rev, path, dir, false))?.oid ?? ABSENT_BLOB;
+  (await blobAtChecked(rev, path, dir)) ?? ABSENT_BLOB;
 
-/**
- * `path`'s blob at `rev` by one `ls-tree` (`blobAt`'s rules), with its size
- * when `long` (`ls-tree -l` prints it, so the size costs no other git): null
- * when absent or not a blob.
- */
-const lsTreeBlob = async (
+/** `blobAt`, or null when git did not say. */
+const blobAtChecked = async (rev: string, path: string, dir?: string): Promise<string | null> => {
+  const entries = await lsTree(rev, path, dir, false);
+  return entries === null ? null : (lsTreeBlob(entries, path, false)?.oid ?? ABSENT_BLOB);
+};
+
+/** What `ls-tree` says of `path` at `rev`, nothing for one that is not there; null when it fails. */
+const lsTree = (
   rev: string,
   path: string,
   dir: string | undefined,
   long: boolean,
-): Promise<{ oid: string; size: number } | null> => {
-  const result = await gitOrNull(
+): Promise<string | null> =>
+  gitOrNull(
     ...inDir(
       dir,
       gitArgv({
@@ -2448,7 +2476,17 @@ const lsTreeBlob = async (
       }),
     ),
   );
-  if (!result) return null;
+
+/**
+ * `path`'s blob at `rev` by one `ls-tree` (`blobAt`'s rules), with its size
+ * when `long` (`ls-tree -l` prints it, so the size costs no other git): null
+ * when absent or not a blob.
+ */
+const lsTreeBlob = (
+  result: string,
+  path: string,
+  long: boolean,
+): { oid: string; size: number } | null => {
   const entries = result.split("\0");
   if (entries.length !== 2 || entries[1] !== "") return null;
   const entry = entries[0]!;
@@ -2531,10 +2569,11 @@ export const blobsAtChecked = async (
       singlePaths.length === 0
         ? Promise.resolve({})
         : (async () => {
-            const entries = await Promise.all(
-              singlePaths.map(async (path) => [path, await blobAt(rev, path, dir)] as const),
+            const blobs = await mapBounded(singlePaths, 8, (path) => blobAtChecked(rev, path, dir));
+            if (blobs.includes(null)) return null;
+            return Object.fromEntries(
+              singlePaths.map((path, nth) => [path, blobs[nth] ?? ABSENT_BLOB]),
             );
-            return Object.fromEntries(entries);
           })();
 
     const [batchMap, singleMap] = await Promise.all([batchPromise, singlePromise]);
@@ -3222,12 +3261,20 @@ export const lineMapBlobs = async (
   toBlob: string,
   dir?: string,
   forcedText = false,
-): Promise<LineMapPayload> => {
+): Promise<LineMapPayload> =>
+  (await lineMapBlobsChecked(fromBlob, toBlob, dir, forcedText)) ?? { status: "absent", hunks: [] };
+
+/** `lineMapBlobs`, or null when git failed: that says nothing of the lines. */
+export const lineMapBlobsChecked = async (
+  fromBlob: string,
+  toBlob: string,
+  dir?: string,
+  forcedText = false,
+): Promise<LineMapPayload | null> => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text =
-    (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
-  return lineMapFromBlobDiff(text, forcedText);
+  const text = await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)));
+  return text === null ? null : lineMapFromBlobDiff(text, forcedText);
 };
 
 /** `lineMapBlobs` that rejects when git cannot tell, and fetches nothing (`walkText`). */
@@ -3267,9 +3314,16 @@ export const lineMap = async (
  * answers false there and a NUL-bearing blob stays `absent` — failing closed.
  */
 export const diffAttrForcesText = async (path: string, dir?: string): Promise<boolean> =>
-  (await gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path])))
-    ?.trim()
-    .endsWith(": diff: set") ?? false;
+  (await diffAttrForcesTextChecked(path, dir)) ?? false;
+
+/** `diffAttrForcesText`, or null when git did not say. */
+export const diffAttrForcesTextChecked = async (
+  path: string,
+  dir?: string,
+): Promise<boolean | null> => {
+  const said = await gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path]));
+  return said === null ? null : said.trim().endsWith(": diff: set");
+};
 
 const NETWORK_ERROR_PATTERNS = [
   "error connecting to",
@@ -3526,7 +3580,8 @@ export const viewableBlobAt = async (
   path: string,
   dir?: string,
 ): Promise<{ oid: string; size: number; tooLarge: boolean } | null> => {
-  const blob = await lsTreeBlob(rev, path, dir, true);
+  const entries = await lsTree(rev, path, dir, true);
+  const blob = entries === null ? null : lsTreeBlob(entries, path, true);
   return blob && { ...blob, tooLarge: blob.size > MAX_BLOB_VIEW_BYTES };
 };
 

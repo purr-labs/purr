@@ -145,8 +145,8 @@ export const scopeTally = (
 /**
  * Coverage from the review records (marks, acks) alone, and in All changes
  * the signal's standing lines (`signal`, null elsewhere). `cacheable` is
- * false when the scope diff behind it was not cached (a failed lookup), so
- * the answer is recomputed rather than kept.
+ * false when a lookup behind it failed, so the answer is recomputed rather
+ * than kept.
  */
 const recordCoverage = async (
   session: Session,
@@ -168,7 +168,8 @@ const recordCoverage = async (
   const revs = await marks.scopeRevs(session, scope);
   const { files, cached } = await marks.scopeDiffLoad(session, revs, mode);
   const claimed = claimedPaths(files);
-  const projected = markList.length > 0 ? await marks.projectMarks(session, scope, mode) : null;
+  const projection =
+    markList.length > 0 ? await marks.projectMarksLoad(session, scope, mode) : null;
   let inc: Incarnations | null = null;
 
   for (const file of files) {
@@ -202,7 +203,7 @@ const recordCoverage = async (
       });
       continue;
     }
-    const cov = projected?.get(path);
+    const cov = projection?.files.get(path);
     const covered = (cov?.newLines.size ?? 0) + (cov?.oldLines.size ?? 0);
     const total = file.additions + file.deletions;
     out.set(path, {
@@ -214,7 +215,7 @@ const recordCoverage = async (
       ...(renamed ? { renamed: true } : {}),
     });
   }
-  return { result: out, cacheable: cached };
+  return { result: out, cacheable: cached && projection?.isWhole !== false };
 };
 
 /** Whether some ack reviews a line-less file: an equal ChangeIdentity on the same file. */

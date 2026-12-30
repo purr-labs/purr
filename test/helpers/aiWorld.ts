@@ -80,6 +80,11 @@ let starts = 0;
 /** A start id no other call used. */
 export const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
+/** No conversation has anything that another could begin with. */
+export const carried: FeatureContext["carried"] = async () => {
+  throw new Error("Nothing is carried over here");
+};
+
 /** For places that are of the conversation's own versions. */
 export const find: FeatureContext["find"] = async (places) => places.map((place) => ({ place }));
 
@@ -158,7 +163,7 @@ export const world = (
     // Its own: the same question of the same view would join the one being answered.
     view: { snapshotId: "snapshot", resolution: `resolution-${String(starts)}`, scope: null },
     open: async () => repo.dir,
-    prepare: async () => ({ repo, title: "Two is 2", description: "", find }),
+    prepare: async () => ({ repo, title: "Two is 2", description: "", find, carried }),
     ...changes,
   });
   const choose = (answerer: AiAnswerer): void => {

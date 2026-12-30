@@ -43,6 +43,7 @@ export const makeWalkthrough = (
   over: Partial<Walkthrough> = {},
 ): Walkthrough => ({
   conversation: "c1",
+  id: "c1",
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
   parts,
   last: [],

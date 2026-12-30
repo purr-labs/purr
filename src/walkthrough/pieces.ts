@@ -246,6 +246,24 @@ export interface Shown {
   hasCutLine: boolean;
 }
 
+/**
+ * `piece` without the changed lines that a stop has: one that is there now is a line around the
+ * others, and one that is gone is not there.
+ */
+const withFreeRows = (taken: Taken, { rows, ...piece }: Piece): Piece => {
+  const file = taken.get(piece.path);
+  return {
+    ...piece,
+    rows: rows.flatMap((row) => {
+      if (row.type === "context") return [row];
+      const isAdded = row.type === "add";
+      const line = isAdded ? row.newNumber : row.oldNumber;
+      if (line === null || file?.[isAdded ? "after" : "before"].get(line) === null) return [row];
+      return isAdded ? [{ ...row, type: "context" as const }] : [];
+    }),
+  };
+};
+
 /** The pieces to place that have a line no stop has, as many as there is room for. */
 export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
   const shown: string[] = [];
@@ -253,7 +271,8 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
   let room = MAX_DIFF_CHARS;
   let last: string | null = null;
   let hasCutLine = false;
-  for (const piece of unplacedIn(change, taken)) {
+  for (const whole of unplacedIn(change, taken)) {
+    const piece = withFreeRows(taken, whole);
     const file = change.byPath.get(piece.path);
     const lines =
       leastChars(piece) > room

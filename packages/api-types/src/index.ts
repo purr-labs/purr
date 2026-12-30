@@ -6139,8 +6139,10 @@ export interface WalkPart {
  * without lines, is in one stop.
  */
 export interface Walkthrough {
-  /** The conversation it was written in. */
+  /** The conversation it was written in, or since a push, what is new was. */
   conversation: string;
+  /** The conversation it began in: its name for as long as it is written on. */
+  id: string;
   /** More of it is being written: what is Unplaced now can still get a stop. */
   isWriting?: true;
   /** The versions its lines are of. */
@@ -6156,7 +6158,7 @@ export interface Walkthrough {
 
 /**
  * `GET ai/walkthrough?scope=&ws=&of=`: the walkthrough last asked for that has something to show, or
- * the one of the conversation `of`, for as long as that is there.
+ * the one whose `id` is `of`, for as long as that is there.
  */
 export interface WalkthroughPayload {
   /** The versions of the view. */

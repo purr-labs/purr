@@ -6,7 +6,15 @@
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type {
   FileAck,
@@ -20,7 +28,7 @@ import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
 import { initRepo, startPrServer } from "./prServer.ts";
 import type { FakeGh } from "./fakeGitHubEngine.ts";
 
-export type FileWrite = string | null | { chmod: "+x" | "-x" };
+export type FileWrite = string | null | { chmod: "+x" | "-x" } | { link: string };
 export type Commit = Record<string, FileWrite>;
 
 const git = (root: string, ...args: string[]): string =>
@@ -34,9 +42,12 @@ export const commitTree = (root: string, files: Commit, message: string): string
       git(root, "rm", "-q", path);
       continue;
     }
-    if (typeof w === "string") {
+    if (typeof w === "string" || "link" in w) {
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, w);
+      // Else a link would be written through.
+      if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(file);
+      if (typeof w === "string") writeFileSync(file, w);
+      else symlinkSync(w.link, file);
     } else {
       chmodSync(file, w.chmod === "+x" ? 0o755 : 0o644);
     }

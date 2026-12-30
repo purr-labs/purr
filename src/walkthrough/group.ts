@@ -74,15 +74,24 @@ export const placesOf = (taken: Taken, editsAt: EditsAt, claim: Claim): Edit[] =
   return asked.filter((edit) => compareEdit(edit, swaps) === claim.kind);
 };
 
-/** `files` with the lines of `places` and how many they are, without those that have none. */
+/** The lines that `places` have of each file; null for none. */
+export const linesAt = (places: readonly Edit[]): ((path: string) => WalkLines | null) => {
+  const byPath = Map.groupBy(places, ({ path }) => path);
+  return (path) => {
+    const its = byPath.get(path);
+    return its ? linesOf(its) : null;
+  };
+};
+
+/** `files` with the lines of `places`, without those that have none. */
 export const filesWith = (
   files: readonly ClaimedFile[],
   places: readonly Edit[],
 ): ClaimedFile[] => {
-  const byPath = Map.groupBy(places, ({ path }) => path);
+  const linesIn = linesAt(places);
   return files.flatMap((file) => {
-    const its = byPath.get(file.path);
-    return its ? [{ ...file, lines: linesOf(its), places: its.length }] : [];
+    const lines = linesIn(file.path);
+    return lines ? [{ ...file, lines }] : [];
   });
 };
 

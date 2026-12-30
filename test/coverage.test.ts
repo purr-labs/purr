@@ -5,7 +5,14 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { coverageCounts, scopeCoverage, type FileCoverage } from "../src/coverage.ts";
-import { mapLine, mapRange, projectMarks, scopeDiffFiles, scopeKeyOf } from "../src/marks.ts";
+import {
+  mapLine,
+  mapLines,
+  mapRange,
+  projectMarks,
+  scopeDiffFiles,
+  scopeKeyOf,
+} from "../src/marks.ts";
 import { blobAt, commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { flakyCatFile } from "./helpers/flakyGit.ts";
 import { load, type ReviewState } from "../src/state.ts";
@@ -178,6 +185,11 @@ void test("mapRange walks hunks once and matches mapLine per line", () => {
     .map((l) => mapLine(hunks, l))
     .filter((l): l is number => l !== null);
   assert.deepEqual(mapRange(hunks, [1, 8]), expected);
+  // Also when it is asked of a few lines.
+  for (const lines of [[1, 2, 3, 4, 5, 6, 7, 8], [3, 7], [6], [8]]) {
+    const each = new Map(lines.map((line) => [line, mapLine(hunks, line)]));
+    assert.deepEqual(mapLines(hunks, lines), each);
+  }
 });
 
 void test("scopeCoverage is cached until a record array is replaced", async (t) => {

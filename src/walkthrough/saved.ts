@@ -5,7 +5,7 @@
 // picture that cannot be drawn.
 import type { LineRange, NameSwap, WalkDrawing, WalkPicture, WalkPlace } from "@purr/api-types";
 import { z } from "zod";
-import type { ResultRecord } from "../ai/tools/tool.ts";
+import { CARRIED, isCarried, type ResultRecord } from "../ai/tools/tool.ts";
 import type { Claim } from "./claims.ts";
 import type { PartSaid } from "./layout.ts";
 import { MOST, shapeProblems } from "./pictures.ts";
@@ -46,6 +46,9 @@ export interface SavedStops {
   stops: SavedStop[];
 }
 
+/** Only of what was carried over a push. */
+const isOld = z.literal(true).optional();
+
 const savedStop: z.ZodType<SavedStop> = z.object({
   title: words,
   kind: z.enum(["story", "same", "near"]),
@@ -57,9 +60,10 @@ const savedStop: z.ZodType<SavedStop> = z.object({
         /** None for a file that changed without lines. */
         lines: z.object({ before: z.array(range), after: z.array(range) }),
         look: place.optional(),
-        sentence: z.object({ say: words, at: place }).optional(),
-        check: z.object({ ask: words, at: place }).optional(),
+        sentence: z.object({ say: words, at: place, isOld }).optional(),
+        check: z.object({ ask: words, at: place, isOld }).optional(),
         test: z.object({ change: place, asserted: place }).optional(),
+        hasOnlyLines: z.literal(true).optional(),
       }),
     )
     .min(1),
@@ -80,6 +84,7 @@ const mark = z.object({
   tone: z.enum(["good", "bad"]).optional(),
   at,
   isOutside: z.literal(true).optional(),
+  isOld,
 });
 const time = z.number().min(0).max(MOST.time);
 const boxId = words.max(MOST.text.id);
@@ -132,20 +137,66 @@ export interface SavedPicture {
   drawing: WalkDrawing;
 }
 
+/**
+ * A walkthrough as it stood after a push, which another one begins with: `SavedWalk`, with the ids
+ * that its stops and pictures had.
+ */
+const carried: z.ZodType<CarriedWalk> = z.object({
+  began: words,
+  claims: z.array(savedStop.and(z.object({ id: words, part }))),
+  parts: z.array(
+    z.object({
+      part,
+      title: words.nullable(),
+      problem: z.string(),
+      pictures: z.array(z.object({ id: words, name: words, drawing })),
+    }),
+  ),
+});
+
 const savedPicture: z.ZodType<SavedPicture> = z.object({ part, name: words, drawing });
 
-/** Each type of result with its data, as the model's tools save it (`defineResult`). */
+/** Each type of result with its data, as the model's tools save it (`defineResult`), or purr. */
 export const SAVED = {
   add_part: { version: 1, data: savedPart },
   add_stop: { version: 1, data: savedStops },
   add_picture: { version: 1, data: savedPicture },
+  [CARRIED]: { version: 1, data: carried },
 } as const;
+
+/** Of a walkthrough whose `Before` is unreadable. */
+export const MADE_BY_ANOTHER =
+  "Another version of purr went on with this walkthrough, and this one cannot read it";
 
 /** What was saved, without what does not parse. */
 export interface SavedWalk {
   claims: Claim[];
   parts: PartSaid[];
 }
+
+export interface CarriedWalk extends SavedWalk {
+  /** The conversation it began in, before every push. */
+  began: string;
+}
+
+/** What of an earlier walkthrough a conversation with these `results` begins with, or nothing. */
+export type Before =
+  | { kind: "none" }
+  | { kind: "read"; walk: CarriedWalk }
+  | { kind: "unreadable" };
+
+/**
+ * What stands for all the stops there were before `results`. When another purr wrote it in a way
+ * this one does not read, nothing can be said of who has which line, so `savedIn` is of no use.
+ */
+export const beforeIn = (results: readonly ResultRecord[]): Before => {
+  const record = results.find(isCarried);
+  if (record === undefined) return { kind: "none" };
+  const { data: walk } = carried.safeParse(record.data);
+  return walk === undefined || record.version !== SAVED[CARRIED].version
+    ? { kind: "unreadable" }
+    : { kind: "read", walk };
+};
 
 /**
  * What `results` say, those of a whole conversation in their order. A stop or picture is named
@@ -170,6 +221,14 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
       const { part: of, name, drawing: drawn } = picture;
       const its = pictures.get(of) ?? new Map<string, WalkPicture>();
       pictures.set(of, its.set(name, { id: its.get(name)?.id ?? id, name, drawing: drawn }));
+    } else if (type === CARRIED) {
+      const walk = read(SAVED[CARRIED]);
+      if (walk === undefined) continue;
+      claims.push(...walk.claims);
+      for (const { part: of, title, problem, pictures: its } of walk.parts) {
+        if (title !== null) titled.set(of, { part: of, title, problem });
+        pictures.set(of, new Map(its.map((picture) => [picture.name, picture])));
+      }
     }
   }
   const parts = [...new Set([...titled.keys(), ...pictures.keys()])].map((number) => ({

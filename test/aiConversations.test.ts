@@ -22,11 +22,12 @@ import { AiRefusedError } from "../src/ai/refusal.ts";
 import { BadRequest } from "../src/scope.ts";
 import type { RepoSides } from "../src/ai/tools/repo.ts";
 import { SHUTDOWN_GRACE_MS } from "../src/launch.ts";
-import { answered, defineTool, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
+import { answered, CARRIED, defineTool, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import {
   ownerOf,
   by,
   newStart,
+  carried,
   find,
   closing,
   world,
@@ -80,6 +81,7 @@ void test("a tool answers no more at once than the model is shown", async (t) =>
     title: "Two is 2",
     description: "",
     find,
+    carried,
   });
   for (const answerBytes of [undefined, 10_000]) {
     ai.provider.answerBytes = answerBytes;
@@ -398,7 +400,7 @@ void test("a start in preparation, or whose conversation is kept, is never forgo
   const slow = request({
     prepare: async () => {
       await ready.promise;
-      return { repo, title: "", description: "", find };
+      return { repo, title: "", description: "", find, carried };
     },
   });
   const pending = conversations.start(slow);
@@ -501,7 +503,7 @@ void test("nothing is sent once the owner went while the start was prepared", as
   const leaving = request({
     prepare: async () => {
       owner.standing = false;
-      return { repo, title: "", description: "", find };
+      return { repo, title: "", description: "", find, carried };
     },
   });
   await assert.rejects(conversations.start(leaving), refusal("ai-interrupted"));
@@ -1619,7 +1621,7 @@ void test("a conversation whose revision is gone says so and ends, its transcrip
   ]);
   const gone = { ...repo, after: "1".repeat(40) };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: gone, title: "", description: "", find }) }),
+    request({ prepare: async () => ({ repo: gone, title: "", description: "", find, carried }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -1975,6 +1977,87 @@ void test("an answer makes room as it grows, and stops when there is none left t
   assert.equal(outcomeOf(watched.records), "limit");
 });
 
+/** A feature whose conversations begin with what an earlier one saved, `chars` long. */
+const goesOn = (chars: number, isLast = (): boolean => true) => {
+  const data = { note: "n".repeat(chars) };
+  const record = {
+    seq: 1,
+    kind: "result",
+    id: "carried-3",
+    type: CARRIED,
+    version: 1,
+    data,
+  } as const;
+  return {
+    carried: async () => ({ record, isLast }),
+    feature: defineFeature({
+      id: "goes-on",
+      subject: z.null(),
+      begin: async ({ carried: from }) => ({
+        instructions: "Go on.",
+        prompt: "What there is, in short.",
+        carried: await from("earlier"),
+      }),
+      unwatched: "runs-on",
+    }),
+  };
+};
+
+void test("what a conversation begins with is held, and is no part of what it may add", async (t) => {
+  const { carried: from, feature } = goesOn(2000);
+  const options = { features: [feature], ceilings: { chars: 1000, totalChars: 4000 } };
+  const { ai, conversations, dir, owner, repo, request } = world(t, [hello], options);
+  const prepare = async () => ({ repo, title: "", description: "", find, carried: from });
+  const asking = { feature: "goes-on", subject: null, prepare };
+  const first = await conversations.start(request(asking));
+  await watch(conversations, owner, first).ended;
+  assert.equal(conversations.read(owner, first.conversation).turns[0]?.records[0]?.kind, "result");
+
+  // A model that starts again is not told that it said this.
+  await conversations.close();
+  const later = world(t, [hello], { ...options, after: { repo, dir } });
+  await watch(later.conversations, later.owner, await later.askMore(first.conversation)).ended;
+  const [said, ...others] = later.ai.opened.at(-1)?.said ?? [];
+  assert.deepEqual([said?.answer, others], ["Hello.", []]);
+  assert.match(said?.prompt ?? "", /What there is, in short/);
+
+  // Two of them are more than all may hold together, and one that is too big is refused.
+  const second = await later.conversations.start(later.request(asking));
+  await watch(later.conversations, later.owner, second).ended;
+  assert.deepEqual(inMemory(later.conversations, later.owner), [second.conversation]);
+  const big = goesOn(5000);
+  const small = world(t, [hello], { ...options, features: [big.feature] });
+  await assert.rejects(
+    small.conversations.start(
+      small.request({
+        ...asking,
+        prepare: async () => ({ ...(await prepare()), carried: big.carried }),
+      }),
+    ),
+    refusal("ai-turn-limit"),
+  );
+  assert.equal(small.ai.prompts.length, 0);
+  assert.equal(ai.prompts.length, 1);
+});
+
+void test("a conversation does not begin with what is not the last any more", async (t) => {
+  let isLast = true;
+  const { carried: from, feature } = goesOn(10, () => isLast);
+  const { ai, conversations, repo, request } = world(t, [hello], { features: [feature] });
+  const found = async () => {
+    const answer = await from();
+    // Somebody else goes on with it while this one is prepared.
+    isLast = false;
+    return answer;
+  };
+  const prepare = async () => ({ repo, title: "", description: "", find, carried: found });
+  await assert.rejects(
+    conversations.start(request({ feature: "goes-on", subject: null, prepare })),
+    refusal("ai-view-changed"),
+  );
+  assert.equal(ai.prompts.length, 0);
+});
+
 void test("a question counts too: what it takes is freed before it is sent", async (t) => {
   const { ai, askMore, conversations, owner, request } = world(
     t,
@@ -2167,7 +2250,7 @@ void test("closing ends every turn and waits for the models, but not forever", a
     request({
       prepare: async () => {
         await late.promise;
-        return { repo, title: "", description: "", find };
+        return { repo, title: "", description: "", find, carried };
       },
     }),
   );
@@ -2339,7 +2422,7 @@ void test("an answer stays whole when the code it names cannot be looked up", as
   const lost = { ...repo, after: "1".repeat(40) };
   const logged = t.mock.method(console, "error", () => {});
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: lost, title: "", description: "", find }) }),
+    request({ prepare: async () => ({ repo: lost, title: "", description: "", find, carried }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -2389,7 +2472,7 @@ void test("a whole answer is not cut by its time limit while the code it names i
     },
   };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: slow, title: "", description: "", find }) }),
+    request({ prepare: async () => ({ repo: slow, title: "", description: "", find, carried }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -2466,7 +2549,7 @@ void test("what is prepared is of the scope that was found for it, once it was",
     unwatched: "runs-on",
   });
   const { conversations, owner, repo, request } = world(t, [hello], { features: [slow] });
-  const prepare = async () => ({ repo, title: "", description: "", find, scope: "full" });
+  const prepare = async () => ({ repo, title: "", description: "", find, carried, scope: "full" });
   const asked = request({ feature: "slow", subject: null, prepare });
   const started = conversations.start({ ...asked, view: { ...asked.view, scope: "short" } });
   await found.promise;

@@ -39,7 +39,12 @@ import {
   type ResolvedScope,
 } from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
-import { hasSomethingToShow, walkthroughFor } from "./walkthrough/service.ts";
+import {
+  carriedTo,
+  hasSomethingToShow,
+  walkthroughFor,
+  walkthroughIdOf,
+} from "./walkthrough/service.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -187,6 +192,25 @@ export const createChangeConversations = (
     };
   };
   /**
+   * The walkthrough to show of view `scope`: the one named `of`, as it was last gone on with, else
+   * the last used. One stays until another has something to show.
+   */
+  const walkthroughToShow = (
+    owner: ConversationOwner,
+    scope: string,
+    of: string | null,
+  ): AiConversation | null => {
+    let last: AiConversation | null = null;
+    for (const one of conversations.list(owner).toReversed()) {
+      if (one.feature !== WALKTHROUGH || !sameScope(one.scope, scope)) continue;
+      const conversation = conversations.read(owner, one.id);
+      if (!hasSomethingToShow(conversation)) continue;
+      if (of === null || walkthroughIdOf(conversation) === of) return conversation;
+      last ??= conversation;
+    }
+    return last;
+  };
+  /**
    * Starts a conversation on the view the page shows: the snapshot and the resolution it names
    * must be the ones served, unless this very start was already made (`AiStartBody.start`).
    */
@@ -235,6 +259,21 @@ export const createChangeConversations = (
               knownRevsOf(owner, session),
               enough,
             ),
+          carried: async (of) => {
+            const view = formatScope(scope.scope);
+            const before = conversations.read(owner, of);
+            if (before.feature !== WALKTHROUGH || !sameScope(before.scope, view)) {
+              throw new BadRequest("This is no walkthrough of what is on screen");
+            }
+            // Another window may have gone on with it already, or be asking it something.
+            const isLast = (): boolean =>
+              walkthroughToShow(owner, view, walkthroughIdOf(before))?.id === of &&
+              conversations.read(owner, of).turns.length === before.turns.length;
+            if (!isLast()) throw new AiRefusedError("ai-view-changed");
+            if (before.turns.at(-1)?.state === "running")
+              throw new AiRefusedError("ai-turn-running");
+            return { record: await carriedTo(session, scope, before), isLast };
+          },
         };
       },
     });
@@ -262,27 +301,7 @@ export const createChangeConversations = (
       },
     });
   };
-  /**
-   * The walkthrough to show of view `scope`: that of the conversation `of`, else the last used one
-   * with something to show. The one before stays until another has its first stop.
-   */
-  const walkthroughToShow = (
-    owner: ConversationOwner,
-    scope: string,
-    of: string | null,
-  ): AiConversation | null => {
-    const its = conversations
-      .list(owner)
-      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope))
-      .toReversed();
-    const held = its.filter(({ id }) => id === of);
-    for (const { id } of [...held, ...its]) {
-      const conversation = conversations.read(owner, id);
-      if (hasSomethingToShow(conversation)) return conversation;
-    }
-    return null;
-  };
-  /** That walkthrough, over the view shown. */
+  /** The walkthrough to show, over the view shown. */
   const readWalkthrough = async (
     owner: ConversationOwner,
     { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,

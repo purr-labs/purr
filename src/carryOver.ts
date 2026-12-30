@@ -211,6 +211,12 @@ export const placeFile = (
   files.find((f) => pathOf(f) === path) ??
   files.find((f) => f.status === "renamed" && f.oldPath === path);
 
+/** Where `path` is after `change`, what git says became of it: null once it is removed. */
+export const pathAfter = (change: git.FileChange | undefined, path: string): string | null => {
+  if (change?.status === "removed") return null;
+  return change?.status === "renamed" ? change.path : path;
+};
+
 /** The line keys of an inclusive `range` of `blob` (none for a null range). */
 const rangeKeys = (
   tag: "L" | "R",
@@ -234,6 +240,176 @@ interface Place {
 interface ViewDiffs {
   real: DiffFileInput[];
 }
+
+/** How the commits of the change were made again. */
+interface Rewrite {
+  /** The old chains' tips, newest first. */
+  oldTips: string[];
+  /** The tip of the old chain that each of its commits is in. */
+  tipOf: ReadonlyMap<string, string>;
+  oldParents: ReadonlyMap<string, readonly string[]>;
+  newParents: ReadonlyMap<string, readonly string[]>;
+  /** A revision's counterpart on the new chain, or null when it has none. */
+  mapRev: (rev: string) => string | null;
+  /** Whether `a` is `b` or an ancestor of it on the new chain (the base always is). */
+  reaches: (a: string, b: string) => boolean;
+  /** Old commits paired with a rewrite, and those left without one. */
+  matched: number;
+  unmatched: number;
+}
+
+/**
+ * Pairs the commits of the old chains that hold `revisions` with those of the change now (spec §3),
+ * `heads` being where such chains ended. Null when git cannot read the chain of now. A read of an
+ * old one that fails leaves its commits without a pair; with `onFailure`, that is told.
+ */
+const rewriteOf = async (
+  session: Session,
+  revisions: readonly string[],
+  heads: readonly string[],
+  onFailure: () => void = () => {},
+): Promise<Rewrite | null> => {
+  const { dir, base, head } = session;
+  const stranded = new Set(revisions);
+  /** What git said, or `instead`. */
+  const said = <T>(answer: T | null, instead: T): T => {
+    if (answer === null) onFailure();
+    return answer ?? instead;
+  };
+  const rawTips =
+    revisions.length > 0 ? await git.independentTips([...revisions, ...heads], dir) : [];
+  if (rawTips === null) return null;
+  // Newest head first (spec §3.1): a rewrite can give a commit an older
+  // committer date than the one it replaced, so the order review writes saw
+  // the heads in decides; a tip no head names keeps git's date order, after.
+  const recency = new Map((session.state.heads ?? []).map((h, i) => [h, i]));
+  const tips = rawTips.toSorted((a, b) => (recency.get(b) ?? -1) - (recency.get(a) ?? -1));
+  const newLog = await git.chainLog(base, head, dir);
+  if (newLog === null) return null;
+  const prSet = new Set(session.pr.commits.map((c) => c.oid));
+  const newParents = new Map(newLog.map((c) => [c.oid, c.parents]));
+  const newPids = said(await git.patchIds(base, head, dir), new Map<string, string>());
+
+  // Pair each old chain's commits with the new chain's (spec §3): identity
+  // first, then `git range-diff` for what is left.
+  const revMap = new Map<string, string>();
+  const oldParents = new Map<string, string[]>();
+  const tipOf = new Map<string, string>();
+  const claimed = new Set<string>();
+  const usedNew = new Set<string>();
+  const oldTips: string[] = [];
+  let matched = 0;
+  let unmatched = 0;
+  for (const tip of tips) {
+    const oldBase = await git.mergeBaseChecked(tip, base, dir).catch(() => {
+      onFailure();
+      return null;
+    });
+    if (oldBase === null) continue;
+    const log = await git.chainLog(oldBase, tip, dir);
+    if (log === null) {
+      onFailure();
+      continue;
+    }
+    // A head whose chain holds no stranded revision an earlier chain has not
+    // handled has nothing left to carry.
+    if (!stranded.has(tip) && !log.some((c) => stranded.has(c.oid) && !claimed.has(c.oid))) {
+      continue;
+    }
+    oldTips.push(tip);
+    const logSet = new Set(log.map((c) => c.oid));
+    for (const c of log) {
+      if (!oldParents.has(c.oid)) oldParents.set(c.oid, c.parents);
+      if (!tipOf.has(c.oid)) tipOf.set(c.oid, tip);
+    }
+    if (!revMap.has(oldBase)) revMap.set(oldBase, base);
+    // A commit still in the PR is its own counterpart; one an earlier tip
+    // already paired is not paired twice.
+    const oldCommits = log.filter((c) => !prSet.has(c.oid) && !claimed.has(c.oid));
+    for (const c of oldCommits) claimed.add(c.oid);
+    const newCommits = newLog.filter(
+      (c) => prSet.has(c.oid) && !logSet.has(c.oid) && !usedNew.has(c.oid),
+    );
+    const oldPids = said(await git.patchIds(oldBase, tip, dir), new Map<string, string>());
+    const pairs = matchByIdentity(oldCommits, newCommits, oldPids, newPids);
+    const pairedNew = new Set(pairs.values());
+    const oldLeft = oldCommits.filter((c) => !pairs.has(c.oid));
+    const newLeft = newCommits.filter((c) => !pairedNew.has(c.oid));
+    if (rangeDiffEligible(oldLeft.length, newLeft.length)) {
+      const ranged = said(await git.rangeDiffPairs(oldBase, tip, base, head, dir), new Map());
+      const oldOk = new Set(oldLeft.map((c) => c.oid));
+      const newOk = new Set(newLeft.map((c) => c.oid));
+      for (const [o, n] of ranged) {
+        if (oldOk.has(o) && newOk.has(n) && !pairedNew.has(n)) {
+          pairs.set(o, n);
+          pairedNew.add(n);
+        }
+      }
+    }
+    for (const [o, n] of pairs) {
+      revMap.set(o, n);
+      usedNew.add(n);
+    }
+    matched += pairs.size;
+    unmatched += oldCommits.length - pairs.size;
+  }
+
+  const mapRev = (rev: string): string | null =>
+    revMap.get(rev) ?? (prSet.has(rev) || rev === base ? rev : null);
+
+  /** `reaches` answers, per `a\x1fb`: each pair is walked once per plan. */
+  const reached = new Map<string, boolean>();
+  const reaches = (a: string, b: string): boolean => {
+    if (a === base) return true;
+    const key = `${a}\x1f${b}`;
+    const known = reached.get(key);
+    if (known !== undefined) return known;
+    let found = false;
+    const seen = new Set<string>();
+    const stack = [b];
+    while (stack.length > 0) {
+      const oid = stack.pop()!;
+      if (oid === a) {
+        found = true;
+        break;
+      }
+      if (seen.has(oid)) continue;
+      seen.add(oid);
+      for (const p of newParents.get(oid) ?? []) stack.push(p);
+    }
+    reached.set(key, found);
+    return found;
+  };
+
+  return { oldTips, tipOf, oldParents, newParents, mapRev, reaches, matched, unmatched };
+};
+
+/**
+ * What became of `rev`, a commit that the change has no more: the commit `at` that it is now, whose
+ * diff from `left` is what its own was, or null without one, and the `tip` its chain ended in. The
+ * records made at it go the same way (`planCarryOver`). Rejects when git does not say.
+ */
+export const counterpartOf = async (
+  session: Session,
+  rev: string,
+  left: string,
+): Promise<{ at: string | null; tip: string }> => {
+  const failed = (): never => {
+    throw new Error(`git did not say what became of ${rev}`);
+  };
+  const inc = await sessionIncarnations(session);
+  const heads = (session.state.heads ?? []).filter((h) => OID.test(h) && !inc.hasRev(h));
+  const missing = (await git.missingObjectsChecked(heads, session.dir)) ?? failed();
+  let isWhole = true;
+  const there = heads.filter((h) => h !== rev && !missing.has(h));
+  const rewrite = await rewriteOf(session, [rev], there, () => {
+    isWhole = false;
+  });
+  if (rewrite === null || !isWhole) return failed();
+  const at = rewrite.mapRev(rev);
+  const isView = at !== null && at !== session.base && at !== left && rewrite.reaches(left, at);
+  return { at: isView ? at : null, tip: rewrite.tipOf.get(rev) ?? rev };
+};
 
 /**
  * Plans carrying every stranded record onto the session's chain; null when
@@ -303,105 +479,9 @@ export const planCarryOver = async (
 
   const present = revisions.filter((r) => !missing.has(r));
   const heads = oldHeads.filter((h) => !absent.has(h));
-  const rawTips = present.length > 0 ? await git.independentTips([...present, ...heads], dir) : [];
-  if (rawTips === null) return null;
-  // Newest head first (spec §3.1): a rewrite can give a commit an older
-  // committer date than the one it replaced, so the order review writes saw
-  // the heads in decides; a tip no head names keeps git's date order, after.
-  const recency = new Map((session.state.heads ?? []).map((h, i) => [h, i]));
-  const tips = rawTips.toSorted((a, b) => (recency.get(b) ?? -1) - (recency.get(a) ?? -1));
-  const newLog = await git.chainLog(base, head, dir);
-  if (newLog === null) return null;
-  const prSet = new Set(session.pr.commits.map((c) => c.oid));
-  const newParents = new Map(newLog.map((c) => [c.oid, c.parents]));
-  const newPids = (await git.patchIds(base, head, dir)) ?? new Map<string, string>();
-
-  // Pair each old chain's commits with the new chain's (spec §3): identity
-  // first, then `git range-diff` for what is left.
-  const revMap = new Map<string, string>();
-  const oldParents = new Map<string, string[]>();
-  const tipOf = new Map<string, string>();
-  const claimed = new Set<string>();
-  const usedNew = new Set<string>();
-  const oldTips: string[] = [];
-  let matched = 0;
-  let unmatched = 0;
-  for (const tip of tips) {
-    const oldBase = await git.mergeBaseOf(tip, base, dir);
-    if (oldBase === null) continue;
-    const log = await git.chainLog(oldBase, tip, dir);
-    if (log === null) continue;
-    // A head whose chain holds no stranded revision an earlier chain has not
-    // handled has nothing left to carry.
-    if (!stranded.has(tip) && !log.some((c) => stranded.has(c.oid) && !claimed.has(c.oid))) {
-      continue;
-    }
-    oldTips.push(tip);
-    const logSet = new Set(log.map((c) => c.oid));
-    for (const c of log) {
-      if (!oldParents.has(c.oid)) oldParents.set(c.oid, c.parents);
-      if (!tipOf.has(c.oid)) tipOf.set(c.oid, tip);
-    }
-    if (!revMap.has(oldBase)) revMap.set(oldBase, base);
-    // A commit still in the PR is its own counterpart; one an earlier tip
-    // already paired is not paired twice.
-    const oldCommits = log.filter((c) => !prSet.has(c.oid) && !claimed.has(c.oid));
-    for (const c of oldCommits) claimed.add(c.oid);
-    const newCommits = newLog.filter(
-      (c) => prSet.has(c.oid) && !logSet.has(c.oid) && !usedNew.has(c.oid),
-    );
-    const oldPids = (await git.patchIds(oldBase, tip, dir)) ?? new Map<string, string>();
-    const pairs = matchByIdentity(oldCommits, newCommits, oldPids, newPids);
-    const pairedNew = new Set(pairs.values());
-    const oldLeft = oldCommits.filter((c) => !pairs.has(c.oid));
-    const newLeft = newCommits.filter((c) => !pairedNew.has(c.oid));
-    if (rangeDiffEligible(oldLeft.length, newLeft.length)) {
-      const ranged = await git.rangeDiffPairs(oldBase, tip, base, head, dir);
-      const oldOk = new Set(oldLeft.map((c) => c.oid));
-      const newOk = new Set(newLeft.map((c) => c.oid));
-      for (const [o, n] of ranged ?? []) {
-        if (oldOk.has(o) && newOk.has(n) && !pairedNew.has(n)) {
-          pairs.set(o, n);
-          pairedNew.add(n);
-        }
-      }
-    }
-    for (const [o, n] of pairs) {
-      revMap.set(o, n);
-      usedNew.add(n);
-    }
-    matched += pairs.size;
-    unmatched += oldCommits.length - pairs.size;
-  }
-
-  /** A revision's counterpart on the new chain, or null when it has none. */
-  const mapRev = (rev: string): string | null =>
-    revMap.get(rev) ?? (prSet.has(rev) || rev === base ? rev : null);
-
-  /** `reaches` answers, per `a\x1fb`: each pair is walked once per plan. */
-  const reached = new Map<string, boolean>();
-  /** Whether `a` is `b` or an ancestor of it on the new chain (the base always is). */
-  const reaches = (a: string, b: string): boolean => {
-    if (a === base) return true;
-    const key = `${a}\x1f${b}`;
-    const known = reached.get(key);
-    if (known !== undefined) return known;
-    let found = false;
-    const seen = new Set<string>();
-    const stack = [b];
-    while (stack.length > 0) {
-      const oid = stack.pop()!;
-      if (oid === a) {
-        found = true;
-        break;
-      }
-      if (seen.has(oid)) continue;
-      seen.add(oid);
-      for (const p of newParents.get(oid) ?? []) stack.push(p);
-    }
-    reached.set(key, found);
-    return found;
-  };
+  const rewrite = await rewriteOf(session, present, heads);
+  if (rewrite === null) return null;
+  const { oldTips, tipOf, oldParents, newParents, mapRev, reaches, matched, unmatched } = rewrite;
 
   /**
    * The view a record made at `markedAt` in `context` belongs to on the new
@@ -460,10 +540,10 @@ export const planCarryOver = async (
     }
     const list = await changes;
     if (list === null) return undefined;
-    const entry = list.find((c) => c.oldPath === path);
-    if (!entry) return path;
-    if (entry.status === "removed") return null;
-    return entry.status === "renamed" ? entry.path : path;
+    return pathAfter(
+      list.find((c) => c.oldPath === path),
+      path,
+    );
   };
 
   const diffs = new Map<string, Promise<ViewDiffs | null>>();

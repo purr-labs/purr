@@ -4,7 +4,13 @@ import type { WalkFile, WalkLines, WalkStop } from "@purr/api-types";
 import { changedLinesOf, mergeIntervals, setToIntervals, type DiffFileInput } from "../marks.ts";
 
 /** A file of a claim: lines it may not get, and what is said beside it. */
-export type ClaimedFile = Omit<WalkFile, "isLineless" | "open">;
+export interface ClaimedFile extends Omit<WalkFile, "isLineless" | "open"> {
+  /**
+   * What of the file is no line, such as its mode, is not the claim's: a push changed that, and
+   * with whitespace hidden it can be all of the file that is on screen.
+   */
+  hasOnlyLines?: true;
+}
 
 /** A stop as it was saved. The diff decides which of its lines it has. */
 export interface Claim extends Pick<WalkStop, "id" | "title" | "swaps" | "places"> {

@@ -203,7 +203,18 @@ const nonsense = (seed: number): LayoutInput => {
     pictures: [],
   }));
   const outstanding = paths.filter(() => random() < 0.5).map((path) => openAt(path));
-  return { files, claims, parts, rest, outstanding };
+  // As after a push, or as before the first one.
+  const numbers = () =>
+    new Set(Array.from({ length: 40 }, (_, n) => n).filter(() => random() < 0.5));
+  const changedThen =
+    random() < 0.3
+      ? null
+      : new Map(
+          paths
+            .filter(() => random() < 0.7)
+            .map((path) => [path, { before: numbers(), after: numbers(), whole: random() < 0.5 }]),
+        );
+  return { files, claims, parts, rest, outstanding, changedThen };
 };
 
 /** What is changed in `files`: each line by a name of its own, and each file without one. */
@@ -235,7 +246,7 @@ const ownersIn = (stops: readonly WalkStop[]): [change: string, stop: string][] 
     );
 
 void test("every changed line and every file without one is in one stop, whatever is claimed", () => {
-  const counts = { claimed: 0, whole: 0, twice: 0, same: 0, near: 0, hidden: 0 };
+  const counts = { claimed: 0, whole: 0, twice: 0, same: 0, near: 0, hidden: 0, added: 0 };
   for (let seed = 0; seed < 600; seed++) {
     const input = nonsense(seed);
     const { files: shown, claims } = input;
@@ -262,6 +273,20 @@ void test("every changed line and every file without one is in one stop, whateve
         for (const { path, lines, isLineless } of kind === "outstanding" ? [] : its) {
           assert.ok(isLineless || named(path, lines).length > 0, `seed ${seed}`);
         }
+      }
+      // What nobody has is new just where it was no change then.
+      for (const [one, stop] of placed) {
+        const [path = "", side = "", line = ""] = one.split(" ");
+        if (!["new", "unplaced"].includes(stop) || twice.has(path)) continue;
+        const was = input.changedThen?.get(path);
+        const sides = { before: was?.before, after: was?.after }[side];
+        const isKnown = side === "whole" ? was?.whole === true : sides?.has(Number(line)) === true;
+        assert.equal(
+          stop === "new",
+          input.changedThen !== null && !isKnown,
+          `seed ${seed}: ${one}`,
+        );
+        counts.added += Number(stop === "new");
       }
       // A file that became another kind is all in one of them.
       for (const path of twice) {
@@ -327,7 +352,7 @@ void test("a stop keeps what is said beside its files, and leaves when it gets n
   const said = {
     sentence: { say: "Why.", at },
     check: { ask: "Is it?", at },
-    test: { change: at, asserted: at },
+    test: { change: { path: "a.ts", side: "after" as const, from: 1, to: 2 }, asserted: at },
   };
   const lines = linesOf({ after: [range(1)] });
   const files = [fileOf("a.ts", hunkOf(["+a", "+b"])), fileOf("b.png")];
@@ -355,6 +380,19 @@ void test("a stop keeps what is said beside its files, and leaves when it gets n
       files: [{ path: "b.png", lines: linesOf({}), isLineless: true }],
     },
   ]);
+});
+
+void test("a test is shown beside the change it tests, or not at all", () => {
+  const testOf = (from: number) => {
+    const lines = linesOf({ after: [range(1)] });
+    const change = { path: "a.ts", side: "after" as const, from, to: from };
+    const { parts } = laidOut([fileOf("a.ts", hunkOf(["+a", "+b"]))], {
+      claims: [claim("1", [{ path: "a.ts", lines, test: { change, asserted: change } }])],
+    });
+    return parts[0]?.stops[0]?.files[0]?.test;
+  };
+  assert.ok(testOf(1));
+  assert.equal(testOf(2), undefined);
 });
 
 void test("the lines that matter most are the stop's own, or there are none", () => {

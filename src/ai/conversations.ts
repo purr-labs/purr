@@ -61,7 +61,14 @@ import type {
   SavedTurn,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
-import { answered, refused, type ResultRecord, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import {
+  answered,
+  isCarried,
+  refused,
+  type ResultRecord,
+  type Tool,
+  type ToolAnswer,
+} from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** For `JSON.stringify`: an object's fields by name. */
@@ -83,7 +90,10 @@ export interface ConversationOwner {
 }
 
 /** The change as a start finds it: the rest of what a feature is told comes from its owner. */
-type PreparedChange = Pick<FeatureContext, "repo" | "title" | "description" | "find"> & {
+type PreparedChange = Pick<
+  FeatureContext,
+  "repo" | "title" | "description" | "find" | "carried"
+> & {
   /**
    * The scope of the view with its commits in full, where a page may have shortened one: by the
    * next push the same letters can be another commit's. Without it, as `StartRequest.view` says.
@@ -254,13 +264,21 @@ const CEILINGS: ConversationCeilings = {
   closeMs: 1500,
 };
 
+/** What a turn has before it is answered. */
+interface Beginning {
+  prompt: string;
+  records?: readonly AiTurnRecord[];
+}
+
 /** The least room a turn starts with for its answer, so that none is paid for only to be cut. */
 const LEAST_ANSWER_CHARS = 100;
-const roomFor = (prompt: string): number => prompt.length + LEAST_ANSWER_CHARS;
+/** What a turn that begins so may take of what one may add. */
+const roomFor = ({ prompt, records = [] }: Beginning): number =>
+  charsOf(prompt, records) + LEAST_ANSWER_CHARS;
 
-/** What was asked and said in a conversation, and what its session keeps besides. */
+/** What was asked and said in a conversation, and what it and its session have besides. */
 const heldBy = ({ turns, session }: ConversationState): number =>
-  turns.reduce((sum, { chars }) => sum + chars, session?.held() ?? 0);
+  turns.reduce((sum, { chars, carriedChars }) => sum + chars + carriedChars, session?.held() ?? 0);
 
 /** For the reader, when the clone lost the revisions a conversation reads. */
 const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
@@ -284,9 +302,9 @@ const sidesOf = (view: AiView, { dir, before, after }: RepoSides): RepoSides => 
   isWhole: isWhole(view),
 });
 
-/** The highest number that the id of a result in `turns` ends with; 0 without one. */
-const lastNumberIn = (turns: readonly Turn[]): number =>
-  resultsIn(turns).reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
+/** The highest number that the id of one of `results` ends with; 0 without one. */
+export const lastNumberOf = (results: readonly Pick<ResultRecord, "id">[]): number =>
+  results.reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
 
 /** The question the last answer in `turns` is to; an answer that went on has none of its own. */
 const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
@@ -346,6 +364,8 @@ interface Turn {
   isSpent: boolean;
   steps: number;
   chars: number;
+  /** What it has from an earlier conversation, which is no part of what it may add. */
+  carriedChars: number;
   /**
    * What its conversation may hold whatever the others do: what it held before, the question, and
    * the least its answer takes.
@@ -451,6 +471,16 @@ const lastSeq = ({ records }: Pick<Turn, "records">): number => records.at(-1)?.
 /** What a record counts for: its size as sent, so that one costs something however empty. */
 const sizeOf = (record: AiTurnRecord): number => JSON.stringify(record).length + 1;
 
+const sizeOfAll = (records: readonly AiTurnRecord[]): number =>
+  records.reduce((sum, record) => sum + sizeOf(record), 0);
+
+/** What a turn added that was asked `prompt` and has `records`: not what it began with. */
+const charsOf = (prompt: string, records: readonly AiTurnRecord[]): number =>
+  prompt.length + sizeOfAll(records.filter((record) => !isCarried(record)));
+
+const carriedCharsOf = (records: readonly AiTurnRecord[]): number =>
+  sizeOfAll(records.filter(isCarried));
+
 /** `part` as the turn's next record, and its size. */
 const nextRecord = (turn: Turn, part: Unnumbered): { record: AiTurnRecord; size: number } => {
   const record: AiTurnRecord = { seq: lastSeq(turn) + 1, ...part };
@@ -517,7 +547,8 @@ const turnFrom = (saved: SavedTurn): Turn => ({
   followers: new Set(),
   stopping: new AbortController(),
   steps: 0,
-  chars: saved.records.reduce((sum, record) => sum + sizeOf(record), saved.prompt.length),
+  chars: charsOf(saved.prompt, saved.records),
+  carriedChars: carriedCharsOf(saved.records),
   room: 0,
   unwatched: undefined,
 });
@@ -1025,24 +1056,28 @@ export const createAiConversations = (options: {
     asked: Pick<Turn, "asked" | "question" | "subject" | "prompt"> & {
       start: string;
       isUnlimited?: boolean;
+      /** What it has already. */
+      records?: AiTurnRecord[];
     },
   ): AiStarted => {
-    const { start, isUnlimited = false, ...about } = asked;
+    const { start, isUnlimited = false, records = [], ...about } = asked;
+    const carriedChars = carriedCharsOf(records);
     const turn: Turn = {
       ...about,
       id: randomUUID(),
       starts: [start],
       answeredBy: answeredBy(conversation),
       state: "running",
-      records: [],
+      records,
       followers: new Set(),
       stopping: new AbortController(),
       outcome: null,
       isUnlimited,
       isSpent: false,
       steps: 0,
-      chars: about.prompt.length,
-      room: heldBy(conversation) + roomFor(about.prompt),
+      chars: charsOf(about.prompt, records),
+      carriedChars,
+      room: heldBy(conversation) + carriedChars + roomFor({ prompt: about.prompt, records }),
       unwatched: undefined,
     };
     const usedAt = useTime();
@@ -1073,11 +1108,11 @@ export const createAiConversations = (options: {
   };
 
   /**
-   * Lets idle conversations go, the one used longest ago first, until a turn asking `prompt` in
+   * Lets idle conversations go, the one used longest ago first, until a turn that begins so in
    * `asking` may start, which is in memory already or about to be.
    */
-  const makeRoom = (prompt: string, asking: ConversationState): void => {
-    const needed = roomFor(prompt);
+  const makeRoom = (beginning: Beginning, asking: ConversationState): void => {
+    const needed = roomFor(beginning);
     if (needed > asking.limits.chars) throw new AiRefusedError("ai-question-too-long");
     if (busy.size >= ceilings.running) {
       const count = String(ceilings.running);
@@ -1085,7 +1120,7 @@ export const createAiConversations = (options: {
     }
     const isHeld = conversations.has(asking.id);
     const most = isHeld ? ceilings.conversations : ceilings.conversations - 1;
-    const more = needed + (isHeld ? 0 : heldBy(asking));
+    const more = needed + carriedCharsOf(beginning.records ?? []) + (isHeld ? 0 : heldBy(asking));
     while (conversations.size > most || held() + more > ceilings.totalChars) {
       if (dropIdle()) continue;
       throw new AiRefusedError(busy.size === 0 ? "ai-turn-limit" : "ai-busy");
@@ -1249,8 +1284,10 @@ export const createAiConversations = (options: {
           { ...context, repo, isPart: !isWhole(view), about: owner.about, follow, signal },
           question,
         );
-        const { instructions, prompt, subject = given } = opening;
+        const { instructions, prompt, subject = given, carried } = opening;
+        const records: AiTurnRecord[] = carried ? [{ ...carried.record, seq: 1 }] : [];
         return () => {
+          if (carried && !carried.isLast()) throw new AiRefusedError("ai-view-changed");
           const state: ConversationState = {
             id: randomUUID(),
             owner,
@@ -1267,15 +1304,16 @@ export const createAiConversations = (options: {
             running: null,
             ran: Promise.resolve(),
             abandon: () => {},
-            results: 0,
+            results: carried ? lastNumberOf([carried.record]) : 0,
             over: null,
             seen: null,
             usedAt: 0,
             changed: true,
             gone: false,
           };
-          makeRoom(prompt, state);
-          return beginTurn(openedAs(state, []), { start, asked, question, subject, prompt });
+          makeRoom({ prompt, records }, state);
+          const turn = { start, asked, question, subject, prompt, records };
+          return beginTurn(openedAs(state, []), turn);
         };
       },
     );
@@ -1328,7 +1366,7 @@ export const createAiConversations = (options: {
       running: null,
       ran: Promise.resolve(),
       abandon: () => {},
-      results: lastNumberIn(turns),
+      results: lastNumberOf(resultsIn(turns)),
       changed: false,
       gone: false,
     };
@@ -1372,6 +1410,7 @@ export const createAiConversations = (options: {
             throw new BadRequest("That answer is not a short one, or more was asked since.");
           }
           const question = "goOn" in request ? null : "moreOn" in request ? more : request.text;
+          feature.mayGoOn?.(resultsIn(turns));
           const followUp = async (): Promise<FollowUp> => {
             if (question === null) {
               const goOn = feature.goOn?.({ repo, saved: resultsIn(turns), signal });
@@ -1394,7 +1433,7 @@ export const createAiConversations = (options: {
             if (isUnlimited && !isShown(owner.saved.change)) {
               throw new AiRefusedError("ai-interrupted");
             }
-            makeRoom(prompt, state);
+            makeRoom({ prompt }, state);
             const conversation = there ?? openedAs(state, saidIn(turns));
             const turn = { start, asked, question, subject, prompt, isUnlimited };
             return beginTurn(conversation, turn);
