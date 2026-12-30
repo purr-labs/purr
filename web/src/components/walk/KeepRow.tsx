@@ -16,21 +16,43 @@ interface Kept {
   top: number;
 }
 
+/** The rows in their order, each below the one before. */
 const rowsOf = (list: HTMLElement): HTMLElement[] => [
   ...list.querySelectorAll<HTMLElement>("[data-walk-row]"),
 ];
 
+const keptAt = (row: HTMLElement, { top }: DOMRect): Kept => ({
+  id: row.dataset["walkRow"] ?? "",
+  top,
+});
+
+/** The first row that ends below `top`, found by halves: a list can be long, and is drawn often. */
+const firstBelow = (list: HTMLElement, top: number): Kept | null => {
+  const rows = rowsOf(list);
+  let found: Kept | null = null;
+  let from = 0;
+  let to = rows.length;
+  while (from < to) {
+    const middle = Math.floor((from + to) / 2);
+    const row = rows[middle]!;
+    const at = row.getBoundingClientRect();
+    if (at.bottom > top) {
+      found = keptAt(row, at);
+      to = middle;
+    } else from = middle + 1;
+  }
+  return found;
+};
+
 /** The row the reader is at while that is in sight, or else the first they see of a list they scrolled. */
 const rowToKeep = (list: HTMLElement): Kept | null => {
   const view = list.getBoundingClientRect();
-  const rows = rowsOf(list).map((row) => {
-    const { top, bottom } = row.getBoundingClientRect();
-    return { row, top, isSeen: bottom > view.top && top < view.bottom };
-  });
-  const at =
-    rows.find(({ row, isSeen }) => isSeen && row.dataset["current"] !== undefined) ??
-    (list.scrollTop > 0 ? rows.find(({ isSeen }) => isSeen) : undefined);
-  return at === undefined ? null : { id: at.row.dataset["walkRow"] ?? "", top: at.top };
+  const current = list.querySelector<HTMLElement>("[data-walk-row][data-current]");
+  if (current !== null) {
+    const at = current.getBoundingClientRect();
+    if (at.bottom > view.top && at.top < view.bottom) return keptAt(current, at);
+  }
+  return list.scrollTop > 0 ? firstBelow(list, view.top) : null;
 };
 
 const putBack = (list: HTMLElement, room: HTMLElement, { id, top }: Kept): void => {
