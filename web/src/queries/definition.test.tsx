@@ -7,7 +7,7 @@ import { usePreloadBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { queryClient } from "../queryClient.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { authOn, OTHER_HOST, readyHost, seedHosts, TEST_HOST } from "../test/hosts.ts";
-import { usePreloadDefinition } from "./definition.ts";
+import { useDefinitionsBlock, usePreloadDefinition } from "./definition.ts";
 
 const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -78,4 +78,11 @@ describe("a read that waited offline is not answered by another server, the only
     const side = { blob: "", rev: "c0ffee", path: "src/b.ts" };
     expect(await askedOnceMoved(() => void preload(side, { repoPath: "octo/lib" }))).toEqual([]);
   });
+});
+
+it("nor is a block of lines", async () => {
+  const { result } = renderHook(() => useDefinitionsBlock(), { wrapper });
+  const block = result.current({ ...file, from: 1 });
+  const { signal } = new AbortController();
+  expect(await askedOfTheOther(() => void block?.fetch(signal))).toEqual([]);
 });
