@@ -186,6 +186,18 @@ void test("a line is counted once, however many moves and stops have it", () => 
   ]);
 });
 
+void test("a move that names more lines than there are has the changed ones, each once", () => {
+  const all = { path: "bundle.ts", startLine: 1, endLine: Number.MAX_SAFE_INTEGER };
+  const files = [fileOf("bundle.ts", 0, 12), fileOf("a.ts", 3, 0), lock, ...small(7)];
+  const rest = walkOf(stopOf("rest", "Lockfiles", [lock]));
+  const moves = [moveOf(lines("a.ts", 1, 3), all), moveOf(lines("a.ts", 3, 3), all)];
+  assert.deepEqual(rowsOf(whereItWent(files, rest, moves)), [
+    "Lockfiles | 1 file | 60",
+    "Moved | a.ts to bundle.ts | 15",
+    "Left to read | 7 files | 7",
+  ]);
+});
+
 void test("only changed lines are counted of what moved, by the names the files have", () => {
   const renamed = fileOf("new/a.ts", 10, 10, "old/a.ts");
   const files = [renamed, fileOf("b.ts", 0, 10), lock, ...small(7)];
@@ -261,7 +273,14 @@ void test("two long paths are cut so that they can be told apart", () => {
       "…/one.ts to …/two.ts",
     ],
     ["src/server.ts", "src/some/folder/with/a/name/routes.ts", "src/server.ts to some/…/routes.ts"],
+    [
+      "packages/account-legacy-service/src/components/AccountSettings.ts",
+      "packages/account-modern-service/src/components/AccountSettings.ts",
+      "…legacy-…/…/Accou…ettings.ts to …modern-…/…/Accou…ettings.ts",
+    ],
     [`${base}/a.ts`, "b.ts", null],
+    [`${base}/a.ts`, `${base}-2/a.ts`, null],
+    [`src/${base}-one-${base}.ts`, `src/${base}-two-${base}.ts`, null],
     [`one-${base}.ts`, `two-${base}.ts`, null],
     [`src/${base}-1.ts`, `src/${base}-2.ts`, null],
   ] as const) {
@@ -290,7 +309,7 @@ void test("a table has room for all of it: small piles go together, and long nam
   const picture = whereItWent([...files, ...small(1)], same, moves);
   const rows = rowsOf(picture);
   assert.equal(rows.length, MOST.rows);
-  assert.match(rows[0] ?? "", /^Moved \| …\/from-0\.ts to …\/very-lo….*name-0\.ts \| 100$/);
+  assert.match(rows[0] ?? "", /^Moved \| …\/from-0\.ts to …\/very-long-name-.*… \| 100$/);
   // Those after the first eight: four moves of 42, 41, 40 and 39 lines on both sides, and the edit.
   assert.deepEqual(rows.slice(-2), [
     "In smaller piles | 5 more like these | 325",

@@ -73,11 +73,16 @@ const changedIn = (files: readonly DiffFileInput[]): Left => {
 
 /** Takes the lines of `ranges` that are in `left`, and says how many those are. */
 const takeFrom = (left: Set<number>, ranges: readonly LineRange[]): number => {
-  let count = 0;
+  const before = left.size;
   for (const { start, end } of ranges) {
-    for (let line = start; line <= end; line++) if (left.delete(line)) count += 1;
+    // A saved range can name more lines than any file has.
+    if (end - start < left.size) {
+      for (let line = start; line <= end; line++) left.delete(line);
+    } else {
+      for (const line of left) if (line >= start && line <= end) left.delete(line);
+    }
   }
-  return count;
+  return before - left.size;
 };
 
 const countOf = ({ before, after }: LeftOf): number => before.size + after.size;
@@ -95,28 +100,48 @@ const withoutMiddle = (text: string, most: number): string => {
   return `${start}…${text.slice(1 + head - most).replace(/^[\uDC00-\uDFFF]/, "")}`;
 };
 
-/** `path` in at most `most` letters, from its folder number `from` on: the first and the last name. */
-const shortPath = (path: string, from: number, most: number): string => {
+const cutOff = (text: string, most: number): string =>
+  text.length <= most ? text : `${text.slice(0, most - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+
+/** Where two paths part: at which of their names, and after how many of its letters. */
+interface Parting {
+  name: number;
+  letters: number;
+}
+
+/** `name`, one of two that part after so many letters, in at most `most` of them. */
+const shortName = (name: string, letters: number, most: number): string => {
+  if (name.length <= most || letters === 0) return cutOff(name, most);
+  return cutOff(`…${name.slice(letters).replace(/^[\uDC00-\uDFFF]/, "")}`, most);
+};
+
+/** `path` in at most `most` letters: the name that tells it from the other one, and its last. */
+const shortPath = (path: string, { name: from, letters }: Parting, most: number): string => {
   if (path.length <= most) return path;
   const names = path.split("/").slice(from);
-  const rest = `${from > 0 ? "…/" : ""}${names.join("/")}`;
+  const lead = from > 0 ? "…/" : "";
+  const rest = lead + names.join("/");
   if (rest.length <= most) return rest;
-  const [folder = "", ...others] = names;
-  if (others.length === 0) return withoutMiddle(rest, most);
-  const start = `${withoutMiddle(folder, Math.floor(most / 3))}/${others.length > 1 ? "…/" : ""}`;
+  const [first = "", ...others] = names;
+  if (others.length === 0) return lead + shortName(first, letters, most - lead.length);
+  const start = `${shortName(first, letters, Math.floor(most / 3))}/${others.length > 1 ? "…/" : ""}`;
   return start + withoutMiddle(others.at(-1) ?? "", most - start.length);
 };
 
-/** Both in short, from the first folder on that is not the same: that tells them apart. */
-const shortPair = (one: string, other: string, most: number): [string, string] => {
-  const [names, others] = [one.split("/"), other.split("/")];
-  const first = names.findIndex((name, nth) => name !== others[nth]);
-  const from = Math.max(0, Math.min(first, names.length - 1, others.length - 1));
-  return [shortPath(one, from, most), shortPath(other, from, most)];
+/** Where the first thing is that `one` and `other` do not have alike; the last of either at most. */
+const partOf = (one: ArrayLike<string>, other: ArrayLike<string>): number => {
+  const last = Math.min(one.length, other.length) - 1;
+  let at = 0;
+  while (at < last && one[at] === other[at]) at += 1;
+  return at;
 };
 
-const cutOff = (text: string, most: number): string =>
-  text.length <= most ? text : `${text.slice(0, most - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+const shortPair = (one: string, other: string, most: number): [string, string] => {
+  const [names, others] = [one.split("/"), other.split("/")];
+  const name = partOf(names, others);
+  const parting = { name, letters: partOf(names[name] ?? "", others[name] ?? "") };
+  return [shortPath(one, parting, most), shortPath(other, parting, most)];
+};
 
 /** The first lines of `stop`, on the side they are on now if there are any. */
 const firstOf = (stop: WalkStop, files: readonly DiffFileInput[]): WalkPlace[] | undefined => {
@@ -194,7 +219,7 @@ const pilesOfMoves = (left: Left, moves: readonly CodeMove[], paths: PathsOn): P
       {
         what: opened.isEdited ? "Moved, with edits" : "Moved",
         where: isWithin
-          ? `within ${shortPath(to, 0, MOST.text.cell - "within ".length)}`
+          ? `within ${shortPath(to, { name: 0, letters: 0 }, MOST.text.cell - "within ".length)}`
           : shortPair(from, to, room).join(" to "),
         lines: sumOf(counted.map(({ lines }) => lines)),
         at: opened.at,

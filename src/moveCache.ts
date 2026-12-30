@@ -72,11 +72,16 @@ export const getMoveCacheFilePath = (
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+const isLine = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) > 0;
+
 const isMoveLocation = (value: unknown): boolean =>
   isRecord(value) &&
   typeof value.path === "string" &&
-  Number.isSafeInteger(value.startLine) &&
-  Number.isSafeInteger(value.endLine);
+  value.path !== "" &&
+  isLine(value.startLine) &&
+  isLine(value.endLine) &&
+  value.startLine <= value.endLine;
 
 const isMove = (value: unknown): boolean =>
   isRecord(value) &&
