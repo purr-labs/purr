@@ -514,6 +514,18 @@ export const SHORTCUTS = {
     },
   },
 
+  // Bound only where the reader left the path of a walkthrough, and after everything else that
+  // Escape closes: the app's Escape ladder runs it last.
+  "pr.backToPlace": {
+    scope: "pr",
+    chords: [{ key: "Escape" }],
+    help: {
+      section: "Review navigation",
+      description: "back to your place in the walkthrough, once nothing is open to close",
+      order: 22,
+    },
+  },
+
   // Files & diff
   "pr.toggleReviewed": {
     scope: "diff",

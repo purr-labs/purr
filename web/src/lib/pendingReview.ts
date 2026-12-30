@@ -33,11 +33,13 @@ export type PendingChange =
   /**
    * A line write: its marks and unmarks, composed over the stored marks
    * payload for `scope` while it is for `marks`' revisions; every file with
-   * an unmarked line reads unchecked at head and in its commit.
+   * an unmarked line reads unchecked at head and in its commit. `verdicts` are of the files that
+   * the same write checks whole.
    */
   | {
       kind: "lines";
       changes: readonly MarkChange[];
+      verdicts?: ReadonlyMap<string, boolean>;
       marks: { base: string; head: string; mode: WhitespaceMode };
     }
   /** An undo intent (revision 12), composing to nothing. */
@@ -314,7 +316,10 @@ const layerFileEdit =
       return checkEdit(layer.change.verdicts, scope === "head")(file);
     }
     if (layer.change.kind === "lines") {
-      return linesEdit(layer.change.changes)(file);
+      const { changes, verdicts } = layer.change;
+      return verdicts?.has(file.path) && layer.scope === scope
+        ? checkEdit(verdicts, scope === "head")(file)
+        : linesEdit(changes)(file);
     }
     if (layer.change.kind === "restore") {
       const rowsMap = normalizeRows(layer.change.rows);
@@ -606,6 +611,9 @@ export const applyPendingReview = (
       continue;
     }
     if (change.kind === "lines") {
+      if (change.verdicts !== undefined && scopeHolds) {
+        out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
+      }
       if (!change.changes.some((c) => !c.on)) continue;
       const edit = linesEdit(change.changes);
       if (sameRevs(scopeRevs(out, "head"), intent.headRevs)) {

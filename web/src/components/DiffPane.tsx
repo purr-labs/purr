@@ -1215,7 +1215,7 @@ import {
 import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
 import { sameDocument, type Place } from "../lib/visitList.ts";
 import { isShared } from "../lib/walkPart.ts";
-import { ElsewhereNote, FoldRow, useStopPart, WalkStopContext } from "./WalkStop.tsx";
+import { ElsewhereNote, FoldRow, useIsLit, useStopPart, WalkStopContext } from "./WalkStop.tsx";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -6494,6 +6494,7 @@ const UnifiedRow = memo(function UnifiedRow({
   const tone = line.type === "del" ? "del" : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
   const moveFrame = MoveUI.useMoveFrameAttrs(line);
+  const isLit = useIsLit(line.oldNumber, line.newNumber);
 
   const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
     if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
@@ -6584,7 +6585,7 @@ const UnifiedRow = memo(function UnifiedRow({
     <>
       <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
-        className={`${line.type}${line.elsewhere === undefined ? "" : " elsewhere"}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
+        className={`${line.type}${line.elsewhere === undefined ? "" : " elsewhere"}${isLit ? " lit" : ""}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-slice-focus={sliceFocused ? "true" : undefined}
@@ -7239,7 +7240,8 @@ const SplitCell = ({
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
-  const otherClass = line.elsewhere === undefined ? "" : " elsewhere";
+  const isLit = useIsLit(side === "LEFT" ? number : null, side === "RIGHT" ? number : null);
+  const otherClass = `${line.elsewhere === undefined ? "" : " elsewhere"}${isLit ? " lit" : ""}`;
   const moveFrame = MoveUI.useMoveFrameAttrs(line);
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const dependencyItemsMap = useContext(DependencyItemsContext);
@@ -10846,6 +10848,11 @@ const DiffViewport = ({
   MoveUI.useMoveHoverPairing(container);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
+  /** The landing at a file's start that was asked for when what is shown changed. */
+  const startAsked = useRef<RevealRequest | null>(null);
+  /** It is done already: the sections of a page land before the pane, which must not scroll on. */
+  const hasLanded = (): boolean =>
+    startAsked.current !== null && useUi.getState().revealRequest !== startAsked.current;
 
   const restoredDocRef = useRef<string | null>(null);
   const findReadyRef = useRef(findReady);
@@ -11019,6 +11026,14 @@ const DiffViewport = ({
     [documentSlot, pane, active, reader, placeKeeper],
   );
 
+  useLayoutEffect(() => {
+    const { revealRequest } = useUi.getState();
+    startAsked.current =
+      revealRequest?.panelId === pane && revealRequest.scroll === "file-start"
+        ? revealRequest
+        : null;
+  }, [contentKey, hasContent, pane]);
+
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
@@ -11037,6 +11052,11 @@ const DiffViewport = ({
     // of the file it came from.
     setOpening(null);
     if (restorePending()) return;
+    if (container.current && hasLanded()) {
+      reader.onScroll(container.current.scrollTop);
+      noteRestored();
+      return;
+    }
     if (container.current) {
       const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
       placeKeeper.scrollPaneTo(remembered ?? 0);
@@ -11072,6 +11092,11 @@ const DiffViewport = ({
     if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
     if (restorePending()) return;
+    if (hasLanded()) {
+      reader.onScroll(container.current.scrollTop);
+      noteRestored();
+      return;
+    }
     const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
     if (remembered !== undefined) {
       placeKeeper.scrollPaneTo(remembered);

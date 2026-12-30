@@ -1,7 +1,7 @@
 // What a stop of a walkthrough adds to the diff it is shown in: the row that stands for changed
 // lines of other stops, and the link that says whose a line is. Which rows those are is
 // `lib/walkPart.ts`'s.
-import type { DiffFile, DiffHunk, OutlineSymbol, Side } from "@purr/api-types";
+import type { DiffFile, DiffHunk, OutlineSymbol, Side, WalkPlace } from "@purr/api-types";
 import {
   createContext,
   Fragment,
@@ -15,7 +15,7 @@ import { css } from "styled-system/css";
 
 import { openStop } from "../actions.ts";
 import { Button } from "../ui/index.ts";
-import { foldAt, foldsKey, isOfRevs, partIn, type StopView } from "../lib/walkPart.ts";
+import { foldAt, foldsKey, isOfRevs, partIn, stopFile, type StopView } from "../lib/walkPart.ts";
 import { modeOf } from "../lib/whitespaceMode.ts";
 import type { DocumentStop } from "../shownStop.ts";
 import { stopById, stopNumber } from "../lib/walkPath.ts";
@@ -23,6 +23,25 @@ import { effectiveContext, openFold, useUi } from "../store.ts";
 
 /** The stop the rows or the document around are of; null where files are shown whole. */
 export const WalkStopContext = createContext<DocumentStop | null>(null);
+
+/** The lines of a file to look at first, or that the reader asked to see; null for none. */
+export const WalkLookContext = createContext<WalkPlace | null>(null);
+
+/** The lines lit in `path`: what the reader asked for, else the main ones of the stop. */
+export const useLook = (at: DocumentStop | null, path: string): WalkPlace | null => {
+  const light = useUi((state) => state.walks[state.scope]?.light ?? null);
+  if (at === null) return null;
+  if (light !== null && light.stop === at.stop.id && light.file === path) return light.at;
+  return stopFile(at, path)?.look ?? null;
+};
+
+/** Whether the line that is `old` before the change and `now` after it is lit; null for none. */
+export const useIsLit = (old: number | null, now: number | null): boolean => {
+  const look = useContext(WalkLookContext);
+  if (look === null) return false;
+  const number = look.side === "before" ? old : now;
+  return number !== null && number >= look.from && number <= look.to;
+};
 
 const NOTHING_OPENED: readonly string[] = [];
 

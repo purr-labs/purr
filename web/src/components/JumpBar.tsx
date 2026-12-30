@@ -15,6 +15,7 @@ import {
   toggleWrap,
   openFolderView,
 } from "../actions.ts";
+import { leavePathFor } from "../walk.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { activePanelStop } from "../lib/panels.ts";
@@ -537,7 +538,7 @@ export const JumpBar = (): ReactNode => {
                       <Menu.Item
                         key={fld}
                         className={(dir ?? currentFolder) === fld ? jbMenuCheckedClass : undefined}
-                        onClick={() => openFolderView(fld)}
+                        onClick={() => leavePathFor(() => openFolderView(fld))}
                       >
                         <span className={jbMenuCheckClass}>
                           {(dir ?? currentFolder) === fld ? CHECK_MARK : null}
@@ -602,8 +603,10 @@ export const JumpBar = (): ReactNode => {
                         key={entry.path}
                         className={entry.path === path ? jbMenuCheckedClass : undefined}
                         onClick={() => {
-                          readerChose();
-                          setActivePanelPath(entry.path);
+                          leavePathFor(() => {
+                            readerChose();
+                            setActivePanelPath(entry.path);
+                          });
                         }}
                       >
                         <span className={jbMenuCheckClass}>

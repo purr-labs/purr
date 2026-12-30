@@ -44,6 +44,7 @@ import { recordRender } from "../perfInstrumentation.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
+import { WalkHeader } from "./walk/WalkHeader.tsx";
 
 const dockClass = css({
   flex: "[1]",
@@ -58,6 +59,10 @@ const panelClass = css({
   position: "relative",
   height: "full",
   width: "full",
+  // What a stop is for goes above its code, which has the rest of the panel.
+  display: "flex",
+  flexDirection: "column",
+  "& > .diff": { flex: "[1 1 0]", minHeight: "[0]" },
 });
 
 const dockTabRecipe = cva({
@@ -180,6 +185,7 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
         }
       }}
     >
+      <WalkHeader panelId={panelId} />
       <DiffPane panelId={panelId} />
       {findOpen && <FindBar panelId={panelId} />}
     </div>

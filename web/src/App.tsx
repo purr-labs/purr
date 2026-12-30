@@ -28,6 +28,7 @@ import {
   openPr,
   pruneScopeMemory,
   switchScope,
+  putAwayComposer,
   toggleFolderView,
   toggleReviewed,
   toggleCurrentHunkReviewed,
@@ -62,6 +63,8 @@ import { Help } from "./components/Help.tsx";
 import { ImageLightbox } from "./components/ImageLightbox.tsx";
 import { Keybar } from "./components/Keybar.tsx";
 import { Landing } from "./components/Landing.tsx";
+import { backToPlace, hasKeptPlace } from "./walk.ts";
+import { GuideBar } from "./components/walk/GuideBar.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
@@ -986,6 +989,11 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         return;
       }
       // 8. PR Inspector sub-tabs (Inbox / Notes / Rabbit Hole -> Conversation) and remaining panel flags.
+      const isClosing =
+        (ui.inspector.open && ui.inspector.tab !== "convo") ||
+        ui.drawerOpen ||
+        ui.notesPanelOpen ||
+        ui.inboxOpen;
       if (ui.inspector.open && ui.inspector.tab !== "convo") {
         setInspectorTab("convo");
       }
@@ -994,6 +1002,11 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         notesPanelOpen: false,
         inboxOpen: false,
       });
+      // 9. Nothing was open: back to the place where the reader left the path of a walkthrough.
+      if (!isClosing && !hasBlockingOverlay(gate) && hasKeptPlace()) {
+        event.preventDefault();
+        if (!putAwayComposer()) backToPlace();
+      }
       return;
     }
 
@@ -1806,6 +1819,7 @@ const AppView = (): ReactNode => {
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
         <PrDock key={pr.locator} prKey={pr.locator} />
+        <GuideBar />
         <BottomDock />
       </section>
       {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the

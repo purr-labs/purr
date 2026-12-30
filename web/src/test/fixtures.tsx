@@ -874,6 +874,8 @@ const initialUi = (): Partial<UiState> => ({
   identityMenuOpenFor: null,
   sinceNotice: null,
   sameEdits: { newest: null, offer: null },
+  walks: {},
+  guideBarHeight: 0,
   searchMode: "diff",
   searchCtx: 3,
   searchToggles: { matchCase: false, wholeWord: false, regex: false },

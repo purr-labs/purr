@@ -42,6 +42,9 @@ import {
 /** The web package; the suite runs from the repository root (`bun run test:web`). */
 const WEB = resolvePath("web");
 const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
+/** As long as names of files get. */
+const LONG = "src/components/conversation/PullRequestConversationThreadComposer.browser.test.tsx";
+const FILES = [FIRST, SECOND, LONG];
 const REVS = { left: "base-sha", right: "head-sha" };
 
 /** A stretch of a file: what git would show of it, and the stop its changes are in. */
@@ -82,11 +85,26 @@ const partOfStop = (path: string, stop: string): WalkFile => {
   return walkFile(path, after, before);
 };
 
-const seeded = (): unknown => {
+const STOPS = makeWalkthrough(
+  [
+    walkPart(
+      "p",
+      ["one", "two", "three"].map((id) =>
+        walkStop(
+          id,
+          [FIRST, SECOND].map((path) => partOfStop(path, id)),
+        ),
+      ),
+    ),
+  ],
+  { revs: REVS },
+);
+
+const seeded = (walk = STOPS): unknown => {
   const client = new QueryClient();
   const session = makeSession({
     snapshotId: "snap-1",
-    headFiles: [FIRST, SECOND].map((path) => makeFile(path, { additions: 240, deletions: 36 })),
+    headFiles: FILES.map((path) => makeFile(path, { additions: 240, deletions: 36 })),
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -96,17 +114,11 @@ const seeded = (): unknown => {
     base: REVS.left,
     head: REVS.right,
   });
-  const stops = ["one", "two", "three"].map((id) =>
-    walkStop(
-      id,
-      [FIRST, SECOND].map((path) => partOfStop(path, id)),
-    ),
-  );
   client.setQueryData(
     aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload(makeWalkthrough([walkPart("p", stops)], { revs: REVS })),
+    walkPayload(walk),
   );
-  for (const path of [FIRST, SECOND]) {
+  for (const path of FILES) {
     for (const context of [3, 12, FULL_CONTEXT]) {
       client.setQueryData(
         diffKey(fixtureRef, "snap-1", "head", path, context, false),
@@ -153,7 +165,7 @@ const evaluate = async <T,>(expression: string): Promise<T> => {
 const call = <T,>(name: string, ...args: unknown[]): Promise<T> =>
   evaluate<T>(`purrStopTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
 
-const mount = async (): Promise<void> => {
+const mount = async (name = "mount", walk = STOPS, ui = UI): Promise<void> => {
   await chrome.send("Page.navigate", { url }, sessionId);
   const start = Date.now();
   while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
@@ -161,7 +173,7 @@ const mount = async (): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await evaluate(`${script}\n;globalThis.purrStopTest = purrStopTest; 0`);
-  await call("mount", seeded(), UI);
+  await call(name, seeded(walk), ui);
 };
 
 beforeAll(async () => {
@@ -348,4 +360,61 @@ describe("the first line on screen in a stop", () => {
     },
     120_000,
   );
+});
+
+describe("the page of a walkthrough", () => {
+  const LONGEST = makeWalkthrough(
+    [walkPart("p", [walkStop("one", [partOfStop(LONG, "one"), partOfStop(SECOND, "one")])])],
+    { revs: REVS },
+  );
+  const AT_LONG: Partial<UiState> = {
+    ...UI,
+    path: LONG,
+    panels: { active: "main", panels: [{ id: "main", path: LONG, dir: "", stop: "one" }] },
+  };
+  const widen = (width: number): Promise<unknown> =>
+    chrome.send(
+      "Emulation.setDeviceMetricsOverride",
+      { width, height: 800, deviceScaleFactor: 1, mobile: false },
+      sessionId,
+    );
+  afterAll(() => chrome.send("Emulation.clearDeviceMetricsOverride", {}, sessionId));
+
+  it.each([1360, 1024, 860])(
+    "keeps the whole name of what its bar marks at %i px",
+    async (width) => {
+      await widen(width);
+      await mount("mountWalk", LONGEST, AT_LONG);
+      const { text, cut } = await call<{ text: string; cut: string[] }>("bar");
+      expect(text).toContain(
+        "Mark PullRequestConversationThreadComposer.browser.test.tsx reviewed",
+      );
+      expect(cut).toEqual([]);
+    },
+  );
+
+  it("opens a stop at its start again after it was read further down", async () => {
+    await widen(1360);
+    await mount("mountWalk");
+    await call("drawnInScroll", 900, 10);
+    expect(await call("clickRow", "Stop two")).toEqual({ path: FIRST, top: 0 });
+    expect(await call("clickRow", "Stop one")).toEqual({ path: FIRST, top: 0 });
+  });
+
+  it("draws nothing but the lines while it is scrolled, and then says which file is read", async () => {
+    await widen(1360);
+    await mount("mountWalk");
+    expect((await call<{ path: string }>("bar")).path).toBe(FIRST);
+    // From the first file well into the second.
+    const { during, after } = await call<{ during: number; after: number }>(
+      "drawnInScroll",
+      9000,
+      60,
+    );
+    expect(during).toBe(0);
+    expect(after).toBeGreaterThan(0);
+    const { path, text } = await call<{ path: string; text: string }>("bar");
+    expect(path).toBe(SECOND);
+    expect(text).toContain("Mark second.ts reviewed");
+  });
 });

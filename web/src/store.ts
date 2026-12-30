@@ -160,6 +160,7 @@ import {
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
+import { freshWalk, type WalkState } from "./lib/walkState.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -409,6 +410,8 @@ export interface PrSnapshot {
    * (`DiffHunk.elsewhere`) by the file and stop they are in (`foldsKey` in lib/walkPart.ts).
    */
   openedFolds: Readonly<Record<string, readonly string[]>>;
+  /** Where the reader is in the walkthrough of each scope. Session only: marks keep what is done. */
+  walks: Readonly<Record<string, WalkState>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -540,6 +543,7 @@ export const freshSnapshot = (): PrSnapshot => {
     loadedLargeDiffs: new Set(),
     symbolView: {},
     openedFolds: {},
+    walks: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -587,6 +591,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   loadedLargeDiffs: state.loadedLargeDiffs,
   symbolView: state.symbolView,
   openedFolds: state.openedFolds,
+  walks: state.walks,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -922,6 +927,8 @@ export interface UiState extends PrSnapshot {
   imageZoom: ImageZoomMode;
   /** Whether the bottom context keybar is visible; persisted globally, default true. */
   showKeybar: boolean;
+  /** How high the bar of a walkthrough is, in px; 0 while there is none. Never persisted. */
+  guideBarHeight: number;
   /** Whether contextual workflow hints and the first-run Guide pill are visible; persisted globally, default true. */
   showDiscoveryHints: boolean;
   /** Feature discovery hints the user has explicitly dismissed; persisted globally. */
@@ -1381,6 +1388,7 @@ export const useUi = create<UiState>(() => ({
   imageDiffMode: initialImageDiffMode(),
   imageZoom: initialImageZoom(),
   showKeybar: saved.showKeybar ?? true,
+  guideBarHeight: 0,
   showDiscoveryHints: saved.showDiscoveryHints ?? true,
   dismissedHints: saved.dismissedHints ?? [],
   guideSeen: saved.guideSeen ?? false,
@@ -4672,6 +4680,22 @@ export const openFold = (at: string, fold: string): void => {
     return opened.includes(fold)
       ? {}
       : { openedFolds: { ...openedFolds, [at]: [...opened, fold] } };
+  });
+};
+
+/**
+ * Changes where the reader is in the walkthrough of `scope`, which `conversation` wrote. What is
+ * known of another conversation's is forgotten: its steps are not this one's.
+ */
+export const patchWalk = (
+  scope: string,
+  conversation: string,
+  patch: Partial<Omit<WalkState, "conversation">>,
+): void => {
+  useUi.setState(({ walks }) => {
+    const known = walks[scope];
+    const before = known?.conversation === conversation ? known : freshWalk(conversation);
+    return { walks: { ...walks, [scope]: { ...before, ...patch } } };
   });
 };
 

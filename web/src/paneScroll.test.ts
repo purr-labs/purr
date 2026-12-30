@@ -44,6 +44,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 2,
     scrolls: "a test page's own pane, standing in for the place keeper",
   },
+  "components/WalkStop.browserEntry.tsx": {
+    writes: 4,
+    scrolls: "a test page's own pane, as a reader does",
+  },
   "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
@@ -92,7 +96,7 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   },
   "lib/showInList.ts": {
     writes: 3,
-    scrolls: "the search results' own list, to keep the selected row visible",
+    scrolls: "a list of its caller (search results, a walkthrough), to keep its row visible",
   },
   "components/SearchPreviewPane.tsx": {
     writes: 1,

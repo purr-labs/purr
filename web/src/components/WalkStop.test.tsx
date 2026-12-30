@@ -29,7 +29,7 @@ import { blockScope, sectionId } from "../lib/blockHeights.ts";
 import { appFindEnv } from "../lib/findEnv.ts";
 import { matchExists, readFindSources } from "../lib/findSources.ts";
 import { markGutterDragMoved, startGutterDrag } from "../lib/gutterDrag.ts";
-import type { PanelLayout } from "../lib/panels.ts";
+import { activePanelStop, type PanelLayout } from "../lib/panels.ts";
 import { pendingFor } from "../lib/pendingReview.ts";
 import { reviewModel } from "../lib/reviewModels.ts";
 import { offerClientUndoToast } from "../lib/undoStack.ts";
@@ -88,6 +88,7 @@ import {
   walkStop,
 } from "../test/walkFixtures.ts";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
+import { openSteps } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { JumpBar } from "./JumpBar.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -548,14 +549,14 @@ describe("what a stop marks", () => {
     await settled();
     expect(covered()).toEqual(linesOf("one", "shown"));
     const { action, message } = useUi.getState().toast!;
-    expect(message).toBe("Marked reviewed");
+    expect(message).toBe("Marked widget.ts reviewed");
     expect(writes).toHaveLength(1);
     act(() => action!.run());
     await settled();
     expect(undone).toEqual(["tx1"]);
   });
 
-  it("is taken back by the same key, and the tick is of the stop's lines", async () => {
+  it("has a tick of the stop's lines, that goes on like the key and takes them back", async () => {
     show("three");
     const tick = (): HTMLInputElement =>
       within(section()).getByRole<HTMLInputElement>("checkbox", { name: "Reviewed" });
@@ -564,11 +565,16 @@ describe("what a stop marks", () => {
     expect([tick().checked, tick().indeterminate]).toEqual([false, true]);
     fireEvent.click(tick());
     await settled();
+    expect(covered()).toEqual(linesOf("three", "shown"));
+    expect(activePanelStop(useUi.getState().panels)).toBe("one");
+    act(() => openSteps(({ stop }) => stop.id === "three"));
+    await settled();
     expect([tick().checked, tick().indeterminate]).toEqual([true, false]);
-    act(() => toggleReviewed());
+    fireEvent.click(tick());
     await settled();
     expect(covered()).toEqual([]);
     expect(tick().checked).toBe(false);
+    expect(activePanelStop(useUi.getState().panels)).toBe("three");
   });
 
   it("goes on to the stop's next file, though the one before has lines left in other stops", async () => {
@@ -578,12 +584,13 @@ describe("what a stop marks", () => {
     await settled();
   });
 
-  it("does not go back to a file with its lines of the stop reviewed", async () => {
+  it("goes on to the next stop, not back to a file with its lines of this one reviewed", async () => {
     seedCoverage({ [SHARED]: { oldLines: [23, 26, 27], newLines: [11, 12, 30, 33] } });
     show("one", { path: WHOLE, panels: stopPanel("one", WHOLE) });
     act(() => toggleReviewed());
     await settled();
-    expect(useUi.getState().path).toBe(WHOLE);
+    expect(activePanelStop(useUi.getState().panels)).toBe("two");
+    expect(useUi.getState().path).toBe(SHARED);
   });
 });
 

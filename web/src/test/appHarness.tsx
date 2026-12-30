@@ -58,10 +58,10 @@ export const renderApp = (
   said: Parameters<typeof launchAnswer>[0],
   sessionOrReview: SessionPayload | ReviewPayload = defaultSession(),
   seed?: ((client: QueryClient) => void) | MergeBoxPayload,
-): void => {
-  const client = new QueryClient({
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  }),
+): void => {
   installSingleIdentityScope([client, queryClient]);
   client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), heldRecents());
@@ -92,8 +92,9 @@ export const renderApp = (
 export const bootApp = async (
   session?: ReturnType<typeof makeSession>,
   seed?: (client: QueryClient) => void,
+  client?: QueryClient,
 ): Promise<void> => {
   resetUi({ pr: null, booted: false, activeCommit: null });
-  renderApp({ launch: opens(fixtureRef) }, session, seed);
+  renderApp({ launch: opens(fixtureRef) }, session, seed, client);
   await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
 };

@@ -1,0 +1,84 @@
+import type { Walkthrough, WalkPart, WalkStop } from "@purr/api-types";
+import type { ReactNode } from "react";
+import { css } from "styled-system/css";
+
+import { useUi } from "../../store.ts";
+import { useWalkSpot, useWalkView, type WalkView } from "../../walk.ts";
+
+const headerClass = css({
+  flex: "none",
+  boxSizing: "border-box",
+  paddingBlockStart: "5",
+  paddingBlockEnd: "4",
+  paddingInline: "8",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline",
+  background: "bg",
+  // Never so much of the pane that the code has no room; the words are short by their own limits.
+  maxHeight: "[40%]",
+  overflowY: "auto",
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+});
+
+const titleClass = css({
+  fontSize: "heading",
+  fontWeight: "semibold",
+  lineHeight: "[1.35]",
+  letterSpacing: "[-0.01em]",
+  overflowWrap: "anywhere",
+});
+
+const problemClass = css({
+  fontSize: "title",
+  lineHeight: "[1.45]",
+  maxWidth: "[900px]",
+  color: "text",
+  overflowWrap: "anywhere",
+});
+
+/** What the stops after the parts are about: purr made them, and nobody wrote a word on them. */
+const OWN_STOPS: Partial<Record<WalkStop["kind"], string>> = {
+  outstanding: "You reviewed these lines before, and a later push changed them.",
+  new: "These lines came with a push after the walkthrough was written.",
+  unplaced: "The walkthrough says nothing about these changes. They are here so none is missed.",
+};
+
+/** Room for the picture of a part, and for "you are here" in it. */
+const WalkPictureSlot = (_props: { part: WalkPart }): ReactNode => null;
+
+const partOfStop = ({ parts }: Walkthrough, id: string): WalkPart | null =>
+  parts.find(({ stops }) => stops.some((stop) => stop.id === id)) ?? null;
+
+const Header = ({ view, stop: id }: { view: WalkView; stop: string }): ReactNode => {
+  const { walk } = view;
+  const { isAtEnd } = useWalkSpot(view);
+  const part = partOfStop(walk, id);
+  const own = walk.last.find((stop) => stop.id === id);
+  if (isAtEnd || (part === null && own === undefined)) return null;
+  const isFirst = part !== null && walk.parts.length > 1 && walk.parts[0] === part;
+  const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
+  return (
+    <header data-walk-header="" className={headerClass}>
+      <h2 className={titleClass}>
+        {isFirst && `This pull request does ${String(walk.parts.length)} separate things. First: `}
+        {part?.title ?? own?.title}
+      </h2>
+      {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
+      {part !== null && <WalkPictureSlot part={part} />}
+    </header>
+  );
+};
+
+/** What the stops on the page are for, above the code while the reader is in them. */
+export const WalkHeader = ({ panelId }: { panelId: string }): ReactNode => {
+  const stop = useUi((state) => state.panels.panels.find(({ id }) => id === panelId)?.stop);
+  return stop === undefined ? null : <HeaderOf stop={stop} />;
+};
+
+const HeaderOf = ({ stop }: { stop: string }): ReactNode => {
+  const walk = useWalkView();
+  return walk === null ? null : <Header view={walk.view} stop={stop} />;
+};

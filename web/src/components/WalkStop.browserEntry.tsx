@@ -2,6 +2,7 @@
 // over the data the test gives, which is all there is: nothing more is ever read.
 
 import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/react-query";
+import { Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
@@ -9,22 +10,106 @@ import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { queryClient } from "../queryClient.ts";
 import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { GuideBar } from "./walk/GuideBar.tsx";
+import { WalkHeader } from "./walk/WalkHeader.tsx";
 
 export const frames = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
 };
 
-export const mount = async (state: DehydratedState, ui: Partial<UiState>): Promise<void> => {
+const showPage = async (
+  state: DehydratedState,
+  ui: Partial<UiState>,
+  { page, style }: { page: ReactNode; style: string },
+): Promise<void> => {
   window.fetch = () => new Promise(() => {});
   hydrate(queryClient, state);
   useUi.setState(ui);
-  document.body.innerHTML = `<div style="display: flex; flex-direction: column; height: 600px"></div>`;
+  document.body.innerHTML = `<div style="${style}"></div>`;
   createRoot(document.body.firstElementChild!).render(
-    <QueryClientProvider client={queryClient}>
-      <DiffPane panelId="main" />
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{page}</QueryClientProvider>,
   );
   await frames(10);
+};
+
+export const mount = (state: DehydratedState, ui: Partial<UiState>): Promise<void> =>
+  showPage(state, ui, {
+    page: <DiffPane panelId="main" />,
+    style: "display: flex; flex-direction: column; height: 600px",
+  });
+
+let commits = 0;
+const counted = (part: ReactNode): ReactNode => (
+  <Profiler id="walk" onRender={() => commits++}>
+    {part}
+  </Profiler>
+);
+
+/** The page of a walkthrough: the list, the header, the diff and the bar, as the app lays them out. */
+export const mountWalk = (state: DehydratedState, ui: Partial<UiState>): Promise<void> =>
+  showPage(state, ui, {
+    page: (
+      <>
+        {counted(<Sidebar />)}
+        <div style={{ flex: "1", minWidth: 0, display: "flex", flexDirection: "column" }}>
+          {counted(<WalkHeader panelId="main" />)}
+          <DiffPane panelId="main" />
+          {counted(<GuideBar />)}
+        </div>
+      </>
+    ),
+    style: "display: flex; height: 100vh",
+  });
+
+/**
+ * How often the list, the header and the bar were drawn while the page was scrolled `by` in one go
+ * of `turns` frames, and how often once it was at rest.
+ */
+export const drawnInScroll = async (
+  by: number,
+  turns: number,
+): Promise<{ during: number; after: number }> => {
+  const before = commits;
+  for (let turn = 0; turn < turns; turn++) {
+    pane().dispatchEvent(new WheelEvent("wheel", { deltaY: by / turns, bubbles: true }));
+    pane().scrollTop += by / turns;
+    await frames(1);
+  }
+  const during = commits - before;
+  await frames(60);
+  return { during, after: commits - before - during };
+};
+
+/** Clicks the row of the list that begins with `title`; the file and the scroll of the page after. */
+export const clickRow = async (title: string): Promise<{ path: string | null; top: number }> => {
+  [...document.querySelectorAll<HTMLElement>("[data-walk-row] button")]
+    .find(({ textContent }) => textContent.startsWith(title))!
+    .click();
+  await frames(30);
+  return { path: useUi.getState().path, top: pane().scrollTop };
+};
+
+/** What the bar has, and which of its words are cut or outside of it. */
+export const bar = (): { text: string; height: number; cut: string[]; path: string | null } => {
+  const root = document.querySelector<HTMLElement>("[data-guide-bar]")!;
+  const box = root.getBoundingClientRect();
+  const cut = [...root.querySelectorAll<HTMLElement>("*")].filter((one) => {
+    const { left, right, top, bottom, width } = one.getBoundingClientRect();
+    if (width === 0 || one.textContent === "") return false;
+    return one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).display !== "inline"
+      ? true
+      : left < box.left - 0.5 ||
+          right > box.right + 0.5 ||
+          top < box.top - 0.5 ||
+          bottom > box.bottom + 0.5;
+  });
+  return {
+    text: root.innerText.replaceAll("\n", " "),
+    height: box.height,
+    cut: cut.map(({ textContent }) => textContent),
+    path: useUi.getState().path,
+  };
 };
 
 /** What a reader does to the page, by name. */

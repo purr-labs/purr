@@ -17,7 +17,7 @@ import type {
 } from "@purr/api-types";
 
 import { stretches } from "./reviewProgress.ts";
-import { filesProgress, ownerOf, type OwnerOf } from "./walkPath.ts";
+import { filesProgress, ownerOf, type OwnerOf, type WalkCoverage } from "./walkPath.ts";
 
 /** Another stop's changed line this many rows from an own one, or closer, is in sight with it. */
 const NEAR_ROWS = 3;
@@ -301,16 +301,24 @@ export const isShared = ({ walk, stop }: StopView, path: string): boolean =>
     (other) => other.id !== stop.id && other.files.some((file) => file.path === path),
   );
 
+/** What is reviewed of `file` alone. */
+export const coverageOf = (
+  file: Pick<FileView, "reviewed" | "coverage">,
+  marks: MarksPayload | undefined,
+): WalkCoverage => ({
+  marks,
+  isReviewed: () => file.reviewed,
+  isStillOpen: () => (file.coverage?.outstanding ?? 0) > 0,
+});
+
 /** Whether `file` is reviewed as far as `at` goes: its lines of the stop, whatever is left in others. */
 export const isDoneIn = (
   at: StopView,
-  file: Pick<FileView, "path" | "reviewed">,
+  file: Pick<FileView, "path" | "reviewed" | "coverage">,
   marks: MarksPayload | undefined,
 ): boolean => {
   const part = stopFile(at, file.path);
-  return part === null
-    ? file.reviewed
-    : filesProgress([part], { marks, isReviewed: () => file.reviewed }).isDone;
+  return part === null ? file.reviewed : filesProgress([part], coverageOf(file, marks)).isDone;
 };
 
 /** Names the folds of `path` in a stop, for what the reader opened of them. */

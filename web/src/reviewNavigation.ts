@@ -4,7 +4,7 @@ import { queryClient } from "./queryClient.ts";
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
-import type { DiffHunk, FileView, Side } from "@purr/api-types";
+import type { DiffHunk, FileView, Side, Walkthrough, WalkStop } from "@purr/api-types";
 
 import {
   expandAncestors,
@@ -31,7 +31,13 @@ import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
-import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
+import {
+  nextTarget,
+  type FileData,
+  type NavFile,
+  type NavResult,
+  type Position,
+} from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
   fileData,
@@ -56,7 +62,9 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { isOnStop, shownStop } from "./shownStop.ts";
+import { isOnStop, shownStop, walkNow } from "./shownStop.ts";
+import { stopById } from "./lib/walkPath.ts";
+import { leavingFrom, noteJump } from "./walkPlace.ts";
 import { isDoneIn, isShared } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
@@ -232,15 +240,14 @@ export type NavTarget =
   | { kind: "thread"; path: string; threadId: string }
   | { kind: "file"; path: string };
 
+const targetOfKey = (key: string): { side: Side; line: number } => {
+  const [side, line] = key.split(":");
+  return { side: side === "LEFT" ? "LEFT" : "RIGHT", line: Number(line) };
+};
+
 const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTarget => {
   if (result.kind === "file") return { kind: "file", path: result.path };
-  const [side, line] = result.key.split(":");
-  return {
-    kind: "line",
-    path: result.path,
-    side: side === "LEFT" ? "LEFT" : "RIGHT",
-    line: Number(line),
-  };
+  return { kind: "line", path: result.path, ...targetOfKey(result.key) };
 };
 
 /**
@@ -390,7 +397,9 @@ export type JumpDestination =
       target:
         | { kind: "line"; side: Side; line: number }
         | { kind: "thread"; id: string }
-        | { kind: "file-start" };
+        | { kind: "file-start" }
+        /** The page of `stop` itself: nothing of its files need be on it. */
+        | { kind: "page" };
       /**
        * The review thread this jump shows, when it is one: only the PR review
        * shows threads, so a jump from a commit tab returns there first.
@@ -433,7 +442,12 @@ export type JumpDestination =
  */
 export const jump = (
   resolve: () => JumpDestination | null | Promise<JumpDestination | null>,
-  options: { record?: boolean; waitForAck?: boolean } = {},
+  options: {
+    record?: boolean;
+    waitForAck?: boolean;
+    /** It goes along the path of a walkthrough: else it leaves that, and the place is kept. */
+    isOnPath?: boolean;
+  } = {},
 ): Promise<void> => {
   const initState = useUi.getState();
   const startPr = initState.pr;
@@ -442,6 +456,9 @@ export const jump = (
     (options.record ?? true) && startPr !== null && initState.activeCommit === null;
   const departure = shouldRecord ? capturePlace() : null;
   const tx = beginNav("jump", { record: shouldRecord, departure });
+  const left = options.isOnPath
+    ? null
+    : leavingFrom(departure ?? (isOnStop() ? capturePlace() : null));
 
   const apply = (dest: JumpDestination | null): void => {
     if (!isCurrent(tx)) return;
@@ -504,6 +521,7 @@ export const jump = (
         endNav(tx, "failed");
         return;
       }
+      if (!options.isOnPath) noteJump(left, false);
       landing = Promise.resolve("ok");
     } else {
       let targetPanelId = dest.panelId ?? useUi.getState().panels.active;
@@ -531,12 +549,18 @@ export const jump = (
           : dest.target.kind === "thread"
             ? { kind: "thread", path: dest.path, threadId: dest.target.id }
             : { kind: "file", path: dest.path };
-      landing = landOn(tx, navTarget, targetPanelId, {
-        folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
-        setCursor: false,
-        loadGated: dest.loadGated ?? true,
-        afterSelect: dest.afterSelect,
-      });
+      landing =
+        dest.target.kind === "page"
+          ? Promise.resolve("ok")
+          : landOn(tx, navTarget, targetPanelId, {
+              folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
+              setCursor: false,
+              loadGated: dest.loadGated ?? true,
+              afterSelect: dest.afterSelect,
+            });
+      if (!options.isOnPath) {
+        noteJump(left, dest.target.kind === "file-start" || dest.target.kind === "page");
+      }
     }
     void landing.then((outcome) => {
       const currentPr = useUi.getState().pr;
@@ -752,7 +776,13 @@ const placeValid = async (place: Place): Promise<Validity> => {
   const composed = getSessionNow();
   if (!composed) return "failed";
   const files = visibleFiles(filesInScope(composed, place.scope), useUi.getState().filter, false);
-  return files.some((file) => file.path === place.path) ? "ok" : "gone-file";
+  if (files.some((file) => file.path === place.path)) return "ok";
+  // What is open since the last review can be in a file that is in the diff no more.
+  const walk = place.stop === undefined ? null : walkNow();
+  const stop = walk === null || place.stop === undefined ? null : stopById(walk, place.stop);
+  return stop?.kind === "outstanding" && stop.files.some((file) => file.path === place.path)
+    ? "ok"
+    : "gone-file";
 };
 
 /** Puts the reader back at `place` (switching view and panel first), acknowledged by the pane. */
@@ -847,6 +877,58 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
   return landOn(tx, { kind: "file", path: place.path }, panelId);
 };
 
+/** Puts the reader back at a place that was kept for them; it is no step of the history. */
+export const returnTo = async (place: Place): Promise<void> => {
+  const tx = beginNav("history", { record: false, departure: null });
+  const validity = await placeValid(place);
+  if (!isCurrent(tx)) return;
+  if (validity !== "ok") {
+    toast(
+      validity === "failed" ? FAILED_TOAST : "The place you left is no longer in this pull request",
+    );
+    endNav(tx, "failed");
+    return;
+  }
+  const outcome = await restorePlace(tx, place);
+  endNav(tx, outcome === "ok" ? "landed" : outcome);
+};
+
+/** What the rows of `path` in `stop` are, once its diff is there; null when it does not come. */
+const rowsIn = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+): Promise<Extract<FileData, { state: "ready" }> | null> => {
+  const i = inputs();
+  const file = filesInScope(getSessionNow()!, useUi.getState().scope).find(
+    (one) => one.path === path,
+  );
+  if (i === null || file === undefined) return null;
+  i.stop = { walk, stop, ws: i.hideWhitespace ? "hidden" : "shown" };
+  if ((await readyFile(i, file)) === "failed") return null;
+  const data = fileData(i, file);
+  return data.state === "ready" ? data : null;
+};
+
+/** The first change of `path` in `stop` that is not reviewed. */
+export const firstUnreviewed = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+): Promise<{ side: Side; line: number } | null> => {
+  const first = (await rowsIn(walk, stop, path))?.targets[0];
+  return first === undefined ? null : targetOfKey(first);
+};
+
+/** Whether a line has a row in what `stop` shows of `path`, with the lines around there are now. */
+export const isLineDrawn = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+  { side, line }: { side: Side; line: number },
+): Promise<boolean> =>
+  (await rowsIn(walk, stop, path))?.rows.includes(`${side}:${String(line)}`) ?? false;
+
 /** Back (-1) / Forward (+1) through the tab's visit list (spec §2.7). */
 const stepHistory = async (by: -1 | 1): Promise<void> => {
   for (let tries = 0; tries <= VISIT_CAP; tries++) {
@@ -855,6 +937,7 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
     const to = stepTarget(visits, by, current);
     if (to === null) return;
     const tx = beginNav("history", { record: false, departure: current });
+    const left = leavingFrom(current);
     const place = visits.stack[to]!;
     const validity = await placeValid(place);
     if (!isCurrent(tx)) return;
@@ -875,6 +958,7 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
     }
     const outcome = await restorePlace(tx, place);
     if (outcome === "ok" && isCurrent(tx)) {
+      noteJump(left, true);
       // The entry left now holds where the reader really was, so the way
       // back (or forward) returns there.
       useUi.setState((s) => ({

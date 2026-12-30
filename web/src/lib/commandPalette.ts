@@ -18,6 +18,7 @@ import {
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
 import { runExplain } from "../ask.ts";
+import { backToPlace, hasKeptPlace } from "../walk.ts";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
 import { isAiReady } from "../queries/ai.ts";
 import { prKey } from "../queries/keys.ts";
@@ -421,6 +422,12 @@ export const COMMAND_HANDLERS = {
     title: "Jump forward",
     keywords: ["forward", "history", "navigation"],
     run: () => goForward(),
+  },
+  "pr.backToPlace": {
+    title: "Back to your place in the walkthrough",
+    keywords: ["walkthrough", "path", "back", "place"],
+    listed: hasKeptPlace,
+    run: backToPlace,
   },
   "pr.toggleReviewed": {
     title: "Toggle file reviewed",

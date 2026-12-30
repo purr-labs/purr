@@ -3,24 +3,25 @@
 // shows. Whatever writes, finds, moves or selects by a stop's lines asks here, and does nothing on
 // null: between a push, or a change of setting, and the walkthrough laid out over it, the lines of
 // a stop are not known for the rows there are.
-import type { FileView, MarkChange, Walkthrough } from "@purr/api-types";
+import type { FileView, MarkChange, Walkthrough, WalkStop } from "@purr/api-types";
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
-import { filesInScope } from "./lib/files.ts";
+import { compilePathFilter, filesInScope, type ActiveFileFilter } from "./lib/files.ts";
 import { sameMarksRevs } from "./lib/pendingReview.ts";
 import { isAwaitingRows, reviewModel, subscribeReviewModels } from "./lib/reviewModels.ts";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { stopFiles } from "./lib/sectionOrder.ts";
+import { filesOnPage } from "./lib/walkGroup.ts";
 import { isOfRevs, isSameStop, type ShownStop } from "./lib/walkPart.ts";
 import { ownerOf, stopById } from "./lib/walkPath.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, useConsumerSession } from "./queries.ts";
 import { useWalkthrough, walkOf, walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
-import { useUi } from "./store.ts";
+import { useUi, type UiState } from "./store.ts";
 
 /** Whether the lines of `walk` are those of the versions `session` has of `scope`. */
-const isOfSession = (
+export const isOfSession = (
   { revs }: Walkthrough,
   session: SessionWithRanges | undefined,
   scope: string,
@@ -31,7 +32,7 @@ const isOfSession = (
 };
 
 /** The walkthrough of what is on screen, for the versions and the setting there are now. */
-const walkNow = (): Walkthrough | null => {
+export const walkNow = (): Walkthrough | null => {
   const { pr, scope } = useUi.getState();
   const walk = pr === null ? null : walkthroughNow();
   return pr !== null && walk !== null && isOfSession(walk, cachedSession(queryClient, pr), scope)
@@ -56,7 +57,7 @@ export const shownStop = (panelId?: string): ShownStop | null => {
 };
 
 /** Whether `at`, which something was drawn or begun for, is still what there is to act on. */
-export const isStopStillShown = (at: ShownStop): boolean =>
+export const isStopStillShown = (at: Pick<ShownStop, "walk" | "ws">): boolean =>
   at.ws === modeOf(useUi.getState()) && at.walk === walkNow();
 
 /**
@@ -84,15 +85,33 @@ export const useIsShowingRowsOf = (at: ShownStop, path: string, panelId?: string
 /** Why something opened from a stop does not mark what it shows. */
 export const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its own to mark it";
 
-/** The files of `at` that the filter shows, in its order; none while there is no stop to show. */
+/** Whether the reader opened the group `stop`, for all of its files. */
+export const isStopOpened = (
+  { walks, scope }: Pick<UiState, "walks" | "scope">,
+  stop: string,
+): boolean => walks[scope]?.opened.includes(stop) ?? false;
+
+/** The paths of `stop` that are on its page, in its order there (`filesOnPage`). */
+export const pathsOnPage = (
+  stop: WalkStop,
+  filter: ActiveFileFilter,
+  isOpened: boolean,
+): string[] => {
+  const compiled = compilePathFilter(filter);
+  const shown = stop.files.filter(({ path }) => compiled.test(path));
+  return filesOnPage(stop, shown, isOpened).map(({ path }) => path);
+};
+
+/** The files of `at` on its page, in its order; none while there is no stop to show. */
 export const filesOfStop = (at: ShownStop | null): FileView[] => {
-  const { pr, scope, filter } = useUi.getState();
+  const state = useUi.getState();
+  const { pr, scope, filter } = state;
   const session = pr === null ? undefined : cachedSession(queryClient, pr);
   if (at === null || session === undefined) return [];
   return stopFiles(
     filesInScope(session, scope),
     filter,
-    at.stop.files.map(({ path }) => path),
+    pathsOnPage(at.stop, filter, isStopOpened(state, at.stop.id)),
   );
 };
 

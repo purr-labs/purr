@@ -33,7 +33,7 @@ import type { DiffResponse, FileView, WalkFile } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Button, EmptyState, IconButton } from "@/ui";
 
-import { activateSection, openInSplit, setReviewed, setStopFileReviewed } from "../actions.ts";
+import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
 import { statusLetter } from "../lib/files.ts";
@@ -55,7 +55,8 @@ import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
-import { foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
+import { baseName } from "../lib/fileName.ts";
+import { coverageOf, foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
 import { filesProgress } from "../lib/walkPath.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
@@ -73,7 +74,14 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
-import { useDocumentStop, useIsShowingRowsOf, type DocumentStop } from "../shownStop.ts";
+import {
+  isStopOpened,
+  pathsOnPage,
+  useDocumentStop,
+  useIsShowingRowsOf,
+  type DocumentStop,
+} from "../shownStop.ts";
+import { backToPath, openSteps, tickFile } from "../walk.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -93,7 +101,17 @@ import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
-import { WalkStopContext } from "./WalkStop.tsx";
+import { useLook, WalkLookContext, WalkStopContext } from "./WalkStop.tsx";
+import {
+  FileTop,
+  MainLines,
+  NoFilesOnPage,
+  StillOpen,
+  StopHead,
+  StopPage,
+  StopTail,
+} from "./walk/WalkPane.tsx";
+import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
 /** Which sections to mount before any IntersectionObserver has fired: the
@@ -167,6 +185,13 @@ const COLLAPSE_ICON = <ChevronDown size={14} className={inlineIconClass} aria-hi
 const RENAME_ARROW = <ArrowRight size={12} className={inlineIconClass} aria-hidden="true" />;
 const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
 
+/** The folders give way to the name of the file, that the bar of the walkthrough names it by. */
+const stopPathClass = css({
+  display: "flex",
+  "& > :first-child": { minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" },
+  "& > :last-child": { flex: "none" },
+});
+
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
@@ -183,10 +208,7 @@ const StopReviewed = ({
   panelId?: string;
 }): ReactNode => {
   const marks = useMarks(useUi((state) => state.scope)).data;
-  const { changed, left, isDone } = filesProgress([part], {
-    marks,
-    isReviewed: () => file.reviewed,
-  });
+  const { changed, left, isDone } = filesProgress([part], coverageOf(file, marks));
   const isShowingRows = useIsShowingRowsOf(at, file.path, panelId);
   const isSome = !isDone && left < changed;
   return (
@@ -198,21 +220,52 @@ const StopReviewed = ({
         ref={(input) => {
           if (input) input.indeterminate = isSome;
         }}
-        onChange={(event) => void setStopFileReviewed(at, file.path, event.target.checked, panelId)}
+        onChange={(event) => tickFile(at.stop.id, file.path, event.target.checked, panelId)}
       />
       Reviewed
     </label>
   );
 };
 
+/** What changed in `file` since it was reviewed: on a stop, that is the stop that goes through it. */
+const SectionSinceMarker = ({
+  file,
+  at,
+  panelId,
+}: {
+  file: FileView;
+  at: DocumentStop | null;
+  panelId?: string;
+}): ReactNode => {
+  const outstanding = file.coverage?.outstanding ?? 0;
+  if (at === null) {
+    return <SinceMarker path={file.path} outstanding={outstanding} panelId={panelId} />;
+  }
+  const open = at.walk.last.find(
+    ({ kind, files }) => kind === "outstanding" && files.some(({ path }) => path === file.path),
+  );
+  // On that stop itself, everything it would show is on the page.
+  if (open === undefined || open.id === at.stop.id) return null;
+  return (
+    <SinceMarker
+      path={file.path}
+      outstanding={outstanding}
+      onOpen={() => openSteps(({ stop, path }) => stop.id === open.id && path === file.path)}
+    />
+  );
+};
+
 const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
+  hasRows,
   onToggle,
   panelId,
 }: {
   file: FileView;
   collapsed: boolean;
+  /** Its diff is on the page, not a placeholder or a bar that loads it. */
+  hasRows: boolean;
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
@@ -264,8 +317,13 @@ const SectionHeader = memo(function SectionHeader({
               </span>
               <span className="file-section-new-path">{file.path}</span>
             </span>
-          ) : (
+          ) : at === null ? (
             file.path
+          ) : (
+            <span className={stopPathClass}>
+              <span>{file.path.slice(0, -baseName(file.path).length)}</span>
+              <span>{baseName(file.path)}</span>
+            </span>
           )}
           {file.survivesToHead === false && (
             <span
@@ -277,6 +335,7 @@ const SectionHeader = memo(function SectionHeader({
           )}
         </span>
       </Tooltip>
+      {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
       <ChurnWidget
         additions={part === null ? file.additions : linesIn(part.lines.after)}
         deletions={part === null ? file.deletions : linesIn(part.lines.before)}
@@ -295,11 +354,7 @@ const SectionHeader = memo(function SectionHeader({
         />
       </Tooltip>
       <CopyFileMenu file={file} path={file.path} variant="section" />
-      <SinceMarker
-        path={file.path}
-        outstanding={file.coverage?.outstanding ?? 0}
-        panelId={panelId}
-      />
+      <SectionSinceMarker file={file} at={at} panelId={panelId} />
       {!countsForReview(file) ? (
         <NothingToReview />
       ) : at !== null && part !== null ? (
@@ -346,6 +401,7 @@ const FolderDiffInner = ({
   const session = useConsumerSession(pr);
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
+  const isOpened = useUi((state) => at !== null && isStopOpened(state, at.stop.id));
   const hideReviewed = useUi((state) => state.hideReviewed);
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
@@ -432,7 +488,7 @@ const FolderDiffInner = ({
             groupByDirectory,
             dir,
             pinnedPaths: pinnedDraftPaths,
-            stopPaths: at?.stop.files.map((file) => file.path),
+            stopPaths: at === null ? undefined : pathsOnPage(at.stop, filter, isOpened),
           })
         : [],
     [
@@ -446,6 +502,7 @@ const FolderDiffInner = ({
       dir,
       pinnedDraftPaths,
       at,
+      isOpened,
     ],
   );
 
@@ -742,12 +799,10 @@ const FolderDiffInner = ({
         </EmptyState>
       );
     }
-    return (
-      <EmptyState>
-        {at === null
-          ? `No files under ${folderViewLabel(dir)}`
-          : "The filter hides the files of this stop"}
-      </EmptyState>
+    return at === null ? (
+      <EmptyState>{`No files under ${folderViewLabel(dir)}`}</EmptyState>
+    ) : (
+      <NoFilesOnPage at={at} panelId={panelId} active={active} />
     );
   }
 
@@ -929,6 +984,11 @@ const FolderDiffSections = memo(function FolderDiffSections({
   const session = useConsumerSession();
   const snapshotId = session?.snapshotId ?? "unbound";
 
+  // The title of a stop is over its first file: that one starts where the page does.
+  const isFirstOfStop = (path: string): boolean => stop !== undefined && files[0]?.path === path;
+  const isFirstRef = useRef(isFirstOfStop);
+  isFirstRef.current = isFirstOfStop;
+
   const suppressScroll = useRef(false);
   // Starts undefined (a value `activePath` can never hold) so a fresh mount
   // still positions a deep link's section; afterwards only path CHANGES scroll.
@@ -960,6 +1020,8 @@ const FolderDiffSections = memo(function FolderDiffSections({
     // commit, and the keeper must not correct for that too.
     if (target) {
       keeper.revealInPane(target, { block: "center" });
+    } else if (section && isFirstRef.current(activePath)) {
+      keeper.scrollPaneTo(0);
     } else if (section) {
       keeper.revealInPane(section, { block: "start" });
     }
@@ -983,6 +1045,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
     keeper,
     readerRelease: readerPlace?.release,
     getTargetRoot: (targetPath) => sections.current.get(targetPath) ?? null,
+    isTop: isFirstOfStop,
     onExpandSection: expandSection,
   });
 
@@ -1004,6 +1067,13 @@ const FolderDiffSections = memo(function FolderDiffSections({
     },
     [panelId],
   );
+  usePathFollower({
+    panelId: panelId ?? "main",
+    enabled: stop !== undefined,
+    shown: [document, ...files.map((file) => file.path)].join("\0"),
+    sections,
+    activate,
+  });
 
   return (
     <div className="folder-diff" ref={wrap}>
@@ -1099,10 +1169,27 @@ const StopDocument = ({
       </EmptyState>
     );
   }
-  if (at === null) return <EmptyState>This stop is not in the walkthrough any more</EmptyState>;
+  if (at === null) {
+    return (
+      <EmptyState>
+        This stop is not in the walkthrough any more
+        <Button size="sm" onClick={backToPath}>
+          Back to the walkthrough
+        </Button>
+      </EmptyState>
+    );
+  }
   return (
     <WalkStopContext.Provider value={at}>
-      <FolderDocument {...props} />
+      <StopPage panelId={props.panelId}>
+        <StopHead at={at} />
+        {at.stop.kind === "outstanding" ? (
+          <StillOpen at={at} active={props.active} panelId={props.panelId} />
+        ) : (
+          <FolderDocument {...props} />
+        )}
+        <StopTail />
+      </StopPage>
     </WalkStopContext.Provider>
   );
 };
@@ -1197,6 +1284,8 @@ const FileSection = memo(function FileSection({
     },
     [register],
   );
+  const at = useContext(WalkStopContext);
+  const look = useLook(at, path);
   const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
   const style = useMemo(() => ({ height }), [height]);
   return (
@@ -1206,18 +1295,30 @@ const FileSection = memo(function FileSection({
       ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
     >
-      <SectionHeader file={file} collapsed={collapsed} onToggle={onToggle} panelId={panelId} />
+      <FileTop part={at === null ? null : stopFile(at, path)}>
+        <SectionHeader
+          file={file}
+          collapsed={collapsed}
+          hasRows={mounted && !gated && !collapsed}
+          onToggle={onToggle}
+          panelId={panelId}
+        />
+      </FileTop>
       {collapsed ? null : (
         <div className="file-section-body" ref={bodyRef}>
           {mounted ? (
-            <FileDiffBody
-              path={path}
-              suppressMoveStatusBanner={true}
-              // The active section is a jump's target: its rows must be in the
-              // same commit, for the jump to find its line.
-              deferRows={!isActive}
-              loading={<div className="file-section-loading" {...PLACEHOLDER_PROP} style={style} />}
-            />
+            <WalkLookContext.Provider value={look}>
+              <FileDiffBody
+                path={path}
+                suppressMoveStatusBanner={true}
+                // The active section is a jump's target: its rows must be in the
+                // same commit, for the jump to find its line.
+                deferRows={!isActive}
+                loading={
+                  <div className="file-section-loading" {...PLACEHOLDER_PROP} style={style} />
+                }
+              />
+            </WalkLookContext.Provider>
           ) : (
             <div className="file-section-placeholder" {...PLACEHOLDER_PROP} style={style} />
           )}

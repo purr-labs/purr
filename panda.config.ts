@@ -409,6 +409,7 @@ export default defineConfig({
         code: { value: "var(--fs-code)" },
         body: { value: "var(--fs-body)" },
         title: { value: "14px" },
+        heading: { value: "16px" },
       },
       fontWeights: {
         normal: { value: "400" },

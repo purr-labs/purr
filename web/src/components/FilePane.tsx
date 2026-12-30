@@ -398,23 +398,45 @@ const BulkCheckbox = ({
 }): ReactNode => {
   if (fileCount === 0) return <NothingToReview />;
   const allReviewed = reviewedCount === fileCount;
-  // Partial when any file under it is touched — reviewed, partly covered, or
-  // with a changed-since entry — but not every file is reviewed.
-  const someReviewed = !allReviewed && touchedCount > 0;
   return (
-    <input
-      type="checkbox"
-      data-dir-check=""
-      checked={allReviewed}
-      ref={(el) => {
-        if (el) el.indeterminate = someReviewed;
-      }}
-      aria-label={`Mark ${label} as ${allReviewed ? "unviewed" : "viewed"}`}
-      onClick={(event) => event.stopPropagation()}
-      onChange={() => void bulkSetReviewed(getPaths(), !allReviewed)}
+    <TriStateTick
+      label={label}
+      isAll={allReviewed}
+      // Partial when any file under it is touched — reviewed, partly covered, or
+      // with a changed-since entry — but not every file is reviewed.
+      isSome={!allReviewed && touchedCount > 0}
+      onToggle={(on) => void bulkSetReviewed(getPaths(), on)}
     />
   );
 };
+
+/** The tick of something that holds files: all of it reviewed, some of it, or none. */
+export const TriStateTick = ({
+  label,
+  isAll,
+  isSome,
+  disabled = false,
+  onToggle,
+}: {
+  label: string;
+  isAll: boolean;
+  isSome: boolean;
+  disabled?: boolean;
+  onToggle: (on: boolean) => void;
+}): ReactNode => (
+  <input
+    type="checkbox"
+    data-dir-check=""
+    checked={isAll}
+    disabled={disabled}
+    ref={(el) => {
+      if (el) el.indeterminate = isSome;
+    }}
+    aria-label={`Mark ${label} as ${isAll ? "unviewed" : "viewed"}`}
+    onClick={(event) => event.stopPropagation()}
+    onChange={() => onToggle(!isAll)}
+  />
+);
 
 const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => (
   <BulkCheckbox

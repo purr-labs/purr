@@ -13,6 +13,8 @@
 // commented out anywhere in that chain now fails the matching test here —
 // there is no parallel fixture left to drift out of sync with.
 
+import { makeWalkthrough, walkFile, walkPart, walkStop } from "../test/walkFixtures.ts";
+import { bootWalkApp, walkSettled, whereabouts, WALK_REVS } from "../test/walkWorld.tsx";
 import { publishReviewModel } from "../lib/reviewModels.ts";
 import { NO_COVERAGE } from "../lib/reviewProgress.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1415,6 +1417,31 @@ describe("PR dashboard bindings", () => {
       repoOwner: "octo",
       number: 1,
     });
+  });
+});
+
+describe("Walkthrough bindings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("esc goes back to the place where the reader left the path", async () => {
+    covers("esc");
+    await bootWalkApp(
+      makeWalkthrough(
+        [
+          walkPart("p", [walkStop("one", [walkFile("a.ts")])]),
+          walkPart("q", [walkStop("two", [walkFile("b.ts")])]),
+        ],
+        { revs: WALK_REVS },
+      ),
+      { "a.ts": ["+1", " 3"], "b.ts": ["+1", " 3"] },
+    );
+    expect(whereabouts()).toBe("one a.ts");
+    fireEvent.click(screen.getByRole("button", { name: /^Part q/ }));
+    await walkSettled();
+    expect(whereabouts()).toBe("two b.ts");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await walkSettled();
+    expect(whereabouts()).toBe("one a.ts");
   });
 });
 

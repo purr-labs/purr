@@ -226,6 +226,7 @@ const OfferPanel = ({
   const [wasOpened, setWasOpened] = useState(false);
   const [edge, setEdge] = useState<"bottom" | "top">("bottom");
   const panel = useRef<HTMLElement>(null);
+  const guideBar = useUi((state) => state.guideBarHeight);
   useDismissible(open, dropSameEdits);
 
   const look = (): void => {
@@ -245,7 +246,13 @@ const OfferPanel = ({
 
   const at = offerRecipe({ edge });
   return (
-    <section ref={panel} aria-label="The same change in other places" className={at.panel}>
+    <section
+      ref={panel}
+      aria-label="The same change in other places"
+      className={at.panel}
+      // As far above the bar of a walkthrough as it is above the window's edge without one.
+      style={guideBar > 0 && edge === "bottom" ? { bottom: guideBar + 82 } : undefined}
+    >
       <div className={classes.head}>
         <div className={classes.words}>
           <Text role="status" size="caption" weight="medium" tabular>

@@ -3,14 +3,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DiffResponse, RabbitHolePayload, RabbitHoleReturnContext } from "@purr/api-types";
+import type {
+  DiffResponse,
+  RabbitHolePayload,
+  RabbitHoleReturnContext,
+  SessionPayload,
+} from "@purr/api-types";
 
 import * as actions from "../actions.ts";
+import { incarnationOf } from "../api.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { inflightKeys } from "../lib/inflight.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { diffKey, marksKey, sessionKey } from "../queries.ts";
-import { rabbitHoleKey, repoRabbitHoleKey, type RabbitHoleQueryParams } from "../queries/keys.ts";
+import {
+  aiWalkthroughKey,
+  rabbitHoleKey,
+  repoRabbitHoleKey,
+  type RabbitHoleQueryParams,
+} from "../queries/keys.ts";
 import { rabbitHoleQuery } from "../queries/rabbitHole.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -46,6 +57,14 @@ import {
   OFFLINE_INDICATOR_DIFF,
   seedQueryData,
 } from "../test/rabbitHoleFixture.ts";
+import { openedByPurr } from "../test/aiFixtures.ts";
+import {
+  makeWalkthrough,
+  walkFile,
+  walkPart,
+  walkPayload,
+  walkStop,
+} from "../test/walkFixtures.ts";
 
 /** The tree inside the app root's web origin context (github.com's unless told otherwise). */
 const inOrigin = (ui: ReactElement, origin: string | undefined): ReactElement => (
@@ -250,6 +269,46 @@ describe("RabbitHole M3+M4 UI", () => {
       "162 · 1",
     ]);
     expect(container.querySelector("[data-rabbit-hidden-count]")?.textContent).toBe("6 hidden");
+  });
+
+  it("marks from a stop of a walkthrough only lines that are the stop's", () => {
+    const batchSpy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
+    const path = "src/components/OfflineIndicator.tsx";
+    openedByPurr();
+    const walk = makeWalkthrough(
+      [
+        walkPart("p", [
+          walkStop("one", [walkFile(path, [[159, 159]])]),
+          walkStop("two", [walkFile(path, [[162, 162]])]),
+        ]),
+      ],
+      { revs: { left: "base-sha-111", right: "head-sha-222" } },
+    );
+    const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+    queryClient.setQueryData(sessionKey(fixtureRef), { ...session, snapshotId: "unbound" });
+    queryClient.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session), "unbound", "head", "shown"),
+      walkPayload(walk),
+    );
+    openRabbitHole(BASE_SEED);
+    renderTree(<RabbitHoleDock />);
+    const markFrom = (stop: string): void => {
+      act(() =>
+        useUi.setState({
+          panels: { active: "main", panels: [{ id: "main", path, dir: "", stop }] },
+        }),
+      );
+      const tree = screen.getByRole("tree", { name: "Value flow tree" });
+      fireEvent.keyDown(tree, { key: "n" });
+      fireEvent.keyDown(tree, { key: "R", shiftKey: true });
+    };
+    markFrom("one");
+    expect(batchSpy).not.toHaveBeenCalled();
+    expect(useUi.getState().toast).toMatchObject({
+      message: "These lines are not all in this stop. Open the file to mark them",
+    });
+    markFrom("two");
+    expect(batchSpy).toHaveBeenCalledTimes(1);
   });
 
   it("supports n/p unreviewed stepping and Shift+R footprint marking via batchSetMarks", async () => {

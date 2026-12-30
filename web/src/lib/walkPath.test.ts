@@ -14,6 +14,7 @@ import {
 
 const ALL = (): boolean => true;
 const NONE: ReadonlySet<string> = new Set();
+const isStillOpen = (): boolean => false;
 
 const walk = makeWalkthrough(
   [
@@ -163,19 +164,21 @@ describe("progress", () => {
   it("counts the stop's own lines on both sides, not the file's", () => {
     const marks = makeMarks({ "src/a.ts": { newLines: [1, 2, 30, 31], oldLines: [7, 8] } });
     const isReviewed = (): boolean => false;
-    expect(progressOf(lines, { marks, isReviewed })).toEqual({
+    expect(progressOf(lines, { marks, isReviewed, isStillOpen })).toEqual({
       changed: 5,
       left: 1,
       isDone: false,
     });
     const all = makeMarks({ "src/a.ts": { newLines: [1, 2, 3], oldLines: [7, 8] } });
-    expect(progressOf(lines, { marks: all, isReviewed }).isDone).toBe(true);
+    expect(progressOf(lines, { marks: all, isReviewed, isStillOpen }).isDone).toBe(true);
   });
 
   it("is done for a file without lines once the file is reviewed", () => {
     const marks = makeMarks({});
-    expect(progressOf(lineless, { marks, isReviewed: () => false }).isDone).toBe(false);
-    expect(progressOf(lineless, { marks, isReviewed: () => true })).toEqual({
+    expect(progressOf(lineless, { marks, isReviewed: () => false, isStillOpen }).isDone).toBe(
+      false,
+    );
+    expect(progressOf(lineless, { marks, isReviewed: () => true, isStillOpen })).toEqual({
       changed: 0,
       left: 0,
       isDone: true,
@@ -186,12 +189,38 @@ describe("progress", () => {
     const kind = { ...walkFile("link", [], [[1, 1]]), isLineless: true as const };
     const [step] = stepsOf(makeWalkthrough([walkPart("p", [walkStop("s", [kind])])]), ALL);
     const marks = makeMarks({ link: { newLines: [], oldLines: [1] } });
-    expect(progressOf(step!, { marks, isReviewed: () => false })).toEqual({
+    expect(progressOf(step!, { marks, isReviewed: () => false, isStillOpen })).toEqual({
       changed: 1,
       left: 0,
       isDone: false,
     });
-    expect(progressOf(step!, { marks, isReviewed: () => true }).isDone).toBe(true);
+    expect(progressOf(step!, { marks, isReviewed: () => true, isStillOpen }).isDone).toBe(true);
+  });
+
+  it("is done for a file with lines and a new mode once both are reviewed", () => {
+    const script = walkFile("run.sh", [[1, 1]], [], { isLineless: true });
+    const [step] = stepsOf(makeWalkthrough([walkPart("p", [walkStop("s", [script])])]), ALL);
+    const marks = makeMarks({ "run.sh": { newLines: [1], oldLines: [] } });
+    const isDone = (isReviewed: boolean): boolean =>
+      progressOf(step!, { marks, isReviewed: () => isReviewed, isStillOpen }).isDone;
+    expect([isDone(false), isDone(true)]).toEqual([false, true]);
+    expect(
+      progressOf(step!, { marks: makeMarks({}), isReviewed: () => false, isStillOpen }),
+    ).toMatchObject({ changed: 1, left: 1 });
+  });
+
+  it("is done for what is still open since the last review once nothing of it is", () => {
+    const open = walkStop("open", [walkFile("a.ts", [], [], { open: [] })], {
+      kind: "outstanding",
+    });
+    const [step] = stepsOf(makeWalkthrough([], { last: [open] }), ALL);
+    const isDone = (isOpen: boolean): boolean =>
+      progressOf(step!, {
+        marks: undefined,
+        isReviewed: () => !isOpen,
+        isStillOpen: () => isOpen,
+      }).isDone;
+    expect([isDone(true), isDone(false)]).toEqual([false, true]);
   });
 });
 

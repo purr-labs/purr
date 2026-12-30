@@ -67,6 +67,8 @@ export interface UsePaneRevealOptions {
   keeper: PlaceKeeper;
   readerRelease?: () => void;
   getTargetRoot: (targetPath: string) => Element | null;
+  /** Whether the start of `targetPath` is the top of the page, with what is over its section. */
+  isTop?: (targetPath: string) => boolean;
   onExpandSection?: (targetPath: string) => void;
 }
 
@@ -80,11 +82,14 @@ export const usePaneReveal = ({
   keeper,
   readerRelease,
   getTargetRoot,
+  isTop,
   onExpandSection,
 }: UsePaneRevealOptions): void => {
   const queryClient = useQueryClient();
   const getTargetRootRef = useRef(getTargetRoot);
   getTargetRootRef.current = getTargetRoot;
+  const isTopRef = useRef(isTop);
+  isTopRef.current = isTop;
   const readerReleaseRef = useRef(readerRelease);
   readerReleaseRef.current = readerRelease;
   const onExpandRef = useRef(onExpandSection);
@@ -141,7 +146,8 @@ export const usePaneReveal = ({
     return whenPresent(find, LANDING_DEADLINE_MS, (element) => {
       if (element) {
         readerReleaseRef.current?.();
-        keeper.revealInPane(element, { block: scroll === "file-start" ? "start" : "center" });
+        if (scroll === "file-start" && isTopRef.current?.(targetPath)) keeper.scrollPaneTo(0);
+        else keeper.revealInPane(element, { block: scroll === "file-start" ? "start" : "center" });
         ackRequest(id, true);
       } else {
         if (scroll === "line") toast("Target line not visible");

@@ -3,7 +3,6 @@ import type {
   ChangedSinceReviewEntry,
   DiffFile,
   DiffHunk,
-  DiffLine,
   DiffResponse,
   MovedSinceReview,
   SessionPayload,
@@ -19,6 +18,7 @@ import {
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { hunksOfGroup, lineInRows } from "../lib/stillOpen.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { isReviewLine } from "../lib/reviewProgress.ts";
 import { isShared, type ShownStop } from "../lib/walkPart.ts";
@@ -230,16 +230,6 @@ const unplacedSentence = (n: number): string =>
   n === 1
     ? "1 earlier review made before a force-push no longer matches any file in this PR"
     : `${n} earlier reviews made before a force-push no longer match any file in this PR`;
-
-const inRows = (rows: SinceRows, side: "LEFT" | "RIGHT", line: number): boolean =>
-  rows.some((row) => row.side === side && row.start <= line && line <= row.end);
-
-/** Whether a changed line is one the group lists: a deleted line on the old side, an added line on the new. */
-const lineInRows = (line: DiffLine, rows: SinceRows): boolean => {
-  if (line.type === "del" && line.oldNumber !== null) return inRows(rows, "LEFT", line.oldNumber);
-  if (line.type === "add" && line.newNumber !== null) return inRows(rows, "RIGHT", line.newNumber);
-  return false;
-};
 
 /**
  * `children` with the stop they were opened from, which says what in them can be marked. They are
@@ -507,6 +497,39 @@ export const ChangedSinceNotice = (): ReactNode => {
   );
 };
 
+/** Entries on a page of their own, as the panel lists them. */
+export const SinceEntries = ({
+  entries,
+  commits,
+}: {
+  entries: readonly ChangedSinceReviewEntry[];
+  commits: Commits;
+}): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const [compared, setCompared] = useState<MovedSinceReview | null>(null);
+  const witnesses = useMovedSinceReview(pr, { enabled: true }).data?.moves ?? [];
+  return (
+    <div role="list">
+      {entries.map((entry) => (
+        <SinceEntry
+          key={entry.headPath ?? entry.path}
+          entry={entry}
+          commits={commits}
+          witnesses={witnesses}
+          onCompareWitness={setCompared}
+        />
+      ))}
+      {compared !== null && (
+        <MoveComparison
+          witness={compared}
+          source={{ kind: "sinceReview", witness: compared }}
+          onClose={() => setCompared(null)}
+        />
+      )}
+    </div>
+  );
+};
+
 const SinceEntry = ({
   entry,
   commits,
@@ -654,8 +677,7 @@ const SinceGroup = ({
   );
   // The since view lists a renamed file under its new path: Mark reviewed and Open use that.
   const fileKey = file ? (file.path ?? file.oldPath ?? viewPath) : viewPath;
-  const hunks =
-    file?.hunks.filter((hunk) => hunk.lines.some((line) => lineInRows(line, group.viewRows))) ?? [];
+  const hunks = hunksOfGroup(file, group);
 
   let body: ReactNode;
   if (diff.isPending) body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;

@@ -9,6 +9,7 @@ import type {
   Walkthrough,
 } from "@purr/api-types";
 
+import { baseName } from "./fileName.ts";
 import { fileCoverage, symbolProgress } from "./reviewProgress.ts";
 
 /** What one press of the main button marks: a file of a stop, or all of a group. */
@@ -26,6 +27,8 @@ export interface WalkStep {
 export interface WalkCoverage {
   marks: MarksPayload | undefined;
   isReviewed: (path: string) => boolean;
+  /** Whether something in the file at `path` is still open since the last review. */
+  isStillOpen: (path: string) => boolean;
 }
 
 /** Whether `stop` is marked in one go, whatever files are in it. */
@@ -63,25 +66,31 @@ const tuples = (ranges: WalkFile["lines"]["after"]): [number, number][] =>
   ranges.map(({ start, end }) => [start, end]);
 
 /**
- * Lines changed and still to review, over all of `files`. A file without lines is done once it is
- * reviewed as a file. One that became another kind of file has both, and needs both.
+ * Lines changed and still to review, over all of `files`. One that changed in more than its lines
+ * (its mode, or it has none) is done only once the file is too, and one with something open once
+ * that is not any more.
  */
 export const filesProgress = (
   files: readonly WalkFile[],
-  { marks, isReviewed }: WalkCoverage,
+  { marks, isReviewed, isStillOpen }: WalkCoverage,
 ): { changed: number; left: number; isDone: boolean } => {
   let changed = 0;
   let left = 0;
   let isDone = true;
-  for (const { path, lines, isLineless } of files) {
+  for (const { path, lines, isLineless = false, open } of files) {
+    if (open !== undefined) {
+      if (isStillOpen(path)) isDone = false;
+      continue;
+    }
     const own = symbolProgress(
       { changedOld: tuples(lines.before), changedNew: tuples(lines.after) },
       fileCoverage(marks, [path], isReviewed(path)),
     );
     changed += own.changed;
+    // A check of the whole file is known at once, the lines it covers only when marks are read.
+    if (isReviewed(path)) continue;
     left += own.left;
-    const needsFile = own.changed === 0 || isLineless === true;
-    if (own.left > 0 || (needsFile && !isReviewed(path))) isDone = false;
+    if (own.left > 0 || isLineless || own.changed === 0) isDone = false;
   }
   return { changed, left, isDone };
 };
@@ -108,8 +117,6 @@ export const nextStep = (
   const open = [...steps.slice(from), ...steps.slice(0, from)].filter((step) => !isDone(step));
   return open.find(({ id }) => !skipped.has(id)) ?? open[0] ?? null;
 };
-
-const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 
 const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
   if (path !== null) return `Mark ${baseName(path)} reviewed`;

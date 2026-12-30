@@ -15,6 +15,8 @@ import { SearchIcon } from "./icons.tsx";
 import { Tooltip } from "@/ui";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+import { useIsWalking, useWalkView } from "../walk.ts";
+import { SidebarSwitch, WalkSidebar } from "./walk/WalkSidebar.tsx";
 
 try {
   localStorage.removeItem("purr.railHeight");
@@ -247,6 +249,26 @@ export interface SidebarProps {
 const filterSyntaxHelp = (): string =>
   `Fuzzy by default: spaces and / split into path segments matched in order (s/c/a matches src/common/Actions.tsx), and a single term matches anywhere in the path. A word with ! in front hides every path that contains it (!test). Toggle .* (${shortcutText("filter.regex")}) for a JavaScript regex (slashes unescaped, e.g. ^web/src/.*\\.tsx$) and Aa (${shortcutText("filter.matchCase")}) to match case.`;
 
+/** The files, or the walkthrough of them when there is one and the reader is in it. */
+const SidebarList = (): ReactNode => {
+  const walk = useWalkView();
+  const isWalking = useIsWalking();
+  const isWalk = walk !== null && isWalking;
+  return (
+    <>
+      {walk !== null && <SidebarSwitch mode={isWalk ? "walk" : "files"} />}
+      {isWalk ? (
+        <WalkSidebar view={walk.view} isCurrent={walk.isCurrent} />
+      ) : (
+        <>
+          <FileToolsRow />
+          <FileList />
+        </>
+      )}
+    </>
+  );
+};
+
 export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): ReactNode => {
   const filter = useUi((state) => state.filter);
   const filterError = useMemo(() => pathFilterError(filter), [filter]);
@@ -271,8 +293,7 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
           {...splitHandleProps}
         />
       )}
-      <FileToolsRow />
-      <FileList />
+      <SidebarList />
       <div data-sb-foot="" className={footClass}>
         <span className={searchBoxClass} data-invalid={filterError !== null ? "true" : undefined}>
           <SearchIcon />
