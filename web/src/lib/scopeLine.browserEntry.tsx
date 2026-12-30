@@ -7,6 +7,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 import { blockTable } from "./blockTable.ts";
+import { buildChunks, chunkAttributes } from "./largeDiff.ts";
 import { createScopeLine, type ScopeLineController } from "./scopeLine.ts";
 
 export interface TestRow {
@@ -164,8 +165,12 @@ const Row = ({ doc, row }: { doc: TestDocument; row: TestRow }): ReactNode => {
   );
 };
 
-const sideLines = ({ rows }: TestDocument, side: "old" | "neu"): number[] =>
-  rows.flatMap((row) => (typeof row === "object" && row[side] ? [row[side]] : []));
+const chunksOf = ({ rows }: TestDocument) =>
+  buildChunks([[...rows]], (row) =>
+    row === "comment"
+      ? { left: null, right: null }
+      : { left: row.old ?? null, right: row.neu ?? null },
+  );
 
 const Pane = ({ doc }: { doc: TestDocument }): ReactNode => (
   <div className="diff" data-diff-root="" style={{ width: doc.width, overflow: "auto" }}>
@@ -181,24 +186,21 @@ const Pane = ({ doc }: { doc: TestDocument }): ReactNode => (
           {doc.view === "split" && <col style={{ width: 56 }} />}
           <col />
         </colgroup>
-        <tbody
-          data-left-max={Math.max(...sideLines(doc, "old"))}
-          data-right-max={Math.max(...sideLines(doc, "neu"))}
-          data-left-range={`${Math.min(...sideLines(doc, "old"))}-${Math.max(...sideLines(doc, "old"))}`}
-          data-right-range={`${Math.min(...sideLines(doc, "neu"))}-${Math.max(...sideLines(doc, "neu"))}`}
-        >
-          {doc.rows.map((row, index) =>
-            row === "comment" ? (
-              <tr key={index} className="comment-row">
-                <td colSpan={doc.view === "split" ? 5 : 3}>
-                  <div style={{ height: 60 }}>A comment</div>
-                </td>
-              </tr>
-            ) : (
-              <Row key={index} doc={doc} row={row} />
-            ),
-          )}
-        </tbody>
+        {chunksOf(doc).map(({ key, rows, ranges }) => (
+          <tbody key={key} {...chunkAttributes(ranges)}>
+            {rows.map((row, index) =>
+              row === "comment" ? (
+                <tr key={index} className="comment-row">
+                  <td colSpan={doc.view === "split" ? 5 : 3}>
+                    <div style={{ height: 60 }}>A comment</div>
+                  </td>
+                </tr>
+              ) : (
+                <Row key={index} doc={doc} row={row} />
+              ),
+            )}
+          </tbody>
+        ))}
       </table>
     </div>
   </div>

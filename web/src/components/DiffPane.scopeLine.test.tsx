@@ -103,6 +103,7 @@ const NEW_BLOCKS = [block("function", 1, 6, null, [13, 0]), block("if", 2, 5, 0,
 
 let requested: string[];
 let answers: Record<Side, CodeBlock[]>;
+let sources: Record<Side, readonly string[]>;
 let blocksGate: Promise<void> | null;
 let layout: FakeLayout;
 const brackets = (): string[] => layout.brackets();
@@ -122,7 +123,7 @@ const stubFetch = (others: (url: string) => unknown = () => ({})): void => {
         return json({
           blob,
           language: "typescript",
-          lines: (old ? OLD : NEW).map((text) => `<b>${text}</b>`),
+          lines: (old ? sources.LEFT : sources.RIGHT).map((text) => `<b>${text}</b>`),
         });
       }
       if (url.includes("/blocks?")) {
@@ -224,6 +225,7 @@ beforeEach(() => {
   requested = [];
   blocksGate = null;
   answers = { LEFT: OLD_BLOCKS, RIGHT: NEW_BLOCKS };
+  sources = { LEFT: OLD, RIGHT: NEW };
   layout = fakeLayout();
   stubFetch();
 });
@@ -264,6 +266,39 @@ describe("the scope line in the diff", () => {
     // On past the blank beside the line only the new side has.
     point(cell("LEFT:3"));
     expect(marked()).toEqual(["2|2:LEFT", "3|3:LEFT", "|4:LEFT", "4|5:LEFT"]);
+  });
+
+  it.each([
+    ["deleted", "RIGHT", "unified"],
+    ["deleted", "RIGHT", "split"],
+    ["added", "LEFT", "split"],
+  ] as const)("is there above a long run of %s lines: %s, %s", async (_, side, view) => {
+    // Twenty lines, 120 of one side alone, and twenty more.
+    const text = (n: number): string => (n === 3 ? "  if (x) {" : n === 10 ? "  }" : "    go();");
+    const short = Array.from({ length: 40 }, (_line, i) => text(i + 1));
+    const long = Array.from({ length: 160 }, (_line, i) => text(i + 1));
+    sources = side === "RIGHT" ? { LEFT: long, RIGHT: short } : { LEFT: short, RIGHT: long };
+    answers = { LEFT: [], RIGHT: [], [side]: [block("if", 3, 10, null, [9, 2])] };
+    const lines = long.map((words, i): DiffLine => {
+      const inShort = i < 20 ? i + 1 : i < 140 ? null : i - 119;
+      return side === "RIGHT"
+        ? { type: inShort ? "context" : "del", oldNumber: i + 1, newNumber: inShort, text: words }
+        : { type: inShort ? "context" : "add", oldNumber: inShort, newNumber: i + 1, text: words };
+    });
+    const hunk = { header: "@@ -1 +1 @@", oldStart: 1, newStart: 1, lines };
+    show(view, [fileAt("src/a.ts", { hunks: [hunk] })]);
+    const suffix = view === "split" ? `:${side}` : "";
+    const expected = [4, 5, 6, 7, 8, 9].map((n) => `${n}|${n}${suffix}`);
+    await waitFor(() => {
+      point(cell(`${side}:5`));
+      expect(marked()).toEqual(expected);
+    });
+    expect(brackets()).toHaveLength(2);
+    // New HTML in the block: the line pointed at is looked for again.
+    await act(async () => {
+      cell(`${side}:6`).querySelector(".code-body")!.append(document.createElement("i"));
+    });
+    expect(marked()).toEqual(expected);
   });
 
   it("has the cells the styles are written for", async () => {

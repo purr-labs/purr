@@ -6,6 +6,7 @@ import crlf from "../../../test/fixtures/crlfBlocks.json";
 
 import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { blockTable } from "./blockTable.ts";
+import { buildChunks, chunkAttributes } from "./largeDiff.ts";
 import { decodeHtmlText } from "./markRanges.ts";
 import {
   createScopeLine,
@@ -72,14 +73,29 @@ const splitRow = ({ old, neu }: { old?: number; neu?: number }): string => {
 const both = (from: number, to: number): { old: number; neu: number }[] =>
   Array.from({ length: to - from + 1 }, (_, i) => ({ old: from + i, neu: from + i }));
 
-/** A chunk of rows, with the line ranges the real ones carry. */
-const chunk = (rows: Row[], html = rows.map(unifiedRow).join("")): string => {
-  const attr = (name: string, lines: number[]): string =>
-    lines.length > 0 ? ` data-${name}-range="${Math.min(...lines)}-${Math.max(...lines)}"` : "";
-  const lines = (key: "old" | "neu"): number[] =>
-    rows.flatMap((row) => (typeof row === "object" && row[key] ? [row[key]] : []));
-  return `<tbody${attr("left", lines("old"))}${attr("right", lines("neu"))}>${html}</tbody>`;
-};
+/** A chunk's rows, and what is mounted of them. */
+interface Chunk {
+  rows: Row[];
+  html: string;
+}
+const chunk = (rows: Row[], html = rows.map(unifiedRow).join("")): Chunk => ({ rows, html });
+
+/** The chunks with the attributes the diff gives them. Each is built as a hunk, to be cut there. */
+const chunksHtml = (chunks: Chunk[]): string =>
+  buildChunks(
+    chunks.map(({ rows }) => rows),
+    (row) =>
+      typeof row === "object"
+        ? { left: row.old ?? null, right: row.neu ?? null }
+        : { left: null, right: null },
+  )
+    .map(({ ranges }, index) => {
+      const attributes = Object.entries(chunkAttributes(ranges)).flatMap(([name, value]) =>
+        value === undefined ? [] : [`${name}="${value}"`],
+      );
+      return `<tbody ${attributes.join(" ")}>${chunks[index]!.html}</tbody>`;
+    })
+    .join("");
 
 let root: HTMLElement;
 let line: ScopeLineController;
@@ -87,18 +103,10 @@ let blocks: Partial<Record<Side, CodeBlock[]>>;
 let layout: FakeLayout;
 const brackets = (): string[] => layout.brackets();
 
-const show = (...chunks: string[]): void => {
+const show = (...chunks: Chunk[]): void => {
   const table = document.createElement("table");
   table.dataset.path = PATH;
-  table.innerHTML = chunks.join("");
-  // Each chunk carries the last line so far, too.
-  for (const side of ["left", "right"]) {
-    let max = "0";
-    for (const body of table.querySelectorAll("tbody")) {
-      max = body.getAttribute(`data-${side}-range`)?.split("-")[1] ?? max;
-      body.setAttribute(`data-${side}-max`, max);
-    }
-  }
+  table.innerHTML = chunksHtml(chunks);
   root.replaceChildren(table);
 };
 
@@ -258,6 +266,51 @@ describe("the scope line's rows", () => {
     expect(marked()).toEqual(["12|", "13|", "14|4"]);
   });
 
+  it.each(["LEFT", "RIGHT"] as const)(
+    "are found beside chunks of the other side's rows alone: %s",
+    (side) => {
+      const [here, there] = side === "LEFT" ? (["old", "neu"] as const) : (["neu", "old"] as const);
+      const lines = (from: number, to: number): number[] => both(from, to).map(({ old }) => old);
+      const pairs = (all: { old?: number; neu?: number }[], head = ""): Chunk =>
+        chunk(all, head + all.map(splitRow).join(""));
+      const others = (from: number, to: number, head?: string): Chunk =>
+        pairs(
+          lines(from, to).map((n) => ({ [there]: n })),
+          head,
+        );
+      const shared = (from: number, to: number, shift: number, head?: string): Chunk =>
+        pairs(
+          lines(from, to).map((n) => ({ [here]: n, [there]: n + shift })),
+          head,
+        );
+      const head = unifiedRow("head");
+      blocks = { [side]: BLOCKS };
+      // Above the block, through it and below it.
+      show(
+        others(1, 50, head),
+        others(51, 60),
+        shared(1, 3, 60),
+        others(64, 113),
+        shared(4, 8, 110),
+        others(200, 249, head),
+        shared(90, 95, 200, head),
+      );
+      const marks = (): (string | undefined)[] =>
+        [...root.querySelectorAll<HTMLElement>("[data-scope-line]")].map((cell) => {
+          expect(cell.dataset.side).toBe(side);
+          const { leftKey, rightKey } = cell.closest("tr")!.dataset;
+          return side === "LEFT" ? leftKey : rightKey;
+        });
+      const expected = [`${side}:3`, ...Array.from({ length: 50 }, () => undefined), `${side}:4`];
+      line.pointAt(at(3, side));
+      expect(marks()).toEqual(expected);
+      expect(brackets()).toHaveLength(2);
+      // The pointed row is still there, so the pointer keeps its block.
+      line.repaint();
+      expect(marks()).toEqual(expected);
+    },
+  );
+
   it("are the pointed side's alone in split", () => {
     show(chunk(both(1, 8), both(1, 8).map(splitRow).join("")));
     line.pointAt(at(3, "LEFT"));
@@ -304,7 +357,7 @@ describe("the scope line's rows", () => {
     show(chunk(both(1, 8)));
     const other = document.createElement("table");
     other.dataset.path = "other.ts";
-    other.innerHTML = chunk(both(1, 8));
+    other.innerHTML = chunksHtml([chunk(both(1, 8))]);
     root.prepend(other);
     line.pointAt(at(3));
     expect(other.querySelectorAll("[data-scope-line]")).toHaveLength(0);
@@ -454,7 +507,7 @@ describe("the pointer off the code", () => {
 describe("a file of many hunks", () => {
   const HUNKS = 2000;
   /** Ten lines apart. Those around the block have a deleted line's own chunk in the middle. */
-  const hunk = (n: number): string[] =>
+  const hunk = (n: number): Chunk[] =>
     Math.abs(n - 1500) > 3
       ? [chunk(["head", { old: n * 10 + 1, neu: n * 10 + 1, text: "a" }])]
       : [
@@ -542,7 +595,7 @@ describe("repainting the scope line", () => {
     show(chunk(both(1, 8)));
     const other = document.createElement("table");
     other.dataset.path = "other.ts";
-    other.innerHTML = chunk(both(1, 8));
+    other.innerHTML = chunksHtml([chunk(both(1, 8))]);
     root.append(other);
     line.pointAt(at(3));
     const lookups = vi.spyOn(blockTable(BLOCKS), "scopeAt");

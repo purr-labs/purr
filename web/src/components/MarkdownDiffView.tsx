@@ -28,7 +28,7 @@ import { effectiveView, whitespaceMarks } from "../lib/diff.ts";
 import { findSegments } from "../lib/find.ts";
 import { EMPTY_SEGMENTS, findMarkedHtml, occurrenceMarkedHtml } from "../lib/findMarks.ts";
 import type { Segment } from "../lib/intraline.ts";
-import { CHUNK_ROWS, chunkList, type ChunkRanges } from "../lib/largeDiff.ts";
+import { CHUNK_ROWS, chunkList, type PlacedChunkRanges } from "../lib/largeDiff.ts";
 import {
   buildMarkdownDiff,
   buildRenderedFindModel,
@@ -1295,7 +1295,7 @@ interface MarkdownChunkSlice<T> {
   index: number;
   items: T[];
   startRow: number;
-  ranges: ChunkRanges;
+  ranges: PlacedChunkRanges;
   key: string;
 }
 
@@ -1332,7 +1332,7 @@ const buildMarkdownRowChunks = <T extends { head: DiffFile["hunks"][number] | nu
     if (Number.isFinite(rightMax) && rightMax > runningRightMax) {
       runningRightMax = rightMax;
     }
-    const ranges: ChunkRanges = {
+    const ranges: PlacedChunkRanges = {
       leftMin,
       leftMax,
       rightMin,

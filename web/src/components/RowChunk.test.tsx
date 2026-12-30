@@ -2,8 +2,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { ChunkRecyclerContext, RowChunk } from "./DiffPane.tsx";
 import { NO_RECYCLING } from "../lib/chunkRecycler.ts";
+import { buildChunks } from "../lib/largeDiff.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
+
+/** Lines 201 to 250 on both sides, the last of their hunk's chunks. */
+const RANGES = buildChunks([Array.from({ length: 250 }, (_, i) => i + 1)], (line) => ({
+  left: line,
+  right: line,
+})).at(-1)!.ranges;
 
 afterEach(() => {
   cleanup();
@@ -26,7 +33,7 @@ it("focus in one folder section does not mount the same numbered chunk in anothe
         path="src/other.ts"
         columns={1}
         estimate={1000}
-        ranges={{ leftMin: 201, leftMax: 250, rightMin: 201, rightMax: 250 }}
+        ranges={RANGES}
         id="other"
         layout="split"
         initiallyMounted={false}
@@ -61,7 +68,7 @@ it("says when its rows take the placeholder's place, and not before", () => {
           path="src/a.ts"
           columns={1}
           estimate={1000}
-          ranges={{ leftMin: 201, leftMax: 250, rightMin: 201, rightMax: 250 }}
+          ranges={RANGES}
           id="a"
           layout="split"
           initiallyMounted={false}

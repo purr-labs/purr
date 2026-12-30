@@ -1011,10 +1011,11 @@ import {
 import {
   anchorInRanges,
   buildChunks,
+  chunkAttributes,
   keyInRanges,
   largeDiffGate,
-  type ChunkRanges,
   type CollapseReason,
+  type PlacedChunkRanges,
 } from "../lib/largeDiff.ts";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
@@ -6761,7 +6762,7 @@ export const RowChunk = ({
   columns: number;
   /** The placeholder's height before the chunk has ever rendered (see `chunkEstimate`). */
   estimate: number;
-  ranges: ChunkRanges;
+  ranges: PlacedChunkRanges;
   /** This chunk's identity in the height registry: its scope, file and line span (`lib/blockHeights.ts`). */
   id: string;
   /** The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`); the width is the pane's own. */
@@ -6941,24 +6942,7 @@ export const RowChunk = ({
     <tbody
       ref={ref}
       className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
-      data-left-range={
-        Number.isFinite(ranges.leftMin) && ranges.leftMin <= ranges.leftMax
-          ? `${ranges.leftMin}-${ranges.leftMax}`
-          : undefined
-      }
-      data-right-range={
-        Number.isFinite(ranges.rightMin) && ranges.rightMin <= ranges.rightMax
-          ? `${ranges.rightMin}-${ranges.rightMax}`
-          : undefined
-      }
-      data-left-max={String(
-        ranges.cumulativeLeftMax ??
-          (Number.isFinite(ranges.leftMax) && ranges.leftMax >= 0 ? ranges.leftMax : 0),
-      )}
-      data-right-max={String(
-        ranges.cumulativeRightMax ??
-          (Number.isFinite(ranges.rightMax) && ranges.rightMax >= 0 ? ranges.rightMax : 0),
-      )}
+      {...chunkAttributes(ranges)}
     >
       {head}
       {mounted || mustMount ? (

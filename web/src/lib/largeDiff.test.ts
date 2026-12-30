@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   anchorInRanges,
   buildChunks,
+  chunkAttributes,
   chunkList,
   chunkRanges,
   CHUNK_ROWS,
@@ -131,9 +132,43 @@ describe("buildChunks", () => {
       leftMax: -Infinity,
       rightMin: 901,
       rightMax: 902,
+      cumulativeLeftMax: 0,
+      cumulativeRightMax: 902,
     });
     // `head` is the caller's to patch; buildChunks leaves it null.
     expect(chunks.every((chunk) => chunk.head === null)).toBe(true);
+  });
+
+  it("carries each side's last line so far through chunks without that side, and over hunks", () => {
+    const rows = (length: number, left: number | null, right: number | null): RowAnchors[] =>
+      Array.from({ length }, (_, i) => ({
+        left: left === null ? null : left + i,
+        right: right === null ? null : right + i,
+      }));
+    const chunks = buildChunks(
+      [
+        [...rows(20, 1, 1), ...rows(120, 21, null), ...rows(20, 141, 21)],
+        rows(60, 300, null),
+        rows(60, null, 200),
+        rows(10, 500, 400),
+      ],
+      (row) => row,
+    );
+    const maxima = chunks.map(({ ranges }) => {
+      const attributes = chunkAttributes(ranges);
+      return [attributes["data-left-max"], attributes["data-right-max"]].map(Number);
+    });
+    expect(maxima).toEqual([
+      [50, 20],
+      [100, 20],
+      [150, 30],
+      [160, 40],
+      [349, 40],
+      [359, 40],
+      [359, 249],
+      [359, 259],
+      [509, 409],
+    ]);
   });
 
   it("keys each chunk by the lines it covers, so a new chunking never reuses an old chunk's key", () => {

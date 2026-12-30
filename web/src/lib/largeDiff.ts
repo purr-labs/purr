@@ -95,10 +95,14 @@ export interface ChunkRanges {
   leftMax: number;
   rightMin: number;
   rightMax: number;
+}
+
+/** A chunk's ranges among its table's: what the search for a line's chunk needs of every one. */
+export interface PlacedChunkRanges extends ChunkRanges {
   /** Highest LEFT line covered by this chunk or any earlier chunk (carried forward when empty on LEFT). */
-  cumulativeLeftMax?: number;
+  cumulativeLeftMax: number;
   /** Highest RIGHT line covered by this chunk or any earlier chunk (carried forward when empty on RIGHT). */
-  cumulativeRightMax?: number;
+  cumulativeRightMax: number;
 }
 
 export const chunkRanges = (anchors: readonly RowAnchors[]): ChunkRanges => {
@@ -117,6 +121,21 @@ export const chunkRanges = (anchors: readonly RowAnchors[]): ChunkRanges => {
     }
   }
   return { leftMin, leftMax, rightMin, rightMax };
+};
+
+/**
+ * A chunk's `<tbody>` attributes: the lines it has on each side, and the last line so far on each,
+ * which `firstChunkReaching` (panels.ts) searches by.
+ */
+export const chunkAttributes = (ranges: PlacedChunkRanges) => {
+  const rangeOf = (min: number, max: number): string | undefined =>
+    min <= max ? `${min}-${max}` : undefined;
+  return {
+    "data-left-range": rangeOf(ranges.leftMin, ranges.leftMax),
+    "data-right-range": rangeOf(ranges.rightMin, ranges.rightMax),
+    "data-left-max": String(ranges.cumulativeLeftMax),
+    "data-right-max": String(ranges.cumulativeRightMax),
+  };
 };
 
 /** Whether a side+line anchor falls inside a chunk's ranges. */
@@ -159,7 +178,7 @@ export interface HunkChunk<Row> {
   startRow: number;
   /** Index of the chunk's first row within its hunk (the row before it is the hunk's row `hunkOffset - 1`). */
   hunkOffset: number;
-  ranges: ChunkRanges;
+  ranges: PlacedChunkRanges;
   /**
    * The chunk's React key: the lines it covers. A chunk carries state across
    * renders (whether it is mounted, and its measured height is keyed on this),
@@ -173,8 +192,9 @@ export interface HunkChunk<Row> {
 
 /**
  * Slices every hunk's rows into `CHUNK_ROWS`-sized `HunkChunk`s, carrying
- * each chunk's anchor ranges (for force-mount checks) and its cumulative
- * start row (for the initial-mount seed). Chunks never span hunks — huge
+ * each chunk's anchor ranges (for force-mount checks), the last line so far
+ * on each side (for finding a line's chunk) and its cumulative start row (for
+ * the initial-mount seed). Chunks never span hunks — huge
  * diffs have few hunks, and keeping the `@@` head row inside its hunk's
  * first chunk stays simple.
  */
@@ -184,9 +204,14 @@ export const buildChunks = <Row>(
 ): HunkChunk<Row>[] => {
   const chunks: HunkChunk<Row>[] = [];
   let startRow = 0;
+  let cumulativeLeftMax = 0;
+  let cumulativeRightMax = 0;
   rowsByHunk.forEach((hunkRows, hunkIndex) => {
     chunkList(hunkRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
-      const ranges = chunkRanges(rows.map(anchorsOf));
+      const own = chunkRanges(rows.map(anchorsOf));
+      cumulativeLeftMax = Math.max(cumulativeLeftMax, own.leftMax);
+      cumulativeRightMax = Math.max(cumulativeRightMax, own.rightMax);
+      const ranges = { ...own, cumulativeLeftMax, cumulativeRightMax };
       chunks.push({
         hunkIndex,
         head: null,
