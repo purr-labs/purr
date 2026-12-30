@@ -5,7 +5,7 @@ import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/re
 import { createRoot } from "react-dom/client";
 
 import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
-import { captureContextAnchors } from "../lib/panels.ts";
+import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { queryClient } from "../queryClient.ts";
 import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -48,49 +48,82 @@ export const go = async (path: string, stop?: string): Promise<void> => {
 
 const pane = (): HTMLElement => document.querySelector<HTMLElement>("[data-diff-root]")!;
 
-const rowOf = (key: string): HTMLElement | null => {
-  const side = key.startsWith("LEFT") ? "left" : "right";
-  return pane().querySelector<HTMLElement>(`tr[data-${side}-key="${key}"]`);
+/** A line, by its file too: two files have the same numbers. No file for the one that is shown whole. */
+export interface Place {
+  path: string | null;
+  key: string;
+}
+
+const rowOf = ({ path, key }: Place): HTMLElement | null =>
+  queryLineElement(pane(), key, path)?.closest("tr") ?? null;
+
+const paneTop = (): number => pane().getBoundingClientRect().top;
+
+/** How far below the pane's top the row of `place` is; null when it has none, also a while later. */
+export const topOf = async (place: Place): Promise<number | null> => {
+  // Rows are mounted some frames after a page or a scroll that brings them near.
+  for (let turn = 0; turn < 60 && rowOf(place) === null; turn++) await frames(1);
+  const row = rowOf(place);
+  return row === null ? null : row.getBoundingClientRect().top - paneTop();
 };
 
-/** How far below the pane's top the row of `key` is; null when it has none. */
-export const topOf = (key: string): number | null => {
-  const row = rowOf(key);
-  return row === null ? null : row.getBoundingClientRect().top - pane().getBoundingClientRect().top;
+/** Scrolls to `below` the start of the section of `path`; how far the page went on from there. */
+export const goInto = async (path: string | null, below: number): Promise<number> => {
+  const section = [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].find(
+    ({ dataset }) => dataset.sectionPath === path,
+  );
+  if (section === undefined) pane().scrollTop = below;
+  else pane().scrollTop += section.getBoundingClientRect().top - paneTop() + below;
+  const from = pane().scrollTop;
+  await frames(40);
+  return pane().scrollTop - from;
 };
 
-/** Scrolls until the row of `key` is `top` below the pane's top, as far as the page goes. */
-export const scrollTo = async (key: string, top: number): Promise<void> => {
-  for (let turn = 0; turn < 4; turn++) {
-    const at = topOf(key);
-    // Not mounted: where it is, is only guessed at.
-    if (at === null) pane().scrollTop += pane().clientHeight;
-    else pane().scrollTop += at - top;
-    await frames(3);
+/** Scrolls until the row of `place` is `top` below the pane's top, as far as the page goes. */
+export const scrollTo = async (place: Place, top: number): Promise<void> => {
+  // Down from the start of its file, a screen at a time, until the row is mounted.
+  if (rowOf(place) === null) await goInto(place.path, 0);
+  for (let turn = 0; turn < 40; turn++) {
+    const at = await topOf(place);
+    if (at !== null && Math.abs(at - top) < 0.5) return;
+    pane().scrollTop += at === null ? pane().clientHeight : at - top;
+    await frames(6);
   }
 };
 
 /** The first line a reader sees, and where it is. */
-export const first = (): { key: string; top: number } | null => {
+export const first = async (): Promise<(Place & { top: number }) | null> => {
   const [anchor] = captureContextAnchors(pane(), null).anchors;
-  return anchor === undefined ? null : { key: anchor.key, top: topOf(anchor.key)! };
+  if (anchor === undefined) return null;
+  const place = { path: anchor.sectionPath, key: anchor.key };
+  return { ...place, top: (await topOf(place))! };
 };
 
-/** Presses the Show nearest to the row of `key` on that side of it, if it is on screen. */
-export const show = async (where: "above" | "below", key: string): Promise<boolean> => {
-  const row = rowOf(key)!.getBoundingClientRect();
-  const buttons = [
-    ...pane().querySelectorAll<HTMLElement>("tr.elsewhere-fold button[aria-label]"),
+/** Presses the Show nearest to the row of `place` on that side of it, if it is on screen. */
+export const show = async (where: "above" | "below", place: Place): Promise<boolean> => {
+  const row = rowOf(place)!;
+  const { top: rowTop } = row.getBoundingClientRect();
+  const { top: paneStart, bottom: paneEnd } = pane().getBoundingClientRect();
+  const folds = [
+    ...row.closest("table")!.querySelectorAll<HTMLElement>("[data-elsewhere-fold]"),
   ].filter((each) => {
     const { top, bottom } = each.getBoundingClientRect();
-    const { top: paneTop, bottom: paneBottom } = pane().getBoundingClientRect();
-    return (
-      bottom > paneTop && top < paneBottom && (where === "above" ? top < row.top : top > row.top)
-    );
+    return bottom > paneStart && top < paneEnd && (where === "above" ? top < rowTop : top > rowTop);
   });
-  const button = where === "above" ? buttons.at(-1) : buttons[0];
+  const fold = where === "above" ? folds.at(-1) : folds[0];
+  const button = [...(fold?.querySelectorAll("button") ?? [])].find(({ textContent }) =>
+    textContent.startsWith("Show"),
+  );
   button?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   button?.click();
   await frames(12);
   return button !== undefined;
+};
+
+/** The heights there are of the rows that begin a hunk, and of those that fold lines away. */
+export const headHeights = (): { heads: number[]; folds: number[] } => {
+  const heights = (rows: string): number[] => [
+    ...new Set([...pane().querySelectorAll(rows)].map((row) => row.getBoundingClientRect().height)),
+  ];
+  return { heads: heights("[data-hunk-head]"), folds: heights("[data-elsewhere-fold]") };
 };

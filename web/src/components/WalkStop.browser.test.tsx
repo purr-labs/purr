@@ -18,6 +18,7 @@ import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { aiWalkthroughKey } from "../queries/keys.ts";
+import { HUNK_HEAD_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import type { UiState } from "../store.ts";
 import { diffOf, fileRows, hunksAt } from "../test/diffRows.ts";
 import {
@@ -29,6 +30,7 @@ import {
   makeSession,
 } from "../test/fixtures.tsx";
 import { generatePandaCss } from "../test/pandaCss.ts";
+import type { Place } from "./WalkStop.browserEntry.tsx";
 import {
   makeWalkthrough,
   walkFile,
@@ -241,30 +243,51 @@ afterAll(async () => {
   if (profile) rmSync(profile, { recursive: true, force: true });
 });
 
-interface Seen {
-  key: string;
+interface Seen extends Place {
   top: number;
 }
 
-/** Own lines of the stop, which every setting shows, from three places of the first file. */
-const PLACES = [2, 5, 9].map(
-  (at) => `RIGHT:${String(partOfStop(FIRST, "one").lines.after[at]!.start)}`,
-);
+/** Own line `at` of the stop in `path`, which every setting shows. */
+const own = (path: string, at: number): Place => ({
+  path,
+  key: `RIGHT:${String(partOfStop(path, "one").lines.after[at]!.start)}`,
+});
 
-/** Puts the row of `key` right under the headers, so it is the first line a reader sees. */
-const readFrom = async (key: string): Promise<Seen> => {
-  await call("scrollTo", key, 74);
+const PLACES = [own(FIRST, 2), own(FIRST, 5), own(FIRST, 9), own(SECOND, 1), own(SECOND, 5)];
+const NAMED = PLACES.map((place) => [`${place.key} of ${place.path ?? ""}`, place] as const);
+
+/** Puts the row of `place` right under the headers, so it is the first line a reader sees. */
+const readFrom = async (place: Place): Promise<Seen> => {
+  await call("scrollTo", place, 74);
   const seen = await call<Seen>("first");
-  expect(seen.key).toBe(key);
+  expect(seen).toMatchObject(place);
   return seen;
 };
 
+const driftFrom = async ({ top, ...place }: Seen): Promise<number | null> => {
+  const now = await call<number | null>("topOf", place);
+  return now === null ? null : Math.abs(now - top);
+};
+
+it("draws the head of a hunk and a fold as high as a section is guessed with", async () => {
+  await mount();
+  expect(await call("headHeights")).toEqual({
+    heads: [HUNK_HEAD_HEIGHT],
+    folds: [HUNK_HEAD_HEIGHT],
+  });
+});
+
+it("stays in the middle of a file whose rows come after the scroll to it", async () => {
+  await mount();
+  expect(await call("goInto", SECOND, 1400)).toBe(0);
+});
+
 describe("the first line on screen in a stop", () => {
-  it.each(PLACES)(
+  it.each(NAMED)(
     "stays where it is at %s through every setting",
-    async (key) => {
+    async (_, place) => {
       await mount();
-      let before = await readFrom(key);
+      let before = await readFrom(place);
       const moved: unknown[] = [];
       const gestures = [
         "x",
@@ -283,11 +306,10 @@ describe("the first line on screen in a stop", () => {
       ];
       for (const gesture of gestures) {
         await call("press", gesture);
-        const top = await call<number | null>("topOf", key);
-        const drift = top === null ? null : top - before.top;
-        if (drift === null || Math.abs(drift) > 0.5) {
+        const drift = await driftFrom(before);
+        if (drift === null || drift > 0.5) {
           moved.push({ gesture, drift, now: await call("setting") });
-          before = { key, top: top ?? before.top };
+          before = { ...place, top: (await call<number | null>("topOf", place)) ?? before.top };
         }
       }
       expect(moved).toEqual([]);
@@ -299,31 +321,30 @@ describe("the first line on screen in a stop", () => {
     "stays where it is when Show opens lines %s it",
     async (where) => {
       await mount();
-      for (const key of PLACES) {
+      for (const place of PLACES) {
         // With a fold above in sight, the first line is one of those that come after it.
-        await call("scrollTo", key, where === "above" ? 150 : 74);
+        await call("scrollTo", place, where === "above" ? 150 : 74);
         const before = await call<Seen>("first");
-        expect(await call("show", where, before.key)).toBe(true);
-        const after = await call<number>("topOf", before.key);
-        expect(Math.abs(after - before.top)).toBeLessThanOrEqual(0.5);
+        expect(before.path).toBe(place.path);
+        expect(await call("show", where, before)).toBe(true);
+        expect(await driftFrom(before)).toBeLessThanOrEqual(0.5);
       }
     },
     120_000,
   );
 
-  it.each(PLACES)(
+  it.each(NAMED)(
     "is there again at %s after a look at the whole file",
-    async (key) => {
+    async (_, place) => {
       await mount();
-      const inStop = await readFrom(key);
-      await call("go", FIRST);
-      await call("scrollTo", PLACES[1]!, 74);
+      const inStop = await readFrom(place);
+      await call("go", place.path);
+      await call("scrollTo", { ...PLACES[1]!, path: null }, 74);
       const whole = await call<Seen>("first");
-      await call("go", FIRST, "one");
-      expect(Math.abs((await call<number>("topOf", key)) - inStop.top)).toBeLessThanOrEqual(0.5);
-      await call("go", FIRST);
-      const again = await call<number>("topOf", whole.key);
-      expect(Math.abs(again - whole.top)).toBeLessThanOrEqual(0.5);
+      await call("go", place.path, "one");
+      expect(await driftFrom(inStop)).toBeLessThanOrEqual(0.5);
+      await call("go", place.path);
+      expect(await driftFrom(whole)).toBeLessThanOrEqual(0.5);
     },
     120_000,
   );
