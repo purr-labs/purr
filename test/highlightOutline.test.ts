@@ -790,6 +790,41 @@ void test("a resolver that could not answer says so, and one with nothing to say
   );
 });
 
+void test("only a large file that is about to be parsed is held", async (t) => {
+  const cacheDir = tmpDir(t, "purr-resolve-large-");
+  let parsed = 0;
+  const createWorker = (): HighlightWorkerInstance =>
+    new FakeWorker((job, fake) => {
+      parsed++;
+      fake.sendReply({ id: job.id, resolved: null });
+    });
+  const service = new HighlightService({ cacheDir, poolSize: 1, createWorker });
+  t.after(() => service.stop());
+  let held = 0;
+  const resolve = (language: string, chars: number) =>
+    service.resolve(
+      "b",
+      language,
+      async () => "x".repeat(chars),
+      1,
+      0,
+      undefined,
+      async () => {
+        assert.equal(parsed, 0, "held before the parse");
+        held++;
+        throw new Error("the reader left");
+      },
+    );
+  const large = LAZY_OUTLINE_THRESHOLD_CHARS + 1;
+  assert.equal(await resolve("plaintext", large), null);
+  assert.equal(await resolve("typescript", MAX_HIGHLIGHT_CHARS + 1), null);
+  assert.equal(held, 0);
+  await assert.rejects(resolve("typescript", large), { message: "the reader left" });
+  assert.equal(held, 1);
+  await resolve("typescript", LAZY_OUTLINE_THRESHOLD_CHARS);
+  assert.deepEqual([held, parsed], [1, 1]);
+});
+
 void test("transient outline failures reject with OutlineUnavailableError without caching, while deterministic cases return null", async (t) => {
   const cacheDir = tmpDir(t, "purr-outline-transient-");
   let failOnce = true;

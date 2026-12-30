@@ -329,7 +329,9 @@ export const createChangeSymbols = ({
   };
 
   /** The validated `path` and lines a definitions request names. */
-  const definitionLinesOf = (url: URL): { path: string; from: number; to: number } => {
+  const definitionLinesOf = (
+    url: URL,
+  ): Pick<DefinitionsRequest, "path" | "from" | "to" | "shownFor"> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const lineOf = (name: string): number => {
       const line = requirePositiveInteger(Number(url.searchParams.get(name) ?? ""), name);
@@ -343,7 +345,11 @@ export const createChangeSymbols = ({
     if (to < from || to - from >= DEFINITIONS_BLOCK_LINES) {
       throw new BadRequest(`from and to must name 1 to ${DEFINITIONS_BLOCK_LINES} lines`);
     }
-    return { path, from, to };
+    const shownFor = Number(url.searchParams.get("shownFor") ?? 0);
+    if (!Number.isInteger(shownFor) || shownFor < 0) {
+      throw new BadRequest("shownFor must be a whole number of milliseconds");
+    }
+    return { path, from, to, shownFor };
   };
 
   const rabbitHoleFlowCache = createRabbitHoleFlowCache(scope);
@@ -661,8 +667,16 @@ export const createChangeSymbols = ({
           outlineFor: outlineForIn(dir, change, sides),
           outlinesFor: outlinesForIn(dir, change, sides),
         }),
-    resolveFor: (commit, filePath, l, c, query) =>
-      sides.resolve(dir, { rev: commit, path: filePath }, l, c, knownHighlightRevs(change), query),
+    resolveFor: (commit, filePath, l, c, query, beforeLargeParse) =>
+      sides.resolve(
+        dir,
+        { rev: commit, path: filePath },
+        l,
+        c,
+        knownHighlightRevs(change),
+        query,
+        beforeLargeParse,
+      ),
     grepFiles: (commit, name, sig) =>
       diffSearch.grepFilesWithWord(name, {
         rev: commit,
@@ -689,7 +703,7 @@ export const createChangeSymbols = ({
 
   const runDefinitionsLookup = async (
     source: DefinitionSource,
-    lines: Pick<DefinitionsRequest, "path" | "from" | "to">,
+    lines: Pick<DefinitionsRequest, "path" | "from" | "to" | "shownFor">,
     signal?: AbortSignal,
   ): Promise<DefinitionsPayload> => {
     const { dir, change, commit, isLeft } = source;

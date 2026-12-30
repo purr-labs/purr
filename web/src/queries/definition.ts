@@ -71,9 +71,11 @@ const positionOf = ({ line, column }: DefinitionParams): Record<string, number> 
   column,
 });
 
-const linesOf = ({ from }: DefinitionsParams): Record<string, number> => ({
+/** `shownSince`, on the page's clock, is when the file came in front of the reader. */
+const linesOf = ({ from }: DefinitionsParams, shownSince: number): Record<string, number> => ({
   from,
   to: from + DEFINITIONS_BLOCK_LINES - 1,
+  shownFor: Math.round(performance.now() - shownSince),
 });
 
 export const definitionQuery = (
@@ -129,11 +131,13 @@ export const repoDefinitionQuery = (
       ),
   });
 
+/* oxlint-disable @tanstack/query/exhaustive-deps -- shownSince says when to start, not what to answer */
 /** The definitions of the functions used in a block of a file's lines; a click's query starts from them. */
 export const definitionsQuery = (
   ref: PrLocated,
   snapshotId: string,
   p: DefinitionsParams,
+  shownSince: number,
 ): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof definitionsKey>> =>
   defineQuery<DefinitionsPayload, ReturnType<typeof definitionsKey>>({
     class: "snapshot",
@@ -147,7 +151,7 @@ export const definitionsQuery = (
     queryFn: ({ signal }) =>
       snapshotApi<DefinitionsPayload>(
         ref,
-        `${prApiPath(ref)}/definitions?${prParams(p, linesOf(p))}`,
+        `${prApiPath(ref)}/definitions?${prParams(p, linesOf(p, shownSince))}`,
         snapshotId,
         { signal },
       ),
@@ -158,6 +162,7 @@ export const repoDefinitionsQuery = (
   scope: ReadScope,
   repoPath: string,
   p: DefinitionsParams,
+  shownSince: number,
 ): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof repoDefinitionsKey>> =>
   defineQuery<DefinitionsPayload, ReturnType<typeof repoDefinitionsKey>>({
     class: "snapshot",
@@ -169,10 +174,12 @@ export const repoDefinitionsQuery = (
       scopedRepoApi<DefinitionsPayload>(
         scope,
         repoPath,
-        `/definitions?${repoParams(p, linesOf(p))}`,
+        `/definitions?${repoParams(p, linesOf(p, shownSince))}`,
         { signal },
       ),
   });
+
+/* oxlint-enable @tanstack/query/exhaustive-deps */
 
 export const definitionDisabledQuery = (): QueryDef<
   DefinitionPayload,
@@ -228,10 +235,10 @@ const useDefinitionRoute = (
 /** The first line of the block `line` is in. */
 export const blockStartOf = (line: number): number => line - ((line - 1) % DEFINITIONS_BLOCK_LINES);
 
-const blockQueryFor = (route: DefinitionRoute, p: DefinitionsParams) =>
+const blockKeyFor = (route: DefinitionRoute, p: DefinitionsParams) =>
   route.kind === "pr"
-    ? definitionsQuery(route.pr, route.snapshotId, p)
-    : repoDefinitionsQuery(route.scope, route.repoPath, p);
+    ? definitionsKey(route.pr, route.snapshotId, p)
+    : repoDefinitionsKey(route.scope, route.repoPath, p);
 
 /** What a block already fetched says of a position in it. */
 const answerInBlock = (
@@ -239,7 +246,7 @@ const answerInBlock = (
   route: DefinitionRoute,
   { line, column, ...file }: DefinitionParams,
 ): DefinitionPayload | undefined => {
-  const { queryKey } = blockQueryFor(route, { ...file, from: blockStartOf(line) });
+  const queryKey = blockKeyFor(route, { ...file, from: blockStartOf(line) });
   const state = client.getQueryState<DefinitionsPayload>(queryKey);
   if (!state?.data || state.isInvalidated) return undefined;
   return state.data.answers.find(({ at }) => at.some(([l, c]) => l === line && c === column))
@@ -316,14 +323,17 @@ export const useAwaitedCode = (): AwaitedCode => {
 };
 
 /** Fetches the definitions of a block of lines, which `useDefinition` starts from, before any is shown. */
-export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlock | null) => {
+export const useDefinitionsBlock = (): ((
+  p: DefinitionsParams,
+  shownSince: number,
+) => DefinitionsBlock | null) => {
   const queryClient = useQueryClient();
   const routeOf = useDefinitionRoute();
   return useCallback(
-    (p) => {
+    (p, shownSince) => {
       const route = routeOf(p.repoPath);
       if (route === null) return null;
-      const { queryKey } = blockQueryFor(route, p);
+      const queryKey = blockKeyFor(route, p);
       return {
         id: hashKey(queryKey),
         done: () => {
@@ -332,8 +342,16 @@ export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlo
         },
         fetch: (signal) =>
           route.kind === "pr"
-            ? fetchHeld(queryClient, definitionsQuery(route.pr, route.snapshotId, p), signal)
-            : fetchHeld(queryClient, repoDefinitionsQuery(route.scope, route.repoPath, p), signal),
+            ? fetchHeld(
+                queryClient,
+                definitionsQuery(route.pr, route.snapshotId, p, shownSince),
+                signal,
+              )
+            : fetchHeld(
+                queryClient,
+                repoDefinitionsQuery(route.scope, route.repoPath, p, shownSince),
+                signal,
+              ),
       };
     },
     [queryClient, routeOf],

@@ -12,11 +12,7 @@ import {
 } from "../src/definition.ts";
 import { MAX_REFERENCES_RESOLVED } from "../src/symbols/references.ts";
 import { createEngine } from "../src/highlight/engine.ts";
-import {
-  LAZY_OUTLINE_THRESHOLD_CHARS,
-  OutlineUnavailableError,
-  type HighlightPriority,
-} from "../src/highlightService.ts";
+import { OutlineUnavailableError, type HighlightPriority } from "../src/highlightService.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 
 const engine = createEngine({ grammarsDir: testGrammarsDir() });
@@ -409,31 +405,35 @@ void test("a reader who left stops the lookups that remain", async () => {
   assert.equal(exportsAsked, 1);
 });
 
-void test("a large file is not parsed for a reader who soon moves on, and is for one who stays", async () => {
-  const large = `function f() {}\nf();\n${"// filler\n".repeat(LAZY_OUTLINE_THRESHOLD_CHARS / 10 + 1)}`;
-  for (const [text, parsedAtOnce] of [
-    ["function f() {}\nf();\n", 1],
-    [large, 0],
-  ] as const) {
-    let parsed = 0;
-    const { deps } = depsOver({ "src/file.ts": text });
-    const counted: DefinitionLookupDeps = {
+void test("a large file's parse waits until its reader has stayed a while, and no longer", async () => {
+  const { deps } = depsOver(FILES);
+  /** How long the block holds a large file's parse, or rejects with, when asked to. */
+  const hold = async (shownFor: number, signal?: AbortSignal): Promise<number> => {
+    let held = Number.NaN;
+    const block = { commit: "c", path: "src/run.ts", from: 9, to: 9, shownFor };
+    await findDefinitionsInLines(signal ? { ...block, signal } : block, {
       ...deps,
-      resolveFor: (commit, path, line, column, query) => {
-        if (query?.referencesIn) parsed++;
+      resolveFor: async (commit, path, line, column, query, beforeLargeParse) => {
+        if (query?.referencesIn) {
+          const started = performance.now();
+          await beforeLargeParse?.();
+          held = performance.now() - started;
+        }
         return deps.resolveFor(commit, path, line, column, query);
       },
-    };
-    const block = { commit: "c", path: "src/file.ts", from: 2, to: 2 };
-    const controller = new AbortController();
-    const left = findDefinitionsInLines({ ...block, signal: controller.signal }, counted);
-    setTimeout(() => controller.abort(), 100);
-    await left.catch(() => undefined);
-    assert.equal(parsed, parsedAtOnce);
-    assert.deepEqual(flat((await findDefinitionsInLines(block, counted)).answers), [
-      "2:0 f -> src/file.ts:1",
-    ]);
-  }
+    });
+    return held;
+  };
+  const first = await hold(0);
+  assert.ok(first > 900, `held ${first} ms`);
+  const later = await hold(5000);
+  assert.ok(later < 500, `held ${later} ms`);
+
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 50);
+  const started = performance.now();
+  await assert.rejects(hold(0, controller.signal), { name: "AbortError" });
+  assert.ok(performance.now() - started < 500, "let go when the reader left, not a second later");
 });
 
 void test("a file with no grammar, or none at all, answers nothing", async () => {

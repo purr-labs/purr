@@ -2295,6 +2295,22 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       next.leave();
     });
 
+    it("says how long the file has been shown, however long a block waited its turn", async () => {
+      const first = Promise.withResolvers<Response>();
+      answer = () => first.promise.then((response) => response.clone());
+      show();
+      scrollTo(96);
+      await settle(1500);
+      first.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      await settle();
+      const shownFor = asked
+        .filter((url) => blockUrl.test(url))
+        .map((url) => Number(new URL(url, "http://localhost").searchParams.get("shownFor")));
+      expect(shownFor).toHaveLength(2);
+      expect(shownFor[0]).toBeLessThan(500);
+      expect(shownFor[1]).toBeGreaterThan(1000);
+    });
+
     it("asks nothing while scrolling, then for where the reader stopped", async () => {
       show();
       await settle();

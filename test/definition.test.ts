@@ -952,7 +952,14 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
       { at: [[5, 6]], definition: reportPayload },
     ],
   } satisfies DefinitionsPayload);
-  for (const lines of ["from=0&to=4", "from=4", "from=5&to=4", "from=1&to=101", "from=1.5&to=9"]) {
+  for (const lines of [
+    "from=0&to=4",
+    "from=4",
+    "from=5&to=4",
+    "from=1&to=101",
+    "from=1.5&to=9",
+    "from=1&to=9&shownFor=-1",
+  ]) {
     const refused = await fetch(`${prUrl}/definitions?rev=head&path=a.ts&${lines}`);
     assert.equal(refused.status, 400, lines);
   }

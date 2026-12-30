@@ -328,12 +328,17 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       {
         name: "definitionsQuery",
         route: "GET definitions",
-        def: definitionsQuery(fixtureRef, "snap-1", {
-          commit: "head",
-          scope: "head",
-          path: "src/file.ts",
-          from: 1,
-        }),
+        def: definitionsQuery(
+          fixtureRef,
+          "snap-1",
+          {
+            commit: "head",
+            scope: "head",
+            path: "src/file.ts",
+            from: 1,
+          },
+          0,
+        ),
       },
       {
         name: "rabbitHoleQuery",

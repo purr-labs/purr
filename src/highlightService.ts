@@ -1164,6 +1164,9 @@ export class HighlightService {
    * `language` (§3.1); null when it has nothing to say of the file. Always runs
    * at foreground priority. Throws `OutlineUnavailableError` when it could not
    * answer: the blob was not read, or the worker crashed or rejected the job.
+   * A parse cannot be stopped, so one of a file over
+   * `LAZY_OUTLINE_THRESHOLD_CHARS` first awaits `beforeLargeParse`, which may
+   * reject to give it up.
    */
   async resolve(
     blob: string,
@@ -1172,6 +1175,7 @@ export class HighlightService {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
+    beforeLargeParse?: () => Promise<void>,
   ): Promise<ScopeResolveResult | null> {
     if (this.stopping) throw new OutlineUnavailableError();
     const grammarId = grammarForLanguage(language);
@@ -1191,6 +1195,7 @@ export class HighlightService {
           });
     if (this.stopping) throw new OutlineUnavailableError();
     if (text === null || text.length > MAX_HIGHLIGHT_CHARS) return null;
+    if (text.length > LAZY_OUTLINE_THRESHOLD_CHARS) await beforeLargeParse?.();
 
     const outcome = await new Promise<WorkerResolveOutcome>((resolveWaiter) => {
       if (this.stopping) {

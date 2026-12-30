@@ -24,11 +24,7 @@ import type {
 import { escapeRegexLiteral, identifierAt } from "@purr/symbols";
 
 import { MAX_HIGHLIGHT_LINE } from "./highlight/policy.ts";
-import {
-  LAZY_OUTLINE_THRESHOLD_CHARS,
-  OutlineUnavailableError,
-  type HighlightPriority,
-} from "./highlightService.ts";
+import { OutlineUnavailableError, type HighlightPriority } from "./highlightService.ts";
 import type { ServerBlobOutline, ServerOutlineSymbol } from "./symbols/extract.ts";
 import type {
   ProvenModuleBinding,
@@ -84,6 +80,7 @@ export interface DefinitionLookupDeps {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
+    beforeLargeParse?: () => Promise<void>,
   ) => Promise<ScopeResolveResult | null>;
   /** Whole-tree word prefilter (`git grep -l -w <name>` at `commit`). */
   grepFiles?: (commit: string, name: string, signal?: AbortSignal) => Promise<readonly string[]>;
@@ -1531,15 +1528,17 @@ export interface DefinitionsRequest {
   /** 1-based first and last line. */
   from: number;
   to: number;
+  /** How long, in milliseconds, the file had been in front of the reader when they were asked for. */
+  shownFor?: number;
   isLeft?: boolean;
   signal?: AbortSignal;
 }
 
 /**
- * How long a reader stays with a block of a file over
- * `LAZY_OUTLINE_THRESHOLD_CHARS` before it is parsed. That takes some 0.4 s a
- * megabyte and cannot be stopped: begun for a reader who steps on through
- * commits, it would take the machine's time from their next step, for nothing.
+ * How long a large file is in front of the reader before it is parsed ahead of
+ * a click. That takes some 0.4 s a megabyte and cannot be stopped: begun for a
+ * reader who steps on through commits, it would take the machine's time from
+ * their next step, for nothing.
  */
 const LARGE_FILE_WAIT_MS = 1000;
 
@@ -1587,15 +1586,17 @@ const searchesOfBlock = ({ grepFiles }: DefinitionLookupDeps) => {
  * could not be read right now is left out, for the click to ask again.
  */
 export const findDefinitionsInLines = async (
-  { from, to, ...at }: DefinitionsRequest,
+  { from, to, shownFor = 0, ...at }: DefinitionsRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionsPayload> => {
-  const text = await deps.fileText(at.commit, at.path).catch(() => null);
-  if (text !== null && text.length > LAZY_OUTLINE_THRESHOLD_CHARS) {
-    await setTimeout(LARGE_FILE_WAIT_MS, undefined, at.signal && { signal: at.signal });
-  }
-  at.signal?.throwIfAborted();
-  const block = await deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } });
+  const untilStayed = (): Promise<void> =>
+    setTimeout(
+      Math.max(0, LARGE_FILE_WAIT_MS - shownFor),
+      undefined,
+      at.signal && { signal: at.signal },
+    );
+  const lines = { referencesIn: { from, to } };
+  const block = await deps.resolveFor(at.commit, at.path, from, 0, lines, untilStayed);
   // Uses that resolve alike have one answer where the code proves it: past the
   // resolver, such a lookup reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
