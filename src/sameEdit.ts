@@ -4,8 +4,9 @@
  *
  * It compares text, not a language's syntax, so it works for any file. Whatever is not certain
  * counts as different: another word, number, sign, space or line break, a name that is swapped in
- * one place of a line and not in the next, a new name that was there before, or a name in quotes
- * or beside a hyphen, which may be a value or a part of a longer one, where the other is not.
+ * one place of a line and not in the next, a new name that was there before, a name in other than
+ * plain letters, which may not be the one it looks like, or a name in quotes or beside a hyphen, which may be a value or a part of a
+ * longer one, where the other is not.
  *
  * Pure.
  */
@@ -170,8 +171,19 @@ const isRename = (from: string, to: string): boolean =>
   isName(to) &&
   !(CHOICES.has(bare(from).toLowerCase()) && CHOICES.has(bare(to).toLowerCase()));
 
-/** What git's output has in place of bytes that are no text: two of them may be different ones. */
-const UNREADABLE = "\uFFFD";
+/**
+ * A name in letters that are read as what they are. Those of other alphabets can look like them, or
+ * like each other, and a reader is told of a swap by its two names alone.
+ */
+const CLEAR_NAME = /^[\w$]+$/;
+const isClear = ({ from, to }: NameSwap): boolean => CLEAR_NAME.test(from) && CLEAR_NAME.test(to);
+
+/**
+ * What a line can have in it that is not seen for what it is: what git's output has in place of
+ * bytes that are no text, where two may be different ones, characters that are not drawn, and
+ * spaces of other kinds. Between two names they can pass for one.
+ */
+const UNSEEN = /[\uFFFD\p{Default_Ignorable_Code_Point}\p{Cf}]|(?!\t|\r$)\p{Cc}|(?! )\p{Z}/u;
 
 /** Whether `edit` has the shape a swap of names has: as many lines on both sides, and no more. */
 const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
@@ -179,9 +191,7 @@ const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
   removed.length > 0 &&
   removed.length <= MAX_LINES &&
   removed.length === added.length &&
-  [...removed, ...added].every(
-    (line) => line.length <= MAX_LINE_CHARS && !line.includes(UNREADABLE),
-  );
+  [...removed, ...added].every((line) => line.length <= MAX_LINE_CHARS && !UNSEEN.test(line));
 
 export interface SideLine {
   side: Side;
@@ -231,7 +241,8 @@ export const swapsOf = (edit: Edit): ReadonlyMap<string, string> | null => {
 /**
  * Whether `now` is `old` with each name of `swaps` replaced wherever it stands, and nothing else.
  * Not when a new name was there before, an old one is left, in quotes for one, or two names become
- * one: then the code may mean something else, as two arguments that trade places do.
+ * one: then the code may mean something else, as two arguments that trade places do. Nor when a name
+ * may not be what it looks like: nobody would see what they mark.
  */
 const hasOnly = (
   old: readonly (readonly string[])[],
@@ -242,7 +253,7 @@ const hasOnly = (
   const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
   const isThere = namesIn(old);
   const isLeft = namesIn(now);
-  if (swapped.some(({ to }) => isThere(to))) return false;
+  if (swapped.some((swap) => isThere(swap.to) || !isClear(swap))) return false;
   if (swapList(swaps).some(({ from }) => isLeft(from))) return false;
   if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
@@ -289,7 +300,9 @@ export const compareEdit = (
   if (lines.some((line) => line.length > MAX_LINE_CHARS)) return null;
   const wasThere = namesIn(edit.removed.map(wordsOf));
   const isThere = namesIn(edit.added.map(wordsOf));
-  return swapList(swaps).some(({ from, to }) => wasThere(from) && isThere(to)) ? "near" : null;
+  const isIn = (swap: NameSwap): boolean =>
+    isClear(swap) && wasThere(swap.from) && isThere(swap.to);
+  return swapList(swaps).some(isIn) ? "near" : null;
 };
 
 /** Whether a name is in `lines`, or may be: in a value too, as in `\nuser` and `App\User`. */

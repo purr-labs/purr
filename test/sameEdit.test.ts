@@ -37,7 +37,7 @@ void test("an edit that only swaps names says which", () => {
   assert.deepEqual(swapped('import "./user-page"; # user', 'import "./account-page"; # account'), {
     user: "account",
   });
-  assert.deepEqual(swapped("straße.größe", "straße.länge"), { größe: "länge" });
+  assert.deepEqual(swapped("straße.size", "straße.length"), { size: "length" });
 });
 
 void test("an edit that does anything else is no swap of names", () => {
@@ -114,6 +114,53 @@ void test("two names that trade places or become one are no swap", () => {
   assert.equal(swapped("copy(from_, to)", "copy(to, from_)"), null);
   assert.equal(swapped("add(a, b)", "add(b, b)"), null);
   assert.equal(swapped("add(a, b)", "add(c, c)"), null);
+});
+
+void test("names that may not be what they look like are no swap, whoever says that they are", () => {
+  for (const [old, now] of [
+    // A joiner, one at the end, a variation selector and a filler, none of which is seen.
+    ["user", "us\u200Cer"],
+    ["us\u200Der", "client"],
+    ["user", "user\u200D"],
+    ["user", "user\uFE0F"],
+    ["user", "us\u3164er"],
+    // One letter, written in two ways.
+    ["caf\u00E9", "cafe\u0301"],
+    ["user", "\uFF55\uFF53\uFF45\uFF52"],
+    // The Cyrillic e and the Greek o, in a name and as all of one.
+    ["user", "us\u0435r"],
+    ["us\u0435r", "client"],
+    ["e", "\u0435"],
+    ["o", "\u03BF"],
+    ["\u043E", "\u03BF"],
+    // A Roman numeral for the Greek iota, and the Greek omicron for an Armenian letter.
+    ["\u2160", "\u0399"],
+    ["\u039F", "\u0555"],
+    // Letters of one alphabet that are drawn alike: d with a stroke and eth, and two kinds of g.
+    ["\u0110", "\u00D0"],
+    ["flag", "fla\u0261"],
+    ["größe", "maß"],
+  ] as const) {
+    const lines = [edit(`a(${old})`, `a(${now})`), edit(`b(${old})`, `b(${now})`)];
+    const said = `${JSON.stringify(old)} → ${JSON.stringify(now)}`;
+    assert.equal(commonSwaps(lines), null, said);
+    // As a stop that was saved can say it.
+    assert.equal(compareEdit(lines[0]!, new Map([[old, now]])), null, said);
+  }
+  assert.deepEqual(swapped("$", "_9"), { $: "_9" });
+});
+
+void test("a line with something in it that is not seen has no swap, nor is it the same edit", () => {
+  const swaps = new Map([["user", "account"]]);
+  const lines = (between: string) => edit(`user${between}Id()`, `account${between}Id()`);
+  assert.equal(compareEdit(lines("."), swaps), "same");
+  // A word joiner, a soft hyphen, a direction, a hair space, a space that does not break, a control.
+  for (const between of ["\u2060", "\u00AD", "\u202E", "\u200A", "\u00A0", "\u0001", "\r"]) {
+    const said = JSON.stringify(between);
+    assert.equal(swapsOf(lines(between)), null, said);
+    assert.notEqual(compareEdit(lines(between), swaps), "same", said);
+  }
+  assert.equal(compareEdit(edit("\tuser()\r", "\taccount()\r"), swaps), "same");
 });
 
 void test("another edit is the same, near, or has nothing to do with it", () => {
