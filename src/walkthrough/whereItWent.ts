@@ -2,6 +2,7 @@
 // that purr sets aside, in piles, and how many are left to read. No model has a say in it.
 import type {
   CodeMove,
+  LineRange,
   MoveLocation,
   WalkMark,
   WalkPicture,
@@ -9,8 +10,8 @@ import type {
   WalkStop,
   Walkthrough,
 } from "@purr/api-types";
-import type { DiffFileInput } from "../marks.ts";
-import { claimLines, leftIn, takenIn, type Taken } from "./claims.ts";
+import { changedLinesOf, type DiffFileInput } from "../marks.ts";
+import type { ClaimedFile } from "./claims.ts";
 import { MOST } from "./pictures.ts";
 
 /** With less than this, the list of files says as much. */
@@ -40,24 +41,78 @@ const pathsIn = (files: readonly DiffFileInput[]): PathsOn => {
   return { before: on("oldPath"), after: on("path") };
 };
 
-const countOf = ({ lines }: Pick<WalkStop["files"][number], "lines">): number =>
-  [...lines.before, ...lines.after].reduce((sum, { start, end }) => sum + end - start + 1, 0);
+/** What of a file is in no pile. */
+interface LeftOf {
+  before: Set<number>;
+  after: Set<number>;
+  /** Whether it changed without a line, as when it is only renamed. */
+  whole: boolean;
+}
+
+/** By path. Unlike what a stop claims, a file that became a link can be in two piles. */
+type Left = ReadonlyMap<string, LeftOf>;
+
+const changedIn = (files: readonly DiffFileInput[]): Left => {
+  // Where hidden whitespace is all that changed, there is nothing to go through.
+  const shown = files.filter(({ suppressed }) => !suppressed);
+  const byPath = Map.groupBy(shown, ({ displayPath }) => displayPath ?? "");
+  return new Map(
+    [...byPath].map(([path, its]) => {
+      const lines = its.map(changedLinesOf);
+      return [
+        path,
+        {
+          before: new Set(lines.flatMap(({ del }) => [...del])),
+          after: new Set(lines.flatMap(({ add }) => [...add])),
+          whole: lines.some(({ add, del }) => add.size + del.size === 0),
+        },
+      ];
+    }),
+  );
+};
+
+/** Takes the lines of `ranges` that are in `left`, and says how many those are. */
+const takeFrom = (left: Set<number>, ranges: readonly LineRange[]): number => {
+  let count = 0;
+  for (const { start, end } of ranges) {
+    for (let line = start; line <= end; line++) if (left.delete(line)) count += 1;
+  }
+  return count;
+};
+
+const countOf = ({ before, after }: LeftOf): number => before.size + after.size;
 
 const sumOf = (counts: readonly number[]): number => counts.reduce((sum, count) => sum + count, 0);
 
 const plural = (count: number, one: string): string =>
   `${count.toLocaleString("en-US")} ${one}${count === 1 ? "" : "s"}`;
 
-/** `path` in at most `most` letters: its folders go first, from the outermost one. */
-const shortPath = (path: string, most: number): string => {
+/** `text` in at most `most` letters, without its middle. No letter that needs two units is cut. */
+const withoutMiddle = (text: string, most: number): string => {
+  if (text.length <= most) return text;
+  const head = Math.floor((most - 1) / 3);
+  const start = text.slice(0, head).replace(/[\uD800-\uDBFF]$/, "");
+  return `${start}…${text.slice(1 + head - most).replace(/^[\uDC00-\uDFFF]/, "")}`;
+};
+
+/** `path` in at most `most` letters, from its folder number `from` on: the first and the last name. */
+const shortPath = (path: string, from: number, most: number): string => {
   if (path.length <= most) return path;
-  const names = path.split("/");
-  while (names.length > 1) {
-    names.shift();
-    const short = `…/${names.join("/")}`;
-    if (short.length <= most) return short;
-  }
-  return `…${path.slice(1 - most).replace(/^[\uDC00-\uDFFF]/, "")}`;
+  const names = path.split("/").slice(from);
+  const rest = `${from > 0 ? "…/" : ""}${names.join("/")}`;
+  if (rest.length <= most) return rest;
+  const [folder = "", ...others] = names;
+  if (others.length === 0) return withoutMiddle(rest, most);
+  const start = `${withoutMiddle(folder, Math.floor(most / 3))}/${others.length > 1 ? "…/" : ""}`;
+  return start + withoutMiddle(others.at(-1) ?? "", most - start.length);
+};
+
+/** Both in short, from the first folder on that is not the same: that tells them apart. */
+const shortPair = (one: string, other: string, most: number): [string, string] => {
+  const [names, others] = [one.split("/"), other.split("/")];
+  const first = names.findIndex((name, nth) => name !== others[nth]);
+  const from = Math.max(0, Math.min(first, names.length - 1, others.length - 1));
+  return [shortPath(one, from, most), shortPath(other, from, most)];
 };
 
 const cutOff = (text: string, most: number): string =>
@@ -76,16 +131,21 @@ const firstOf = (stop: WalkStop, files: readonly DiffFileInput[]): WalkPlace[] |
   return undefined;
 };
 
-/** The piles that are a stop of their own, whose lines are taken from `taken`. */
+/** The piles that are a stop of their own, whose lines are taken from `left`. */
 const pilesOfStops = (
-  taken: Taken,
+  left: Left,
   { parts, last }: Pick<Walkthrough, "parts" | "last">,
   files: readonly DiffFileInput[],
-): Pile[] =>
-  [...parts.flatMap(({ stops }) => stops), ...last]
+): Pile[] => {
+  const take = ({ path, lines }: Pick<ClaimedFile, "path" | "lines">): number => {
+    const file = left.get(path);
+    if (file === undefined) return 0;
+    file.whole = false;
+    return takeFrom(file.before, lines.before) + takeFrom(file.after, lines.after);
+  };
+  return [...parts.flatMap(({ stops }) => stops), ...last]
     .filter(({ kind }) => kind === "same" || kind === "rest")
     .map((stop) => {
-      for (const { path, lines } of stop.files) claimLines(taken, { path, lines, by: stop.title });
       const at = firstOf(stop, files);
       const isSame = stop.kind === "same";
       return {
@@ -93,10 +153,11 @@ const pilesOfStops = (
         where: isSame
           ? cutOff(stop.title, MOST.text.cell)
           : plural(new Set(stop.files.map(({ path }) => path)).size, "file"),
-        lines: sumOf(stop.files.map(countOf)),
+        lines: sumOf(stop.files.map(take)),
         ...(at && { at }),
       };
     });
+};
 
 const placeOf = ({ path, startLine, endLine }: MoveLocation, side: Side): WalkPlace => ({
   path,
@@ -109,35 +170,34 @@ const placeOf = ({ path, startLine, endLine }: MoveLocation, side: Side): WalkPl
  * A pile for each two files that code moved between. A block that went to several places, or came
  * from several, is in a move for each: its lines are taken, so counted, by the first.
  */
-const pilesOfMoves = (taken: Taken, moves: readonly CodeMove[], paths: PathsOn): Pile[] => {
-  const takes = (place: WalkPlace): number => {
-    const path = paths[place.side].get(place.path);
-    if (path === undefined) return 0;
-    const range = [{ start: place.from, end: place.to }];
-    const lines = { before: [], after: [], [place.side]: range };
-    const got = claimLines(taken, { path, lines, by: "moved" });
-    return "problem" in got ? 0 : countOf(got);
+const pilesOfMoves = (left: Left, moves: readonly CodeMove[], paths: PathsOn): Pile[] => {
+  const take = ({ path, side, from, to }: WalkPlace): number => {
+    const file = left.get(paths[side].get(path) ?? "");
+    return file ? takeFrom(file[side], [{ start: from, end: to }]) : 0;
   };
   const between = Map.groupBy(moves, ({ source, target }) => `${source.path}\0${target.path}`);
   return [...between.values()].flatMap((its) => {
-    const ends = its.map(({ source, target, kind }) => {
-      const at = [placeOf(source, "before"), placeOf(target, "after")];
-      return { at, isEdited: kind === "edited", lines: sumOf(at.map(takes)) };
-    });
-    const [most] = ends.toSorted((one, other) => other.lines - one.lines);
-    const lines = sumOf(ends.map((end) => end.lines));
-    if (most === undefined || lines === 0) return [];
-    const [from = "", to = ""] = most.at.map(({ path }) => path);
+    const counted = its
+      .map(({ source, target, kind }) => {
+        const at = [placeOf(source, "before"), placeOf(target, "after")];
+        return { at, isEdited: kind === "edited", lines: sumOf(at.map(take)) };
+      })
+      .filter(({ lines }) => lines > 0)
+      .toSorted((one, other) => other.lines - one.lines);
+    // What was edited on the way is what there is to see, so it opens that.
+    const opened = counted.find(({ isEdited }) => isEdited) ?? counted[0];
+    if (opened === undefined) return [];
+    const [from = "", to = ""] = opened.at.map(({ path }) => path);
     const isWithin = paths.before.get(from) === paths.after.get(to);
     const room = Math.floor((MOST.text.cell - " to ".length) / 2);
     return [
       {
-        what: ends.some(({ isEdited }) => isEdited) ? "Moved, with edits" : "Moved",
+        what: opened.isEdited ? "Moved, with edits" : "Moved",
         where: isWithin
-          ? `within ${shortPath(to, MOST.text.cell - "within ".length)}`
-          : `${shortPath(from, room)} to ${shortPath(to, room)}`,
-        lines,
-        at: most.at,
+          ? `within ${shortPath(to, 0, MOST.text.cell - "within ".length)}`
+          : shortPair(from, to, room).join(" to "),
+        lines: sumOf(counted.map(({ lines }) => lines)),
+        at: opened.at,
       },
     ];
   });
@@ -158,17 +218,18 @@ export const whereItWent = (
   walk: Pick<Walkthrough, "parts" | "last">,
   moves: readonly CodeMove[],
 ): WalkPicture | null => {
-  const taken = takenIn(files);
-  if (taken.size < LEAST_FILES) return null;
-  const all = sumOf(leftIn(taken).map(countOf));
+  const left = changedIn(files);
+  if (left.size < LEAST_FILES) return null;
+  const linesLeft = (): number => sumOf([...left.values()].map(countOf));
+  const all = linesLeft();
   // The stops first: that is how the reader goes through them, moved or not.
   const piles = [
-    ...pilesOfStops(taken, walk, files),
-    ...pilesOfMoves(taken, moves, pathsIn(files)),
+    ...pilesOfStops(left, walk, files),
+    ...pilesOfMoves(left, moves, pathsIn(files)),
   ].toSorted((one, other) => other.lines - one.lines);
-  const left = leftIn(taken);
-  const toRead = sumOf(left.map(countOf));
+  const toRead = linesLeft();
   if (piles.length < LEAST_PILES || all - toRead < all * LEAST_SHARE) return null;
+  const filesLeft = [...left.values()].filter((file) => file.whole || countOf(file) > 0);
 
   // One too many is shown itself, in the row that would say there is one more.
   const shown = piles.length > MOST_PILES + 1 ? piles.slice(0, MOST_PILES) : piles;
@@ -184,7 +245,7 @@ export const whereItWent = (
           },
         ]
       : []),
-    { what: "Left to read", where: plural(left.length, "file"), lines: toRead },
+    { what: "Left to read", where: plural(filesLeft.length, "file"), lines: toRead },
   ];
   return {
     id: "where-it-went",

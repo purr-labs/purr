@@ -330,6 +330,11 @@ void test("isMovesResponse validator validates complete schema", () => {
   assert.equal(isMovesResponse({ ...sampleMovesResponse, complete: undefined }), false);
   assert.equal(isMovesResponse({ ...sampleMovesResponse, limited: undefined }), false);
   assert.equal(isMovesResponse({ ...sampleMovesResponse, moves: "not-an-array" }), false);
+  const [move] = sampleMovesResponse.moves;
+  assert.ok(move);
+  for (const wrong of [{}, { ...move, source: null }, { ...move, target: { path: "a.ts" } }]) {
+    assert.equal(isMovesResponse({ ...sampleMovesResponse, moves: [move, wrong] }), false);
+  }
 });
 
 void test("a local change's cache directory planted as a link is neither read nor written", (t) => {

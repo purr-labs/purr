@@ -204,6 +204,78 @@ void test("only changed lines are counted of what moved, by the names the files 
   ]);
 });
 
+void test("a file that became a link is in the pile of what moved out of it, but for the link", () => {
+  const removed = { ...fileOf("old.ts", 12, 0), path: null, newBlob: null };
+  const link = { ...fileOf("old.ts", 0, 1), oldPath: null, oldBlob: null };
+  const files = [removed, link, fileOf("flags.ts", 0, 12), fileOf("bun.lock", 0, 1), ...small(7)];
+  const rest = walkOf(stopOf("rest", "Lockfiles", files.slice(3, 4)));
+  const picture = whereItWent(files, rest, [
+    moveOf(lines("old.ts", 1, 12), lines("flags.ts", 1, 12)),
+  ]);
+  assert.deepEqual(rowsOf(picture), [
+    "Moved | old.ts to flags.ts | 24",
+    "Lockfiles | 1 file | 1",
+    "Left to read | 8 files | 8",
+  ]);
+});
+
+void test("what moved with edits opens an edited block, unless that is in another pile", () => {
+  const [from, to] = [fileOf("a.ts", 32, 0), fileOf("b.ts", 0, 32)];
+  const files = [from, to, lock, ...small(7)];
+  const rest = stopOf("rest", "Lockfiles", [lock]);
+  const moves = [
+    moveOf(lines("a.ts", 1, 12), lines("b.ts", 1, 12)),
+    moveOf(lines("a.ts", 23, 32), lines("b.ts", 23, 32), "edited"),
+  ];
+  const opens = (picture: ReturnType<typeof whereItWent>) => {
+    const row = drawnOf(picture).rows.find(([what]) => what?.text.startsWith("Moved"));
+    return [row?.[0]?.text, row?.[2]?.text, ...(row?.[1]?.at ?? []).map(({ from: line }) => line)];
+  };
+  assert.deepEqual(opens(whereItWent(files, walkOf(rest), moves)), [
+    "Moved, with edits",
+    "44",
+    23,
+    23,
+  ]);
+  const same = {
+    ...stopOf("same", "Another name", [], 1),
+    files: [
+      { path: "a.ts", lines: { before: range(23, 32), after: [] } },
+      { path: "b.ts", lines: { before: [], after: range(23, 32) } },
+    ],
+  };
+  assert.deepEqual(opens(whereItWent(files, walkOf(rest, same), moves)), ["Moved", "24", 1, 1]);
+});
+
+void test("two long paths are cut so that they can be told apart", () => {
+  const base = "very-long-name-of-a-component".repeat(3);
+  for (const [one, other, said] of [
+    [
+      "packages/legacy/src/components/AccountSettings.ts",
+      "packages/modern/src/components/AccountSettings.ts",
+      "legacy/…/AccountSettings.ts to modern/…/AccountSettings.ts",
+    ],
+    [
+      "src/some/folder/with/a/name/one.ts",
+      "src/some/folder/with/a/name/two.ts",
+      "…/one.ts to …/two.ts",
+    ],
+    ["src/server.ts", "src/some/folder/with/a/name/routes.ts", "src/server.ts to some/…/routes.ts"],
+    [`${base}/a.ts`, "b.ts", null],
+    [`one-${base}.ts`, `two-${base}.ts`, null],
+    [`src/${base}-1.ts`, `src/${base}-2.ts`, null],
+  ] as const) {
+    const files = [fileOf(one, 9, 0), fileOf(other, 0, 9), lock, ...small(7)];
+    const rest = walkOf(stopOf("rest", "Lockfiles", [lock]));
+    const picture = whereItWent(files, rest, [moveOf(lines(one, 1, 9), lines(other, 1, 9))]);
+    const where = drawnOf(picture).rows[1]?.[1]?.text ?? "";
+    if (said) assert.equal(where, said);
+    assert.ok(where.length <= MOST.text.cell, where);
+    const [from, to] = where.split(" to ");
+    assert.notEqual(from, to);
+  }
+});
+
 void test("a table has room for all of it: small piles go together, and long names are cut", () => {
   const deep = (name: string): string => `packages/${"folder/".repeat(12)}${name}.ts`;
   const pairs = Array.from({ length: 12 }, (_, nth) => {
@@ -218,7 +290,7 @@ void test("a table has room for all of it: small piles go together, and long nam
   const picture = whereItWent([...files, ...small(1)], same, moves);
   const rows = rowsOf(picture);
   assert.equal(rows.length, MOST.rows);
-  assert.match(rows[0] ?? "", /^Moved \| …\/folder\/folder\/from-0\.ts to ….*name-0\.ts \| 100$/);
+  assert.match(rows[0] ?? "", /^Moved \| …\/from-0\.ts to …\/very-lo….*name-0\.ts \| 100$/);
   // Those after the first eight: four moves of 42, 41, 40 and 39 lines on both sides, and the edit.
   assert.deepEqual(rows.slice(-2), [
     "In smaller piles | 5 more like these | 325",
