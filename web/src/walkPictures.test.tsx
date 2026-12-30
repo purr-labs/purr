@@ -1,13 +1,22 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
-import type { WalkMark, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
+import type {
+  SessionPayload,
+  WalkMark,
+  WalkPicture,
+  WalkPlace,
+  Walkthrough,
+} from "@purr/api-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { incarnationOf } from "./api.ts";
+import { QUIET_MS } from "./components/walk/usePathFollower.ts";
+import * as sight from "./lib/linesInSight.ts";
 import { readGlobal } from "./lib/uiState.ts";
+import { marksKey, sessionKey } from "./queries.ts";
 import { aiWalkthroughKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setFileFilterQuery, useUi } from "./store.ts";
-import { fixtureRef, makeSession } from "./test/fixtures.tsx";
+import { emptyMarks, fixtureRef, makeSession, seedSession } from "./test/fixtures.tsx";
 import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import {
   bootWalkApp,
@@ -114,6 +123,78 @@ const peeks = (): string[] =>
   [...over()!.querySelectorAll("[data-walk-peek] > header")].map((head) => head.textContent);
 const lit = (): string[] =>
   [...over()!.querySelectorAll("[data-excerpt-anchor]")].map((row) => row.textContent);
+/** The lines that the next `r` marks, as they are sent. */
+const markedBy = async (world: WalkWorld): Promise<string[]> => {
+  const before = world.bodies().length;
+  await press("r");
+  return world
+    .bodies()
+    .slice(before)
+    .flatMap(({ changes }) =>
+      changes.map((one) => `${one.path} ${one.side} ${String(one.start)}-${String(one.end)}`),
+    );
+};
+const openFile = async (end = 0): Promise<void> => {
+  const peek = over()!.querySelectorAll<HTMLElement>("[data-walk-peek]")[end]!;
+  fireEvent.click(within(peek).getByRole("button", { name: "Open the file" }));
+  await walkSettled();
+};
+/** What the active panel has open, where that is a file at a version. */
+const blob = (): string | null => {
+  const { panels } = useUi.getState();
+  const panel = panels.panels.find(({ id }) => id === panels.active);
+  const visit = panel?.kind === "blob" ? panel : undefined;
+  return visit === undefined ? null : `${String(visit.rev)} ${String(visit.path)}`;
+};
+/** The page after a push, before `answer` gives the walkthrough of its versions. */
+const push = async (): Promise<{ answer: (walk: Walkthrough) => Promise<void> }> => {
+  const revs = { ...WALK_REVS, right: "pushed-sha" };
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+  const pushed = makeSession({ ...session, snapshotId: "snap-2", head: revs.right });
+  act(() => {
+    queryClient.setQueryData(marksKey(fixtureRef, "snap-2", "head", "shown"), {
+      ...emptyMarks,
+      base: revs.left,
+      head: revs.right,
+    });
+    seedSession(queryClient, fixtureRef, pushed);
+  });
+  await walkSettled();
+  return {
+    answer: async (walk) => {
+      act(() => {
+        queryClient.setQueryData(
+          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown"),
+          { revs, walkthrough: { ...walk, revs } },
+        );
+      });
+      await walkSettled();
+    },
+  };
+};
+/** `WALK` with `marks` in place of those of the table. */
+const withTable = (...cells: WalkMark[]): Walkthrough => ({
+  ...WALK,
+  parts: WALK.parts.map((part) =>
+    part.id === "p" ? { ...part, pictures: [table("cases", "Case by case", cells)] } : part,
+  ),
+});
+const arrowOf = (...at: WalkPlace[]): Walkthrough => ({
+  ...WALK,
+  parts: WALK.parts.map((part) =>
+    part.id === "p" && FLOW.drawing.kind === "flow"
+      ? {
+          ...part,
+          pictures: [
+            {
+              ...FLOW,
+              drawing: { ...FLOW.drawing, arrows: [{ from: "1", to: "2", text: "asks", at }] },
+            },
+          ],
+        }
+      : part,
+  ),
+});
 const bar = (): HTMLElement => screen.getByRole("group", { name: "Walkthrough" });
 
 afterEach(() => {
@@ -195,6 +276,33 @@ describe("the picture over the code of a stop", () => {
     expect(
       within(picture("Where the change went")).queryByRole("button", { name: /reviewed/ }),
     ).toBeNull();
+  });
+});
+
+describe("what is on screen", () => {
+  /** Scrolls the page, and waits until it is at rest. */
+  const scroll = async (): Promise<void> => {
+    fireEvent.scroll(document.querySelector("[data-diff-root]")!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2 * QUIET_MS));
+    });
+  };
+
+  it("is noted once, and again only when it is something else", async () => {
+    await start();
+    await scroll();
+    const { walkSeen } = useUi.getState();
+    expect(Object.values(walkSeen)).toMatchObject([{ stop: "one", file: "src/a.ts" }]);
+    await scroll();
+    expect(useUi.getState().walkSeen).toBe(walkSeen);
+  });
+
+  it("is not read where there is no picture to say it in", async () => {
+    await start({ ...WALK, parts: WALK.parts.map((part) => ({ ...part, pictures: [] })) });
+    const read = vi.spyOn(sight, "linesInSight");
+    await scroll();
+    expect(read).not.toHaveBeenCalled();
+    expect(useUi.getState().walkSeen).toEqual({});
   });
 });
 
@@ -323,5 +431,171 @@ describe("a change and its test", () => {
     expect(over()).toBeNull();
     expect(isWalking()).toBe(true);
     expect(whereabouts()).toBe("one src/a.ts");
+  });
+});
+
+describe("where a place leads", () => {
+  const [OWN, OTHER] = [after("src/a.ts", 4, 5), after("src/a.ts", 36, 38)];
+
+  it("is the stop that has its lines, by whichever way, and `r` marks those", async () => {
+    const world = await start(arrowOf(OWN, OTHER));
+    const arrow = () => click(/asks/, picture("Where it goes"));
+    await arrow();
+    await openFile(1);
+    expect(whereabouts()).toBe("three src/a.ts");
+    expect(await markedBy(world)).toEqual(["src/a.ts RIGHT 36-38"]);
+    expect(whereabouts()).toBe("one src/a.ts");
+    await arrow();
+    await openFile(0);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(await markedBy(world)).toEqual(["src/a.ts RIGHT 4-5"]);
+  });
+
+  it("is that stop for a mark, and for the lines of a test", async () => {
+    const test = { change: OWN, asserted: OTHER };
+    const walk = withTable(
+      { text: "both", at: [after("src/a.ts", 4, 38)] },
+      { text: "counts", at: [OTHER] },
+    );
+    const files = walk.parts[0]!.stops[0]!.files.map((file) =>
+      file.test ? { ...file, test } : file,
+    );
+    const [part, ...others] = walk.parts;
+    const [stop, ...stops] = part!.stops;
+    const world = await start({
+      ...walk,
+      parts: [{ ...part!, stops: [{ ...stop!, files }, ...stops] }, ...others],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "See it with its test" }));
+    await walkSettled();
+    await openFile(1);
+    expect(whereabouts()).toBe("three src/a.ts");
+    expect(await markedBy(world)).toEqual(["src/a.ts RIGHT 36-38"]);
+    // The stop on the page has one of these lines.
+    await click(/both/);
+    expect(whereabouts()).toBe("one src/a.ts");
+    await click(/counts/);
+    expect(whereabouts()).toBe("three src/a.ts");
+  });
+
+  it("is beside the page for a line of a file that changed without lines, then the file", async () => {
+    const world = await start({
+      ...withTable({ text: "moves", at: [after("src/c.ts", 2)] }),
+      parts: withTable({ text: "moves", at: [after("src/c.ts", 2)] }).parts.map((part) => ({
+        ...part,
+        stops: part.stops.map((stop) => ({
+          ...stop,
+          files: stop.files.map((file) =>
+            file.path === "src/c.ts" ? { ...walkFile("src/c.ts", [], []), isLineless: true } : file,
+          ),
+        })),
+      })),
+    });
+    await click(/moves/);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(peeks()[0]).toContain("not changed in this PR");
+    expect(lit()).toHaveLength(1);
+    await openFile();
+    expect(blob()).toBe("head-sha src/c.ts");
+    expect(await markedBy(world)).toEqual([]);
+  });
+
+  it("does not call lines unchanged while whitespace is hidden", async () => {
+    await start();
+    act(() => useUi.setState({ hideWhitespace: true }));
+    await walkSettled();
+    await click(/as it was/);
+    expect(peeks()[0]).toContain("not shown while whitespace is hidden");
+    // One the change does not have at all did not change, whatever is hidden.
+    await click(/in another file/);
+    expect(peeks()[0]).toContain("not changed in this PR");
+  });
+
+  it("is one line for an arrow with one place, wherever it is", async () => {
+    await start(arrowOf(after("src/b.ts", 4)));
+    await click(/asks/, picture("Where it goes"));
+    expect(over()).toBeNull();
+    expect(whereabouts()).toBe("two src/b.ts");
+    cleanup();
+    await start(arrowOf(after("src/a.ts", 20)));
+    await click(/asks/, picture("Where it goes"));
+    expect(peeks()).toEqual([expect.stringMatching(/^src\/a\.tsline 20/)]);
+    expect(bar().textContent).toContain("asks");
+  });
+});
+
+describe("lines shown over the page, after a push", () => {
+  const asItWas = (...at: WalkPlace[]): WalkMark => ({
+    text: "as it was",
+    ...(at.length === 0 ? {} : { at }),
+  });
+
+  it("stay those of their versions, until the same mark has others", async () => {
+    await start(withTable(asItWas(after("src/a.ts", 20, 21))));
+    await click(/as it was/);
+    const before = lit();
+    const { answer } = await push();
+    expect(lit()).toEqual(before);
+    expect(before.join()).toContain("head-sha src/a.ts <i>20</i>");
+    expect(within(over()!).queryByRole("button", { name: "Open the file" })).toBeNull();
+    await answer(withTable(asItWas(after("src/a.ts", 24, 25))));
+    expect(lit().join()).toContain("pushed-sha src/a.ts <i>24</i>");
+    expect(lit()).toHaveLength(2);
+    await openFile();
+    expect(blob()).toBe("pushed-sha src/a.ts");
+  });
+
+  it.each([
+    ["the mark has no lines any more", withTable(asItWas())],
+    ["another mark is in its place", withTable({ text: "new", at: [after("src/a.ts", 20, 21)] })],
+  ])("close, and say so, when %s", async (_why, walk) => {
+    await start(withTable(asItWas(after("src/a.ts", 20, 21))));
+    await click(/as it was/);
+    await (await push()).answer(walk);
+    expect(over()).toBeNull();
+    expect(useUi.getState().toast?.message).toBe(
+      "The code changed, so this place is not known any more.",
+    );
+    expect(lit).toThrow();
+  });
+
+  it("close for a change that has no test any more", async () => {
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: "See it with its test" }));
+    await walkSettled();
+    const [first, ...others] = WALK.parts;
+    const stops = first!.stops.map((stop) => ({
+      ...stop,
+      files: stop.files.map((file) => ({ ...file, test: undefined })),
+    }));
+    await (await push()).answer({ ...WALK, parts: [{ ...first!, stops }, ...others] });
+    expect(over()).toBeNull();
+    expect(useUi.getState().toast?.message).toContain("not known any more");
+  });
+});
+
+describe("a test, and where the change went", () => {
+  it("has the mark of what it checks, in the drawing as in its header", async () => {
+    await start();
+    act(() =>
+      useUi.setState((state) => ({
+        path: "src/a.test.ts",
+        panels: {
+          ...state.panels,
+          panels: state.panels.panels.map((panel) => ({ ...panel, path: "src/a.test.ts" })),
+        },
+      })),
+    );
+    await vi.waitFor(() => expect(words("src/a.test.ts")).toBe("Belongs to: reads it"));
+    expect(marks()).toContain("Now: reads it, checked by this test");
+    expect(here()).toEqual([]);
+  });
+
+  it("says in the header what the drawing marks", async () => {
+    await start({ ...WALK, overall: OVERALL });
+    fireEvent.click(screen.getByRole("radio", { name: "Where the change went" }));
+    const drawn = within(picture("Where the change went"));
+    expect(drawn.getByRole("button", { name: /One pile, you are here/ })).toBeDefined();
+    expect(words("src/a.ts")).toBe("In the picture: One pile");
   });
 });

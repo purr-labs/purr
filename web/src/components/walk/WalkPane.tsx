@@ -26,7 +26,7 @@ import {
   saidOfFile,
   setGroupOpened,
   showAllFiles,
-  showLines,
+  showNamed,
   tickFile,
   useDeed,
   useWalkSpot,
@@ -378,7 +378,7 @@ const MainLinesOf = ({
       type="button"
       className={linkRecipe({ kind: "lines" })}
       aria-label={`Go to the main lines, ${String(look.from)}`}
-      onClick={() => showLines(at.stop.id, look)}
+      onClick={() => showNamed(at.walk, at.stop.id, look)}
     >
       <span className={wideClass}>Go to the main lines, {look.from}</span>
       <span className={narrowClass}>Line {look.from}</span>
@@ -403,7 +403,7 @@ export const FileTop = ({
   children: ReactNode;
 }): ReactNode => {
   const at = useContext(WalkStopContext);
-  const { sentence, check, test } = part ?? {};
+  const { path = "", sentence, check, test } = part ?? {};
   if (at === null || (sentence === undefined && check === undefined && test === undefined)) {
     return children;
   }
@@ -421,7 +421,7 @@ export const FileTop = ({
           <button
             type="button"
             className={linkRecipe({ kind: "check" })}
-            onClick={() => showLines(at.stop.id, check.at)}
+            onClick={() => showNamed(at.walk, at.stop.id, check.at)}
           >
             <b>Check:</b> {check.ask}
             {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
@@ -431,7 +431,7 @@ export const FileTop = ({
           <button
             type="button"
             className={linkRecipe({ kind: "lines" })}
-            onClick={() => openWithTest(test, panelId ?? "main")}
+            onClick={() => openWithTest(at, path, panelId ?? "main")}
           >
             See it with its test
           </button>

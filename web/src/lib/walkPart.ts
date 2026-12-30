@@ -288,8 +288,10 @@ export const isSameStop = (a: ShownStop, b: ShownStop): boolean =>
   a.walk === b.walk && a.stop.id === b.stop.id && a.ws === b.ws;
 
 /** Whether the lines of `at` are numbered as in a diff between `revs`. */
-export const isOfRevs = ({ walk }: StopView, revs: { left: string; right: string }): boolean =>
-  walk.revs.left === revs.left && walk.revs.right === revs.right;
+export const isOfRevs = (
+  { walk }: Pick<StopView, "walk">,
+  revs: { left: string; right: string },
+): boolean => walk.revs.left === revs.left && walk.revs.right === revs.right;
 
 /** What `at` shows of the file `path`; null for a file the stop is not about. */
 export const stopFile = ({ stop }: StopView, path: string): WalkFile | null =>

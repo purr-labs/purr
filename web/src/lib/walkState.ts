@@ -13,23 +13,47 @@ export interface WalkLight {
   readonly from?: { readonly picture: string; readonly mark: string } | undefined;
 }
 
-/** The lines of a file that were on screen when the reader last stopped scrolling. */
+/** The lines of a file that are on screen, as they were when the page was last at rest. */
 export interface WalkSeen {
   /** The walkthrough they were seen in: another version of it has other lines. */
   readonly revs: Walkthrough["revs"];
   readonly stop: string;
   readonly file: string;
   readonly at: readonly ShownPlace[];
+  /** Whether a jump led there, and the reader has not scrolled since: what it was to is before them. */
+  readonly isLanded: boolean;
+}
+
+/** The pictures a stop had when its reader came to the step they are at: others wait for the next. */
+export interface WalkOffer {
+  readonly stop: string;
+  readonly pictures: readonly string[];
 }
 
 /** Lines shown over the page of a panel, which stays as it is under them. */
 export interface WalkBeside {
+  /** Another one each time something is opened, also the same again. */
+  readonly id: number;
   readonly panelId: string;
+  /** The versions its lines are of. */
+  readonly revs: Walkthrough["revs"];
+  /** What named them: there they are looked up again, in other versions. */
+  readonly from: BesideSource;
   /** What they are, for the bar. */
   readonly title: string;
   /** One place, or the two ends of something. */
   readonly ends: readonly WalkEnd[];
 }
+
+export type BesideSource =
+  | {
+      readonly kind: "mark";
+      readonly picture: string;
+      /** The key of the mark, and its words: a picture written anew can have another one there. */
+      readonly mark: string;
+      readonly words: string;
+    }
+  | { readonly kind: "test"; readonly stop: string; readonly path: string };
 
 export interface WalkEnd {
   /** What it is of the two; null for the only one. */

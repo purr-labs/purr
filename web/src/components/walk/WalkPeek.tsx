@@ -4,11 +4,12 @@ import type { DiffLine, WalkPlace } from "@purr/api-types";
 import { useMemo, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
-import { Badge, Button, Spacer, Text } from "@/ui";
+import { Badge, Button, Text } from "@/ui";
 import { compilePathFilter } from "../../lib/files.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
 import { lineHtml, useBlobHighlight } from "../../lib/useBlobHighlight.ts";
 import type { WalkEnd } from "../../lib/walkState.ts";
+import { modeOf } from "../../lib/whitespaceMode.ts";
 import { useLinesAt } from "../../queries/lines.ts";
 import { useSessionRepo } from "../../queries/session.ts";
 import { useUi } from "../../store.ts";
@@ -26,7 +27,7 @@ const peekRecipe = cva({
   base: { display: "flex", flexDirection: "column", minHeight: "[0]" },
   variants: {
     // Of two, both are in sight, and each scrolls by itself.
-    isOne: { true: { flex: "auto" }, false: { flex: "[0 1 auto]", minHeight: "[96px]" } },
+    isOne: { true: { flex: "auto" }, false: { flex: "[0 1 auto]" } },
   },
 });
 
@@ -34,7 +35,10 @@ const headClass = css({
   flex: "none",
   display: "flex",
   alignItems: "center",
-  gap: "4",
+  // Where it is narrow each part takes a line of its own, so that none is squeezed to nothing.
+  flexWrap: "wrap",
+  columnGap: "4",
+  rowGap: "1.5",
   paddingBlock: "3",
   paddingInline: "8",
   background: "bg.raised",
@@ -43,8 +47,10 @@ const headClass = css({
   borderBlockColor: "hairline",
 });
 
+const nameClass = css({ maxWidth: "full", overflowWrap: "anywhere" });
+
 const pathClass = css({
-  minWidth: "[0]",
+  maxWidth: "full",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
@@ -60,14 +66,22 @@ const whichClass = css({
   color: "text.muted",
 });
 
+const actionClass = css({ flex: "[1 0 auto]", display: "flex", justifyContent: "flex-end" });
+
 const bodyClass = css({
-  minHeight: "[0]",
+  flex: "[0 1 auto]",
+  // Some lines, however little room there is.
+  minHeight: "[72px]",
   overflow: "auto",
   paddingBlock: "3",
   paddingInline: "8",
 });
 
-const NOTES = { unchanged: "not changed in this PR", hidden: "hidden by your filter" };
+const NOTES = {
+  unchanged: "not changed in this PR",
+  notShown: "not shown while whitespace is hidden",
+  hidden: "hidden by your filter",
+};
 
 const linesOf = ({ from, to }: WalkPlace): string =>
   from === to ? `line ${String(from)}` : `lines ${String(from)} to ${String(to)}`;
@@ -88,9 +102,11 @@ export const WalkPeek = ({
   isOne?: boolean;
 }): ReactNode => {
   const filter = useUi((state) => state.filter);
+  const ws = useUi(modeOf);
   const note = useMemo(
-    () => (isCurrent ? noteOf(view, at, compilePathFilter(filter).test) : null),
-    [isCurrent, view, at, filter],
+    () =>
+      isCurrent ? noteOf({ ...view, ws, isShown: compilePathFilter(filter).test }, at, stop) : null,
+    [isCurrent, view, ws, at, stop, filter],
   );
   return (
     <section
@@ -99,7 +115,11 @@ export const WalkPeek = ({
       className={peekRecipe({ isOne })}
     >
       <header className={headClass}>
-        {name !== null && <Text weight="semibold">{name}</Text>}
+        {name !== null && (
+          <span className={nameClass}>
+            <Text weight="semibold">{name}</Text>
+          </span>
+        )}
         <span className={pathClass} title={at.path}>
           <bdi>{at.path}</bdi>
         </span>
@@ -108,11 +128,12 @@ export const WalkPeek = ({
           {at.side === "before" && ", before the change"}
         </span>
         {note !== null && <Badge>{NOTES[note]}</Badge>}
-        <Spacer />
         {isCurrent && (
-          <Button size="sm" onClick={() => showLines(stop, at)}>
-            Open the file
-          </Button>
+          <span className={actionClass}>
+            <Button size="sm" onClick={() => showLines(view.walk, stop, at)}>
+              Open the file
+            </Button>
+          </span>
         )}
       </header>
       <div className={bodyClass}>
@@ -121,19 +142,30 @@ export const WalkPeek = ({
             What the picture shows here is outside the repository. These lines use it.
           </Text>
         )}
-        <Lines view={view} at={at} />
+        <Lines view={view} at={at} isCurrent={isCurrent} />
       </div>
     </section>
   );
 };
 
-const Lines = ({ view, at }: { view: WalkView; at: WalkPlace }): ReactNode => {
+const Lines = ({
+  view,
+  at,
+  isCurrent,
+}: {
+  view: WalkView;
+  at: WalkPlace;
+  isCurrent: boolean;
+}): ReactNode => {
   const { path, side } = at;
   const isChanged = useMemo(() => changedLines(view, at), [view, at]);
   const rev = side === "before" ? view.walk.revs.left : view.walk.revs.right;
   const from = Math.max(1, at.from - AROUND);
   const last = Math.min(at.to, at.from + MOST - 1);
-  const read = useLinesAt({ rev, path, from, to: last + AROUND }, isChanged !== null);
+  const read = useLinesAt(
+    { rev, path, from, to: last + AROUND },
+    { isInChange: isChanged !== null, isCurrent },
+  );
   const repo = useSessionRepo(useUi((state) => state.pr));
   const source = useMemo(() => ({ blob: "", rev, path }), [rev, path]);
   const inRepo = useMemo(() => (repo === undefined ? null : { repoPath: repo }), [repo]);

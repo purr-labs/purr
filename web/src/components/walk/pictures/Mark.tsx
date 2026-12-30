@@ -25,7 +25,13 @@ export interface MarkProps extends MarksProps {
   flagAt?: PictureMarkLook["flagAt"];
 }
 
-const STATES = { here: "you are here", inFile: "in this file", done: "reviewed", none: null };
+const STATES = {
+  here: "you are here",
+  tested: "checked by this test",
+  inFile: "in this file",
+  done: "reviewed",
+  none: null,
+};
 
 const listOf = (parts: readonly (string | null | undefined)[]): string =>
   parts.filter(Boolean).join(", ");

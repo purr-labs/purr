@@ -29,8 +29,8 @@ const headerRecipe = cva({
   },
 });
 
-const topClass = css({ display: "flex", minHeight: "[0]", gap: "4" });
-const toggleClass = css({ flex: "none" });
+/** Never lower than the button that can come into it. */
+const topClass = css({ display: "flex", minHeight: "[28px]", gap: "4" });
 
 /** What the part is for. It gives way to the title of the stop, which is always in sight. */
 const partClass = css({
@@ -124,10 +124,15 @@ const StopHeader = ({
   const problem = part === null ? (own?.rule ?? OWN_STOPS[own?.kind ?? "rest"]) : part.problem;
   const header = useRef<HTMLElement>(null);
   const words = useRef<HTMLDivElement>(null);
-  const over = usePicture(view, id, header, words);
+  const over = usePicture(view, id, panelId, header, words);
   useStillCode(header, panelId, id);
   return (
-    <header ref={header} data-walk-header="" className={headerRecipe({ hasPicture: over.isOpen })}>
+    <header
+      ref={header}
+      data-walk-header=""
+      className={headerRecipe({ hasPicture: over.isOpen })}
+      style={over.cut === null ? undefined : { maxHeight: over.cut.header }}
+    >
       <div className={topClass}>
         <div ref={words} className={partClass}>
           <h2 className={titleClass}>
@@ -137,9 +142,7 @@ const StopHeader = ({
           </h2>
           {problem !== undefined && problem !== "" && <p className={problemClass}>{problem}</p>}
         </div>
-        <div className={toggleClass}>
-          <PictureToggle {...over} />
-        </div>
+        <PictureToggle {...over} />
       </div>
       <StopPicture view={view} stop={id} panelId={panelId} over={over} />
       {stop !== undefined && stop.title !== part?.title && (

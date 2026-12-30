@@ -165,6 +165,7 @@ import {
   NOT_ASKED,
   type WalkAsk,
   type WalkBeside,
+  type WalkOffer,
   type WalkSeen,
   type WalkState,
 } from "./lib/walkState.ts";
@@ -421,8 +422,10 @@ export interface PrSnapshot {
   walks: Readonly<Record<string, WalkState>>;
   /** What they did about having one written, by scope. Session only: the server has the rest. */
   walkAsks: Readonly<Record<string, WalkAsk>>;
-  /** What each panel on a stop had on screen when its reader last stopped scrolling. */
+  /** What each panel on a stop has on screen, noted at rest and only for a picture that says it. */
   walkSeen: Readonly<Record<string, WalkSeen>>;
+  /** The pictures each panel on a stop offers for the step it is at. */
+  walkOffers: Readonly<Record<string, WalkOffer>>;
   /** What of a walkthrough is shown over a panel's page; null for nothing. */
   walkBeside: WalkBeside | null;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
@@ -559,6 +562,7 @@ export const freshSnapshot = (): PrSnapshot => {
     walks: {},
     walkAsks: {},
     walkSeen: {},
+    walkOffers: {},
     walkBeside: null,
     visits: EMPTY_VISITS,
     navCursor: null,
@@ -611,6 +615,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   walkAsks: state.walkAsks,
   // Of the page as it stood, which is drawn anew.
   walkSeen: {},
+  walkOffers: {},
   walkBeside: null,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,

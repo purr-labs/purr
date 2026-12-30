@@ -14,10 +14,11 @@ import type {
 export type PictureMark = WalkMark | WalkArrow;
 
 /**
- * Where the reader is, for one mark: `here` is the mark of the lines on screen, `inFile` another
- * one of the same file, `done` one whose lines are all reviewed.
+ * Where the reader is, for one mark: `here` is the mark of the lines on screen, `tested` that of
+ * what the test on screen checks, `inFile` another one of the same file, `done` one whose lines are
+ * all reviewed.
  */
-export type MarkState = "here" | "inFile" | "done" | "none";
+export type MarkState = "here" | "tested" | "inFile" | "done" | "none";
 
 export interface KeyedMark<Mark extends PictureMark = PictureMark> {
   /** The same for the same mark, whenever the picture is drawn. */
@@ -96,8 +97,13 @@ export interface ShownLines {
 export interface Shown {
   /** Its names, before the change and after it. */
   paths: readonly string[];
-  /** What says where in it they are, the surest first: the next one counts where that has no mark. */
+  /**
+   * What says where in it they are, the surest first: the next one counts where that has no mark.
+   * All of it is on screen. None while that is not known.
+   */
   lines: readonly ShownLines[];
+  /** What it checks, where it is a test. */
+  checks?: readonly WalkPlace[] | undefined;
 }
 
 /** How far `place` is from the middle of `shown`, or null when they have no line in common. */
@@ -149,26 +155,41 @@ const markHere = (picture: WalkPicture, { lines }: Shown): PictureMark | null =>
 const isInFile = (mark: PictureMark, { paths }: Shown): boolean =>
   mark.at?.some(({ path }) => paths.includes(path)) ?? false;
 
+/** What a picture has of what is on screen: the lines there, only their file, or what it checks. */
+export interface Relation {
+  how: "here" | "file" | "test";
+  mark: PictureMark;
+}
+
+/** The mark that says the most of `shown`; null when the picture has none for its file. */
+export const relationOf = (picture: WalkPicture, shown: Shown): Relation | null => {
+  const here = markHere(picture, shown);
+  if (here !== null) return { how: "here", mark: here };
+  const inFile = marksOf(picture).find(({ mark }) => isInFile(mark, shown))?.mark;
+  if (inFile !== undefined) return { how: "file", mark: inFile };
+  const checked = markHere(picture, {
+    paths: [],
+    lines: (shown.checks ?? []).map((at) => ({ at: [at] })),
+  });
+  return checked && { how: "test", mark: checked };
+};
+
 /** The state of each mark that opens code, for what is on screen. */
 export const statesOf = (
   picture: WalkPicture,
   shown: Shown,
   isReviewed: (place: WalkPlace) => boolean,
 ): Map<PictureMark, MarkState> => {
-  const here = markHere(picture, shown);
+  const relation = relationOf(picture, shown);
+  const stateOf = (mark: PictureMark): MarkState => {
+    if (mark === relation?.mark && relation.how !== "file") {
+      return relation.how === "here" ? "here" : "tested";
+    }
+    if (mark.at?.every(isReviewed)) return "done";
+    return isInFile(mark, shown) ? "inFile" : "none";
+  };
   return new Map(
-    marksOf(picture)
-      .filter(({ mark }) => mark.at !== undefined)
-      .map(({ mark }) => [
-        mark,
-        mark === here
-          ? "here"
-          : mark.at?.every(isReviewed)
-            ? "done"
-            : isInFile(mark, shown)
-              ? "inFile"
-              : "none",
-      ]),
+    marksOf(picture).flatMap(({ mark }) => (mark.at === undefined ? [] : [[mark, stateOf(mark)]])),
   );
 };
 
@@ -204,16 +225,6 @@ export const wordsOf = (picture: WalkPicture, mark: PictureMark): string => {
   const nameOf = (id: string): string =>
     (drawing.kind === "flow" && drawing.boxes.find((box) => box.id === id)?.text) || id;
   return mark.text ?? `${nameOf(mark.from)} to ${nameOf(mark.to)}`;
-};
-
-/**
- * What the picture calls the lines on screen, else the first thing it says of their file. Null when
- * the file has no place in it.
- */
-export const placeNameOf = (picture: WalkPicture, shown: Shown): string | null => {
-  const mark =
-    markHere(picture, shown) ?? marksOf(picture).find((it) => isInFile(it.mark, shown))?.mark;
-  return mark ? wordsOf(picture, mark) : null;
 };
 
 /* ------------------------------------------------------------- room for words */

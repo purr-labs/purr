@@ -5,11 +5,12 @@ import {
   breaksIn,
   cellContext,
   marksOf,
-  placeNameOf,
+  relationOf,
   statesOf,
   stripLayout,
   timeLayout,
   widthFor,
+  wordsOf,
   wrapped,
   type Shown,
   type ShownPlace,
@@ -188,7 +189,12 @@ describe("cellContext", () => {
   });
 });
 
-describe("placeNameOf", () => {
+describe("relationOf", () => {
+  const said = (of: WalkPicture, shown: Shown): string | null => {
+    const relation = relationOf(of, shown);
+    return relation && `${relation.how}: ${wordsOf(of, relation.mark)}`;
+  };
+
   it("names a cell without words by its row and column", () => {
     const at = [place("a.ts", 1, 9)];
     const table: WalkPicture = {
@@ -200,17 +206,33 @@ describe("placeNameOf", () => {
         rows: [[{ text: "reader" }, { text: "", at }]],
       },
     };
-    expect(placeNameOf(table, showing(...at))).toBe("reader, Now");
+    expect(said(table, showing(...at))).toBe("here: reader, Now");
   });
 
-  it("names the mark of the lines, else the first of their file, else nothing", () => {
-    expect(placeNameOf(picture, showing(place("a.ts", 18, 22)))).toBe("stops");
-    expect(placeNameOf(picture, showing(place("a.ts", 200, 210)))).toBe("finds nothing");
-    expect(placeNameOf(picture, showing(place("c.ts", 1, 9)))).toBeNull();
+  it("is the mark of the lines, else only the first of their file, else none", () => {
+    expect(said(picture, showing(place("a.ts", 18, 22)))).toBe("here: stops");
+    expect(said(picture, showing(place("a.ts", 200, 210)))).toBe("file: finds nothing");
+    expect(said(picture, showing(place("c.ts", 1, 9)))).toBeNull();
+  });
+
+  it("is no lines while it is not known which are on screen", () => {
+    const shown = { paths: ["a.ts"], lines: [] };
+    expect(said(picture, shown)).toBe("file: finds nothing");
+    expect(Object.values(statesIn(shown))).not.toContain("here");
+  });
+
+  it("is the mark of what a test checks, in the drawing too, and never as if it were there", () => {
+    const shown = { paths: ["a.test.ts"], lines: [], checks: [place("a.ts", 18, 22)] };
+    expect(said(picture, shown)).toBe("test: stops");
+    expect(statesIn(shown)).toMatchObject({ "box:b": "tested", "box:a": "none" });
+    // Reviewed or not: the header says the same of it.
+    expect(statesIn(shown, [place("a.ts", 18, 22)])["box:b"]).toBe("tested");
+    // The file alone is not what it checks.
+    expect(said(picture, { ...shown, checks: [place("a.ts", 200, 210)] })).toBeNull();
   });
 
   it("names an arrow without words by its ends", () => {
-    expect(placeNameOf(picture, showing(place("a.ts", 60, 60)))).toBe("stops to tells");
+    expect(said(picture, showing(place("a.ts", 60, 60)))).toBe("here: stops to tells");
   });
 });
 

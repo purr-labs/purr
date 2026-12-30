@@ -74,6 +74,7 @@ const markRecipe = cva({
     isGone: { true: { color: "text.muted" }, false: {} },
     state: {
       here: {},
+      tested: { borderColor: "accent", boxShadow: "accentRing" },
       inFile: { borderColor: "accent", boxShadow: "accentRing" },
       done: {},
       none: {},
@@ -100,8 +101,8 @@ const markRecipe = cva({
         "&:hover": { background: "del.gutter", borderColor: "red" },
       },
     },
-    { opens: true, state: "inFile", css: { borderColor: "accent" } },
-    { isOutside: true, state: "inFile", css: { boxShadow: "none" } },
+    { opens: true, state: ["tested", "inFile"], css: { borderColor: "accent" } },
+    { isOutside: true, state: ["tested", "inFile"], css: { boxShadow: "none" } },
     {
       opens: true,
       state: "here",

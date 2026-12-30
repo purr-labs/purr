@@ -45,7 +45,7 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "a test page's own pane, standing in for the place keeper",
   },
   "components/WalkStop.browserEntry.tsx": {
-    writes: 6,
+    writes: 8,
     scrolls: "a test page's own pane and list, as a reader does",
   },
   "lib/pictureScroll.ts": {

@@ -30,7 +30,6 @@ import {
   compilePathFilter,
   EMPTY_FILE_FILTER,
   fileInScope,
-  fileInScopeBefore,
   type ActiveFileFilter,
 } from "./lib/files.ts";
 import { activePanelStop, type PanelLayout } from "./lib/panels.ts";
@@ -62,8 +61,9 @@ import {
   type WalkStep,
 } from "./lib/walkPath.ts";
 import { freshWalk, walkStateIn, type WalkLight, type WalkState } from "./lib/walkState.ts";
-import type { ShownStop } from "./lib/walkPart.ts";
+import { isOfRevs, type ShownStop } from "./lib/walkPart.ts";
 import type { Place } from "./lib/visitList.ts";
+import { sideOf, wayTo, type Way } from "./lib/wayTo.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, composedMarks, useConsumerSession, useMarks } from "./queries.ts";
 import { useSnippetsRead } from "./queries/diff.ts";
@@ -1360,52 +1360,68 @@ export const showAllFiles = (): void => {
   if (state.isAtEnd) goOnFrom(view, state.path, state.skipped);
 };
 
-/**
- * Goes to lines that something said points at, and lights them: in this stop if it has the file,
- * else in the one that does, else in the file as it is at that version.
- */
-export const showLines = (stop: string, at: WalkPlace, from?: WalkLight["from"]): void => {
-  const view = walkViewNow();
-  const { pr } = useUi.getState();
-  const session = pr === null ? undefined : cachedSession(queryClient, pr);
-  if (view === null || session === undefined) return;
-  const side = at.side === "before" ? "LEFT" : "RIGHT";
-  const find = side === "LEFT" ? fileInScopeBefore : fileInScope;
-  const path = find(session, view.scope, at.path)?.path;
-  const { left, right } = view.walk.revs;
-  if (path === undefined) {
-    viewFileAtCommit(at.path, side === "LEFT" ? left : right, at.from);
-    return;
-  }
-  const inStops = view.steps.filter((step) => filesOfStep(step).some((one) => one.path === path));
-  const owns = ownerOf(view.walk, path);
-  const isOwner = (step: WalkStep): boolean => {
-    for (let line = at.from; line <= at.to; line++) {
-      if (owns(side, line)?.id === step.stop.id) return true;
-    }
-    return false;
-  };
-  const target =
-    inStops.find((step) => step.stop.id === stop) ?? inStops.find(isOwner) ?? inStops[0] ?? null;
-  if (target === null) {
-    void jump(() => ({
-      kind: "diff",
-      path,
-      folderMode: "single-file",
-      widenContext: true,
-      target: { kind: "line", side, line: at.from },
-    }));
-    return;
-  }
-  bringOnPage(target.stop.id, path);
-  patch(view, { light: { stop: target.stop.id, file: path, at, from } });
+/** Where `at` leads for who is in `stop`, by what is on screen now. */
+const wayIn = ({ walk, scope, session }: WalkView, at: WalkPlace, stop: string): Way => {
+  const ui = useUi.getState();
+  const isShown = compilePathFilter(ui.filter).test;
+  return wayTo({ walk, scope, session, ws: modeOf(ui), isShown }, at, stop);
+};
+
+const lightIn = (
+  view: WalkView,
+  { stop, path }: Extract<Way, { kind: "stop" }>,
+  at: WalkPlace,
+  from?: WalkLight["from"],
+): void => {
+  const { walk } = view;
+  const line = { side: sideOf(at), line: at.from };
+  bringOnPage(stop.id, path);
+  patch(view, { light: { stop: stop.id, file: path, at, from } });
   void jump(async () => ({
     kind: "diff",
     path,
-    stop: target.stop.id,
-    widenContext: !(await isLineDrawn(view.walk, target.stop, path, { side, line: at.from })),
-    target: { kind: "line", side, line: at.from },
+    stop: stop.id,
+    widenContext: !(await isLineDrawn(walk, stop, path, line)),
+    target: { kind: "line", ...line },
   }));
+};
+
+/**
+ * Goes to the lines `at`, in the walkthrough that names them: to the stop that has them, which is
+ * `stop` if it has any, and lights them there. Without a row for them in any, to the file as it is
+ * at that version. Nothing is done once other versions are on screen: the numbers are not theirs.
+ */
+export const showLines = (
+  { revs }: Pick<Walkthrough, "revs">,
+  stop: string,
+  at: WalkPlace,
+  from?: WalkLight["from"],
+): void => {
+  const view = walkViewNow();
+  if (view === null || !isOfRevs(view, revs)) return;
+  const way = wayIn(view, at, stop);
+  if (way.kind === "stop") {
+    lightIn(view, way, at, from);
+  } else if (way.kind === "hidden") {
+    void jump(() => ({
+      kind: "diff",
+      path: way.path,
+      folderMode: "single-file",
+      widenContext: true,
+      target: { kind: "line", side: sideOf(at), line: at.from },
+    }));
+  } else {
+    viewFileAtCommit(at.path, at.side === "before" ? revs.left : revs.right, at.from);
+  }
+};
+
+/** `showLines` for words beside a file: lines around its changes are read there, with it. */
+export const showNamed = (walk: Pick<Walkthrough, "revs">, stop: string, at: WalkPlace): void => {
+  const view = walkViewNow();
+  if (view === null || !isOfRevs(view, walk.revs)) return;
+  const way = wayIn(view, at, stop);
+  if (way.kind === "none" && way.near !== null) lightIn(view, way.near, at);
+  else showLines(walk, stop, at);
 };
 
 /** The reader scrolled into the next file of the stop: the path goes with them. */

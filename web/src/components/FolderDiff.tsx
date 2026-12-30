@@ -130,7 +130,8 @@ import {
   StopPage,
   StopTail,
 } from "./walk/WalkPane.tsx";
-import { InPicture } from "./walk/StopPicture.tsx";
+import { InPicture, useIsPictured } from "./walk/StopPicture.tsx";
+import { useLinesSeen } from "./walk/useLinesSeen.ts";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -571,7 +572,7 @@ const FolderDiffInner = ({
   usePlaceBlock(wrap, { kind: "block" });
   const keeper = useContext(PlaceKeeperContext);
   const anyFiles = files.length > 0;
-  const sections = useRef(new Map<string, Element>());
+  const sections = useRef(new Map<string, HTMLElement>());
   const observer = useRef<IntersectionObserver | null>(null);
   // The pane's height registry (`lib/blockHeights.ts`), shared with the
   // recycler: a section's real body height, once actually rendered, is
@@ -934,7 +935,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
   estimates: ReadonlyMap<string, number>;
   countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
   wrap: React.RefObject<HTMLDivElement | null>;
-  sections: React.RefObject<Map<string, Element>>;
+  sections: React.RefObject<Map<string, HTMLElement>>;
   observer: React.RefObject<IntersectionObserver | null>;
   keeper: ContextType<typeof PlaceKeeperContext>;
   blockHeights: ContextType<typeof BlockHeightsContext>;
@@ -1126,12 +1127,21 @@ const FolderDiffSections = memo(function FolderDiffSections({
     },
     [panelId],
   );
+  const shown = [document, ...files.map((file) => file.path)].join("\0");
   usePathFollower({
     panelId: panelId ?? "main",
     enabled: stop !== undefined,
-    shown: [document, ...files.map((file) => file.path)].join("\0"),
+    shown,
     sections,
     activate,
+  });
+  const isPictured = useIsPictured(at);
+  useLinesSeen({
+    panelId: panelId ?? "main",
+    enabled: isPictured,
+    // The same rows have other numbers in other versions.
+    shown: [shown, at?.walk.revs.left, at?.walk.revs.right].join("\0"),
+    sections,
   });
 
   return (

@@ -1,6 +1,7 @@
 // Test-only (WalkStop.browser.test.tsx builds it as the `purrStopTest` script): the real diff pane
 // over the data the test gives, which is all there is: nothing more is ever read.
 
+import type { MarkChange } from "@purr/api-types";
 import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/react-query";
 import { Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,8 +9,9 @@ import { createRoot } from "react-dom/client";
 import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
 import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { queryClient } from "../queryClient.ts";
-import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
-import { backToPlace, choosePicture, goToStep, walkViewNow } from "../walk.ts";
+import { setActivePanelLocation, setFileFilterQuery, useUi, type UiState } from "../store.ts";
+import { backToPlace, goToStep, markStep, walkViewNow } from "../walk.ts";
+import { showPicture } from "../walkPictures.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
@@ -32,12 +34,22 @@ const answer = (url: string): Promise<Response> => {
   return Promise.resolve(Response.json({ path, rev, from: Number(from), to: Number(to), lines }));
 };
 
+const sent: string[] = [];
+
+/** All that was sent to be marked. */
+export const marked = (): MarkChange[] =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own requests
+  sent.flatMap((body) => (JSON.parse(body) as { changes?: MarkChange[] }).changes ?? []);
+
 const showPage = async (
   state: DehydratedState,
   ui: Partial<UiState>,
   { page, style }: { page: ReactNode; style: string },
 ): Promise<void> => {
-  window.fetch = (input) => answer(typeof input === "string" ? input : "");
+  window.fetch = (input, init) => {
+    if (typeof init?.body === "string") sent.push(init.body);
+    return answer(typeof input === "string" ? input : "");
+  };
   hydrate(queryClient, state);
   useUi.setState(ui);
   document.body.innerHTML = `<div style="${style}"></div>`;
@@ -200,6 +212,12 @@ export const bar = (): { text: string; height: number; cut: string[]; path: stri
     cut: cut.map(({ textContent }) => textContent),
     path: useUi.getState().path,
   };
+};
+
+/** Marks what the reader is at, as `r` does. */
+export const markIt = async (): Promise<void> => {
+  markStep();
+  await frames(6);
 };
 
 /** What a reader does to the page, by name. */
@@ -454,7 +472,7 @@ export const clickMarks = async (
     const start = walkViewNow()!.steps.find((one) => one.stop.id === from)!;
     goToStep(start.id);
     await frames(8);
-    choosePicture(walkViewNow()!, picture);
+    showPicture(walkViewNow()!, { stop: from, panelId: "main" }, picture);
     await frames(4);
     if (pictureNow().name === null) await pressButton("Show picture");
     const mark = pictureRoot()!.querySelectorAll("button")[index]!;
@@ -472,3 +490,141 @@ export const clickMarks = async (
 };
 
 export const marksInPicture = (): number => pictureRoot()?.querySelectorAll("button").length ?? 0;
+
+/** Clicks the mark of the picture whose words have `words` in them. */
+export const clickMark = async (words: string): Promise<void> => {
+  markNamed(words).click();
+  await frames(20);
+};
+
+const markNamed = (words: string): HTMLElement =>
+  [...pictureRoot()!.querySelectorAll<HTMLElement>("button")].find((one) =>
+    one.getAttribute("aria-label")!.includes(words),
+  )!;
+
+/** Puts the keyboard at that mark. */
+export const focusMark = async (words: string): Promise<void> => {
+  markNamed(words).focus({ focusVisible: true });
+  await frames(4);
+};
+
+/** Whether a pointer in the middle of `one` would reach it, or something in it. */
+const isReached = (one: Element): boolean => {
+  const { left, top, width, height } = one.getBoundingClientRect();
+  const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+  return hit !== null && one.contains(hit);
+};
+
+/** Whether the row of `place` can be seen, with nothing over it. */
+export const isRowSeen = (place: Place): boolean => {
+  const row = rowOf(place);
+  return row !== null && isReached(row.lastElementChild!);
+};
+
+export interface MarkAt {
+  /** All of it, with its flag or the ring of the keyboard, is inside what the picture is seen by. */
+  isWhole: boolean;
+  isReached: boolean;
+}
+
+/** How high what the picture is seen by is, and where in it the mark with `words` is. */
+export const roomNow = (words: string): { height: number; mark: MarkAt } => {
+  const room = document.querySelector<HTMLElement>("[data-picture-room]")!;
+  const { top, bottom, height } = room.getBoundingClientRect();
+  const mark = markNamed(words);
+  const box = mark.getBoundingClientRect();
+  const flag = mark.querySelector("[data-flag]")?.getBoundingClientRect() ?? box;
+  const ring = mark.matches(":focus-visible") ? 3 : 0;
+  return {
+    height,
+    mark: {
+      isWhole:
+        Math.min(box.top, flag.top) - ring >= top - 0.5 &&
+        Math.max(box.bottom, flag.bottom) + ring <= bottom + 0.5,
+      isReached: isReached(mark),
+    },
+  };
+};
+
+/** Scrolls to the end of the page, as a reader does: the files in sight there, and the bar. */
+export const toEnd = async (): Promise<{ files: string[]; bar: string }> => {
+  for (let turn = 0; turn < 30; turn++) {
+    pane().dispatchEvent(new WheelEvent("wheel", { deltaY: 900, bubbles: true }));
+    pane().scrollTop = pane().scrollHeight;
+    await frames(2);
+  }
+  await frames(40);
+  return atEnd();
+};
+
+/** The files that reach into the pane, by at least the head of one, and the bar. */
+export const atEnd = (): { files: string[]; bar: string } => {
+  const { top, bottom } = pane().getBoundingClientRect();
+  const files = [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].filter((one) => {
+    const box = one.getBoundingClientRect();
+    return box.bottom > top + 20 && box.top < bottom - 20;
+  });
+  return { files: files.map(({ dataset }) => dataset.sectionPath!), bar: bar().text };
+};
+
+/** Shows only the files whose path has `query` in it. */
+export const filterTo = async (query: string): Promise<void> => {
+  setFileFilterQuery(query);
+  await frames(30);
+};
+
+const peeksNow = (): HTMLElement[] => [
+  ...document.querySelectorAll<HTMLElement>("[data-walk-peek]"),
+];
+
+/** Scrolls the lines of what is over the page, each to its end; how far the first went. */
+export const scrollPeeks = async (): Promise<number> => {
+  const bodies = peeksNow().map((peek) => peek.lastElementChild!);
+  for (const body of bodies) body.scrollTop = body.scrollHeight;
+  await frames(4);
+  return bodies[0]!.scrollTop;
+};
+
+/** Of each thing over the page: its first lit line, whether that is in sight, and its scroll. */
+export const peekStarts = (): { line: string; isSeen: boolean }[] =>
+  peeksNow().map((peek) => {
+    const row = peek.querySelector<HTMLElement>("[data-excerpt-anchor]")!;
+    const numbers = [...row.querySelectorAll("[data-excerpt-num]")].map((one) => one.textContent);
+    return { line: numbers.join(""), isSeen: isReached(row) };
+  });
+
+export interface PeekHead {
+  path: string;
+  /** How much of the name of the file is on screen, in pixels, and of what it needs. */
+  shown: number;
+  needed: number;
+  /** Whether every part of the head is inside the pane. */
+  isInside: boolean;
+  canOpen: boolean;
+}
+
+export const peekHeads = (): PeekHead[] =>
+  peeksNow().map((peek) => {
+    const head = peek.querySelector("header")!;
+    const { left, right } = document
+      .querySelector<HTMLElement>("[data-walk-beside]")!
+      .getBoundingClientRect();
+    const name = head.querySelector("bdi")!;
+    const button = [...head.querySelectorAll("button")].at(-1)!;
+    return {
+      path: name.textContent,
+      shown: name.parentElement!.getBoundingClientRect().width,
+      needed: name.getBoundingClientRect().width,
+      isInside: [...head.children].every((one) => {
+        const box = one.getBoundingClientRect();
+        return box.left >= left - 0.5 && box.right <= right + 0.5;
+      }),
+      canOpen: isReached(button),
+    };
+  });
+
+/** Opens the file of the thing over the page that is `index` in it. */
+export const openPeek = async (index: number): Promise<void> => {
+  [...peeksNow()[index]!.querySelectorAll("button")].at(0)!.click();
+  await frames(40);
+};
