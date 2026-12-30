@@ -1052,6 +1052,63 @@ void test("what is deleted is gone from the files, and a failure to deletes noth
   );
 });
 
+void test("those of one kind are deleted together, or none while one of them cannot be read", async (t) => {
+  const first = world(t, [hello]);
+  for (let nth = 0; nth < 2; nth += 1) {
+    const started = await first.conversations.start(first.request());
+    await watch(first.conversations, first.owner, started).ended;
+  }
+  const ids = first.files.list(first.owner.saved).map(({ id }) => id);
+  await first.conversations.close();
+  const last = ids.at(-1)!;
+  /** What does not open of the last one: all of it, or its file once it was listed. */
+  let fails: "list" | "file" | null = "list";
+  const { conversations, files, owner, repo, request } = world(t, [hello], {
+    after: first,
+    saved: (store) => {
+      const mustOpen = (id: string): void => {
+        if (fails !== null && id === last) throw new Error("it does not open");
+      };
+      return {
+        ...store,
+        listAll: (whose) => {
+          const { heads, unread } = store.listAll(whose);
+          if (fails !== "list") return { heads, unread };
+          const { feature, subject } = heads.find(({ id }) => id === last)!;
+          return {
+            heads: heads.filter(({ id }) => id !== last),
+            unread: [...unread, { id: last, feature, subject, scope: null }],
+          };
+        },
+        read: (whose, id) => {
+          mustOpen(id);
+          return store.read(whose, id);
+        },
+        isThere: (whose, id) => {
+          mustOpen(id);
+          return store.isThere(whose, id);
+        },
+      };
+    },
+  });
+  const opening = Promise.withResolvers<string>();
+  const prepared = conversations.start(request({ open: () => opening.promise }));
+  const remove = () => conversations.removeAll(owner, ({ feature }) => feature === "line");
+  const there = () => files.list(owner.saved).map(({ id }) => id);
+  assert.throws(remove, /could not read a saved AI conversation/);
+  assert.deepEqual(there(), ids);
+  fails = "file";
+  assert.throws(remove, /it does not open/);
+  assert.deepEqual(there(), ids);
+  // Nothing was asked to go, so what was about to begin does.
+  opening.resolve(repo.dir);
+  const { conversation } = await prepared;
+  fails = null;
+  assert.deepEqual(there(), [...ids, conversation]);
+  remove();
+  assert.deepEqual(there(), []);
+});
+
 void test("deleting stops a follow-up that is being prepared for a saved one", async (t) => {
   const before = await quit(t);
   const { ai, askMore, conversations, owner, repo } = world(t, [hello], { after: before });

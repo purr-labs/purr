@@ -52,14 +52,15 @@ import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
-import type {
-  SavedConversation,
-  SavedConversations,
-  SavedHead,
-  SavedLeft,
-  SavedOwner,
-  SavedTurn,
-  SavedUnread,
+import {
+  unreadable,
+  type SavedConversation,
+  type SavedConversations,
+  type SavedHead,
+  type SavedLeft,
+  type SavedOwner,
+  type SavedTurn,
+  type SavedUnread,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
 import {
@@ -184,12 +185,21 @@ export interface AiConversations {
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
   /** This and the next five read or write files: the change has to be open here. */
   remove(owner: ConversationOwner, conversation: string): void;
-  /** Deletes all the owner has, or those `is` holds of, with what is still prepared for one. */
+  /**
+   * Deletes all the owner has, or those `is` holds of, with what is still prepared for one. Of
+   * those none goes while one of them cannot be read.
+   */
   removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
   /** The least recently used first. */
   list(owner: ConversationOwner): AiConversationSummary[];
   /** The same, beside those that are there and could not be read now. */
   listAll(owner: ConversationOwner): ConversationList;
+  /**
+   * The conversations that `is` holds of: all there are, or an error while one of them could not be
+   * read. What the others say of such a view is not known to be so: that one can have gone on from
+   * them, or be the one that was meant.
+   */
+  allOf(owner: ConversationOwner, is: (one: ConversationKind) => boolean): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
   /** The reader saw how `turn` ended. Nothing, unless it is the last one and did. */
   seen(owner: ConversationOwner, conversation: string, turn: string): void;
@@ -1711,8 +1721,13 @@ export const createAiConversations = (options: {
   };
 
   const remove = (owner: ConversationOwner, id: string): void => {
+    if (inMemory(owner, id) === null) findSaved(owner, id);
+    removeThis(owner, id);
+  };
+
+  /** Deletes one that is known to be there. */
+  const removeThis = (owner: ConversationOwner, id: string): void => {
     const conversation = inMemory(owner, id);
-    if (conversation === null) findSaved(owner, id);
     // First, and with an error when it cannot: then all of it is still there.
     saved.remove(owner.saved, id);
     giveUp((preparation) => preparation.conversation === id);
@@ -1751,17 +1766,24 @@ export const createAiConversations = (options: {
     };
   };
 
-  /** Deletes the conversations `is` holds of, as many as can be. */
+  const allOf: AiConversations["allOf"] = (owner, is) => {
+    const { conversations: listed, unread } = listAll(owner);
+    if (unread.some(is)) throw unreadable();
+    return listed.filter(is);
+  };
+
+  /** Deletes the conversations `is` holds of, as many as can be, once each is known to open. */
   const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
+    const ids = allOf(owner, is)
+      .map(({ id }) => id)
+      .filter((id) => inMemory(owner, id) !== null || saved.isThere(owner.saved, id));
     giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
     const failures: unknown[] = [];
-    for (const one of listAll(owner).conversations) {
-      if (!is(one)) continue;
+    for (const id of ids) {
       try {
-        remove(owner, one.id);
+        removeThis(owner, id);
       } catch (error) {
-        const isDeleted = error instanceof AiRefusedError && error.code === "ai-conversation-gone";
-        if (!isDeleted) failures.push(error);
+        failures.push(error);
       }
     }
     if (failures.length > 0) throw failures[0];
@@ -1833,6 +1855,7 @@ export const createAiConversations = (options: {
     },
     list: (owner) => listAll(owner).conversations,
     listAll,
+    allOf,
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {

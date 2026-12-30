@@ -17,7 +17,7 @@ import type { AiConversations, ConversationKind, ConversationOwner } from "./ai/
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
-import { unreadable, type SavedConversations } from "./ai/saved.ts";
+import type { SavedConversations } from "./ai/saved.ts";
 import { resultsIn } from "./ai/tools/tool.ts";
 import type { AboutOf } from "./changeAbout.ts";
 import { answerRoute } from "./changeRequests.ts";
@@ -193,25 +193,12 @@ export const createChangeConversations = (
       ),
     };
   };
-  /**
-   * The conversations that `is` holds of: all there are, or an error while one of them could not be
-   * read. What the others say of such a view is not known to be so: that one can have gone on from
-   * them, or be the one that was meant.
-   */
-  const allOf = (
-    owner: ConversationOwner,
-    is: (one: ConversationKind) => boolean,
-  ): AiConversationSummary[] => {
-    const { conversations: all, unread } = conversations.listAll(owner);
-    if (unread.some(is)) throw unreadable();
-    return all.filter(is);
-  };
   /** The walkthroughs of view `scope`: whatever is asked about those goes by this. */
   const walkthroughsOf = (
     owner: ConversationOwner,
     scope: string | null,
   ): AiConversationSummary[] =>
-    allOf(owner, (one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope));
+    conversations.allOf(owner, (one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope));
   /**
    * What there is to show of view `scope`, the best first: the walkthrough named `of`, then the last
    * used. Of each it is the conversation it is in now, then those before that, which are `isOlder`.
@@ -443,7 +430,6 @@ export const createChangeConversations = (
     const is = (one: ConversationKind): boolean =>
       (feature === null || one.feature === feature) &&
       (scope === null || canMean(one.scope, scope));
-    allOf(owner, is);
     conversations.removeAll(owner, is);
   };
   /** Serves what may be only in the files. */
