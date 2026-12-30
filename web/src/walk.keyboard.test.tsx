@@ -430,6 +430,7 @@ describe("Escape off the path of a walkthrough", () => {
     ])("does not offer it any more once %s", async (_, leave) => {
       const run = await offer();
       await leave();
+      await walkSettled();
       expect(useUi.getState().toast?.action?.label).not.toBe("Show it");
       // Also not to one who was faster than that.
       act(() => setFileFilterQuery("!unrelated"));

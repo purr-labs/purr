@@ -17,6 +17,7 @@ import {
   useWalkView,
   type WalkView,
 } from "../../walk.ts";
+import { showWriting, useWritings } from "../../walkWriting.ts";
 import { WithKey } from "./GuideBar.tsx";
 
 const endClass = css({
@@ -81,13 +82,26 @@ const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode
   </div>
 );
 
-/** What a push brought is all told: the bar has the way back to the place that was kept. */
-const NewsRead = (): ReactNode => (
-  <div data-walk-end="" className={endClass}>
-    <h2 className={titleClass}>You are through what is new</h2>
-    <p className={wordsClass}>Go back to your place to read on from there.</p>
-  </div>
-);
+/**
+ * No more is told of what a push brought, and the bar has the way back to the place that was kept.
+ * Who waited for the rest is told when it does not come.
+ */
+const NewsRead = (): ReactNode => {
+  const { own } = useWritings();
+  return (
+    <div data-walk-end="" className={endClass}>
+      <h2 className={titleClass}>
+        {own.kind === "early" ? "Not all that is new could be told" : "You are through what is new"}
+      </h2>
+      <p className={wordsClass}>Go back to your place to read on from there.</p>
+      {own.kind === "early" && (
+        <HStack gap="3">
+          <Button onClick={() => showWriting(own.its)}>See why</Button>
+        </HStack>
+      )}
+    </div>
+  );
+};
 
 const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
   <div data-walk-end="" className={endClass}>

@@ -876,6 +876,7 @@ const initialUi = (): Partial<UiState> => ({
   sameEdits: { newest: null, offer: null },
   walks: {},
   walkAsks: {},
+  walkKnown: [],
   guideBarHeight: 0,
   searchMode: "diff",
   searchCtx: 3,

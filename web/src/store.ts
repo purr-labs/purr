@@ -172,6 +172,7 @@ import {
   type WalkSeen,
   type WalkState,
 } from "./lib/walkState.ts";
+import type { KnownEnd } from "./lib/walkKnown.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -425,6 +426,8 @@ export interface PrSnapshot {
   walks: Readonly<Record<string, WalkState>>;
   /** What they did about having one written, by scope. Session only: the server has the rest. */
   walkAsks: Readonly<Record<string, WalkAsk>>;
+  /** How walkthroughs of any scope ended that the reader knows of (`closeNotice`). */
+  walkKnown: readonly KnownEnd[];
   /** What each panel on a stop has on screen, noted at rest and only for a picture that says it. */
   walkSeen: Readonly<Record<string, WalkSeen>>;
   /** The pictures each panel on a stop offers for the step it is at. */
@@ -564,6 +567,7 @@ export const freshSnapshot = (): PrSnapshot => {
     openedFolds: {},
     walks: {},
     walkAsks: {},
+    walkKnown: [],
     walkSeen: {},
     walkOffers: {},
     walkBeside: null,
@@ -616,6 +620,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   openedFolds: state.openedFolds,
   walks: state.walks,
   walkAsks: state.walkAsks,
+  walkKnown: state.walkKnown,
   // Of the page as it stood, which is drawn anew.
   walkSeen: {},
   walkOffers: {},
@@ -1207,6 +1212,7 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
     ...(state.commentsMode !== undefined ? { commentsMode: state.commentsMode } : {}),
     ...(state.collapsedThreads !== undefined ? { collapsedThreads: state.collapsedThreads } : {}),
+    ...(state.walkKnown !== undefined ? { walkKnown: state.walkKnown } : {}),
     ...(state.drafts !== undefined ? { drafts: state.drafts } : {}),
     ...(state.draftMeta !== undefined ? { draftMeta: state.draftMeta } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
@@ -5019,6 +5025,7 @@ useUi.subscribe((state, previous) => {
   if (state.conversationOpen !== previous.conversationOpen) {
     patch.conversationOpen = state.conversationOpen;
   }
+  if (state.walkKnown !== previous.walkKnown) patch.walkKnown = state.walkKnown;
   if (state.locations !== previous.locations) patch.locations = state.locations;
   if (state.drafts !== previous.drafts) patch.drafts = state.drafts;
   if (state.draftMeta !== previous.draftMeta) patch.draftMeta = state.draftMeta;

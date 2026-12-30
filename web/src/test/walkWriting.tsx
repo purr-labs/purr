@@ -45,8 +45,11 @@ export interface WritingWorld extends WalkWorld {
   readonly beginsElsewhere: (walk?: Shown, subject?: unknown) => Promise<string>;
   /** Another window deletes the conversations `ids`. */
   readonly deletedElsewhere: (...ids: string[]) => Promise<void>;
-  /** From now on the walkthrough cannot be read, for this reason; with null it can again. */
-  readonly unreadable: (why: { error: string; code?: string } | null) => void;
+  /**
+   * From now on the walkthrough cannot be read, for this reason, or only the one that `of` begins;
+   * with null all can again.
+   */
+  readonly unreadable: (why: { error: string; code?: string } | null, of?: string) => void;
   /** What another window did is read: `rereadAiConversations`, as purr's event has it. */
   readonly heard: () => Promise<void>;
   /** Ends its turn. */
@@ -140,12 +143,13 @@ export const writingWorld = (
     };
   };
   let failure: { error: string; code?: string } | null = null;
+  let failing: string | undefined;
   vi.stubGlobal(
     "fetch",
     vi.fn((input: string, init?: RequestInit) => {
       if (input.includes("/ai/walkthrough")) {
         return Promise.resolve(
-          failure === null
+          failure === null || (failing !== undefined && !input.includes(`of=${failing}`))
             ? Response.json(read(input))
             : Response.json(failure, { status: failure.code === undefined ? 400 : 409 }),
         );
@@ -183,8 +187,9 @@ export const writingWorld = (
       ai.conversations = ai.conversations.filter(({ id }) => !ids.includes(id));
       await heard();
     },
-    unreadable: (why) => {
+    unreadable: (why, of) => {
       failure = why;
+      failing = of;
     },
     heard,
     ends: async (outcome, ...before) => {

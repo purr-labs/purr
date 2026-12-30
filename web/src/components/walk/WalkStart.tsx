@@ -28,6 +28,7 @@ import { ApiError } from "../../api.ts";
 import { activityText } from "../../lib/aiActivity.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { HEAD_SCOPE, parseScope, sameScope } from "../../lib/scope.ts";
+import { endOf } from "../../lib/walkKnown.ts";
 import type { WalkState } from "../../lib/walkState.ts";
 import { writtenOf } from "../../lib/walkWritten.ts";
 import {
@@ -39,7 +40,6 @@ import {
   useAiProvider,
   useAiReady,
   useDeleteAllAi,
-  useSeenAi,
   useStopAiTurn,
   type AiOwner,
 } from "../../queries/ai.ts";
@@ -65,6 +65,7 @@ import {
   readableIn,
   retryOf,
   useHasWalkthrough,
+  useWalkAsk,
   useWalkOwner,
   useWritings,
   writeWalkthrough,
@@ -206,20 +207,33 @@ const Start = (): ReactNode => {
   const provider = useAiProvider();
   const isReady = useAiReady();
   const { own, other, isBeside } = useWritings();
+  const isLoading = useCommitsLoading(useRoutedPr());
   const writing = other.kind === "none" || other.kind === "unread" ? own : other;
-  const unread = writing.kind === "unread" ? writing : other.kind === "unread" ? other : null;
-  if (provider.data === undefined || (writing.kind === "none" && unread) || writing === unread) {
-    const error = unread?.error ?? provider.error;
+  if (provider.data === undefined) {
     return (
       <div className={startClass}>
-        {error === null ? (
+        {provider.error === null ? (
           <LoadingLine text="Loading…" size="sm" inline />
         ) : (
           <Problem
-            text={aiErrorText(error)}
+            text={aiErrorText(provider.error)}
             label="Try again"
-            onClick={unread?.readAgain ?? (() => void provider.refetch())}
+            onClick={() => void provider.refetch()}
           />
+        )}
+      </div>
+    );
+  }
+  // Nothing is begun before it is known that there is none.
+  const hasNone = writing.kind === "none" || writing.kind === "unread";
+  const unread = hasNone ? [other, own].find((one) => one.kind === "unread") : undefined;
+  if (unread !== undefined && (unread.error !== null || !unread.isListed)) {
+    return (
+      <div className={startClass}>
+        {unread.error === null ? (
+          <Waiting />
+        ) : (
+          <NotRead failed={unread}>{!isReady && <SetUp />}</NotRead>
         )}
       </div>
     );
@@ -234,12 +248,12 @@ const Start = (): ReactNode => {
   if (hasOne) {
     return (
       <div className={startClass}>
-        <ToCome />
+        <ToCome own={isBeside ? own : writing} />
         {isUnderWay(writing) && <Status writing={writing} isBeside={writing === other} />}
       </div>
     );
   }
-  const isBegun = writing.kind !== "none" && writing.kind !== "asking";
+  const isBegun = !hasNone && writing.kind !== "asking";
   return (
     <div className={startClass} data-walk-start="">
       {!isBegun && (
@@ -261,7 +275,7 @@ const Start = (): ReactNode => {
           {isReady ? (
             <Button
               variant="primary"
-              disabled={writing.kind === "asking"}
+              disabled={writing.kind === "asking" || unread !== undefined}
               onClick={() => void writeWalkthrough(ALL)}
             >
               <ButtonProgress
@@ -277,6 +291,7 @@ const Start = (): ReactNode => {
           )}
         </div>
       )}
+      {unread !== undefined && isLoading && isReady && <Waiting />}
     </div>
   );
 };
@@ -291,13 +306,20 @@ const Waiting = ({ what }: { what?: string }): ReactNode => {
 /** One that could not be read: what it is, and what can be done with it, is known only after that. */
 const NotRead = ({
   failed: { error, readAgain },
+  children,
 }: {
-  failed: Extract<Found, { state: "failed" }>;
-}): ReactNode => <Problem text={failureText(error)} {...retryOf(error, readAgain)} />;
+  failed: Pick<Extract<Found, { state: "failed" }>, "error" | "readAgain">;
+  children?: ReactNode;
+}): ReactNode => (
+  <Problem text={failureText(error)} {...retryOf(error, readAgain)}>
+    {children}
+  </Problem>
+);
 
 /** One that was written, while there is none to show. */
-const ToCome = (): ReactNode => {
-  const read = useWalkRead();
+const ToCome = ({ own }: { own: Writing }): ReactNode => {
+  const its = useWalkRead();
+  const read = "found" in own ? own.found : its;
   if (read.state === "failed") return <NotRead failed={read} />;
   return read.state === "none" ? <Problem text={UNAVAILABLE} {...NEW_ONE} /> : <Waiting />;
 };
@@ -380,7 +402,7 @@ const Status = ({ writing, isBeside }: Slot & { writing: Writing }): ReactNode =
   if (writing.kind === "early") {
     return <EndedEarly key={writing.its.id} owner={owner} ended={writing} isBeside={isBeside} />;
   }
-  return writing.kind === "done" && isBeside ? <Ready owner={owner} done={writing} /> : null;
+  return writing.kind === "done" && isBeside ? <Ready done={writing} /> : null;
 };
 
 /** From the walkthrough on screen to the one that was written since; nothing while it has no stop. */
@@ -401,10 +423,8 @@ const ShowNew = ({ found }: { found: Found }): ReactNode => {
 const HIDDEN = "Your filter hides all of it.";
 
 const Ready = ({
-  owner,
   done: { its, found },
 }: {
-  owner: AiOwner;
   done: Extract<Writing, { kind: "done" }>;
 }): ReactNode => {
   if (found.state === "pending") return <Waiting what="The new walkthrough is written." />;
@@ -412,7 +432,7 @@ const Ready = ({
   if (found.state === "none") {
     return (
       <Problem text={UNAVAILABLE} {...NEW_ONE}>
-        <KeepOld owner={owner} its={its} />
+        <KeepOld its={its} />
       </Problem>
     );
   }
@@ -603,24 +623,25 @@ const hasOwnStop = ({ turns }: AiConversation): boolean =>
  * The reader stays with what they have. That is their own choice, of the one they were shown: it is
  * not told of again, and nothing is deleted.
  */
-const KeepOld = ({ owner, its }: { owner: AiOwner; its: AiConversationSummary }): ReactNode => {
-  const { data } = useAiConversation(owner, its.id);
-  const { mutate } = useSeenAi(owner);
-  // A list that could not be read since has its last turn as the one that runs.
-  const turn = data?.turns.at(-1)?.id ?? its.running;
-  return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={() => {
-        closeNotice(its.id);
-        if (turn !== null) mutate({ conversation: its.id, turn });
-      }}
-    >
-      Keep the old one
-    </Button>
-  );
-};
+const KeepOld = ({ its }: { its: AiConversationSummary }): ReactNode => (
+  <Button size="sm" variant="ghost" onClick={() => closeNotice(its, true)}>
+    Keep the old one
+  </Button>
+);
+
+/** Framed for who was led here from the notice, also with the mouse. */
+const reasonClass = css({
+  _focus: {
+    outlineWidth: "2px",
+    outlineStyle: "solid",
+    outlineColor: "accent",
+    outlineOffset: "3",
+    borderRadius: "xs",
+  },
+});
+
+/** Where the notice leads who asks why. */
+const focusOn = (reason: HTMLElement | null): void => reason?.focus();
 
 const EndedEarly = ({
   owner,
@@ -632,6 +653,7 @@ const EndedEarly = ({
 }): ReactNode => {
   const { data, error, refetch } = useAiConversation(owner, its.id);
   const isReady = useAiReady();
+  const isRevealed = useWalkAsk().revealed === endOf(its);
   const goOn = useMutation({
     networkMode: "always",
     mutationFn: async (turn: string | null) => {
@@ -655,7 +677,7 @@ const EndedEarly = ({
       </div>
     );
   }
-  const keep = isBeside && <KeepOld owner={owner} its={its} />;
+  const keep = isBeside && <KeepOld its={its} />;
   if (data === undefined) {
     return error === null ? (
       <LoadingLine text="Loading…" size="sm" inline />
@@ -689,39 +711,46 @@ const EndedEarly = ({
       : `The ${isBeside ? "new " : ""}walkthrough could not be written`;
   const label = !hasStop || outcome === "failed" ? "Try again" : "Continue";
   return (
-    <div className={statusClass} data-walk-early="">
-      {outcome === "failed" && <Text weight="semibold">{title}</Text>}
-      <Text role={outcome === "failed" ? "alert" : "status"}>
-        {why}
-        {left > 0 && ` ${String(left)}% of the change has no stop yet.`}
-      </Text>
-      {goOn.error !== null && (
-        <Text tone="danger" role="alert">
-          {aiErrorText(goOn.error)}
+    <div
+      ref={isRevealed ? focusOn : undefined}
+      tabIndex={-1}
+      className={reasonClass}
+      data-walk-early=""
+    >
+      <div className={statusClass}>
+        {outcome === "failed" && <Text weight="semibold">{title}</Text>}
+        <Text role={outcome === "failed" ? "alert" : "status"}>
+          {why}
+          {left > 0 && ` ${String(left)}% of the change has no stop yet.`}
         </Text>
-      )}
-      <div className={rowClass}>
-        {!isReady ? (
-          <SetUp />
-        ) : isGoingOn || !hasStop ? (
-          <Button
-            size="sm"
-            variant={hasStop ? "default" : "primary"}
-            disabled={goOn.isPending}
-            onClick={() => goOn.mutate(isGoingOn ? last : null)}
-          >
-            <ButtonProgress
-              busy={goOn.isPending}
-              idleLabel={isGoingOn && !hasStop ? "Continue" : label}
-              busyLabel="Starting…"
-            />
-          </Button>
-        ) : (
-          <Button size="sm" onClick={NEW_ONE.onClick}>
-            {NEW_ONE.label}
-          </Button>
+        {goOn.error !== null && (
+          <Text tone="danger" role="alert">
+            {aiErrorText(goOn.error)}
+          </Text>
         )}
-        {keep}
+        <div className={rowClass}>
+          {!isReady ? (
+            <SetUp />
+          ) : isGoingOn || !hasStop ? (
+            <Button
+              size="sm"
+              variant={hasStop ? "default" : "primary"}
+              disabled={goOn.isPending}
+              onClick={() => goOn.mutate(isGoingOn ? last : null)}
+            >
+              <ButtonProgress
+                busy={goOn.isPending}
+                idleLabel={isGoingOn && !hasStop ? "Continue" : label}
+                busyLabel="Starting…"
+              />
+            </Button>
+          ) : (
+            <Button size="sm" onClick={NEW_ONE.onClick}>
+              {NEW_ONE.label}
+            </Button>
+          )}
+          {keep}
+        </div>
       </div>
     </div>
   );
@@ -781,7 +810,7 @@ const ownStatus = (writing: Writing, isLoading: boolean): ReactNode => {
   if (writing.kind === "none") return null;
   if (writing.kind === "unread") {
     const { error, readAgain } = writing;
-    return error && <Problem text={aiErrorText(error)} label="Try again" onClick={readAgain} />;
+    return error && <NotRead failed={{ error, readAgain }} />;
   }
   if (writing.kind === "done" || writing.kind === "early") {
     const { found, kind } = writing;
