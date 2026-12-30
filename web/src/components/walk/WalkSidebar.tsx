@@ -622,7 +622,7 @@ export const WalkSidebar = ({
           );
         })}
         <Stops {...list} steps={view.steps.filter(({ part }) => part === null)} at={at} />
-        {view.steps.length === 0 && <EmptyState compact title={noStops(view)} />}
+        {view.steps.length === 0 && <EmptyState compact>{noStops(view)}</EmptyState>}
         {hidden > 0 && (
           <div className={noteClass} data-walk-hidden="">
             <span>{hiddenText(hidden, hiddenLeft)}</span>
@@ -633,19 +633,21 @@ export const WalkSidebar = ({
         )}
         <div ref={roomRef} className={roomClass} />
       </div>
-      <div className={progressClass}>
-        <span>
-          {(all.changed - all.left).toLocaleString("en-US")} of{" "}
-          {all.changed.toLocaleString("en-US")} changed lines reviewed
-        </span>
-        <span className={barClass} aria-hidden="true">
-          <span
-            style={{
-              width: `${String(((all.changed - all.left) / Math.max(1, all.changed)) * 100)}%`,
-            }}
-          />
-        </span>
-      </div>
+      {all.changed > 0 && (
+        <div className={progressClass}>
+          <span>
+            {(all.changed - all.left).toLocaleString("en-US")} of{" "}
+            {all.changed.toLocaleString("en-US")} changed lines reviewed
+          </span>
+          <span className={barClass} aria-hidden="true">
+            <span
+              style={{
+                width: `${String(((all.changed - all.left) / Math.max(1, all.changed)) * 100)}%`,
+              }}
+            />
+          </span>
+        </div>
+      )}
     </KeepRow>
   );
 };

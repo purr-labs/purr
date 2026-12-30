@@ -368,6 +368,10 @@ describe("how much is reviewed", () => {
     await world.brings({ parts: AFTER_ONE.parts, last: unplaced(restOfA) });
     await world.ends("done");
     expect(side()).toContain("0 of 5 changed lines reviewed");
+    act(() => setFileFilterQuery("none of them"));
+    await walkSettled();
+    expect(side()).not.toContain("changed lines reviewed");
+    expect(side()).toContain("No file matches the filter");
   });
 });
 
