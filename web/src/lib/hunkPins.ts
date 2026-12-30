@@ -12,6 +12,12 @@ export const MAX_PINS_SHORT = 2;
 /** A pane less tall than this has room for `MAX_PINS_SHORT`. */
 export const SHORT_PANE_PX = 400;
 
+/**
+ * How many rows without a line on a block's side can come before its next sibling with its slot
+ * kept: enough for an edited opener. Over a long deleted run its row would say something untrue.
+ */
+const MAX_PARTING_ROWS = 3;
+
 export const pinCapacity = (paneHeight: number): 2 | 5 =>
   paneHeight < SHORT_PANE_PX ? MAX_PINS_SHORT : MAX_PINS;
 
@@ -26,7 +32,7 @@ export interface HunkBlock {
   openRow: number | null;
   /**
    * The row its slot is given up at: its closer's, or its last one shown when that is folded away.
-   * When the next row opens its next sibling it is that row, so the one takes over from the other.
+   * When its next sibling opens right after, it is that one's row, so the slot is handed over.
    * The row count when it closes below the hunk.
    */
   closeRow: number;
@@ -192,25 +198,26 @@ const addDeleted = (paths: Path[], { lines }: DiffHunk, table: BlockTable): void
 /**
  * Lets a block keep its slot until the next one in the same parent takes it, when that opens on
  * the row after its closer: `case` after `case`. Otherwise the levels left out would come back for
- * one row. Rows `isBlank` says the side has no line in don't part the two. A block that something
- * opening on its closer's own row has already replaced isn't in that row's path.
+ * one row. Up to `MAX_PARTING_ROWS` rows where the block's side has no line don't part the two.
  */
-const joinSiblings = (paths: Path[], isBlank: (row: number) => boolean): void => {
-  let before = -1;
-  for (let row = 0; row < paths.length; row++) {
-    if (isBlank(row)) continue;
-    const opening = paths[row]!.at(-1);
-    if (before >= 0 && opening?.openRow === row) {
-      const { depth } = opening;
-      const above = paths[before]!;
-      // At this one's depth, and yet not around it: it closed on that row.
-      const closing = above[depth];
-      if (closing) {
-        closing.closeRow = row;
-        if (row > before + 1) paths.fill(above.slice(0, depth + 1), before + 1, row);
-      }
-    }
-    before = row;
+const joinSiblings = (paths: Path[], isBlank: (row: number, side: Side) => boolean): void => {
+  for (const [row, path] of paths.entries()) {
+    const opening = path.at(-1);
+    if (opening?.openRow !== row) continue;
+    const { depth } = opening;
+    // The nearest row above with a block at this depth is the one that block closed on, or where
+    // another opened in its place.
+    let closer = row - 1;
+    const furthest = Math.max(0, closer - MAX_PARTING_ROWS);
+    while (closer > furthest && !paths[closer]![depth]) closer--;
+    const above = paths[closer];
+    const closing = above?.[depth];
+    if (!above || !closing || above[depth - 1] !== path[depth - 1]) continue;
+    let between = closer + 1;
+    while (between < row && isBlank(between, closing.side)) between++;
+    if (between < row) continue;
+    closing.closeRow = row;
+    paths.fill(above.slice(0, depth + 1), closer + 1, row);
   }
 };
 
@@ -221,7 +228,10 @@ const build = (hunk: DiffHunk, { left, right }: HunkTables, side: Side | null): 
     const numbers = lines.map((line) => line.newNumber);
     paths = right ? sidePaths("RIGHT", right, numbers, newStart) : lines.map(() => NO_PATH);
     if (left) addDeleted(paths, hunk, left);
-    joinSiblings(paths, () => false);
+    joinSiblings(
+      paths,
+      (row, of) => lines[row]![of === "LEFT" ? "oldNumber" : "newNumber"] === null,
+    );
   } else {
     const pairs = splitPairs(lines);
     const table = side === "LEFT" ? left : right;
@@ -330,9 +340,11 @@ export const pinnedRows = (
 
   const bottom = offset + rows.length * ROW_HEIGHT;
   // Its closer pushes the last row out, or that would be covered and then uncovered. Not when
-  // levels are left out: the next one out then takes the row's place.
-  const closerTop = tops.topOf(rows.at(-1)!.block.closeRow);
-  if (count <= most && closerTop < bottom) return { rows, push: bottom - closerTop };
+  // enough blocks stay open after it: one that was left out then takes the row's place.
+  const { closeRow } = rows.at(-1)!.block;
+  const closerTop = tops.topOf(closeRow);
+  if (closerTop < bottom && (count <= most || path[most - 1]!.closeRow <= closeRow))
+    return { rows, push: bottom - closerTop };
   if (bottom <= 0 || bottom === end) return { rows, push: 0 };
   const row = tops.rowAt(bottom);
   const top = tops.topOf(row);
