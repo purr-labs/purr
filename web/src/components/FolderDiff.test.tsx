@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
 import type { BlobPayload, DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
 
-import { moveFile, pickFile, toggleFolderView } from "../actions.ts";
+import { goToSameEdit, moveFile, pickFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, SECTION_HEAD_ATTRIBUTE, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
@@ -722,6 +722,23 @@ describe("FolderDiff", () => {
     act(() => pickFile("src/b.ts"));
     sentToB();
     expect(useUi.getState()).toMatchObject({ path: "src/b.ts", dir: "", focusLine: null });
+  });
+
+  it("a place with the same edit is on screen though the filter leaves its file out", async () => {
+    renderFolder({ files: ["src/a.ts", "src/b.ts"] });
+    const filter = { ...useUi.getState().filter, query: "a.ts" };
+    act(() => useUi.setState({ filter }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-section-path="src/b.ts"]')).toBeNull(),
+    );
+    keeperCalls.revealInPane.mockClear();
+    const line = { start: 8, end: 8 };
+    const place = { path: "src/b.ts", before: null, after: line, was: null, now: "fresh" };
+    await act(() => goToSameEdit("head", place));
+    const row = screen.getByText("fresh in src/b.ts").closest("tr");
+    expect(row).not.toBeNull();
+    expect(keeperCalls.revealInPane.mock.calls.some(([to]) => row!.contains(to))).toBe(true);
+    expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:8", filter });
   });
 
   it("ctrl-clicking a section's path title opens it as its own split panel, leaving this document's own active section untouched", () => {

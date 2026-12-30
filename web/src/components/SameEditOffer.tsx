@@ -1,24 +1,32 @@
-import { useEffect, useState, type ReactNode } from "react";
-import type { PrLocated, SameEditPlace, SameEditsPayload } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { SameEditPlace, SameEditsPayload } from "@purr/api-types";
+import { useQueries } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { sva } from "styled-system/css";
+import { useShallow } from "zustand/react/shallow";
 
 import { Button, IconButton, ListRow, Text } from "@/ui";
 import { goToSameEdit, markSameEdits } from "../actions.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
-import { placesByFile, type MarkedEdit } from "../lib/sameEdits.ts";
+import { queryLineElement } from "../lib/panels.ts";
+import { usePendingReview } from "../lib/pendingReview.ts";
+import {
+  chooseOffer,
+  isStillShown,
+  placesByFile,
+  reviewRevisionOf,
+  type SameEditOffer as Offer,
+} from "../lib/sameEdits.ts";
+import { useActing } from "../queries/acting.ts";
 import { sameEditsQuery } from "../queries/sameEdits.ts";
-import { useSnapshotId } from "../queries/session.ts";
-import { closeSameEditOffer, useUi } from "../store.ts";
+import { useCachedSession } from "../queries/session.ts";
+import { dropSameEditMarks, noteSameEditOffered, useUi } from "../store.ts";
 
 const offerRecipe = sva({
   slots: ["panel", "head", "words", "names", "actions", "list", "group", "file", "line", "code"],
   base: {
     panel: {
       position: "fixed",
-      // oxlint-disable-next-line @pandacss/prefer-token -- clear of the toast, whose Undo stays in reach
-      bottom: "[60px]",
       // oxlint-disable-next-line @pandacss/prefer-token -- viewport centering offset, not a spacing token
       left: "[50%]",
       transform: "[translateX(-50%)]",
@@ -26,9 +34,7 @@ const offerRecipe = sva({
       boxSizing: "border-box",
       width: "[560px]",
       maxWidth: "[calc(100vw - 32px)]",
-      // The list opens above the words and the buttons, which stay where they are.
       display: "flex",
-      flexDirection: "column-reverse",
       background: "bg.raised",
       borderWidth: "1px",
       borderStyle: "solid",
@@ -68,9 +74,9 @@ const offerRecipe = sva({
       overflowY: "auto",
       paddingBlock: "3",
       paddingInline: "3",
-      borderBottomWidth: "1px",
-      borderBottomStyle: "solid",
-      borderBottomColor: "hairline",
+      borderColor: "hairline",
+      borderStyle: "solid",
+      borderWidth: "0",
     },
     group: {
       paddingBlock: "2",
@@ -97,6 +103,27 @@ const offerRecipe = sva({
       overflow: "hidden",
       textOverflow: "ellipsis",
       whiteSpace: "nowrap",
+    },
+  },
+  variants: {
+    // The list opens away from the edge: the words and the buttons stay where they are.
+    edge: {
+      bottom: {
+        panel: {
+          // oxlint-disable-next-line @pandacss/prefer-token -- clear of the toast, whose Undo stays in reach
+          bottom: "[60px]",
+          flexDirection: "column-reverse",
+        },
+        list: { borderBottomWidth: "1px" },
+      },
+      top: {
+        panel: {
+          // oxlint-disable-next-line @pandacss/prefer-token -- clear of the window's bar and the file's
+          top: "[84px]",
+          flexDirection: "column",
+        },
+        list: { borderTopWidth: "1px" },
+      },
     },
   },
 });
@@ -142,15 +169,17 @@ const Places = ({
 };
 
 const PlaceList = ({
+  className,
   same,
   near,
   hidden,
   onGo,
 }: Pick<SameEditsPayload, "same" | "near"> & {
+  className: string | undefined;
   hidden: boolean;
   onGo: (place: SameEditPlace) => void;
 }): ReactNode => (
-  <div className={classes.list} hidden={hidden}>
+  <div className={className} hidden={hidden}>
     <section aria-label="The same change">
       <Places places={same} onGo={onGo} />
     </section>
@@ -163,30 +192,44 @@ const PlaceList = ({
   </div>
 );
 
-const Offer = ({ pr, marked }: { pr: PrLocated; marked: MarkedEdit }): ReactNode => {
-  const { data } = useQuery(sameEditsQuery(pr, marked));
+/** Whether `panel` lies over a row of `place`, as the active pane shows it. */
+const isOver = (panel: HTMLElement, { path, before, after }: SameEditPlace): boolean => {
+  const { panels, dir } = useUi.getState();
+  const pane = document.querySelector(`[data-panel-id="${panels.active}"]`) ?? document;
+  const { top, bottom } = panel.getBoundingClientRect();
+  return [
+    ...(before ? [`LEFT:${String(before.start)}`, `LEFT:${String(before.end)}`] : []),
+    ...(after ? [`RIGHT:${String(after.start)}`, `RIGHT:${String(after.end)}`] : []),
+  ].some((key) => {
+    const row = queryLineElement(pane, key, dir === null ? null : path)?.getBoundingClientRect();
+    return row !== undefined && row.bottom > top && row.top < bottom;
+  });
+};
+
+const OfferPanel = ({ offer }: { offer: Offer }): ReactNode => {
+  const { swaps, same, near } = offer.answer;
   const [open, setOpen] = useState(false);
   const [wasOpened, setWasOpened] = useState(false);
-  useDismissible(open, closeSameEditOffer);
-  const isDone = data?.same.length === 0;
-  // The last of them was marked by hand.
-  useEffect(() => {
-    if (isDone) closeSameEditOffer();
-  }, [isDone]);
-  if (data === undefined || isDone) return null;
+  const [edge, setEdge] = useState<"bottom" | "top">("bottom");
+  const panel = useRef<HTMLElement>(null);
+  useDismissible(open, dropSameEditMarks);
 
-  const { swaps, same, near } = data;
   const look = (): void => {
     setOpen(!open);
     setWasOpened(true);
   };
-  const go = (place: SameEditPlace): void => {
+  const go = async (place: SameEditPlace): Promise<void> => {
     // The list lies over the middle of the diff, where the line is about to be.
     setOpen(false);
-    goToSameEdit(marked.scope, place);
+    setEdge("bottom");
+    await goToSameEdit(offer.marked.scope, place);
+    // The last lines of a file cannot be scrolled up from under the panel: it goes, not they.
+    if (panel.current !== null && isOver(panel.current, place)) setEdge("top");
   };
+
+  const at = offerRecipe({ edge });
   return (
-    <section aria-label="The same change in other places" className={classes.panel}>
+    <section ref={panel} aria-label="The same change in other places" className={at.panel}>
       <div className={classes.head}>
         <div className={classes.words}>
           <Text role="status" size="caption" weight="medium" tabular>
@@ -198,7 +241,7 @@ const Offer = ({ pr, marked }: { pr: PrLocated; marked: MarkedEdit }): ReactNode
           <Button variant="ghost" size="sm" aria-expanded={open} onClick={look}>
             Look
           </Button>
-          <Button size="sm" onClick={() => void markSameEdits(marked.scope, data)}>
+          <Button size="sm" onClick={() => void markSameEdits(offer)}>
             Mark all reviewed
           </Button>
           <IconButton
@@ -206,12 +249,13 @@ const Offer = ({ pr, marked }: { pr: PrLocated; marked: MarkedEdit }): ReactNode
             size="xs"
             icon={<X size={14} aria-hidden="true" />}
             aria-label="Close"
-            onClick={closeSameEditOffer}
+            onClick={() => dropSameEditMarks()}
           />
         </div>
         <div className={classes.names}>
           {swaps.map(({ from, to }, index) => (
-            <span key={from}>
+            // One name can become two others.
+            <span key={JSON.stringify([from, to])}>
               {from} → {to}
               {index < swaps.length - 1 && ","}
             </span>
@@ -219,31 +263,53 @@ const Offer = ({ pr, marked }: { pr: PrLocated; marked: MarkedEdit }): ReactNode
         </div>
       </div>
       {/* Kept once it was opened: Look comes back to where the reader was in it. */}
-      {wasOpened && <PlaceList same={same} near={near} hidden={!open} onGo={go} />}
+      {wasOpened && (
+        <PlaceList
+          className={at.list}
+          same={same}
+          near={near}
+          hidden={!open}
+          onGo={(place) => void go(place)}
+        />
+      )}
     </section>
   );
 };
 
-/**
- * After a mark on a change that only swaps names: the other places with the same change, to look
- * at or to mark together. It belongs to the view and the versions the mark was made in.
- */
-export const SameEditOffer = (): ReactNode => {
+/** Asks about the marks that still are of what is on screen, at each revision of the review. */
+const Offers = (): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const marked = useUi((state) => state.sameEditOffer);
-  const scope = useUi((state) => state.scope);
-  const isCommitTab = useUi((state) => state.activeCommit !== null);
-  const snapshotId = useSnapshotId(pr);
-  const isHere =
-    !isCommitTab &&
-    marked !== null &&
-    marked.prKey === pr?.locator &&
-    marked.scope === scope &&
-    marked.snapshotId === snapshotId;
+  const marks = useUi((state) => state.sameEditMarks);
+  const view = useUi(
+    useShallow(({ scope, activeCommit, hideWhitespace }) => ({
+      scope,
+      activeCommit,
+      hideWhitespace,
+    })),
+  );
+  const session = useCachedSession(pr);
+  // Read by the binding a mark was made under (`isStillShown`), whenever the PR's moves.
+  useActing(pr);
+  const revision = reviewRevisionOf(session, usePendingReview(pr), marks);
+  const shown = marks.filter((marked) => isStillShown(marked, { pr, ...view }, session));
+  const answers = useQueries({ queries: shown.map((marked) => sameEditsQuery(marked, revision)) });
+  const { offer, spent } = chooseOffer(shown, answers, revision);
 
   useEffect(() => {
-    if (marked !== null && !isHere) closeSameEditOffer();
-  }, [marked, isHere]);
+    const gone = new Set(
+      marks.filter((marked) => !shown.includes(marked) || spent.includes(marked)),
+    );
+    if (gone.size > 0) dropSameEditMarks((marked) => gone.has(marked));
+    if (offer !== null && !offer.marked.isOffered) noteSameEditOffered(offer.marked);
+  });
 
-  return isHere ? <Offer pr={pr} marked={marked} /> : null;
+  // Another offer is another panel: a press that began on this one's buttons ends on nothing.
+  return offer && <OfferPanel key={`${offer.marked.at}:${offer.revision}`} offer={offer} />;
 };
+
+/**
+ * After a mark on a change that only swaps names: the other places with the same change, to look
+ * at or to mark together. It belongs to the view, the versions and the reviewer of the mark.
+ */
+export const SameEditOffer = (): ReactNode =>
+  useUi((state) => state.sameEditMarks.length > 0) && <Offers />;

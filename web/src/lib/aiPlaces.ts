@@ -6,11 +6,7 @@ import { z } from "zod";
 
 import type { JumpDestination } from "../reviewNavigation.ts";
 import { fileInScope, fileInScopeBefore } from "./files.ts";
-import { HEAD_SCOPE, scopeResolutionOf, type SessionWithRanges } from "./scope.ts";
-
-/** The server's token for what `scope` shows in `session`; "" while its view is not loaded. */
-export const viewResolutionOf = (session: SessionPayload, scope: string): string =>
-  scope === HEAD_SCOPE ? session.identities.head : scopeResolutionOf(session, scope);
+import { HEAD_SCOPE, viewResolutionOf, type SessionWithRanges } from "./scope.ts";
 
 /**
  * Whether the view a conversation is about is still what its scope shows: `older` once it moved on

@@ -64,10 +64,10 @@ import {
   withRecord,
   type AiTranscript,
 } from "../lib/aiTranscript.ts";
-import { viewResolutionOf, viewStateOf } from "../lib/aiPlaces.ts";
+import { viewStateOf } from "../lib/aiPlaces.ts";
 import { sentAs } from "../lib/askDrafts.ts";
 import { pageSecret } from "../lib/pageSecret.ts";
-import { HEAD_SCOPE } from "../lib/scope.ts";
+import { HEAD_SCOPE, viewResolutionOf } from "../lib/scope.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef, type StreamDef } from "./define.ts";
 import {

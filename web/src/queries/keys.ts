@@ -1139,8 +1139,7 @@ export const shapePrefix = (pr: PrLocated | string, snapshotId?: string) =>
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "shape", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "shape"] as const);
 
-export const sameEditsPrefix = (pr: PrLocated | string) => ["pr", prKey(pr), "same-edits"] as const;
-/** `lines` is what the request names, null for the whole file. */
+/** `lines` is what the request names, null for the whole file; `revision` is the review's. */
 export const sameEditsKey = (
   pr: PrLocated | string,
   snapshotId: string,
@@ -1148,7 +1147,21 @@ export const sameEditsKey = (
   path: string,
   lines: string | null,
   mode: WhitespaceMode,
-) => [...sameEditsPrefix(pr), snapshotId, scope, path, lines, mode] as const;
+  resolution: string,
+  revision: number,
+) =>
+  [
+    "pr",
+    prKey(pr),
+    "same-edits",
+    snapshotId,
+    scope,
+    path,
+    lines,
+    mode,
+    resolution,
+    revision,
+  ] as const;
 
 export const bulkDiffKey = (
   pr: PrLocated | string,

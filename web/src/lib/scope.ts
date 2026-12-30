@@ -119,6 +119,10 @@ export const scopeResolutionOf = (
   return "";
 };
 
+/** The server's token for what `scope` shows in `session`; "" while its view is not loaded. */
+export const viewResolutionOf = (session: SessionPayload, scope: string): string =>
+  scope === HEAD_SCOPE ? session.identities.head : scopeResolutionOf(session, scope);
+
 /** The files a range scope shows — empty until its view has been fetched. */
 export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileView[] =>
   rangeViewOf(session, scope)?.files ?? [];

@@ -869,8 +869,8 @@ export interface UiState extends PrSnapshot {
   identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
   sinceNotice: { prKey: string; only: readonly string[] | null } | null;
-  /** The mark whose edit other places have too, while they are offered to be marked, or null. */
-  sameEditOffer: MarkedEdit | null;
+  /** The marks whose edits other places may have too, newest first: what `SameEditOffer` asks about and offers. */
+  sameEditMarks: readonly MarkedEdit[];
   /**
    * The first write's source confirmation (spec §13), or null: every write
    * refused with 409 `account-unconfirmed` awaits this ONE promise, and the
@@ -1353,7 +1353,7 @@ export const useUi = create<UiState>(() => ({
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
-  sameEditOffer: null,
+  sameEditMarks: [],
   pendingConfirmation: null,
   pendingIdentityQuestion: null,
   searchMode: initialSearchMode(),
@@ -3604,14 +3604,24 @@ export const closeSinceNotice = (): void => {
   if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
 };
 
-/** Offers to mark the places that have the same edit as `marked`, in place of an earlier offer. */
-export const showSameEditOffer = (marked: MarkedEdit): void =>
-  useUi.setState({ sameEditOffer: marked });
+/** Has the places with the same edit as `marked` looked for, to offer them before those of older marks. */
+export const addSameEditMark = (marked: MarkedEdit): void =>
+  useUi.setState(({ sameEditMarks }) => ({ sameEditMarks: [marked, ...sameEditMarks] }));
 
-/** Takes the offer to mark the places with the same edit away. */
-export const closeSameEditOffer = (): void => {
-  if (useUi.getState().sameEditOffer !== null) useUi.setState({ sameEditOffer: null });
+/** Takes away what `isGone` accepts, on offer or still looked for; all of it by default. */
+export const dropSameEditMarks = (isGone: (marked: MarkedEdit) => boolean = () => true): void => {
+  const { sameEditMarks } = useUi.getState();
+  const left = sameEditMarks.filter((marked) => !isGone(marked));
+  if (left.length < sameEditMarks.length) useUi.setState({ sameEditMarks: left });
 };
+
+/** Notes that the places of `offered` are on screen. */
+export const noteSameEditOffered = (offered: MarkedEdit): void =>
+  useUi.setState(({ sameEditMarks }) => ({
+    sameEditMarks: sameEditMarks.map((marked) =>
+      marked === offered ? { ...marked, isOffered: true } : marked,
+    ),
+  }));
 
 /** The identity a source confirmation asks about: a PR tab's, by login; null for the active one. */
 export interface ConfirmIdentity {
