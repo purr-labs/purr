@@ -179,7 +179,7 @@ it("an answer that ends while the first list is still on its way is in the list"
   act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
   act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
   await act(async () => {
-    old.resolve(Response.json({ conversations: [] }));
+    old.resolve(Response.json({ conversations: [], unread: [] }));
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
   expect(page.result.current.data?.conversations[0]?.isNew).toBe(true);

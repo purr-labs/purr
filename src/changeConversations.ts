@@ -6,6 +6,7 @@ import type { ServerResponse } from "node:http";
 import { earlierOf, laterThan, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
+  AiConversationsPayload,
   AiConversationSummary,
   AiPlacesPayload,
   AiStarted,
@@ -16,7 +17,7 @@ import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
-import type { SavedConversations } from "./ai/saved.ts";
+import { unreadable, type SavedConversations } from "./ai/saved.ts";
 import { resultsIn } from "./ai/tools/tool.ts";
 import type { AboutOf } from "./changeAbout.ts";
 import { answerRoute } from "./changeRequests.ts";
@@ -201,9 +202,12 @@ export const createChangeConversations = (
     scope: string,
     of: string | null,
   ): Generator<{ conversation: AiConversation; isOlder: boolean }> {
-    const its = conversations
-      .list(owner)
-      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope));
+    const isHere = (one: Pick<AiConversationSummary, "feature" | "scope">): boolean =>
+      one.feature === WALKTHROUGH && sameScope(one.scope, scope);
+    const { conversations: all, unread } = conversations.listAll(owner);
+    // Another one in its place would be taken for the end of the one that was asked for.
+    if (unread.some((one) => isHere(one) && walkthroughIdOf(one) === of)) throw unreadable();
+    const its = all.filter(isHere);
     const last = its.filter(({ id }) => laterThan(its, id) === undefined).toReversed();
     const isNamed = (one: AiConversationSummary): boolean => walkthroughIdOf(one) === of;
     for (const one of [...last.filter(isNamed), ...last.filter((other) => !isNamed(other))]) {
@@ -233,7 +237,10 @@ export const createChangeConversations = (
   };
   /** Why nothing is asked in conversation `id` any more: its walkthrough went on in another. */
   const whyOver = (owner: ConversationOwner, id: string): Error | null => {
-    const later = laterThan(conversations.list(owner), id);
+    const { conversations: all, unread } = conversations.listAll(owner);
+    // It did, whatever can be read of that now.
+    if (laterThan(unread, id) !== undefined) return unreadable();
+    const later = laterThan(all, id);
     if (later === undefined) return null;
     return isUnreadable(conversations.read(owner, later.id))
       ? new BadRequest(MADE_BY_ANOTHER)
@@ -442,7 +449,13 @@ export const createChangeConversations = (
 
   return {
     handlers: {
-      "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
+      "GET ai/conversations": fromFiles((owner): AiConversationsPayload => {
+        const { conversations: all, unread } = conversations.listAll(owner);
+        return {
+          conversations: all,
+          unread: unread.map(({ id, feature, scope }) => ({ id, feature, scope })),
+        };
+      }),
       "POST ai/conversations": { change: startConversation },
       "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.

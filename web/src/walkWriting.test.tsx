@@ -588,34 +588,6 @@ describe("a read that fails", () => {
     expect(begun(world)).toBe(3);
   });
 
-  it("of one that the list does not know the content of begins no other", async () => {
-    const world = await startWritten();
-    // The reader stopped both, so nothing of how they ended is new to them.
-    for (const walk of [{ parts: [walkPart("n", [THREE])], last: [] }, undefined]) {
-      await world.beginsElsewhere(walk);
-      await world.ends("stopped");
-    }
-    expect(has("Show the new one")).toBe(true);
-    const { hasContent } = world.ai;
-    world.ai.hasContent = (one) => (one.id === "c3" ? undefined : hasContent(one));
-    world.unreadable(BROKEN, "c3");
-    await world.heard();
-    expect(side()).toContain("The walkthrough could not be read. It is broken.");
-    expect(has("Show the new one")).toBe(false);
-    fireEvent.click(button("More about this walkthrough"));
-    const item = await screen.findByRole("menuitem", { name: "Write a new one" });
-    expect(item.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.keyDown(item, { key: "Escape" });
-    // Once it can be read, the list knows that nothing is in it, and the one before it is told of.
-    world.unreadable(null);
-    world.ai.hasContent = hasContent;
-    await press("Try again");
-    expect(side()).not.toContain("could not be read");
-    await press("Show the new one");
-    expect(whereabouts()).toBe("three src/c.ts");
-    expect(paid(world)).toEqual([3, 0]);
-  });
-
   it("just after one was begun keeps that one, and begins no other", async () => {
     const world = await open();
     world.ai.next("conversations", broken, "GET");

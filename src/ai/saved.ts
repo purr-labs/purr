@@ -84,11 +84,29 @@ export interface SavedHead extends Omit<SavedConversation, "turns" | "instructio
   starts: string[];
   /**
    * Whether there is something in it to go to, as its feature read it then (`FeatureContent.by`).
-   * Missing for a feature that does not tell, and when that is not known now.
+   * Missing for a feature that does not tell.
    */
   content?: { by: string; isThere: boolean } | undefined;
   /** The state of the conversation's file that this was made from. */
   of: string;
+}
+
+/**
+ * One whose file does not open now, and whose head is not of that file as it is: only what stays
+ * true of it whatever was written since. It is no head, so nothing is decided by when it was used
+ * or how it ended.
+ */
+export interface SavedUnread {
+  id: string;
+  feature: string;
+  subject: unknown;
+  scope: string | null;
+}
+
+export interface SavedList {
+  /** The least recently used first. */
+  heads: SavedHead[];
+  unread: SavedUnread[];
 }
 
 /** What a start id began. */
@@ -110,10 +128,9 @@ export interface SavedLeft {
 export interface SavedConversations {
   /** Whether there is any, whoever's and of whichever change. */
   hasAny: () => boolean;
-  /**
-   * The least recently used first, without those that are damaged. One whose file does not open now
-   * is as its last head has it, if it has one, without what is in it.
-   */
+  /** All of an owner, without those that are damaged, and those nothing is known of now. */
+  listAll: (owner: SavedOwner) => SavedList;
+  /** Its `heads`. */
   list: (owner: SavedOwner) => SavedHead[];
   /** Null when there is none, or none that can be read; throws when its file does not open. */
   read: (owner: SavedOwner, id: string) => SavedConversation | null;
@@ -398,14 +415,14 @@ const stateOf = (path: string): string | null => {
   return stat?.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : null;
 };
 
-/** When `path` was written last; 0 when it is not there. */
-const changedAt = (path: string): number => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-
 /** Not a refusal: the page may ask the same again, and must with the same start id. */
-const unreadable = (): Error =>
+export const unreadable = (): Error =>
   new Error("purr could not read a saved AI conversation, so nothing was asked. Try again.");
 
 const removeFile = (path: string): void => rmSync(path, { force: true });
+
+const byUse = (one: { usedAt: number }, other: { usedAt: number }): number =>
+  one.usedAt - other.usedAt;
 
 export const createSavedConversations = (options: {
   dir?: string;
@@ -444,11 +461,12 @@ export const createSavedConversations = (options: {
     features.find(({ id }) => id === feature)?.content;
 
   /**
-   * The heads in one account's folder. One that is not its conversation's is made again, and one
-   * that does not say what its feature would.
+   * What is in one account's folder. A head that is not of its conversation's file as it is, or does
+   * not say what its feature would, is made again; what it says is not known when it cannot be.
    */
-  const headsIn = (folder: string): SavedHead[] => {
+  const headsIn = (folder: string): SavedList => {
     const heads: SavedHead[] = [];
+    const unread: SavedUnread[] = [];
     const names = entriesOf(folder).map(({ name }) => name);
     const has = new Set(names);
     for (const name of names) {
@@ -477,10 +495,8 @@ export const createSavedConversations = (options: {
         conversation = readIn(folder, id);
       } catch {
         if (head === null) continue;
-        // Which one it is stays true of a head that is behind. It was used since that was made.
-        const { content: _content, ...rest } = head;
-        const usedAt = head.of === of ? head.usedAt : Math.max(head.usedAt, changedAt(path));
-        heads.push({ ...rest, usedAt });
+        const { feature, subject, view } = head;
+        unread.push({ id, feature, subject, scope: view.scope });
         continue;
       }
       if (conversation === null || conversation === "later") continue;
@@ -489,7 +505,7 @@ export const createSavedConversations = (options: {
       heads.push(made);
       writeHead(folder, id, () => made);
     }
-    return heads;
+    return { heads: heads.toSorted(byUse), unread };
   };
 
   const readIn = (folder: string, id: string): SavedConversation | "later" | null => {
@@ -562,9 +578,6 @@ export const createSavedConversations = (options: {
       .map(({ name }) => join(folder, name));
 
   const changeFolders = (): string[] => accountFoldersIn(dir);
-
-  const byUse = (one: { usedAt: number }, other: { usedAt: number }): number =>
-    one.usedAt - other.usedAt;
 
   /** Runs `use` with `marks.lock`; `use` waits for nothing. */
   const withMarks = async <T>(use: () => T): Promise<T> => {
@@ -667,7 +680,7 @@ export const createSavedConversations = (options: {
     const head = readJson(join(folder, `${id}${HEAD}`), headFile);
     if (of === null || head === "later") return null;
     if (head?.id === id && head.of === of) return { usedAt: head.usedAt, of };
-    return { usedAt: changedAt(path), of };
+    return { usedAt: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0, of };
   };
 
   /** Deletes the conversations used longest ago while all of them take more than they may. */
@@ -712,7 +725,8 @@ export const createSavedConversations = (options: {
       changeFolders().some((folder) =>
         accountFoldersIn(folder).some((ofAccount) => idsIn(ofAccount).length > 0),
       ),
-    list: (owner) => headsIn(accountFolder(owner)).toSorted(byUse),
+    listAll: (owner) => headsIn(accountFolder(owner)),
+    list: (owner) => headsIn(accountFolder(owner)).heads,
     read: (owner, id) => {
       const conversation = ID.test(id) ? readIn(accountFolder(owner), id) : null;
       if (conversation === null || conversation === "later") return null;
@@ -741,8 +755,11 @@ export const createSavedConversations = (options: {
       );
     },
     trim: (change, mayGo) => {
+      // One that could not be read counts for nothing here, and stays.
       const all = accountFoldersIn(folderOf(change))
-        .flatMap((folder) => headsIn(folder).map(({ id, usedAt }) => ({ folder, id, usedAt })))
+        .flatMap((folder) =>
+          headsIn(folder).heads.map(({ id, usedAt }) => ({ folder, id, usedAt })),
+        )
         .toSorted(byUse);
       let tooMany = all.length - limits.perChange;
       for (const { folder, id } of all) {

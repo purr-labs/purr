@@ -23,6 +23,7 @@ import {
   type AiChosenPayload,
   type AiConversation,
   type AiConversationsPayload,
+  type AiUnreadConversation,
   type AiConversationSummary,
   type AiDeletedPayload,
   type AiFollowed,
@@ -324,8 +325,9 @@ export const useAiConversations = (
   return useQuery({
     ...(ref ? aiConversationsQuery({ ref, incarnation: incarnation ?? null }) : NO_CONVERSATIONS),
     enabled: ref !== null && incarnation !== undefined && canBeAny,
-    select: ({ conversations }) => ({
+    select: ({ conversations, unread }) => ({
       conversations: conversations.filter((one) => one.feature === feature),
+      unread: unread.filter((one) => one.feature === feature),
     }),
   });
 };
@@ -819,7 +821,8 @@ const startMutation = ({
     queryClient.setQueryData<AiConversationsPayload>(list.queryKey, (read) => {
       const joined = read?.conversations.find(({ id }) => id === conversation);
       if (read === undefined || joined === undefined) return undefined;
-      return { conversations: [...read.conversations.filter((one) => one !== joined), joined] };
+      const others = read.conversations.filter((one) => one !== joined);
+      return { ...read, conversations: [...others, joined] };
     });
     const read = queryClient.invalidateQueries(list);
     // Nothing but these shows that one: until they are read, it is still being asked for.
@@ -957,14 +960,18 @@ export const useSeenAi = ({
 const forget = async (
   client: QueryClient,
   { ref, incarnation }: AiOwner,
-  isGone: (one: AiConversationSummary) => boolean,
+  isGone: (one: AiUnreadConversation) => boolean,
 ): Promise<void> => {
   const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
   // One being read may be from before.
   await client.cancelQueries(list);
   client.setQueryData<AiConversationsPayload>(
     list.queryKey,
-    (read) => read && { conversations: read.conversations.filter((one) => !isGone(one)) },
+    (read) =>
+      read && {
+        conversations: read.conversations.filter((one) => !isGone(one)),
+        unread: read.unread.filter((one) => !isGone(one)),
+      },
   );
   void client.invalidateQueries(list);
 };

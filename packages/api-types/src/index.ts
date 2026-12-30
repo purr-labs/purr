@@ -6292,15 +6292,27 @@ export interface AiConversationSummary extends AiView {
   /** The turn in progress, if any. */
   running: string | null;
   /**
-   * Whether there is something in it to go to, in the versions it is about, where its feature
-   * tells. Missing while it runs, and when that cannot be known now: then only reading it says so.
+   * Whether there is something in it to go to, in the versions it is about. Missing only while it
+   * runs, and for a feature that does not tell.
    */
   hasContent?: boolean;
 }
 
-/** `GET ai/conversations`: the change's conversations, the least recently used first. */
+/**
+ * A conversation that is there and could not be read now, with what stays true of it whatever was
+ * written since: how it goes, when it was used and what is in it are not known.
+ */
+export type AiUnreadConversation = Pick<AiConversationSummary, "id" | "feature" | "scope">;
+
+/** `GET ai/conversations`: the change's conversations, as far as each could be read. */
 export interface AiConversationsPayload {
+  /** Those that are known as they are now, the least recently used first. */
   conversations: AiConversationSummary[];
+  /**
+   * The others. While one of a feature and scope is here, what there is of these is not known:
+   * nothing is to be begun, chosen or deleted by this list. Read again, it can have them all.
+   */
+  unread: AiUnreadConversation[];
 }
 
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */

@@ -52,13 +52,15 @@ import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
-import type {
-  SavedConversation,
-  SavedConversations,
-  SavedHead,
-  SavedLeft,
-  SavedOwner,
-  SavedTurn,
+import {
+  unreadable,
+  type SavedConversation,
+  type SavedConversations,
+  type SavedHead,
+  type SavedLeft,
+  type SavedOwner,
+  type SavedTurn,
+  type SavedUnread,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
 import {
@@ -170,6 +172,12 @@ export interface ConversationKind {
   scope: string | null;
 }
 
+export interface ConversationList {
+  /** The least recently used first. */
+  conversations: AiConversationSummary[];
+  unread: SavedUnread[];
+}
+
 export interface AiConversations {
   start(request: StartRequest): Promise<AiStarted>;
   reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
@@ -181,6 +189,8 @@ export interface AiConversations {
   removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
   /** The least recently used first. */
   list(owner: ConversationOwner): AiConversationSummary[];
+  /** The same, beside those that are there and could not be read now. */
+  listAll(owner: ConversationOwner): ConversationList;
   read(owner: ConversationOwner, conversation: string): AiConversation;
   /** The reader saw how `turn` ended. Nothing, unless it is the last one and did. */
   seen(owner: ConversationOwner, conversation: string, turn: string): void;
@@ -1726,24 +1736,32 @@ export const createAiConversations = (options: {
     ...(running !== null || hasContent === undefined ? {} : { hasContent }),
   });
 
-  const list = (owner: ConversationOwner): AiConversationSummary[] => {
-    if (closed || !owner.stands()) return [];
+  const listAll = (owner: ConversationOwner): ConversationList => {
+    if (closed || !owner.stands()) return { conversations: [], unread: [] };
     const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
     const ids = new Set(mine.map(({ id }) => id));
-    return [
-      ...saved
-        .list(owner.saved)
-        .filter(({ id }) => !ids.has(id))
-        .map((head) => rowOf(head, null, head.content?.isThere)),
-      ...mine.map((one) => rowOf(headOf(one), one.running, one.hasContent)),
-    ].toSorted((one, other) => one.usedAt - other.usedAt);
+    const { heads, unread } = saved.listAll(owner.saved);
+    return {
+      conversations: [
+        ...heads
+          .filter(({ id }) => !ids.has(id))
+          .map((head) => rowOf(head, null, head.content?.isThere)),
+        ...mine.map((one) => rowOf(headOf(one), one.running, one.hasContent)),
+      ].toSorted((one, other) => one.usedAt - other.usedAt),
+      unread: unread.filter(({ id }) => !ids.has(id)),
+    };
   };
 
-  /** Deletes the conversations `is` holds of, as many as can be. */
+  /**
+   * Deletes the conversations `is` holds of, as many as can be: none while one of those could not
+   * be read, as it would stay with nothing left of what it goes on from.
+   */
   const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
+    const { conversations: read, unread } = listAll(owner);
+    if (unread.some(is)) throw unreadable();
     giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
     const failures: unknown[] = [];
-    for (const one of list(owner)) {
+    for (const one of read) {
       if (!is(one)) continue;
       try {
         remove(owner, one.id);
@@ -1819,7 +1837,8 @@ export const createAiConversations = (options: {
       }
       for (const error of stuck.values()) throw error;
     },
-    list,
+    list: (owner) => listAll(owner).conversations,
+    listAll,
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {

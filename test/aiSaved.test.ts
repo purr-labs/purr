@@ -307,7 +307,7 @@ void test("a head that does not say it, or says it as another purr read it, is m
   }
 });
 
-void test("one that does not open now is listed without what is in it, until it does", (t) => {
+void test("nothing is said of how one is that does not open now, unless its head is of that file", (t) => {
   const { features } = told();
   const { dir, store, pathOf } = world(t);
   logged(t);
@@ -315,25 +315,57 @@ void test("one that does not open now is listed without what is in it, until it 
   const behind = readFileSync(pathOf(1, ".head.json"));
   store.write(PR, conversationOf(1, { usedAt: 3 }));
   store.write(PR, conversationOf(2));
-  store.write(PR, conversationOf(4));
   const later = world(t, { dir, features }).store;
+  later.write(PR, conversationOf(4));
   const listed = () => later.list(PR).map(({ id, content }) => [id, content?.isThere]);
-  // The head of one only does not say it, that of the other is of an earlier state.
+  // The head of one only does not say all, that of the other is of an earlier state.
   writeFileSync(pathOf(1, ".head.json"), behind);
-  for (const index of [1, 2]) chmodSync(pathOf(index), 0);
-  const unsure = [
-    [idOf(2), undefined],
-    [idOf(4), true],
-    [idOf(1), undefined],
-  ];
-  assert.deepEqual(listed(), unsure, "the last use of one that is behind is that of its file");
-  assert.deepEqual(listed(), unsure);
-  for (const index of [1, 2]) chmodSync(pathOf(index), 0o600);
+  for (const index of [1, 2, 4]) chmodSync(pathOf(index), 0);
+  for (let nth = 0; nth < 2; nth++) {
+    assert.deepEqual(listed(), [[idOf(4), true]]);
+    const { feature, subject, view } = conversationOf(1);
+    assert.deepEqual(
+      later.listAll(PR).unread.toSorted((one, other) => one.id.localeCompare(other.id)),
+      [1, 2].map((index) => ({ id: idOf(index), feature, subject, scope: view.scope })),
+    );
+  }
+  for (const index of [1, 2, 4]) chmodSync(pathOf(index), 0o600);
+  assert.deepEqual(later.listAll(PR).unread, []);
   assert.deepEqual(listed(), [
     [idOf(2), true],
     [idOf(1), true],
     [idOf(4), true],
   ]);
+});
+
+void test("one that could not be read counts for nothing when the oldest go, and stays", (t) => {
+  const { store, ids, pathOf } = world(t, { limits: { perChange: 1 } });
+  logged(t);
+  const first = conversationOf(1);
+  store.write(PR, first);
+  const behind = readFileSync(pathOf(1, ".head.json"));
+  // That its end was seen is written, and is no use of it.
+  store.write(PR, { ...first, seen: "turn-1" });
+  writeFileSync(pathOf(1, ".head.json"), behind);
+  store.write(PR, conversationOf(2));
+  chmodSync(pathOf(1), 0);
+  const looked: string[] = [];
+  const mayGo = (id: string): boolean => looked.push(id) > 0;
+  store.trim(PR.change, mayGo);
+  assert.deepEqual([looked, ids()], [[], [idOf(2)]]);
+  chmodSync(pathOf(1), 0o600);
+  store.trim(PR.change, mayGo);
+  assert.deepEqual([looked, ids()], [[idOf(1)], [idOf(2)]]);
+
+  // A later purr wrote the file, and its head is still of this one.
+  const later = JSON.stringify({ ...conversationOf(2), version: 2, turns: "elsewhere" });
+  writeFileSync(pathOf(2), later);
+  store.write(PR, conversationOf(3));
+  for (const mode of [0, 0o600]) {
+    chmodSync(pathOf(2), mode);
+    store.trim(PR.change, () => assert.fail("there is one that can go"));
+  }
+  assert.equal(readFileSync(pathOf(2), "utf8"), later);
 });
 
 void test("a file of a later purr is left alone", async (t) => {

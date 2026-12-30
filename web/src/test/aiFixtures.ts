@@ -139,8 +139,10 @@ export interface FakeAiServer {
   options: AiOptionsPayload;
   /** What `places` answers of each place: as it was asked, unless a test knows better. */
   follow: (place: AiAskedPlace) => AiFollowed;
-  /** Whether there is something to go to in a walkthrough that ended; undefined: not known now. */
-  hasContent: (one: AiConversation) => boolean | undefined;
+  /** Whether there is something to go to in a walkthrough that ended. */
+  hasContent: (one: AiConversation) => boolean;
+  /** The conversations that cannot be read now, by their ids. */
+  unread: ReadonlySet<string>;
   /** The view they are found in. */
   view: AiPlacesPayload["view"];
   /** Answers the next request to `path`, by `method` if one is named, with `response` (or fails to), in place of its own. */
@@ -198,6 +200,7 @@ export const fakeAiServer = (): FakeAiServer => {
     options: makeAiOptions(),
     follow: (place) => ({ place }),
     hasContent: () => false,
+    unread: new Set(),
     view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
     next: (path, response, method) => void replaced.push({ path, response, method }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
@@ -296,7 +299,9 @@ export const fakeAiServer = (): FakeAiServer => {
       return json({ left: 0, unread: 0 });
     }
     if (route === "conversations") {
-      const conversations = server.conversations.map((conversation) => {
+      const isUnread = ({ id }: AiConversation): boolean => server.unread.has(id);
+      const read = server.conversations.filter((one) => !isUnread(one));
+      const conversations = read.map((conversation) => {
         const { turns, ...one } = conversation;
         const isTold = one.feature === "walkthrough" && !runs(conversation);
         return {
@@ -306,7 +311,10 @@ export const fakeAiServer = (): FakeAiServer => {
           ...(isTold ? { hasContent: server.hasContent(conversation) } : {}),
         };
       });
-      return json({ conversations });
+      const unread = server.conversations
+        .filter(isUnread)
+        .map(({ id, feature, scope }) => ({ id, feature, scope }));
+      return json({ conversations, unread });
     }
     if (route === "places") {
       return json({ view: server.view, places: (body.places ?? []).map(server.follow) });

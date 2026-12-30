@@ -172,6 +172,7 @@ const seeded = (
     });
     client.setQueryData(aiConversationsKey(fixtureRef, incarnationOf(session)), {
       conversations: [{ ...its, running: "t1" }],
+      unread: [],
     });
   }
   for (const path of FILES) {

@@ -1918,38 +1918,91 @@ void test("the list says which walkthroughs have something to go to, without ope
   await closed(async () => assert.deepEqual(await listed(), filled));
 });
 
-void test("the list does not say that nothing is in a walkthrough that does not open now", async (t) => {
-  const s = await changeFor(t, realFeature, pushBase, [pushHead], walksThrough, walksThrough);
-  const first = await written(await s.page(), ALL);
-  const other = await written(await s.page(), ALL);
-  await s.restart();
+void test("nothing is asked or deleted by a list that could not read what a walkthrough went on in", async (t) => {
+  const s = await changeFor(
+    t,
+    realFeature,
+    pushBase,
+    [pushHead],
+    async function* ({ call, prompt, signal }) {
+      await call("add_stop", stopOf(prompt, "Eight is a word", 1, "keep.ts", "move.ts"));
+      yield says("so far");
+      await aborted(signal);
+    },
+    walksThrough,
+    async function* ({ call, prompt }) {
+      await call("add_stop", stopOf(prompt, "Fresh", 1, "drop.ts", "fresh.ts"));
+      yield says("done");
+    },
+  );
+  const before = await s.page();
+  const started = await before.start(ALL);
+  const first = started.conversation;
+  const other = await (async () => {
+    for (let nth = 0; !(await read(s.pr(), before).catch(() => null)); nth += 1) {
+      assert.ok(nth < 200, "timed out waiting for the first stop");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await ok(await before.send("POST", `/${first}/turns/${started.turn}/stop`, {}));
+    await recordsOf(await before.stream(started));
+    return await written(before, ALL);
+  })();
+  await s.push(freshPush);
+  const news = await written(await s.page(), NEW(first));
   const names = readdirSync(s.stateDirectory(), { recursive: true, encoding: "utf8" });
   const pathOf = (name: string): string =>
     join(s.stateDirectory(), names.find((one) => one.endsWith(name)) ?? assert.fail(name));
-  // Its head is of a purr that did not say it yet.
-  const headAt = pathOf(`${other}.head.json`);
+  // Its head is of a purr that did not say all yet.
+  const headAt = pathOf(`${news}.head.json`);
   const { content, ...head } = JSON.parse(readFileSync(headAt, "utf8"));
   assert.ok(content.isThere);
   writeFileSync(headAt, JSON.stringify(head));
-  chmodSync(pathOf(`${other}.json`), 0);
-  const page = await s.page();
-  const listed = async () => {
-    const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
-    return conversations.map(({ id, hasContent }) => [id, hasContent]);
-  };
+  chmodSync(pathOf(`${news}.json`), 0);
   t.mock.method(console, "error", () => {});
-  assert.deepEqual(await listed(), [
-    [first, true],
-    [other, undefined],
-  ]);
-  assert.equal((await walkOf(s.pr(), page, `?of=${first}`)).id, first);
-  assert.equal((await ask(s.pr(), page, `?of=${other}`)).status, 500);
-  chmodSync(pathOf(`${other}.json`), 0o600);
+
+  const listed = async () => {
+    const page = await s.page();
+    const { conversations, unread } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+    return { ids: conversations.map(({ id }) => id), unread };
+  };
+  assert.deepEqual(await listed(), { ids: [first, other, news], unread: [] }, "it is in memory");
+  await s.restart();
+  const page = await s.page();
+  const { scope } = head.view;
+  const without = { ids: [first, other], unread: [{ id: news, feature: WALKTHROUGH, scope }] };
+  assert.deepEqual(await listed(), without);
+  const canGoOn = async (id: string) =>
+    (await ok<AiConversation>(await page.send("GET", `/${id}`))).canGoOn;
+  assert.equal(await canGoOn(first), false);
+
+  const unreadable = async (response: Response): Promise<void> => {
+    assert.equal(response.status, 500);
+    assert.match((await json<{ error: string }>(response)).error, /could not read a saved AI/);
+  };
+  const prompts = s.ai.prompts.length;
+  const goOn = { start: randomUUID(), goOn: started.turn };
+  await unreadable(await page.send("POST", `/${first}/turns${page.at}`, goOn));
+  await unreadable(await page.send("POST", page.at, page.asking(NEW(first))));
+  await unreadable(await page.send("POST", page.at, page.asking(NEW(news))));
+  await unreadable(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
+  assert.equal(s.ai.prompts.length, prompts);
+  // Another walkthrough is not affected, and is not shown in the place of this one.
+  await unreadable(await ask(s.pr(), page, `?of=${first}`));
   assert.equal((await walkOf(s.pr(), page, `?of=${other}`)).id, other);
-  assert.deepEqual(await listed(), [
-    [first, true],
-    [other, true],
-  ]);
+  // Nor are those of another feature.
+  await ok(await page.send("DELETE", "?feature=line"));
+  assert.deepEqual(await listed(), without);
+
+  chmodSync(pathOf(`${news}.json`), 0o600);
+  assert.deepEqual(await listed(), { ids: [first, other, news], unread: [] });
+  assert.equal((await walkOf(s.pr(), page, `?of=${first}`)).conversation, news);
+  await refusedAs(
+    await page.send("POST", `/${first}/turns${page.at}`, goOn),
+    409,
+    "ai-view-changed",
+  );
+  await ok(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
+  assert.deepEqual(await listed(), { ids: [], unread: [] });
 });
 
 void test("what is new can be asked for again when it failed with no stop left from before", async (t) => {
