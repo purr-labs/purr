@@ -1,8 +1,9 @@
 import type { BlockKind, CodeBlock, Side } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The highlighter's and the block extractor's own answer (test/blocksExtract.test.ts pins it).
+// The highlighter's and the block extractor's own answers (test/blocksExtract.test.ts pins them).
 import crlf from "../../../test/fixtures/crlfBlocks.json";
+import oneLine from "../../../test/fixtures/oneLineBlocks.json";
 
 import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { blockTable } from "./blockTable.ts";
@@ -637,6 +638,61 @@ describe("the scope line's brackets", () => {
     line.pointAt(at(3));
   };
 
+  const showAnswer = (answer: typeof crlf | typeof oneLine): void => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON widens the literals
+    const found = blockTable(answer.blocks as CodeBlock[]);
+    line.dispose();
+    line = createScopeLine(
+      root,
+      () => found,
+      (_path, _side, n) => decodeHtmlText(answer.lines[n - 1]!),
+    );
+    show(chunk(answer.lines.map((html, i) => ({ old: i + 1, neu: i + 1, text: html }))));
+  };
+
+  it("are both marked when they are on one line", () => {
+    showAnswer(oneLine);
+    line.pointAt(at(1));
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:2 }"]);
+    expect(layout.reads()).toBe(2);
+    line.pointAt(at(4));
+    expect(brackets()).toEqual(["RIGHT:5 {", "RIGHT:5 }"]);
+    line.pointAt(null);
+    expect(brackets()).toEqual([]);
+    expect(root.querySelector("[style*=bracket]")).toBeNull();
+  });
+
+  it("are marked one at a time when the other on the line can't be", () => {
+    showAnswer(oneLine);
+    line.pointAt(at(1));
+    const [opening, closing] = ["RIGHT:2 {", "RIGHT:2 }"];
+    expect(brackets()).toEqual([opening, closing]);
+    const cell = root.querySelector<HTMLElement>("[data-scope-bracket]")!;
+    const broken = [new DOMRect(200, 3, 10, 14), new DOMRect(0, 23, 10, 14)];
+    // Offset 7 is the opening bracket's.
+    for (const [bad, left] of [
+      [true, closing],
+      [false, opening],
+    ] as const) {
+      layout.boxes = (range) =>
+        (range.startOffset === 7) === bad
+          ? broken
+          : [new DOMRect(range.startOffset === 7 ? 70 : 150, 3, 10, 14)];
+      layout.frame("resized");
+      expect(brackets()).toEqual([left]);
+      expect(cell.getAttribute("style")).not.toContain("bracket-2");
+    }
+    layout.boxes = null;
+    layout.frame("resized");
+    expect(brackets()).toEqual([opening, closing]);
+    // A find match over one of them; the other keeps its box, also while scrolling.
+    const text = cell.querySelector(".code-body > span:last-child")!;
+    text.innerHTML = text.innerHTML.replace("{", '<mark class="find-match">{</mark>');
+    line.scrollStarted();
+    line.repaint();
+    expect(brackets()).toEqual([closing]);
+  });
+
   it("are left to a find match or a matching word that covers them", () => {
     withOpener('\tif (x) <mark class="find-match"><b>{</b></mark>');
     expect(brackets()).toEqual(["RIGHT:5 }"]);
@@ -648,16 +704,8 @@ describe("the scope line's brackets", () => {
   });
 
   it("are marked in a CRLF file, whose lines end in \\r in the answer and \\n in the DOM", () => {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON widens the literals
-    const found = blockTable(crlf.blocks as CodeBlock[]);
-    line.dispose();
-    line = createScopeLine(
-      root,
-      () => found,
-      (_path, _side, n) => decodeHtmlText(crlf.lines[n - 1]!),
-    );
     expect(decodeHtmlText(crlf.lines[1]!)).toBe("  if (ok) {\r");
-    show(chunk(crlf.lines.map((html, i) => ({ old: i + 1, neu: i + 1, text: html }))));
+    showAnswer(crlf);
     line.pointAt(at(3));
     expect(marked()).toEqual(rows(3, 3));
     expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:4 }"]);

@@ -991,15 +991,22 @@ void test("a language without a block query has none", async () => {
   }
 });
 
-// The web app's tests draw on this answer, as they have no grammars (web/src/lib/scopeLine.test.ts).
+// The web app's tests draw on these answers, as they have no grammars (web/src/lib/scopeLine.test.ts).
+const pinnedAnswer = (name: string): unknown =>
+  JSON.parse(readFileSync(join(process.cwd(), "test", "fixtures", name), "utf8"));
+
 void test("a CRLF file has the blocks of its LF twin, and lines that keep their \\r", async () => {
   const text = ["export function a() {", "  if (ok) {", "    work();", "  }", "}", ""];
   const crlf = text.join("\r\n");
   const lines = await engine.highlightLines(crlf, "typescript");
   const blocks = await blocksOf("typescript", crlf);
-  const pinned: unknown = JSON.parse(
-    readFileSync(join(process.cwd(), "test", "fixtures", "crlfBlocks.json"), "utf8"),
-  );
-  assert.deepEqual({ lines, blocks }, pinned);
+  assert.deepEqual({ lines, blocks }, pinnedAnswer("crlfBlocks.json"));
   assert.deepEqual(blocks, await blocksOf("typescript", text));
+});
+
+void test("a block whose opener ends on its closing line has both brackets there", async () => {
+  const text = ["if (aaa &&", "    b) { go(); }", "function f(", "  a,", ") { return 1; }", ""];
+  const lines = await engine.highlightLines(text.join("\n"), "typescript");
+  const blocks = await blocksOf("typescript", text);
+  assert.deepEqual({ lines, blocks }, pinnedAnswer("oneLineBlocks.json"));
 });

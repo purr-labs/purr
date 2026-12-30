@@ -37,10 +37,13 @@ export interface ScopeLineController {
 
 const LINE = "data-scope-line";
 const COLUMN = "--scope-col";
+/** On a cell with one box, or with `both`, when the brackets are on one line. */
 const BRACKET = "data-scope-bracket";
-const BRACKET_X = "--bracket-x";
-const BRACKET_Y = "--bracket-y";
-const BRACKET_SIZE = "--bracket-size";
+/** Each box's variables: the first is the only one's, whichever bracket it is. */
+const BOX_VARIABLES = [
+  { x: "--bracket-x", y: "--bracket-y", size: "--bracket-size" },
+  { x: "--bracket-2-x", y: "--bracket-2-y", size: "--bracket-2-size" },
+] as const;
 
 const ROW_KEY = { LEFT: "data-left-key", RIGHT: "data-right-key" } as const;
 const CHUNK_RANGE = { LEFT: "data-left-range", RIGHT: "data-right-range" } as const;
@@ -208,8 +211,8 @@ const rangeIn = (cell: Element, { column, length }: BlockMark, text: string): Ra
 /** What the line's code is laid out in: it scrolls sideways with it in split view. */
 const codeBodyOf = (cell: HTMLElement): Element => cell.firstElementChild ?? cell;
 
-/** Where a bracket's box is, as its cell's CSS variables. */
-type Place = Record<typeof BRACKET_X | typeof BRACKET_Y | typeof BRACKET_SIZE, string>;
+/** Where a bracket's box is, as CSS values. */
+type Place = Record<"x" | "y" | "size", string>;
 
 /**
  * Where the range is in its line's code body, or null when no one box is right for it: it is
@@ -227,13 +230,13 @@ const placeOf = (range: Range, body: Element): Place | null => {
   if (right > base.right && getComputedStyle(body).overflowX === "hidden") return null;
   const px = (value: number): string => `${Number(value.toFixed(2))}px`;
   return {
-    [BRACKET_X]: px(left - base.left),
-    [BRACKET_Y]: px(top - base.top),
-    [BRACKET_SIZE]: `${px(right - left)} ${px(bottom - top)}`,
+    x: px(left - base.left),
+    y: px(top - base.top),
+    size: `${px(right - left)} ${px(bottom - top)}`,
   };
 };
 
-/** One of the block's two brackets, on its cell. */
+/** One of the block's two brackets. */
 interface Bracket {
   mark: BlockMark;
   range: Range;
@@ -267,7 +270,10 @@ export const createScopeLine = (
   /** The table painted last. */
   let table: HTMLTableElement | null = null;
   let painted = new Map<HTMLElement, string>();
-  let brackets = new Map<HTMLElement, Bracket>();
+  /** Each cell's, in the line's order: one, or both. */
+  let brackets = new Map<HTMLElement, Bracket[]>();
+  /** The boxes drawn on each cell. */
+  const boxes = new Map<HTMLElement, readonly Place[]>();
   /** Brackets were to be measured during the scroll. */
   let unmeasured = false;
 
@@ -279,27 +285,37 @@ export const createScopeLine = (
       unmeasured = true;
       return;
     }
-    const places = [...brackets].map(
-      ([cell, { range }]) => [cell, placeOf(range, codeBodyOf(cell))] as const,
-    );
-    for (const [cell, place] of places) placeBracket(cell, place);
+    for (const [cell, onCell] of brackets) {
+      for (const bracket of onCell) bracket.place = placeOf(bracket.range, codeBodyOf(cell));
+    }
+    drawBoxes();
   });
   const measure = (): void => {
     measurer.disconnect();
     for (const cell of brackets.keys()) measurer.observe(codeBodyOf(cell));
   };
-  const placeBracket = (cell: HTMLElement, place: Place | null): void => {
-    const bracket = brackets.get(cell);
-    if (!bracket) return;
-    if (place && !bracket.place) cell.setAttribute(BRACKET, "");
-    if (!place && bracket.place) cell.removeAttribute(BRACKET);
-    for (const name of [BRACKET_X, BRACKET_Y, BRACKET_SIZE] as const) {
-      const value = place?.[name];
-      if (value === bracket.place?.[name]) continue;
-      if (value === undefined) cell.style.removeProperty(name);
-      else cell.style.setProperty(name, value);
+  /** Draws every bracket that has a place, and clears the boxes of the others. */
+  const drawBoxes = (): void => {
+    for (const cell of new Set([...boxes.keys(), ...brackets.keys()])) {
+      const was = boxes.get(cell) ?? [];
+      const places = (brackets.get(cell) ?? []).flatMap(({ place }) => (place ? [place] : []));
+      if (places.length === 0) {
+        cell.removeAttribute(BRACKET);
+        boxes.delete(cell);
+      } else {
+        if (places.length !== was.length)
+          cell.setAttribute(BRACKET, places.length > 1 ? "both" : "");
+        boxes.set(cell, places);
+      }
+      for (const [index, names] of BOX_VARIABLES.entries()) {
+        for (const key of ["x", "y", "size"] as const) {
+          const value = places[index]?.[key];
+          if (value === was[index]?.[key]) continue;
+          if (value === undefined) cell.style.removeProperty(names[key]);
+          else cell.style.setProperty(names[key], value);
+        }
+      }
     }
-    bracket.place = place;
   };
 
   const fileTable = (path: string): HTMLTableElement | null =>
@@ -329,7 +345,7 @@ export const createScopeLine = (
 
   const paint = (): void => {
     const next = new Map<HTMLElement, string>();
-    const ends = new Map<HTMLElement, Bracket>();
+    const ends = new Map<HTMLElement, Bracket[]>();
     const opener = shown && textOf(shown.path, shown.side, shown.block.start.line);
     table = shown && fileTable(shown.path);
     if (shown && table && opener !== null) {
@@ -343,15 +359,16 @@ export const createScopeLine = (
       for (const { cell, line } of cells) {
         if (line === null || (line > block.openerEnd.line && line <= lastLine))
           next.set(cell, column);
-        for (const mark of block.marks ?? []) {
-          if (mark.line !== line) continue;
-          const text = textOf(path, side, line);
-          const range = text === null ? null : rangeIn(cell, mark, text);
-          if (!range) continue;
+        const marks = (block.marks ?? []).filter((mark) => mark.line === line);
+        const text = marks.length > 0 && line !== null ? textOf(path, side, line) : null;
+        if (text === null) continue;
+        const onCell = marks.flatMap((mark): Bracket[] => {
+          const range = rangeIn(cell, mark, text);
           // Where it was until it is measured again, if this is the cell that had it.
-          const was = brackets.get(cell);
-          ends.set(cell, { mark, range, place: was?.mark === mark ? was.place : null });
-        }
+          const was = brackets.get(cell)?.find((bracket) => bracket.mark === mark);
+          return range ? [{ mark, range, place: was?.place ?? null }] : [];
+        });
+        if (onCell.length > 0) ends.set(cell, onCell);
       }
     }
     for (const cell of painted.keys()) {
@@ -365,10 +382,8 @@ export const createScopeLine = (
       cell.style.setProperty(COLUMN, column);
     }
     painted = next;
-    for (const [cell, { mark }] of brackets) {
-      if (ends.get(cell)?.mark !== mark) placeBracket(cell, null);
-    }
     brackets = ends;
+    drawBoxes();
     measure();
   };
 

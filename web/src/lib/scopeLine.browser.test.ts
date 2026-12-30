@@ -14,6 +14,9 @@ import { build, type Rollup } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
+// The block extractor's own answer (test/blocksExtract.test.ts pins it).
+import oneLine from "../../../test/fixtures/oneLineBlocks.json";
+import { decodeHtmlText } from "./markRanges.ts";
 import type { Box, TestDocument, TestRow } from "./scopeLine.browserEntry.tsx";
 
 /** The web package; the suite runs from the repository root (`bun run test:web`). */
@@ -126,14 +129,18 @@ const expectInOpenerColumn = async (
   expect(Math.abs(x - middle), `painted at ${x}, for ${middle}`).toBeLessThanOrEqual(1);
 };
 
-/** Expects the bracket's box, and nothing else in its cell, to have changed. */
+/** Expects the bracket's box, and nothing else in its cell (or in `within`), to have changed. */
 const expectOnlyBracket = async (
   row: number,
   bracket: string,
   side: Side = "RIGHT",
+  within?: Box,
 ): Promise<void> => {
   const box = await call<Box>("textBox", row, side, bracket);
-  const changed = await call<Box | null>("changedBox", await call("cellBox", row, side));
+  const changed = await call<Box | null>(
+    "changedBox",
+    within ?? (await call("cellBox", row, side)),
+  );
   expect(changed, `the ${bracket} in row ${row} is marked`).not.toBeNull();
   for (const edge of ["left", "top", "right", "bottom"] as const) {
     expect(Math.abs(changed![edge] - box[edge]), `its ${edge} edge`).toBeLessThanOrEqual(1);
@@ -355,6 +362,37 @@ describe.each(THEMES)("the scope line as painted, %s", (theme) => {
       await draw(documentOf(lines, { view, rows: [...beside, ...both(2, 3)] }), theme, 2);
       await expectOnlyBracket(0, "{");
       await expectBracketTint(0, "{", "var(--add-bg)");
+    }
+  }, 60_000);
+
+  it("two brackets on one line are both marked, and nothing between them", async () => {
+    const lines = oneLine.lines.map(decodeHtmlText);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON widens the literals
+    const [ifBlock, functionBlock] = oneLine.blocks as CodeBlock[];
+    const word = (html: string): string => `<mark class="intraline">${html}</mark>`;
+    const cases: [block: CodeBlock, row: number, html: string | undefined, fills: string[]][] = [
+      [ifBlock!, 1, undefined, ["--add-bg", "--add-bg"]],
+      [functionBlock!, 4, undefined, ["--add-bg", "--add-bg"]],
+      [functionBlock!, 4, `) { ${word("return")} 1; }`, ["--add-bg", "--add-bg"]],
+      [ifBlock!, 1, `    b) ${word("{")} go(); }`, ["--add-emph", "--add-bg"]],
+      [ifBlock!, 1, `    b) { go(); ${word("}")}`, ["--add-bg", "--add-emph"]],
+    ];
+    for (const view of ["unified", "split"] as const) {
+      for (const [block, row, html, fills] of cases) {
+        const rows = both(1, 5).map((own, i) => (i === row ? { neu: row + 1, html } : own));
+        await draw(documentOf(lines, { view, rows, block }), theme, block.start.line);
+        const cell = await call<Box>("cellBox", row, "RIGHT");
+        const { right } = await call<Box>("textBox", row, "RIGHT", "{");
+        await expectOnlyBracket(row, "{", "RIGHT", { ...cell, right: right + 4 });
+        await expectOnlyBracket(row, "}", "RIGHT", { ...cell, left: right + 4 });
+        await expectBracketTint(row, "{", `var(${fills[0]})`);
+        await expectBracketTint(row, "}", `var(${fills[1]})`);
+      }
+      // One of them under a find match, which wins: the other is marked alone.
+      const html = '    b) { go(); <mark class="find-match">}</mark>';
+      const rows = both(1, 5).map((own, i) => (i === 1 ? { ...own, html } : own));
+      await draw(documentOf(lines, { view, rows, block: ifBlock! }), theme, 1);
+      await expectOnlyBracket(1, "{");
     }
   }, 60_000);
 

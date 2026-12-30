@@ -63,13 +63,17 @@ export const fakeLayout = (): FakeLayout => {
     },
     brackets: () => {
       layout.frame();
-      return [...document.querySelectorAll<HTMLElement>("[data-scope-bracket]")].map((cell) => {
+      return [...document.querySelectorAll<HTMLElement>("[data-scope-bracket]")].flatMap((cell) => {
         const { style } = cell;
-        const from = parseFloat(style.getPropertyValue("--bracket-x")) / CHAR;
-        const length = parseFloat(style.getPropertyValue("--bracket-size")) / CHAR;
         const row = cell.closest("tr")!;
-        const text = collectCodeTextNodes(cell).fullText.slice(from, from + length);
-        return `${row.dataset.rightKey ?? row.dataset.leftKey} ${text}`;
+        const { fullText } = collectCodeTextNodes(cell);
+        // The second box is drawn only where the attribute says there are two.
+        const names = cell.dataset.scopeBracket === "both" ? ["bracket", "bracket-2"] : ["bracket"];
+        return names.map((name) => {
+          const from = parseFloat(style.getPropertyValue(`--${name}-x`)) / CHAR;
+          const length = parseFloat(style.getPropertyValue(`--${name}-size`)) / CHAR;
+          return `${row.dataset.rightKey ?? row.dataset.leftKey} ${fullText.slice(from, from + length)}`;
+        });
       });
     },
   };

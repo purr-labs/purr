@@ -569,7 +569,7 @@ describe("the scope line's styles", () => {
     );
     expect(at).toBeGreaterThan(-1);
     const rule = css.slice(at, css.indexOf("}", at));
-    expect(rule).toMatch(/background-image:[^;]*var\(--scope-ink\)[^;]*var\(--row-wash, none\)/);
+    expect(rule).toMatch(/background-image:\s*var\(--scope-image\),\s*var\(--row-wash, none\);/);
     expect(rule).toMatch(/background-size:\s*var\(--scope-size\),\s*auto;/);
     expect(rule).not.toMatch(/padding|border|margin|width|background:|!important/);
   });

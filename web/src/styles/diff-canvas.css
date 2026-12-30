@@ -1406,6 +1406,8 @@ td.code.draft-range {
 
 table.diff-table td.code[data-scope-line] {
   --scope-ink: var(--text-muted);
+  --scope-image: linear-gradient(var(--scope-ink), var(--scope-ink));
+  --scope-repeat: no-repeat;
   --scope-size: 1px 100%;
   --scope-at: calc(12px + (var(--scope-col) + 0.5) * 1ch - var(--scope-scroll, 0px)) 0;
 }
@@ -1413,16 +1415,30 @@ table.diff-table td.code[data-scope-line] {
 /* Measured from the code body's corner. */
 table.diff-table td.code[data-scope-bracket] {
   --scope-ink: color-mix(in srgb, var(--text) 22%, transparent);
+  --scope-image: linear-gradient(var(--scope-ink), var(--scope-ink));
+  --scope-repeat: no-repeat;
   --scope-size: var(--bracket-size);
   --scope-at: calc(12px + var(--bracket-x) - var(--scope-scroll, 0px)) var(--bracket-y);
+}
+
+/* Both brackets on one line: a layer for each. */
+table.diff-table td.code[data-scope-bracket="both"] {
+  --scope-image:
+    linear-gradient(var(--scope-ink), var(--scope-ink)),
+    linear-gradient(var(--scope-ink), var(--scope-ink));
+  --scope-repeat: no-repeat, no-repeat;
+  --scope-size: var(--bracket-size), var(--bracket-2-size);
+  --scope-at:
+    calc(12px + var(--bracket-x) - var(--scope-scroll, 0px)) var(--bracket-y),
+    calc(12px + var(--bracket-2-x) - var(--scope-scroll, 0px)) var(--bracket-2-y);
 }
 
 table.diff-table
   tr
   td.code:is([data-code-cell], [data-blank-cell]):is([data-scope-line], [data-scope-bracket]) {
-  background-image: linear-gradient(var(--scope-ink), var(--scope-ink)), var(--row-wash, none);
+  background-image: var(--scope-image), var(--row-wash, none);
   background-size: var(--scope-size), auto;
-  background-repeat: no-repeat, repeat;
+  background-repeat: var(--scope-repeat), repeat;
   background-position:
     var(--scope-at),
     0 0;
@@ -1462,8 +1478,10 @@ table.diff-table
   inset: 0;
   /* Clear of a moved block's frame and of the focused row's 2px outline. */
   clip-path: inset(2px 0);
-  background: linear-gradient(var(--scope-ink), var(--scope-ink)) var(--scope-at) /
-    var(--scope-size) no-repeat;
+  background-image: var(--scope-image);
+  background-size: var(--scope-size);
+  background-repeat: no-repeat;
+  background-position: var(--scope-at);
   mix-blend-mode: darken;
   pointer-events: none;
 }

@@ -1,0 +1,62 @@
+{
+  "lines": [
+    "<span class=\"hl-keyword\">if</span> (aaa &amp;&amp;",
+    "    b) { <span class=\"hl-fn\">go</span>(); }",
+    "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",
+    "  a,",
+    ") { <span class=\"hl-keyword\">return</span> <span class=\"hl-attr\">1</span>; }"
+  ],
+  "blocks": [
+    {
+      "kind": "if",
+      "start": {
+        "line": 1,
+        "column": 0
+      },
+      "openerEnd": {
+        "line": 2,
+        "column": 8
+      },
+      "close": 2,
+      "parent": null,
+      "marks": [
+        {
+          "line": 2,
+          "column": 7,
+          "length": 1
+        },
+        {
+          "line": 2,
+          "column": 15,
+          "length": 1
+        }
+      ]
+    },
+    {
+      "kind": "function",
+      "start": {
+        "line": 3,
+        "column": 0
+      },
+      "openerEnd": {
+        "line": 5,
+        "column": 3
+      },
+      "close": 5,
+      "parent": null,
+      "named": true,
+      "marks": [
+        {
+          "line": 5,
+          "column": 2,
+          "length": 1
+        },
+        {
+          "line": 5,
+          "column": 14,
+          "length": 1
+        }
+      ]
+    }
+  ]
+}
