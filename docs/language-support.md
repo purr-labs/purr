@@ -240,8 +240,9 @@ outline.
      Tree-sitter then misses some matches and reports no error. Write
      the patterns out instead, and test each alternative.
 2. **Exemptions.** Blocks around a parse error are dropped, and all of the
-   file's when the error holds a bracket without its pair or a tag, which
-   can open or close a block somewhere else (`upsetsFile`,
+   file's when punctuation is missing, in an error or on its own, or an
+   error holds a bracket without its pair or a tag: those can open or
+   close a block somewhere else (`upsetsFile` and `parseDamage`,
    `src/blocks/parseErrors.ts`). When the
    grammar reports an error in code that is right, add a rule to
    `EXEMPTIONS` (`src/blocks/exemptions.ts`). It goes by node types, never
