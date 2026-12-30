@@ -17,6 +17,7 @@ import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
 import { BesideArea } from "./walk/WalkBeside.tsx";
 import { WalkHeader } from "./walk/WalkHeader.tsx";
+import { WalkNotice } from "./walk/WalkNotice.tsx";
 
 export const frames = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -101,6 +102,7 @@ export const mountWalk = (
           </div>
           {counted(<GuideBar />)}
         </div>
+        <WalkNotice />
       </>
     ),
     style: "display: flex; height: 100vh",
@@ -191,6 +193,10 @@ export const listed = (): { title: string; top: number }[] =>
     title: row.innerText.split("\n")[0]!,
     top: row.getBoundingClientRect().top,
   }));
+
+/** What the notice says; null without one. */
+export const noticed = (): string | null =>
+  document.querySelector<HTMLElement>("[data-walk-notice]")?.innerText ?? null;
 
 /** Goes to a file of `stop` on the path, the first unless another is asked for. */
 export const walkTo = async (stop: string, file = 0): Promise<void> => {

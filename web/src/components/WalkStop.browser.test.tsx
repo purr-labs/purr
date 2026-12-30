@@ -142,12 +142,17 @@ const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unk
     base: REVS.left,
     head: REVS.right,
   });
-  client.setQueryData(
-    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload({ ...walk, ...(isWriting && { isWriting }) }),
-  );
+  // As the one the server picks, and by its name for a reader who is in it.
+  for (const of of [null, walk.id]) {
+    client.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", of),
+      walkPayload({ ...walk, ...(isWriting && { isWriting }) }),
+    );
+  }
   if (isWriting) {
     const { turns: _, ...its } = makeConversation({
+      id: walk.conversation,
+      subject: walk.conversation === walk.id ? { about: "all" } : { about: "new", line: [walk.id] },
       feature: "walkthrough",
       scope: "head",
       last: null,
@@ -538,6 +543,36 @@ describe("the page of a walkthrough", () => {
             expect(await call("topInWindow", { path, key })).toBe(before);
           }
           await call("learn", seeded(EARLY, { isWriting: true }));
+        }
+      }
+    }, 120_000);
+
+    it("keeps the line and its row where they are when a push is told", async () => {
+      const parts = [begun("one", "two")];
+      const added = { parts, last: [walkStop("new", files("three"), { kind: "new" })] };
+      const push = { added: 9, gone: 1, old: 2 };
+      const whole = [...parts, walkPart("q", [walkStop("three", files("three"))])];
+      const next = { revs: REVS, conversation: "c2" };
+      const steps: [walk: Walkthrough, isWriting: boolean][] = [
+        [makeWalkthrough(parts, { revs: REVS, ...added, push }), false],
+        [makeWalkthrough(parts, { ...next, last: leftOf("three") }), true],
+        [makeWalkthrough(whole, next), true],
+        [makeWalkthrough(whole, next), false],
+      ];
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount("mountWalk", makeWalkthrough(parts, { revs: REVS }));
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        const rowsBefore = await call<Listed>("listed");
+        for (const [walk, isWriting] of steps) {
+          await call("learn", seeded(walk, { isWriting }));
+          expect(await call("topInWindow", { path, key })).toBe(before);
+          expect((await call<Listed>("listed")).slice(0, rowsBefore.length)).toEqual(rowsBefore);
+          const said = await call<string | null>("noticed");
+          if (walk.push === null) expect(said).toBeNull();
+          else expect(said).toContain("9 lines are new");
         }
       }
     }, 120_000);
