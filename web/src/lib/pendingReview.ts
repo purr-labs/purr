@@ -248,34 +248,45 @@ const checkEdit =
         };
   };
 
+/** What a line write does to one file: the lines it adds to the covered ones, and whether it unmarks any. */
+interface FileLineEdit {
+  delta: number;
+  hasUnmark: boolean;
+}
+
+const lineEditsMemo = new WeakMap<readonly MarkChange[], ReadonlyMap<string, FileLineEdit>>();
+
+/** `changes` summed up by path, once: a write may have thousands, and every file of every view asks. */
+const lineEditsByPath = (changes: readonly MarkChange[]): ReadonlyMap<string, FileLineEdit> => {
+  const known = lineEditsMemo.get(changes);
+  if (known) return known;
+  const byPath = new Map<string, FileLineEdit>();
+  for (const { path, start, end, on } of changes) {
+    const edit = byPath.get(path) ?? { delta: 0, hasUnmark: false };
+    const count = Math.max(1, end - start + 1);
+    edit.delta += on ? count : -count;
+    edit.hasUnmark ||= !on;
+    byPath.set(path, edit);
+  }
+  lineEditsMemo.set(changes, byPath);
+  return byPath;
+};
+
 const linesEdit =
   (changes: readonly MarkChange[]) =>
   (file: FileView): FileView | null => {
-    const fileChanges = changes.filter((c) => c.path === file.path);
-    if (fileChanges.length === 0) return null;
-    let delta = 0;
-    let hasUnmark = false;
-    for (const c of fileChanges) {
-      const count = Math.max(1, c.end - c.start + 1);
-      if (c.on) {
-        delta += count;
-      } else {
-        delta -= count;
-        hasUnmark = true;
-      }
-    }
-    if (!hasUnmark) return null;
+    const edit = lineEditsByPath(changes).get(file.path);
+    if (!edit?.hasUnmark) return null;
 
     const total = file.coverage?.total ?? file.additions + file.deletions;
     const currentCovered = file.coverage?.covered ?? (file.reviewed ? total : 0);
-    const covered = Math.max(0, Math.min(total, currentCovered + delta));
-    const reviewed = hasUnmark ? false : covered === total && total > 0;
-    if (file.reviewed === reviewed && file.coverage?.covered === covered) {
+    const covered = Math.max(0, Math.min(total, currentCovered + edit.delta));
+    if (!file.reviewed && file.coverage?.covered === covered) {
       return null;
     }
     return {
       ...file,
-      reviewed,
+      reviewed: false,
       coverage: file.coverage ? { ...file.coverage, covered } : { covered, total, outstanding: 0 },
     };
   };
@@ -669,15 +680,33 @@ export const withMarkChanges = (
 /** A scope string as the marks registry keys it: no scope is All changes. */
 export const marksScopeOf = (scope: string): string => scope || "head";
 
-/** `pending`'s line writes made in `scope`, in click order. */
+const lineWritesMemo = new WeakMap<
+  readonly PendingReview[],
+  Map<string, readonly PendingReview[]>
+>();
+
+/**
+ * `pending`'s line writes made in `scope`, in click order: the same array for the same list, so
+ * that all the tables on screen share one composed payload (`composeMarks`).
+ */
 export const lineWritesIn = (
   pending: readonly PendingReview[],
   scope: string,
 ): readonly PendingReview[] => {
   const want = marksScopeOf(scope);
-  return pending.filter(
-    (entry) => entry.change.kind === "lines" && marksScopeOf(entry.scope) === want,
-  );
+  let byScope = lineWritesMemo.get(pending);
+  if (!byScope) {
+    byScope = new Map();
+    lineWritesMemo.set(pending, byScope);
+  }
+  let writes = byScope.get(want);
+  if (!writes) {
+    writes = pending.filter(
+      (entry) => entry.change.kind === "lines" && marksScopeOf(entry.scope) === want,
+    );
+    byScope.set(want, writes);
+  }
+  return writes;
 };
 
 /**

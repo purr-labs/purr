@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-same-edit",
+    version: "0.10.0",
+    date: "Dec 2026",
+    title: "Mark a rename once",
+    description:
+      "Mark a change that only swaps a name, and purr finds the other places where the same change is all there is. Look at them, or mark them all reviewed in one go.",
+    shortcutIds: ["pr.toggleReviewed", "pr.toggleHunkReviewed"],
+  },
+  {
     id: "release-discussion-search",
     version: "0.9.0",
     date: "Dec 2026",

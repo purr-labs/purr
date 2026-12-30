@@ -112,6 +112,7 @@ import {
 import { EMPTY_ASK, type AskState } from "./lib/askDrafts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import type { SideRevs } from "./lib/rowRevs.ts";
+import type { MarkedEdit } from "./lib/sameEdits.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous, type ServerOf } from "./lib/branchGroups.ts";
 import { severalHosts } from "./lib/hostRevisions.ts";
@@ -868,6 +869,8 @@ export interface UiState extends PrSnapshot {
   identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
   sinceNotice: { prKey: string; only: readonly string[] | null } | null;
+  /** The mark whose edit other places have too, while they are offered to be marked, or null. */
+  sameEditOffer: MarkedEdit | null;
   /**
    * The first write's source confirmation (spec §13), or null: every write
    * refused with 409 `account-unconfirmed` awaits this ONE promise, and the
@@ -1350,6 +1353,7 @@ export const useUi = create<UiState>(() => ({
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
+  sameEditOffer: null,
   pendingConfirmation: null,
   pendingIdentityQuestion: null,
   searchMode: initialSearchMode(),
@@ -3598,6 +3602,15 @@ export const showAllSince = (): void => {
 /** Closes the changed-since-review panel. */
 export const closeSinceNotice = (): void => {
   if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
+};
+
+/** Offers to mark the places that have the same edit as `marked`, in place of an earlier offer. */
+export const showSameEditOffer = (marked: MarkedEdit): void =>
+  useUi.setState({ sameEditOffer: marked });
+
+/** Takes the offer to mark the places with the same edit away. */
+export const closeSameEditOffer = (): void => {
+  if (useUi.getState().sameEditOffer !== null) useUi.setState({ sameEditOffer: null });
 };
 
 /** The identity a source confirmation asks about: a PR tab's, by login; null for the active one. */

@@ -1,5 +1,6 @@
 import type { SearchQuerySpec } from "@purr/search-query";
-import { diffPrefix, identityPrefix } from "./queries/keys.ts";
+import { diffPrefix, identityPrefix, sameEditsPrefix } from "./queries/keys.ts";
+import { sameEditsQuery } from "./queries/sameEdits.ts";
 // The imperative flows of the app: every server mutation, plus the selection
 // logic that ties them together. Ported behavior-for-behavior from the
 // pre-React app; server data lives in the react-query cache and UI state in
@@ -39,6 +40,8 @@ import type {
   ReviewedBulkResult,
   ReviewedResult,
   ReviewSummary,
+  SameEditPlace,
+  SameEditsPayload,
   SearchResult,
   SessionPayload,
   Side,
@@ -273,6 +276,7 @@ import {
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import { MIN_SAME_EDITS, sameEditChanges, type MarkedEdit } from "./lib/sameEdits.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
@@ -326,6 +330,7 @@ import {
   clearArtifactsOpenKey,
   clearDrafts,
   clearLineSelection,
+  closeSameEditOffer,
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
@@ -350,6 +355,7 @@ import {
   saveDraft,
   saveDraftFor,
   sayTraceCommentKept,
+  showSameEditOffer,
   setActivePanelLocation,
   setActivePanelPath,
   setCommitActiveSurface,
@@ -2285,6 +2291,9 @@ const setReviewedFor = (
       ),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
+      if (reviewed && result.transactionId !== "") {
+        void offerSameEdits(pr, { scope, path, lines: null, at: result.at });
+      }
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
       // cleared), while the reviewer is still on it.
@@ -2453,6 +2462,8 @@ export const bumpReviewWriteGenForTests = (): number => bumpUndoIntentToken();
 /** What every successful review write does first: newer than any range answer in flight, and the end of the previous write's Undo. */
 const reviewWriteLanded = (pr: PrLocated, maxToken?: number): void => {
   withdrawUndo(pr, undefined, maxToken);
+  // The places on offer are those not reviewed yet.
+  void queryClient.invalidateQueries({ queryKey: sameEditsPrefix(pr) });
 };
 
 /** Toasts `text` with an Undo of `transactionId` (none when the write recorded no transaction). */
@@ -2770,6 +2781,7 @@ export const undoLastReview = async (
           }
           return;
         }
+        withdrawSameEdits(pr);
         if (targetTransactionId !== undefined) {
           withdrawUndo(pr, targetTransactionId);
         } else if (!quiet) {
@@ -5004,9 +5016,12 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
   );
 
 /** Sends `changes`, pinned to `model`'s revisions and scope. */
-const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
-  if (changes.length === 0) return;
-  await batchSetMarks(
+const writeOn = async (
+  model: ReviewModel,
+  changes: MarkChange[],
+): Promise<MarkBatchResponse | undefined> => {
+  if (changes.length === 0) return undefined;
+  return batchSetMarks(
     changes,
     model.revs || model.scope
       ? {
@@ -5015,6 +5030,22 @@ const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void>
         }
       : undefined,
   );
+};
+
+/** Sends a toggle of `model`'s rows; what it marked may be the same edit as in other places. */
+const writeToggle = async (
+  model: ReviewModel,
+  { on, changes }: ReturnType<typeof reviewWrite>,
+): Promise<void> => {
+  const { pr, scope } = useUi.getState();
+  const written = await writeOn(model, changes);
+  if (pr === null || !on || !written?.transactionId) return;
+  void offerSameEdits(pr, {
+    scope: model.scope ?? scope,
+    path: model.path,
+    lines: changes,
+    at: written.at,
+  });
 };
 
 /**
@@ -5065,8 +5096,10 @@ export const toggleLineMark = async (
   const span = model.lineSpan
     ? model.lineSpan(side, bounds)
     : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
-  const { changes } = reviewWrite(path, span.rows, { coverage: shownCoverage(model) }, span.bounds);
-  await writeOn(model, changes);
+  await writeToggle(
+    model,
+    reviewWrite(path, span.rows, { coverage: shownCoverage(model) }, span.bounds),
+  );
 };
 
 /**
@@ -5103,7 +5136,77 @@ export const toggleHunkMark = async (
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
   if (!model) return;
-  await writeOn(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }).changes);
+  await writeToggle(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }));
+};
+
+/**
+ * After a mark: asks where else the change does the same and nothing more, and offers those
+ * places to be marked together. Only an offer, so what goes wrong on the way is not told.
+ */
+const offerSameEdits = async (
+  pr: PrLocated,
+  mark: Pick<MarkedEdit, "scope" | "path" | "lines" | "at">,
+): Promise<void> => {
+  const marked: MarkedEdit = {
+    ...mark,
+    prKey: pr.locator,
+    snapshotId: getNormalizedPin(pr),
+    mode: modeOf(useUi.getState()),
+  };
+  const areEnough = await queryClient
+    .fetchQuery(sameEditsQuery(pr, marked))
+    .then(({ same }) => same.length >= MIN_SAME_EDITS)
+    .catch(() => false);
+  if (!areEnough) return;
+  const { scope, sameEditOffer } = useUi.getState();
+  // The reader went on to another view, or to other versions of it, while the server looked.
+  if (!isActive(pr) || scope !== marked.scope || getNormalizedPin(pr) !== marked.snapshotId) return;
+  if (sameEditOffer?.prKey === pr.locator && sameEditOffer.at > marked.at) return;
+  showSameEditOffer(marked);
+};
+
+/** Takes back the offer an undone mark may have made, on screen or still being asked for. */
+const withdrawSameEdits = (pr: PrLocated): void => {
+  void queryClient.cancelQueries({ queryKey: sameEditsPrefix(pr) });
+  if (isActive(pr)) closeSameEditOffer();
+};
+
+/** Marks every place that has exactly the edit on offer: one write, which one Undo takes back. */
+export const markSameEdits = async (
+  scope: string,
+  { revs, same }: Pick<SameEditsPayload, "revs" | "same">,
+): Promise<void> => {
+  const { pr } = useUi.getState();
+  if (!pr) return;
+  closeSameEditOffer();
+  try {
+    const written = await batchSetMarks(sameEditChanges(same), {
+      scope,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
+    });
+    if (written?.transactionId) {
+      offerUndo(
+        pr,
+        `Marked ${plural(same.length, "place", "places")} reviewed`,
+        written.transactionId,
+      );
+    }
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
+};
+
+/** Goes to a place with the same edit, at its first changed line. */
+export const goToSameEdit = (scope: string, { path, before, after }: SameEditPlace): void => {
+  const line = after?.start ?? before?.start;
+  if (line === undefined) return;
+  void jump(() => ({
+    kind: "diff",
+    scope,
+    path,
+    target: { kind: "line", side: after ? "RIGHT" : "LEFT", line },
+  }));
 };
 
 /**

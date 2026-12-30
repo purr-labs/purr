@@ -92,6 +92,43 @@ describe("applyPendingReview", () => {
     const pushed = { ...s, head: "newer-head" };
     expect(applyPendingReview(pushed, [entry])).toBe(pushed);
   });
+  it("a line write over many files is read once, and each file gets its own part", () => {
+    const paths = Array.from({ length: 100 }, (_, index) => `src/${String(index)}.ts`);
+    const s = makeSession({
+      headFiles: paths.map((path) =>
+        makeFile(path, { reviewed: true, coverage: { covered: 4, total: 4 } }),
+      ),
+    });
+    let reads = 0;
+    const changes = paths.flatMap((path, index) =>
+      [1, 2].map((line) => ({
+        get path() {
+          reads++;
+          return path;
+        },
+        side: "RIGHT" as const,
+        start: line,
+        end: line,
+        // The even files lose both lines, the odd ones none.
+        on: index % 2 === 1,
+      })),
+    );
+    const out = applyPendingReview(s, [
+      {
+        scope: "head",
+        revs: at(s),
+        headRevs: at(s),
+        change: {
+          kind: "lines",
+          changes,
+          marks: { base: "base-sha", head: "head-sha", mode: "shown" },
+        },
+      },
+    ]);
+    expect(file(out, "src/8.ts")).toMatchObject({ reviewed: false, coverage: { covered: 2 } });
+    expect(file(out, "src/9.ts")).toBe(file(s, "src/9.ts"));
+    expect(reads).toBe(changes.length);
+  });
 });
 
 describe("applyPendingReview in other views", () => {

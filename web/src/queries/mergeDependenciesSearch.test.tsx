@@ -34,6 +34,7 @@ import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 // Bound definitions from earlier areas
 import { bulkDiffQuery, diffQuery, diffShapeQuery, excerptQuery } from "./diff.ts";
 import { patchQuery } from "./patch.ts";
+import { sameEditsQuery } from "./sameEdits.ts";
 import { symbolsQuery } from "./symbols.ts";
 import {
   moveComparisonQuery,
@@ -195,6 +196,19 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         name: "diffShapeQuery",
         route: "GET shape",
         def: diffShapeQuery(fixtureRef, "snap-1", "head", "c1", false),
+      },
+      {
+        name: "sameEditsQuery",
+        route: "GET same-edits",
+        def: sameEditsQuery(fixtureRef, {
+          prKey: fixtureRef.locator,
+          scope: "head",
+          snapshotId: "snap-1",
+          mode: "shown",
+          path: "src/file.ts",
+          lines: null,
+          at: 1,
+        }),
       },
       {
         name: "bulkDiffQuery",

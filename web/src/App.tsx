@@ -103,6 +103,7 @@ const LazyRabbitHolePeek = lazy(() =>
 // Static, not lazy: as its own chunk the tour splits the modules it shares with App (actions and
 // more) into separate chunks, which every tab then loads at a higher heap cost than its own code.
 import { DemoTour } from "./components/DemoTour.tsx";
+import { SameEditOffer } from "./components/SameEditOffer.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -1838,6 +1839,7 @@ const AppView = (): ReactNode => {
           <LazyRabbitHolePeek />
         </Suspense>
       )}
+      <SameEditOffer />
       <Toast />
       <BusyAnnouncer />
       <Help />

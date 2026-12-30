@@ -83,6 +83,7 @@ import { rawQuery } from "./raw.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { resolvePrQuery } from "./resolve.ts";
 import { reviewQuery } from "./review.ts";
+import { sameEditsQuery } from "./sameEdits.ts";
 import { repoSearchQuery, searchQuery } from "./search.ts";
 import {
   definitionDisabledQuery,
@@ -138,6 +139,19 @@ const entries: PolicyEntry[] = [
     name: "diffShapeQuery",
     route: "GET shape",
     def: diffShapeQuery(fixtureRef, "snap-1", "head", "c1", false),
+  },
+  {
+    name: "sameEditsQuery",
+    route: "GET same-edits",
+    def: sameEditsQuery(fixtureRef, {
+      prKey: fixtureRef.locator,
+      scope: "head",
+      snapshotId: "snap-1",
+      mode: "shown",
+      path: "src/file.ts",
+      lines: null,
+      at: 1,
+    }),
   },
   {
     name: "bulkDiffQuery",

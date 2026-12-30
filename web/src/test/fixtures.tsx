@@ -855,6 +855,7 @@ const initialUi = (): Partial<UiState> => ({
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
+  sameEditOffer: null,
   searchMode: "diff",
   searchCtx: 3,
   searchToggles: { matchCase: false, wholeWord: false, regex: false },
