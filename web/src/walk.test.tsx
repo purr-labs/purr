@@ -1323,6 +1323,37 @@ describe("what is still open since the last review", () => {
       expect(world.bodies()).toMatchObject([{ changes: [{ start: 1, end: 801 }] }]);
     });
 
+    const loading = (): void => {
+      const answer = fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        url.includes("aaaa11") && init?.method !== "POST"
+          ? new Promise<never>(() => {})
+          : answer(url, init),
+      );
+    };
+    it.each<[string, string, () => unknown]>([
+      ["are being read", "Loading", loading],
+      ["could not be read", "Couldn't load this change", () => failing()],
+    ])("marks nothing by a key that is faster than lines that %s", async (_, note, stub) => {
+      const world = await show([entry([group("aaaa11", [added(4, 4)])])]);
+      const diff = queryClient.getQueryData(key);
+      stub();
+      void queryClient.resetQueries({ queryKey: key });
+      await walkSettled();
+      expect(page().textContent).toContain(note);
+      await act(async () => {
+        queryClient.setQueryData(key, diff);
+        toggleReviewed();
+        expect(page().textContent).toContain(note);
+        await Promise.resolve();
+      });
+      await walkSettled();
+      expect(world.bodies()).toEqual([]);
+      expect(rowsShown()).toBeGreaterThan(0);
+      await r();
+      expect(world.bodies()).toMatchObject([{ changes: [{ start: 4, end: 4 }] }]);
+    });
+
     it("offers neither to show nor to mark while they are not there", async () => {
       const world = await show([entry([group("aaaa11", [added(1, 801)])])], {
         files: long,

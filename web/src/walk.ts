@@ -66,7 +66,13 @@ import type { Place } from "./lib/visitList.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, composedMarks, useConsumerSession, useMarks } from "./queries.ts";
 import { useSnippetsRead } from "./queries/diff.ts";
-import { conversationNow, conversationOf, useWalkthrough, walkOf } from "./queries/walkthrough.ts";
+import {
+  conversationNow,
+  conversationOf,
+  useWalkthrough,
+  walkOf,
+  walkthroughNow,
+} from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   firstUnreviewed,
@@ -315,6 +321,35 @@ const isClosingDrawn = (view: WalkView, paths: readonly string[]): boolean =>
   drawn === null ||
   isAmong(closingOf(view.session, view.scope, paths), closingOf(drawn.session, drawn.scope, paths));
 
+interface DrawnExcerpts {
+  readonly of: string;
+  readonly as: string;
+}
+
+/** The excerpts that are on a page, as they were last drawn: an answer is known before its rows are. */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: what is mounted, each taken out as it goes
+const drawnExcerpts = new Set<DrawnExcerpts>();
+
+const asDrawn = (group: SinceGroup, excerpts: readonly Excerpt[]): DrawnExcerpts => ({
+  of: JSON.stringify([group.since, group.viewPath, group.viewRows]),
+  as: JSON.stringify(excerpts.map(({ key, lines }) => [key, lines.length])),
+});
+
+export const noteExcerpts = (group: SinceGroup, excerpts: readonly Excerpt[]): (() => void) => {
+  const drawnNow = asDrawn(group, excerpts);
+  drawnExcerpts.add(drawnNow);
+  return () => {
+    drawnExcerpts.delete(drawnNow);
+  };
+};
+
+/** Whether what a mark of `groups` covers is on a page, and not only read. */
+const areDrawn = (view: WalkView, groups: readonly SinceGroup[]): boolean =>
+  groups.every((group) => {
+    const now = asDrawn(group, excerptsNow(view, group));
+    return [...drawnExcerpts].some((one) => one.of === now.of && one.as === now.as);
+  });
+
 /** The view once the reader is at the file they just scrolled to: a key can be faster than that. */
 const settledView = (): WalkView | null => {
   followers.get(useUi.getState().panels.active)?.();
@@ -381,6 +416,20 @@ const showFirst = (cut: readonly Excerpt[]): Deed => ({
   lines: cut.reduce((sum, { hidden }) => sum + hidden, 0),
   keys: cut.map(({ key }) => key),
 });
+
+/** What `deed` closes in files at `paths` of what is open since the last review. */
+const closedBy = (view: WalkView, deed: Deed, paths: readonly string[]): SinceGroup[] => {
+  if (deed.does !== "mark") return [];
+  const { open, withOpen } = deed;
+  if (open?.kind === "one") return open.item.kind === "name" ? [] : [open.item.group];
+  return (open === null ? withOpen : paths).flatMap((path) => openGroups(view, path));
+};
+
+/** `deedOf` for a press, which is only for what is drawn. */
+const deedNow = (view: WalkView, stop: WalkStop, paths: readonly string[]): Deed => {
+  const deed = deedOf(view, stop, paths);
+  return areDrawn(view, closedBy(view, deed, paths)) ? deed : { does: "wait" };
+};
 
 const deedOfOpen = (view: WalkView, path: string): Deed => {
   const next = openNextAt(view, path);
@@ -964,7 +1013,7 @@ const markAndGoOn = async (
   step: WalkStep,
   panelId?: string,
 ): Promise<void> => {
-  const deed = deedOf(view, step.stop, pathsOf(step));
+  const deed = deedNow(view, step.stop, pathsOf(step));
   if (deed.does === "wait") sayNotOnPage();
   if (deed.does === "show") showWhole(view, deed.keys);
   if (deed.does === "none" || deed.does === "unmark") goOn(view, spot);
@@ -1042,7 +1091,7 @@ export const tickFile = (
   if (view === null || !isStopStillShown({ walk, ws })) return;
   if (!isSaid(said, saidOfFile(view, stop, path))) return;
   const step = view.steps.find((one) => one.stop.id === stop.id && pathsOf(one).includes(path));
-  const deed = deedOf(view, stop, [path]);
+  const deed = deedNow(view, stop, [path]);
   if (deed.does === "wait") sayNotOnPage();
   // The tick can be turned round under the hand: it is for what it said, not for the other.
   if (step === undefined || deed.does !== (reviewed ? "mark" : "unmark")) return;
@@ -1084,6 +1133,20 @@ export const useKeptScope = (): string | null => {
   return useUi((state) => keptIn(state, conversation));
 };
 
+/** Whether the walkthrough over `scope` still is that of `conversation`, with the stop `at` is in, for all we know. */
+const isStillThere = (scope: string, conversation: string, at: Place): boolean => {
+  const now = conversationNow(scope);
+  if (now === undefined) return true;
+  const walk = walkthroughNow(scope);
+  return (
+    now === conversation &&
+    (walk === null ||
+      at.kind === "blob" ||
+      at.stop === undefined ||
+      stopsOf(walk).some(({ id }) => id === at.stop))
+  );
+};
+
 /** Back to the `place` kept in the walkthrough over `scope`, which is kept until that is done. */
 const returnToKept = async (
   scope: string,
@@ -1095,6 +1158,11 @@ const returnToKept = async (
   const keep = (change: Partial<Omit<WalkState, "conversation">>): void => {
     if (isActivePr(pr)) patchWalk(scope, conversation, change);
   };
+  if (!isStillThere(scope, conversation, place.at)) {
+    keep({ place: null });
+    toast("The place you left is not in the walkthrough any more");
+    return;
+  }
   const outcome = await returnTo(place.at, () =>
     keep({ mode: "walk", place: null, isAtEnd: false, light: null }),
   );
@@ -1109,7 +1177,8 @@ const returnToKept = async (
         state.scope === onScreen &&
         keptIn(state, conversationNow()) === scope &&
         state.walks[scope]?.conversation === conversation &&
-        state.walks[scope].place === place
+        state.walks[scope].place === place &&
+        isStillThere(scope, conversation, place.at)
       );
     };
     offerWhile(isKept, `${baseName(place.at.path)} is hidden by your filter`, {

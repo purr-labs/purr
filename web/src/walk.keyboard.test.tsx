@@ -9,7 +9,7 @@ import { sessionKey } from "./queries.ts";
 import { aiWalkthroughKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { dismissToast, setFileFilterQuery, useUi } from "./store.ts";
-import { fixtureRef } from "./test/fixtures.tsx";
+import { fixtureRef, makeSession } from "./test/fixtures.tsx";
 import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import {
   bootWalkApp,
@@ -389,6 +389,11 @@ describe("Escape off the path of a walkthrough", () => {
     };
     const walks = () => useUi.getState().walks;
     const newer = { ...WALK, conversation: "c2" };
+    const write = (walkthrough: typeof WALK): void => {
+      const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const key = aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown");
+      queryClient.setQueryData(key, { revs: walkthrough.revs, walkthrough });
+    };
 
     it.each<[string, () => unknown]>([
       ["the reader goes on along the path", () => press("k")],
@@ -400,21 +405,7 @@ describe("Escape off the path of a walkthrough", () => {
           ),
       ],
       ["another scope is shown", () => act(() => useUi.setState({ scope: "abc123def" }))],
-      [
-        "another walkthrough is written",
-        () =>
-          act(() => {
-            const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
-            const key = aiWalkthroughKey(
-              fixtureRef,
-              incarnationOf(session),
-              "snap-1",
-              "head",
-              "shown",
-            );
-            queryClient.setQueryData(key, { revs: newer.revs, walkthrough: newer });
-          }),
-      ],
+      ["another walkthrough is written", () => act(() => write(newer))],
       [
         "another place is kept",
         () =>
@@ -440,6 +431,40 @@ describe("Escape off the path of a walkthrough", () => {
       await walkSettled();
       expect(useUi.getState().filter.query).toBe("!unrelated");
       expect(whereabouts()).toBe(before);
+    });
+
+    describe("from a commit", () => {
+      const message = (): string | undefined => useUi.getState().toast?.message;
+      // As the app has it: a scope that is no commit of the pull request goes back to all changes.
+      const commit = makeSession().commits[0]!.oid;
+      const offerThere = async (): Promise<() => void> => {
+        await offer();
+        act(() => useUi.setState({ scope: commit }));
+        await walkSettled();
+        act(() => setFileFilterQuery("!a.ts"));
+        await press("Escape");
+        expect(message()).toBe("a.ts is hidden by your filter");
+        return useUi.getState().toast!.action!.run;
+      };
+
+      it.each([
+        ["walkthrough", newer],
+        ["stop", { ...WALK, parts: WALK.parts.slice(1) }],
+      ])("does not offer it any more once its %s is not there", async (_, now) => {
+        const run = await offerThere();
+        act(() => write(now));
+        expect(message()).toBeUndefined();
+        act(run);
+        await walkSettled();
+        expect(useUi.getState()).toMatchObject({
+          filter: { query: "!a.ts" },
+          scope: commit,
+        });
+        // The key says so too, once.
+        await press("Escape");
+        expect(message()).toBe("The place you left is not in the walkthrough any more");
+        expect(walks()["head"]?.place ?? null).toBeNull();
+      });
     });
 
     it("goes to that place, and to no other", async () => {

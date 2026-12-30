@@ -112,5 +112,6 @@ export const conversationOf = (
 ): string | null | undefined =>
   payload === undefined ? undefined : (payload.walkthrough?.conversation ?? null);
 
-/** `conversationOf` for what is on screen. */
-export const conversationNow = (): string | null | undefined => conversationOf(payloadNow());
+/** `conversationOf` for what is on screen, or over `scope`. */
+export const conversationNow = (scope?: string): string | null | undefined =>
+  conversationOf(payloadNow(scope));

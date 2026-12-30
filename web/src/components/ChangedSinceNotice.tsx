@@ -5,6 +5,7 @@ import {
   useState,
   type ComponentProps,
   type ReactNode,
+  useLayoutEffect,
 } from "react";
 import type {
   ChangedSinceReviewEntry,
@@ -68,6 +69,7 @@ import {
   showWhole,
   useWalkView,
   whyOff,
+  noteExcerpts,
   type WalkView,
 } from "../walk.ts";
 import { ExcerptTable } from "./ExcerptTable.tsx";
@@ -835,8 +837,12 @@ const PageExcerpts = ({
   const whole = useUi((state) =>
     view === null ? undefined : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
   );
+  const excerpts = excerptsOf(diff, group, whole ?? []);
+  const isDrawn = view !== null;
+  // Each time it is drawn: `r` marks only what stands here by then.
+  useLayoutEffect(() => (isDrawn ? noteExcerpts(group, excerpts) : undefined));
   if (view === null) return null;
-  return excerptsOf(diff, group, whole ?? []).map((excerpt) => (
+  return excerpts.map((excerpt) => (
     <PageExcerpt key={excerpt.key} view={view} group={group} excerpt={excerpt} code={code} />
   ));
 };
