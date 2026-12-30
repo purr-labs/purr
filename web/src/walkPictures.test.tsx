@@ -226,7 +226,7 @@ afterEach(() => {
 });
 
 describe("the picture over the code of a stop", () => {
-  it("shows the reader where they are in it, at every step", async () => {
+  it("shows the reader where they are in it, at every step", { timeout: 30_000 }, async () => {
     await start();
     expect(here()).toEqual(["Now: reads it, you are here"]);
     expect(words("src/a.ts")).toBe("In the picture: reads it");

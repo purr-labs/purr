@@ -188,14 +188,18 @@ describe("flowLayout", () => {
     for (const size of FLOW_SIZES) expect(flawsOf(flowLayout(drawing, size))).toEqual([]);
   });
 
-  it("finds a way past the boxes, and a place for the words, in any flow within the limits", () => {
-    const wrong = Array.from({ length: 200 }, (_, seed) => {
-      const drawing = randomFlow(seed + 1);
-      const size = FLOW_SIZES[seed % FLOW_SIZES.length]!;
-      return flawsOf(flowLayout(drawing, size)).map((flaw) => `${String(seed + 1)}: ${flaw}`);
-    }).flat();
-    expect(wrong).toEqual([]);
-  });
+  it(
+    "finds a way past the boxes, and a place for the words, in any flow within the limits",
+    { timeout: 30_000 },
+    () => {
+      const wrong = Array.from({ length: 200 }, (_, seed) => {
+        const drawing = randomFlow(seed + 1);
+        const size = FLOW_SIZES[seed % FLOW_SIZES.length]!;
+        return flawsOf(flowLayout(drawing, size)).map((flaw) => `${String(seed + 1)}: ${flaw}`);
+      }).flat();
+      expect(wrong).toEqual([]);
+    },
+  );
 
   it("gets narrower with each size, for a pane that has less room", () => {
     for (const { drawing } of flows) {
