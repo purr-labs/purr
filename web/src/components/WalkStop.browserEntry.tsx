@@ -431,8 +431,8 @@ const litInSight = (): string[] => {
         }),
     );
   }
-  return [...pane().querySelectorAll<HTMLElement>("tr.lit")]
-    .filter((row) => isInside(row, pane()))
+  return [...pane().querySelectorAll<HTMLElement>("tr[data-right-key]")]
+    .filter((row) => row.classList.contains("lit") && isInside(row, pane()))
     .map((row) => {
       const path = row.closest<HTMLElement>("[data-section-path]")!.dataset.sectionPath!;
       return `${path}:${(row.dataset.rightKey ?? "").replace("RIGHT:", "")}`;

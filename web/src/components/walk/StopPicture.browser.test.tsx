@@ -2,7 +2,7 @@
 // The picture over the code of a stop, in a real browser: what it does above the lines a reader has
 // before them moves none of these, each step has its place in it, and each click shows its lines.
 import { dehydrate, QueryClient, type DehydratedState } from "@tanstack/react-query";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DiffLine, WalkFile, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
 
 import { incarnationOf } from "../../api.ts";
@@ -30,6 +30,9 @@ import {
 } from "../../test/walkFixtures.ts";
 import { walkPictures } from "../../test/walkPictures.ts";
 import type { PictureNow, Place } from "../WalkStop.browserEntry.tsx";
+
+// Each test opens the page anew in Chrome, which takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 const REVS = { left: "base-sha", right: "head-sha" };
 const [QUEUE, TEST, A, B] = ["src/queue.ts", "test/queue.test.ts", "a.ts", "b.ts"];
@@ -293,6 +296,9 @@ describe("where the reader is", () => {
     expect(during).toBe(0);
     expect(after).toBeGreaterThan(0);
     expect((await now()).here?.words).toContain("later lines");
+    // Where a click leads counts from then on, not what was on screen before it.
+    await call("clickMarks", "places", "one", [[`${QUEUE}:10`]]);
+    expect((await now()).here?.words).toContain("first lines");
   });
 });
 

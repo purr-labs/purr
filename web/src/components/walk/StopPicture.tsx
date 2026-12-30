@@ -48,6 +48,15 @@ const roomRecipe = cva({
       true: { flexShrink: "[1000]", overflowY: "auto", overflowX: "hidden" },
       false: { flex: "none", position: "relative" },
     },
+    // A cut with no line under it would look like the end of the picture.
+    isCut: {
+      true: {
+        borderBottomWidth: "1px",
+        borderBottomStyle: "solid",
+        borderBottomColor: "border",
+      },
+      false: {},
+    },
   },
 });
 
@@ -91,6 +100,8 @@ interface PictureOver {
   isOpen: boolean;
   /** Whether it is folded for want of room, and not hidden by the reader. */
   isFolded: boolean;
+  /** Whether it is open though not all of it can be seen. */
+  isCut: boolean;
   room: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
   show: () => void;
@@ -161,7 +172,8 @@ export const usePicture = (
     setAsked(id);
     setShowWalkPicture(true);
   }, [id]);
-  return { picture, isOpen: id !== null && isWanted && !isFolded, isFolded, room, content, show };
+  const isOpen = id !== null && isWanted && !isFolded;
+  return { picture, isOpen, isFolded, isCut: isOpen && tooHigh, room, content, show };
 };
 
 /** Hides the picture, for every walkthrough, or shows it. */
@@ -176,7 +188,7 @@ export const StopPicture = ({
   view,
   stop,
   panelId,
-  over: { picture, isOpen, isFolded, room, content },
+  over: { picture, isOpen, isFolded, isCut, room, content },
 }: {
   view: WalkView;
   stop: string;
@@ -204,8 +216,8 @@ export const StopPicture = ({
           />
         </div>
       )}
-      <div ref={room} className={roomRecipe({ isOpen })} {...(isOpen ? ROOM_PROP : {})}>
-        {!isOpen && place !== null && (
+      <div ref={room} className={roomRecipe({ isOpen, isCut })} {...(isOpen ? ROOM_PROP : {})}>
+        {isFolded && place !== null && (
           <Text as="p" truncate data-walk-here="" title={place.name ?? undefined}>
             {wordsFor(place)}
           </Text>

@@ -15,6 +15,7 @@ import { useUi } from "../../store.ts";
 import { showLines, type WalkView } from "../../walk.ts";
 import { noteOf, changedLines } from "../../walkPictures.ts";
 import { ExcerptRows } from "../ExcerptTable.tsx";
+import { KrakenLoadingLine } from "../KrakenLoader.tsx";
 
 /** How many lines are around those meant. */
 const AROUND = 5;
@@ -167,7 +168,7 @@ const Lines = ({ view, at }: { view: WalkView; at: WalkPlace }): ReactNode => {
       </p>
     );
   }
-  if (read.data === undefined) return <Text tone="muted">Loading…</Text>;
+  if (read.data === undefined) return <KrakenLoadingLine text="Loading…" />;
   if (excerpt.lines.length <= excerpt.anchorStart) {
     return <Text tone="muted">These lines are not in this version of the file.</Text>;
   }
