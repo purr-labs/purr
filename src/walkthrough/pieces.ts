@@ -240,6 +240,8 @@ export interface Shown {
   hasDiff: boolean;
   /** Whether it only names some of them. */
   isCut: boolean;
+  /** Whether a changed line that it quotes is too long to be shown whole. */
+  hasCutLine: boolean;
 }
 
 /** The pieces to place that have a line no stop has, as many as there is room for. */
@@ -248,6 +250,7 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
   const unshown: Piece[] = [];
   let room = MAX_DIFF_CHARS;
   let last: string | null = null;
+  let hasCutLine = false;
   for (const piece of unplacedIn(change, taken)) {
     const file = change.byPath.get(piece.path);
     const lines =
@@ -265,6 +268,9 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
     room -= lines.length + 1;
     last = piece.path;
     shown.push(lines);
+    hasCutLine ||= piece.rows.some(
+      ({ type, text }) => type !== "context" && text.length > MAX_LINE_CHARS,
+    );
   }
   const texts = [
     ...(shown.length > 0
@@ -278,15 +284,15 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
         ]
       : []),
   ];
-  return { texts, hasDiff: shown.length > 0, isCut: unshown.length > 0 };
+  return { texts, hasDiff: shown.length > 0, isCut: unshown.length > 0, hasCutLine };
 };
 
-/** The whole change for a prompt: what is to be placed, and what purr places by itself. */
-export const wholeChange = (change: PiecedChange): Shown => {
-  const { files, pieces, byPath, lineless } = change;
+/** What of a change is not in `taken`, for a prompt: with what purr places by itself. */
+export const wholeChange = (change: PiecedChange, taken: Taken = takenIn(change.files)): Shown => {
+  const { pieces, byPath, lineless } = change;
   const ruleOf = ({ path }: Piece): string | null => byPath.get(path)?.setAside ?? null;
-  const aside = pieces.filter((piece) => ruleOf(piece) !== null);
-  const toPlace = unplacedText(change, takenIn(files));
+  const aside = pieces.filter((piece) => ruleOf(piece) !== null && freeIn(taken, piece) !== null);
+  const toPlace = unplacedText(change, taken);
   return {
     ...toPlace,
     texts: [

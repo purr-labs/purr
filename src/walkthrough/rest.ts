@@ -171,8 +171,8 @@ export const restOf = async (
 ): Promise<RestRow[]> => {
   const nameBefore = ({ oldPath, path }: DiffFileInput): string => oldPath ?? path ?? "";
   const generated =
-    base === null ? {} : await git.checkAttrGenerated(base, files.map(nameBefore), dir);
-  const byKind = Map.groupBy(files, (file) => kindOf(file, generated[nameBefore(file)]));
+    base === null ? null : await git.checkAttrGenerated(base, files.map(nameBefore), dir);
+  const byKind = Map.groupBy(files, (file) => kindOf(file, generated?.[nameBefore(file)]));
   return REST_KINDS.flatMap((kind) => {
     const paths = new Set(byKind.get(kind)?.map(({ displayPath }) => displayPath ?? ""));
     return paths.size === 0 ? [] : [{ kind, paths: [...paths] }];

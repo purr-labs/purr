@@ -11,8 +11,7 @@ import { answered, refused, type ResultRecord, type ToolAnswer } from "../ai/too
 import { mapBounded } from "../mapBounded.ts";
 import { mergeIntervals } from "../marks.ts";
 import { compareEdit, editsOf, MAX_SWAPS, swapList, swapsOf, type Edit } from "../sameEdit.ts";
-import { MAX_SAME_EDITS } from "../sameEditService.ts";
-import { claimLines, freeLines, type Claim, type Taken } from "./claims.ts";
+import { claimLines, firstFrom, freeLines, type Claim, type Taken } from "./claims.ts";
 import { placedSwaps } from "./group.ts";
 import {
   drawingOf,
@@ -130,8 +129,6 @@ const placeProblems = async (
   return problems.filter((problem) => problem !== null);
 };
 
-const isNone = ({ before, after }: WalkLines): boolean => before.length + after.length === 0;
-
 /** What of `ranges`, which are in order, is inside `among`; each of both is looked at once. */
 const within = (
   ranges: WalkLines["before"],
@@ -151,7 +148,7 @@ const within = (
 };
 
 /** The changed lines of `piece` that `asked` names, all that a stop says of that piece. */
-const linesOf = ({ lines }: Piece, asked: FileIn["pieces"]): WalkLines =>
+const linesOf = ({ lines }: Pick<Piece, "lines">, asked: FileIn["pieces"]): WalkLines =>
   asked.some(({ before, after }) => before === undefined && after === undefined)
     ? lines
     : {
@@ -165,16 +162,30 @@ const linesOf = ({ lines }: Piece, asked: FileIn["pieces"]): WalkLines =>
         ),
       };
 
+/** Tells whether what is asked of a piece has one of `lines`, without going through them. */
+const asksIn = ({ before, after }: WalkLines): ((asked: FileIn["pieces"][number]) => boolean) => {
+  const hasOf = (ranges: WalkLines["before"]) => {
+    const ends = ranges.map(({ end }) => end);
+    return (asked: { from: number; to: number } | undefined): boolean =>
+      asked !== undefined && (ranges[firstFrom(ends, asked.from)]?.start ?? Infinity) <= asked.to;
+  };
+  const [hasBefore, hasAfter] = [hasOf(before), hasOf(after)];
+  return (asked) =>
+    asked.before === undefined && asked.after === undefined
+      ? before.length + after.length > 0
+      : hasBefore(asked.before) || hasAfter(asked.after);
+};
+
 /** A file of a stop, with the changed lines it asks for. */
 interface WantedFile {
   file: PiecedFile;
   said: FileIn;
-  /** Each piece once, however often the stop names it. */
-  pieces: { number: number; lines: WalkLines }[];
+  /** Each piece once, with all that is asked of it and the lines that are in that. */
+  pieces: { number: number; asked: FileIn["pieces"]; lines: WalkLines }[];
 }
 
 /** What a file of a stop asks for, and what is wrong with it whatever was saved before. */
-const wantedIn = (
+export const wantedIn = (
   { pieces, byPath }: PiecedChange,
   said: FileIn,
 ): { wanted: WantedFile | null; problems: string[] } => {
@@ -194,8 +205,9 @@ const wantedIn = (
     else if (piece.path !== path) {
       problems.push(`Piece ${String(number)} is of ${piece.path}, not ${path}.`);
     } else {
-      const lines = linesOf(piece, asked);
-      if (!isNone(lines)) wanted.push({ number, lines });
+      // Each is to have a line: one that has none is a mistake, whatever the others have.
+      if (asked.every(asksIn(piece.lines)))
+        wanted.push({ number, asked, lines: linesOf(piece, asked) });
       else problems.push(`Nothing in the given lines of piece ${String(number)} is changed.`);
     }
   }
@@ -210,8 +222,8 @@ const wantedIn = (
   return { wanted: { file, said, pieces: wanted }, problems };
 };
 
-/** Takes what is free of `wanted`; what is wrong when one of its pieces has nothing left. */
-const claimed = (
+/** Takes what is free of `wanted`; what is wrong when something it asks for has nothing left. */
+export const claimed = (
   taken: Taken,
   { file, said, pieces }: WantedFile,
   by: string,
@@ -223,12 +235,15 @@ const claimed = (
   };
   const free = freeLines(taken, { path, lines });
   if ("problem" in free) return { problems: [free.problem] };
-  const gone = pieces.filter((piece) => freeIn(taken, { path, lines: piece.lines }) === null);
+  const gone = pieces.flatMap((piece) => {
+    const has = asksIn(freeIn(taken, { path, lines: piece.lines }) ?? { before: [], after: [] });
+    return piece.asked.flatMap((one) => (has(one) ? [] : [{ piece, one }]));
+  });
   if (gone.length > 0) {
     // A few are told apart: each is looked for in the whole file.
-    const problems = gone.slice(0, MAX_PROBLEMS).map((piece) => {
-      const why = freeLines(taken, { path, lines: piece.lines });
-      return `Piece ${String(piece.number)}: ${"problem" in why ? why.problem : ""}`;
+    const problems = gone.slice(0, MAX_PROBLEMS).map(({ piece, one }) => {
+      const why = freeLines(taken, { path, lines: linesOf(piece, [one]) });
+      return `Piece ${String(piece.number)}: ${"problem" in why ? why.problem : "These lines are in a stop already."}`;
     });
     return { problems };
   }
@@ -260,6 +275,13 @@ const placesOf = (file: PiecedFile, lines: WalkLines): WalkPlace[] =>
       to: end,
     })),
   );
+
+/**
+ * The most characters of one saved stop. A turn that has no room for it is stopped, so it is far
+ * less than a turn may add: the next one always gets further. It also keeps the places of an edit
+ * in one stop fewer than one write can mark (`MAX_SAME_EDITS`).
+ */
+const MAX_STOP_CHARS = 200_000;
 
 type Settle = (saved: readonly ResultRecord[]) => ToolAnswer;
 
@@ -319,6 +341,11 @@ const settleFiles = async (
       return isNew ? { ...file, test } : file;
     });
     const data: SavedStops = { part: of, stops: [{ title, kind: "story", files: kept }] };
+    if (JSON.stringify(data).length > MAX_STOP_CHARS) {
+      return refusedFor([
+        "This is too much for one stop. Make it several, with fewer files or only some lines of a piece.",
+      ]);
+    }
     return { ...answered(leftText(change, taken)), data };
   };
 };
@@ -377,6 +404,27 @@ const isFree = (taken: Taken, { path, before, after }: Edit): boolean => {
   return areFree(file?.before, before) && areFree(file?.after, after);
 };
 
+/** What each of `edits` adds to the characters of a stop that has those before it. */
+const sizesOf = (edits: readonly Edit[]): number[] => {
+  const paths = new Set<string>();
+  return edits.map(({ path, before, after }) => {
+    const isNew = !paths.has(path);
+    paths.add(path);
+    const file = isNew ? JSON.stringify({ path, lines: { before: [], after: [] } }).length + 1 : 0;
+    return file + JSON.stringify([before, after]).length;
+  });
+};
+
+const charsOf = (edits: readonly Edit[]): number =>
+  sizesOf(edits).reduce((sum, size) => sum + size, 0);
+
+/** The first of `edits` that fit in `room` characters. */
+const fitting = (edits: readonly Edit[], room: number): readonly Edit[] => {
+  let left = room;
+  const end = sizesOf(edits).findIndex((size) => (left -= size) < 0);
+  return end === -1 ? edits : edits.slice(0, end);
+};
+
 /** `edits` as a stop, which takes their lines. */
 const stopOf = (
   taken: Taken,
@@ -393,6 +441,9 @@ const stopOf = (
   });
   return { ...stop, files, places: edits.length };
 };
+
+/** The fewest places that are one edit in many. */
+const LEAST_SAME = 2;
 
 const settleSwaps = async (
   { part: of, title }: StopIn,
@@ -418,15 +469,16 @@ const settleSwaps = async (
     const taken = takenBy(change, savedIn(saved).claims);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
     const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
-    // Both are one record, which has to fit in an answer.
-    const same = allSame.slice(0, MAX_SAME_EDITS);
-    const near = allNear.slice(0, MAX_SAME_EDITS - same.length);
-    const over = allSame.length + allNear.length - same.length - near.length;
-    if (same.length < 2) {
+    if (allSame.length < LEAST_SAME) {
       return refusedFor([
-        `${same.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
+        `${allSame.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
       ]);
     }
+    // The reader is to see those that do more before the others are marked in one go.
+    const near = fitting(allNear, MAX_STOP_CHARS - charsOf(allSame.slice(0, LEAST_SAME)));
+    const same = fitting(allSame, MAX_STOP_CHARS - charsOf(near));
+    const sameLeft = allSame.length - same.length;
+    const over = sameLeft + allNear.length - near.length;
     const list = swapList(swaps);
     const stops = [
       ...(near.length > 0
@@ -443,7 +495,11 @@ const settleSwaps = async (
     const more =
       over === 0
         ? ""
-        : ` ${String(over)} more did not fit and are in no stop yet: give the same swaps again for them.`;
+        : ` ${String(over)} more did not fit and ${over === 1 ? "is" : "are"} in no stop yet: ${
+            sameLeft >= LEAST_SAME
+              ? "give the same swaps again."
+              : "find what is left with list_unplaced and give it as files."
+          }`;
     const told = `${String(same.length)} places swap these names and nothing else.${others}${more}`;
     const data: SavedStops = { part: of, stops };
     return { ...answered(`${told} ${leftText(change, taken)}`), data };

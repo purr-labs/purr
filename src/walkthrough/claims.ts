@@ -62,7 +62,7 @@ export const takenIn = (files: readonly DiffFileInput[]): Taken => {
 };
 
 /** Where in `sorted` the first number is that is `least` or more. */
-const firstFrom = (sorted: readonly number[], least: number): number => {
+export const firstFrom = (sorted: readonly number[], least: number): number => {
   let [low, high] = [0, sorted.length];
   while (low < high) {
     const middle = (low + high) >>> 1;

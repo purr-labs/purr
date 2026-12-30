@@ -4,6 +4,7 @@
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
+import { LINE_CUT } from "../tools/repo.ts";
 import {
   piecesOf,
   pieceTools,
@@ -109,6 +110,8 @@ English at school should get it at the first reading.
 HOW. The question has the diff, or the part of it that is still to be placed, and says what to do
 first. What there was no room for is named there: read it with read_pieces before you place it. Look
 things up in the repository only when you need them for a claim, a check or a picture.
+- A changed line that ends in ${LINE_CUT} is too long for any tool to show whole. Place it like any
+  other. If what changed is in the part you cannot see, say no more than that it is too long to show.
 - The reader goes through the stops of a part in the order they are saved, and a stop gets only
   lines that no stop has yet. Calls you send together can be saved in any order. So send together
   only what may come in any order, such as a part and its first stop, or the next stops of two
@@ -133,11 +136,14 @@ const savedText = ({ claims, parts }: SavedWalk): string => {
   );
   const lines = numbers.flatMap((number) => {
     const said = parts.find(({ part }) => part === number);
+    const stops = claims.filter(({ part }) => part === number);
     const title = said?.title ?? null;
     const pictures = said?.pictures.map(({ name }) => name) ?? [];
     return [
       `Part ${String(number)}: ${title ?? "its title and problem are not saved yet"}`,
-      ...claims.filter(({ part }) => part === number).map((stop) => `- stop: ${stop.title}`),
+      ...(stops.length > 0
+        ? stops.map((stop) => `- stop: ${stop.title}`)
+        : ["- no stop yet, so the reader does not see this part"]),
       ...(pictures.length > 0 ? [`- picture: ${pictures.join(", ")}`] : []),
     ];
   });
@@ -148,16 +154,16 @@ const savedText = ({ claims, parts }: SavedWalk): string => {
 };
 
 /** What to do first, by what the prompt has of the lines that are to be placed. */
-const howToBegin = ({ hasDiff, isCut }: Shown): string => {
+const howToBegin = ({ hasDiff, isCut, hasCutLine }: Shown): string => {
   if (!hasDiff && !isCut) {
     return "Nothing has to be placed: purr shows all of these files by itself. If the change is about one of them, read it and give it a part and a stop. If not, save nothing and finish.";
   }
   const wait = "The reader is waiting for the first part and its first stop";
-  if (!isCut) {
+  if (!isCut && !hasCutLine) {
     return `Write the walkthrough. ${wait}, and you have all of the diff that is to be placed: your first message holds the calls that save these two and nothing else, no search and no reading.`;
   }
   return hasDiff
-    ? `Write the walkthrough. ${wait}: save these two first if the diff above is enough to decide them. If it is not, read what you need for that with read_pieces, and then save them before anything else.`
+    ? `Write the walkthrough. ${wait}: save these two first if the diff above is enough to decide them. If it is not, read what you need for that ${isCut ? "with read_pieces" : "in the repository"}, and then save them before anything else.`
     : `Write the walkthrough. ${wait}: read what you need to decide these two with read_pieces, and then save them before anything else.`;
 };
 
@@ -165,6 +171,18 @@ const howToBegin = ({ hasDiff, isCut }: Shown): string => {
 const openingOf = (change: PiecedChange): string => {
   const shown = wholeChange(change);
   return [...shown.texts, howToBegin(shown)].join("\n\n");
+};
+
+/** What to do with what is `left`; `bare` is a part that has its words and no stop. */
+const howToGoOn = ({ texts, hasDiff, isCut }: Shown, bare: number | undefined): string => {
+  if (hasDiff || isCut) {
+    const first =
+      bare === undefined ? "" : ` Begin with a stop for part ${String(bare)}, which has none.`;
+    return `Go on: save the stops for these pieces, in a part there is or in a new one.${first}`;
+  }
+  return bare === undefined || texts.length === 0
+    ? "Nothing is left to place."
+    : `Nothing is left that has to be placed: purr shows these files by itself. If part ${String(bare)} is about one of them, read it and save it as a stop of that part. If not, leave them.`;
 };
 
 export const walkthrough = defineFeature({
@@ -187,15 +205,19 @@ export const walkthrough = defineFeature({
     if (walk.claims.length + walk.parts.length === 0) {
       return `You were stopped before you saved anything.\n\n${openingOf(change)}`;
     }
-    const left = unplacedText(change, takenBy(change, walk.claims));
-    const isDone = left.texts.length === 0;
+    const taken = takenBy(change, walk.claims);
+    const hasStop = new Set(walk.claims.map(({ part }) => part));
+    const [bare] = walk.parts.filter(({ part }) => !hasStop.has(part));
+    // A part can be about what purr sets aside, so while one has no stop that is shown too.
+    const left = bare === undefined ? unplacedText(change, taken) : wholeChange(change, taken);
     return [
       "You were stopped before the walkthrough was finished. The reader has what you saved, so do not save it again.",
       `<saved>\n${savedText(walk)}\n</saved>`,
-      ...(isDone
-        ? ["Nothing is left to place."]
-        : ["What follows is all that no stop has yet.", ...left.texts]),
-      `Go on${isDone ? "" : ": save the stops for these pieces, in a part there is or in a new one"}. Give a part its title and problem if they are not saved yet, and add the picture of a part that should have one and has none. Then finish.`,
+      ...(left.texts.length > 0
+        ? ["What follows is all that no stop has yet.", ...left.texts]
+        : []),
+      howToGoOn(left, bare?.part),
+      "Give a part its title and problem if they are not saved yet, and add the picture of a part that should have one and has none. Then finish.",
     ].join("\n\n");
   },
   results: walkthroughResults,

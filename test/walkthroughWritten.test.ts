@@ -11,11 +11,11 @@ import type { RepoSides } from "../src/ai/tools/repo.ts";
 import type { ToolAnswer } from "../src/ai/tools/tool.ts";
 import { rawDiffOrNull } from "../src/git.ts";
 import { changedLinesOf } from "../src/marks.ts";
-import { MAX_SAME_EDITS } from "../src/sameEditService.ts";
 import { shownDiffFiles } from "../src/shownDiff.ts";
 import { layOut } from "../src/walkthrough/layout.ts";
-import { piecesOf } from "../src/walkthrough/pieces.ts";
+import { piecesOf, takenBy } from "../src/walkthrough/pieces.ts";
 import { restOf } from "../src/walkthrough/rest.ts";
+import { claimed, wantedIn } from "../src/walkthrough/results.ts";
 import { savedIn } from "../src/walkthrough/saved.ts";
 import { changeOf, file, historyOf, numbered, type Files } from "./helpers/aiChange.ts";
 import { newStart, outcomeOf, refusal, watch, world } from "./helpers/aiWorld.ts";
@@ -687,6 +687,20 @@ void test("what is still to be placed is listed in parts that an answer has room
   );
 });
 
+void test("the whole change is the same however it is asked for", async (t) => {
+  const repo = changeOf(
+    t,
+    { "yarn.lock": file(["one"]), ".gitattributes": file(["yarn.lock linguist-generated=false"]) },
+    { "yarn.lock": file(["two"]) },
+  );
+  for (const scope of [null, "head"]) {
+    const first = await walked(t, repo, [untilLimit()], { ceilings: { steps: 1 }, scope });
+    for (const prompt of [first.ai.prompts[0] ?? "", await promptAfter(t, repo, first)]) {
+      assert.match(prompt, /== yarn\.lock\n\[piece 1\]/);
+    }
+  }
+});
+
 void test("only what the whole change starts from says that a file is generated", async (t) => {
   const { dir, oids } = historyOf(t, [
     { "src/pay.ts": file(["const fee = 1;"]), "src/a.ts": file(["one"]), "bun.lock": file(["1"]) },
@@ -708,6 +722,36 @@ void test("only what the whole change starts from says that a file is generated"
   const [start = "", later = ""] = await asked(null);
   assert.match(start, /\nsrc\/pay\.ts \(piece 3: 2 changed lines\): Files marked as generated/);
   assert.match(later, /Nothing is left to place/);
+});
+
+void test("a line that no tool can show whole is not taken for one that was read", async (t) => {
+  const bundle = (last: string): string => `${"x".repeat(2000)}${last}\n`;
+  const repo = changeOf(t, { "a.ts": bundle("5") }, { "a.ts": bundle("6") });
+  const first = await walked(t, repo, [untilLimit()], { ceilings: { steps: 1 } });
+  assert.match(first.ai.opened[0]?.instructions ?? "", /ends in \[line cut\] is too long/);
+  for (const prompt of [first.ai.prompts[0] ?? "", await promptAfter(t, repo, first)]) {
+    assert.match(prompt, /x\[line cut\]\n/);
+    assert.match(prompt, /if the diff above is enough .* in the repository/);
+    assert.doesNotMatch(prompt, /no reading|read_pieces/);
+  }
+});
+
+void test("a part that was saved without a stop is told of when the model goes on", async (t) => {
+  const asked = async (after: Files): Promise<string> => {
+    const repo = changeOf(t, { "a.ts": file(["one"]), "bun.lock": file(["one"]) }, after);
+    const script = untilLimit(async (call) => {
+      taken(await call("add_part", { part: 1, title: "Newer packages", problem: "Old ones." }));
+    });
+    const first = await walked(t, repo, [script], { ceilings: { steps: 2 } });
+    return await promptAfter(t, repo, first);
+  };
+  const lock = await asked({ "bun.lock": file(["two"]) });
+  assert.match(lock, /Part 1: Newer packages\n- no stop yet, so the reader does not see this part/);
+  assert.match(lock, /\nbun\.lock \(piece 1: 2 changed lines\): Lockfiles/);
+  assert.match(lock, /If part 1 is about one of them, read it and save it as a stop of that part/);
+  assert.doesNotMatch(lock, /Nothing is left to place/);
+  const code = await asked({ "a.ts": file(["two"]) });
+  assert.match(code, /Begin with a stop for part 1, which has none/);
 });
 
 void test("what to do first fits what the model is shown", async (t) => {
@@ -737,33 +781,51 @@ void test("what to do first fits what the model is shown", async (t) => {
   }
 });
 
-void test("naming a large piece a thousand times costs what naming it once does", async (t) => {
-  const repo = changeOf(t, { "a.ts": file(["one"]) }, { "big.ts": file(numbered(100_000)) });
-  const pieces = Array.from({ length: 1000 }, () => ({ piece: 1 }));
-  const parts = pieces.map((one) => ({ ...one, after: { from: 1, to: 99_999 } }));
-  const { value, records } = await whileWriting(t, repo, async (call) => {
-    const start = performance.now();
-    const answers = [
-      await call("add_stop", {
-        part: 1,
-        title: "Most",
-        files: [{ path: "big.ts", pieces: parts }],
-      }),
-      await call("add_stop", { part: 1, title: "All", files: [{ path: "big.ts", pieces }] }),
-    ];
-    return { answers, ms: performance.now() - start };
-  });
-  assert.deepEqual(value.answers.map(taken), [
-    "Saved as add_stop-1. Not placed yet: pieces 1.",
-    "Saved as add_stop-2. Nothing is left to place.",
-  ]);
-  // A hundred times what it takes: a line looked at once for each name takes far longer.
-  assert.ok(value.ms < 10_000, `${String(value.ms)} ms`);
-  const { stops } = await laidOut(repo, [{ records }]);
+void test("a piece that is named a thousand times is gone through as if it was named once", async (t) => {
+  const size = 1000;
+  const repo = changeOf(t, { "a.ts": file(["one"]) }, { "big.ts": file(numbered(size)) });
+  const change = await piecesOf(repo);
+  const pieces = Array.from({ length: 1000 }, () => ({
+    piece: 1,
+    after: { from: 1, to: size - 1 },
+  }));
+  const { wanted, problems } = wantedIn(change, { path: "big.ts", pieces });
+  assert.deepEqual(problems, []);
   assert.deepEqual(
-    stops.map(({ files }) => files[0]?.lines.after),
-    [[{ start: 1, end: 99_999 }], [{ start: 100_000, end: 100_000 }]],
+    wanted?.pieces.map(({ lines }) => lines),
+    [{ before: [], after: [{ start: 1, end: size - 1 }] }],
   );
+  const lines = takenBy(change, []);
+  const owners = lines.get("big.ts")!.after;
+  let looks = 0;
+  const get = owners.get.bind(owners);
+  owners.get = (line) => {
+    looks += 1;
+    return get(line);
+  };
+  assert.ok("file" in claimed(lines, wanted, "All"));
+  assert.ok(looks > 0 && looks < 10 * size, `${String(looks)} looks at ${String(size)} lines`);
+});
+
+void test("each thing asked of a piece has to have a line that is changed and free", async (t) => {
+  const repo = small(t);
+  const asks = (title: string, ...pieces: object[]) => ({
+    part: 1,
+    title,
+    files: [{ path: "src/a.ts", pieces: pieces.map((one) => ({ piece: 3, ...one })) }],
+  });
+  const line = (number: number) => ({ from: number, to: number });
+  const { value, records } = await whileWriting(t, repo, async (call) => [
+    await call("add_stop", asks("Past its end", { after: line(10) }, { after: line(5000) })),
+    await call("add_stop", asks("Old", { before: line(10) })),
+    await call("add_stop", asks("Both", { before: line(10) }, { after: line(10) })),
+    await call("add_stop", asks("New", { after: line(10) }, { after: { from: 9, to: 12 } })),
+  ]);
+  refusedWith(value[0]!, /Nothing in the given lines of piece 3 is changed/);
+  taken(value[1]!);
+  refusedWith(value[2]!, /^Piece 3: These lines of src\/a\.ts are already in "Old"/);
+  taken(value[3]!);
+  await coversAll(repo, (await laidOut(repo, [{ records }])).stops);
 });
 
 void test("the lines a piece is split by can overlap and come in any order", async (t) => {
@@ -820,36 +882,118 @@ void test("a name that is also a value in quotes is not swapped with the others 
   await coversAll(repo, stops);
 });
 
-void test("the places of one edit are counted after those that are taken, and those over are told", async (t) => {
-  const count = MAX_SAME_EDITS + 2;
+const RENAME = {
+  part: 1,
+  title: "Users are accounts",
+  swaps: [{ from: "getUser", to: "getAccount" }],
+};
+
+void test("an edit in more places than one stop can have is told what to do with the others", async (t) => {
+  const renamed = async (count: number, last = "") => {
+    const [before, after] = [calls("getUser", count), calls("getAccount", count)];
+    const repo = changeOf(
+      t,
+      { "a.ts": `${before}${last && "getUser(-1);\n"}` },
+      { "a.ts": `${after}${last}` },
+    );
+    const { value, records } = await whileWriting(t, repo, async (call) => [
+      await call("add_stop", RENAME),
+      await call("add_stop", RENAME),
+    ]);
+    return { answers: value, records, repo };
+  };
+  const { answers } = await renamed(5000);
+  const most = Number(/(\d+) places swap/.exec(taken(answers[0]!))?.[1]);
+  assert.ok(most > 1000 && most < 5000);
+
+  const two = await renamed(most + 2);
+  assert.match(
+    taken(two.answers[0]!),
+    / 2 more did not fit and are in no stop yet: give the same swaps again\./,
+  );
+  assert.match(taken(two.answers[1]!), /2 places swap .* Nothing is left to place\./);
+
+  const one = await renamed(most + 1);
+  assert.match(
+    taken(one.answers[0]!),
+    / 1 more did not fit and is in no stop yet: find what is left with list_unplaced and give it as files\./,
+  );
+  refusedWith(one.answers[1]!, /Only one place .* Give the pieces as files/);
+
+  // One that does more is seen before the others, also when not all of those fit.
+  const near = await renamed(most, "getAccount(-1); // more\n");
+  assert.match(taken(near.answers[0]!), /1 other is not quite the same edit.* more did not fit/);
+  const { stops } = await laidOut(near.repo, [near]);
+  assert.deepEqual(
+    stops.slice(0, 2).map(({ kind }) => kind),
+    ["near", "same"],
+  );
+  await coversAll(near.repo, stops);
+});
+
+void test("the places of one edit are counted after those that are taken", async (t) => {
   const repo = changeOf(
     t,
-    { "a.ts": calls("getUser", count) },
-    { "a.ts": calls("getAccount", count) },
+    { "a.ts": calls("getUser", 10_002) },
+    { "a.ts": calls("getAccount", 10_002) },
   );
-  const swaps = {
-    part: 1,
-    title: "Users are accounts",
-    swaps: [{ from: "getUser", to: "getAccount" }],
+  const { value } = await whileWriting(t, repo, async (call) => {
+    // In parts: all of it is too much for one stop.
+    for (let from = 1; from < 20_000; from += 4000) {
+      const some = { from, to: from + 3999 };
+      const files = [{ path: "a.ts", pieces: [{ piece: 1, before: some, after: some }] }];
+      taken(await call("add_stop", { part: 1, title: "Some", files }));
+    }
+    return taken(await call("add_stop", RENAME));
+  });
+  assert.match(value, /2 places swap these names and nothing else\. Nothing is left to place\./);
+});
+
+void test("a stop that no turn has room for is refused with what to do", async (t) => {
+  const repo = changeOf(
+    t,
+    { "a.ts": calls("getUser", 20_000) },
+    { "a.ts": calls("getAccount", 20_000) },
+  );
+  const { value } = await whileWriting(
+    t,
+    repo,
+    async (call) => await call("add_stop", stop("All of it", { "a.ts": [1] })),
+  );
+  refusedWith(value, /too much for one stop.*only some lines of a piece/);
+});
+
+void test("an edit in more places than a turn has room for gets further with each turn", async (t) => {
+  const folder = ["a", "b", "c"].map((letter) => letter.repeat(200)).join("/");
+  const all = (name: string): Files =>
+    Object.fromEntries(
+      Array.from({ length: 700 }, (_, index) => [
+        `${folder}/${String(index)}.ts`,
+        `${name}(${String(index)});\n`,
+      ]),
+    );
+  const repo = changeOf(t, all("getUser"), all("getAccount"));
+  const renames: Script = async function* ({ call }) {
+    while (!(await call("add_stop", RENAME)).refused);
+    yield says("done");
   };
-  const range = { from: 1, to: 2 * MAX_SAME_EDITS };
-  const pieces = [{ piece: 1, before: range, after: range }];
-  const most = { part: 1, title: "Most", files: [{ path: "a.ts", pieces }] };
-  const after = async (first: object): Promise<string[]> => {
-    const { value } = await whileWriting(t, repo, async (call) => [
-      taken(await call("add_stop", first)),
-      taken(await call("add_stop", swaps)),
-    ]);
-    return value;
-  };
-  const rest =
-    "Saved as add_stop-2. 2 places swap these names and nothing else. Nothing is left to place.";
-  assert.equal((await after(most))[1], rest);
-  assert.deepEqual(await after(swaps), [
-    "Saved as add_stop-1. 10000 places swap these names and nothing else. 2 more did not fit and " +
-      "are in no stop yet: give the same swaps again for them. Not placed yet: pieces 1.",
-    rest,
-  ]);
+  const { conversations, owner, started, records } = await walked(t, repo, [renames], {
+    ceilings: { chars: 450_000 },
+  });
+  let [outcome, turn, turns] = [outcomeOf(records), started.turn, 1];
+  while (outcome === "limit" && turns < 10) {
+    const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+    const more = await conversations.reply(owner, started.conversation, goOn);
+    const watched = watch(conversations, owner, more);
+    await watched.ended;
+    [outcome, turn, turns] = [outcomeOf(watched.records), more.turn, turns + 1];
+  }
+  assert.equal(outcome, "done");
+  assert.ok(turns > 1, "one turn had room for all of it");
+  const saved = conversations.read(owner, started.conversation).turns;
+  const { stops } = await laidOut(repo, saved);
+  await coversAll(repo, stops);
+  assert.ok(stops.every(({ kind }) => kind === "same"));
 });
 
 /** A timeline of `small`, with a place in both its stops. */

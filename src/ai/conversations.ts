@@ -28,6 +28,7 @@ import type {
   AiTurnState,
   AiView,
 } from "@purr/api-types";
+import { parseScope } from "@purr/scope";
 
 import { requireTreeOf, RevisionMissingError } from "../git.ts";
 import {
@@ -264,12 +265,16 @@ const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
   turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
 
+/** Whether `view` is of the whole change, which has a scope of its own too. */
+const isWhole = ({ scope }: AiView): boolean =>
+  scope === null || parseScope(scope)?.kind === "head";
+
 /** The sides a conversation reads, which began on `view`. */
 const sidesOf = (view: AiView, { dir, before, after }: RepoSides): RepoSides => ({
   dir,
   before,
   after,
-  isWhole: view.scope === null,
+  isWhole: isWhole(view),
 });
 
 /** The highest number that the id of a result in `turns` ends with; 0 without one. */
@@ -1218,7 +1223,7 @@ export const createAiConversations = (options: {
         const repo = sidesOf(view, context.repo);
         const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
         const opening = await beginFeature(
-          { ...context, repo, isPart: view.scope !== null, about: owner.about, follow, signal },
+          { ...context, repo, isPart: !isWhole(view), about: owner.about, follow, signal },
           question,
         );
         const { instructions, prompt, subject = given } = opening;
