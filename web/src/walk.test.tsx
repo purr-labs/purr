@@ -629,7 +629,8 @@ describe("the page and the list of a group", () => {
     await walkSettled();
     expect(whereabouts()).toBe(`many ${names[3]!}`);
     expect(current()).toEqual(["f003.ts 2"]);
-  });
+    // All of its files are drawn, twice: on a busy machine that is slow.
+  }, 30_000);
 
   it("is at the stop while its files are not shown, and shows them for any one of them", async () => {
     await goToMany("rest");

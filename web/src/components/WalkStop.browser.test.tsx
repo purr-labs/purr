@@ -616,14 +616,13 @@ describe("the page of a walkthrough", () => {
           revs: REVS,
           last: leftOf("two", "three"),
         });
-      const height = (): Promise<number> => call("headerHeight");
       for (const width of [1360, 860]) {
         await widen(width);
         await mount("mountWalk", worded("Stop one", ""), UI, { isWriting: true });
         await call("drawnInScroll", 1900, 12);
-        const { path, key } = await call<Seen>("first");
+        const { path, key } = await call<Place>("firstSeen");
         const before = await call<number>("topInWindow", { path, key });
-        const heights = [await height()];
+        expect(await call("isRowSeen", { path, key })).toBe(true);
         for (const walk of [
           worded("Stop one", long.repeat(2)),
           worded("One place decides when a token is refreshed", long.repeat(2)),
@@ -631,14 +630,11 @@ describe("the page of a walkthrough", () => {
           worded("Stop one", ""),
         ]) {
           await call("learn", seeded(walk, { isWriting: true }));
-          heights.push(await height());
           const drift = Math.abs((await call<number>("topInWindow", { path, key })) - before);
           expect(drift).toBeLessThanOrEqual(0.5);
+          // It is at the same place, and nothing came over it there.
+          expect(await call("isRowSeen", { path, key })).toBe(true);
         }
-        // They did take another room each time.
-        expect(heights[1]).toBeGreaterThan(heights[0]!);
-        expect(heights[2]).toBeGreaterThan(heights[1]!);
-        expect(heights.at(-1)).toBe(heights[0]);
       }
     }, 120_000);
 

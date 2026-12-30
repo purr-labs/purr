@@ -199,10 +199,6 @@ export const listed = (): { title: string; top: number }[] =>
 export const noticed = (): string | null =>
   document.querySelector<HTMLElement>("[data-walk-notice]")?.innerText ?? null;
 
-/** How much room what is over the code takes. */
-export const headerHeight = (): number =>
-  document.querySelector<HTMLElement>("[data-walk-header]")!.getBoundingClientRect().height;
-
 /** Goes to a file of `stop` on the path, the first unless another is asked for. */
 export const walkTo = async (stop: string, file = 0): Promise<void> => {
   const steps = walkViewNow()!.steps.filter((one) => one.stop.id === stop);
@@ -548,24 +544,42 @@ const isReached = (one: Element): boolean => {
   return hit !== null && one.contains(hit);
 };
 
-/** Whether the row of `place` can be seen, with nothing over it. */
-export const isRowSeen = (place: Place): boolean => {
-  const row = rowOf(place);
-  return row !== null && isReached(row.lastElementChild!);
+/** Whether `row` is what is seen at `heights`. A row of long lines is wider than the pane. */
+const isSeenAt = (row: HTMLElement, heights: readonly number[]): boolean => {
+  const { left, width } = pane().getBoundingClientRect();
+  return heights.every((y) => {
+    const hit = document.elementFromPoint(left + width / 2, y);
+    return hit !== null && row.contains(hit);
+  });
 };
 
-/** How many rows of code can be seen whole, with nothing over any part of them. */
-export const wholeRows = (): number =>
+/** Whether the middle of the row of `place` can be seen, with nothing over it. */
+export const isRowSeen = (place: Place): boolean => {
+  const row = rowOf(place);
+  if (row === null) return false;
+  const { top, height } = row.getBoundingClientRect();
+  return isSeenAt(row, [top + height / 2]);
+};
+
+const rowsSeen = (): HTMLElement[] =>
   [...pane().querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]")].filter(
     (row) => {
-      const { left, width, top, bottom } = row.getBoundingClientRect();
+      const { top, bottom } = row.getBoundingClientRect();
       // Under a header that ends within a pixel, a row is hit up to a pixel higher than it says.
-      return [top + 1, bottom - 2].every((y) => {
-        const hit = document.elementFromPoint(left + width / 2, y);
-        return hit !== null && row.contains(hit);
-      });
+      return isSeenAt(row, [top + 1, bottom - 2]);
     },
-  ).length;
+  );
+
+/** How many rows of code can be seen whole, with nothing over any part of them. */
+export const wholeRows = (): number => rowsSeen().length;
+
+/** The first line that can be seen whole: under the heads there are lines too. */
+export const firstSeen = (): Place => {
+  const row = rowsSeen()[0]!;
+  const path = row.closest<HTMLElement>("[data-section-path]")?.dataset.sectionPath ?? null;
+  const { rightKey, leftKey } = row.dataset;
+  return { path, key: (rightKey ?? leftKey)! };
+};
 
 /** How much of the height of the pane is code that can be seen, in pixels. */
 export const codeSeen = (): number => {
