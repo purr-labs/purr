@@ -24,7 +24,11 @@ export interface HunkBlock {
   depth: number;
   /** Null when it opens before the hunk's first row. */
   openRow: number | null;
-  /** The row count when it closes below the hunk; its last row shown when its closer is folded away. */
+  /**
+   * The row its slot is given up at: its closer's, or its last one shown when that is folded away.
+   * When the next row opens its next sibling it is that row, so the one takes over from the other.
+   * The row count when it closes below the hunk.
+   */
   closeRow: number;
   named: boolean;
 }
@@ -60,7 +64,7 @@ export interface PinnedRow {
 
 export interface PinChoice {
   rows: readonly PinnedRow[];
-  /** How far the last row is pushed up by the opener arriving under it, 0 to 20 px. */
+  /** How far the last row is pushed up by the opener or its own closer under it, 0 to 20 px. */
   push: number;
 }
 
@@ -161,33 +165,52 @@ const addDeleted = (paths: Path[], { lines }: DiffHunk, table: BlockTable): void
         return start.line >= first && close <= last;
       });
     const around = paths[from]!;
-    const added = new Map<number, Path>();
+    const blocks = new Map<number, HunkBlock>();
+    const blockOf = (block: number, depth: number): HunkBlock => {
+      let made = blocks.get(block);
+      if (!made) {
+        const { start, close, named } = table.blocks[block]!;
+        const openRow = from + start.line - first;
+        const closeRow = from + close - first;
+        made = { side: "LEFT", block, depth, openRow, closeRow, named: named === true };
+        blocks.set(block, made);
+      }
+      return made;
+    };
     for (let row = from; row < to; row++) {
       const line = first + row - from;
       let indexes = deletedAt(line);
       // The line can close a deleted block and open one that isn't, which leaves the first there.
       if (indexes.length === 0)
         indexes = deletedAt(line - 1).filter((index) => table.blocks[index]!.close >= line);
-      const innermost = indexes.at(-1);
-      if (innermost === undefined) continue;
-      let path = added.get(innermost);
-      if (!path) {
-        const deleted = indexes.map((block, at): HunkBlock => {
-          const { start, close, named } = table.blocks[block]!;
-          return {
-            side: "LEFT",
-            block,
-            depth: around.length + at,
-            openRow: from + start.line - first,
-            closeRow: from + close - first,
-            named: named === true,
-          };
-        });
-        path = [...around, ...deleted];
-        added.set(innermost, path);
-      }
-      paths[row] = path;
+      if (indexes.length === 0) continue;
+      paths[row] = [...around, ...indexes.map((block, at) => blockOf(block, around.length + at))];
     }
+  }
+};
+
+/**
+ * Lets a block keep its slot until the next one in the same parent takes it, when that opens on
+ * the row after its closer: `case` after `case`. Otherwise the levels left out would come back for
+ * one row. Rows `isBlank` says the side has no line in don't part the two. A block that something
+ * opening on its closer's own row has already replaced isn't in that row's path.
+ */
+const joinSiblings = (paths: Path[], isBlank: (row: number) => boolean): void => {
+  let before = -1;
+  for (let row = 0; row < paths.length; row++) {
+    if (isBlank(row)) continue;
+    const opening = paths[row]!.at(-1);
+    if (before >= 0 && opening?.openRow === row) {
+      const { depth } = opening;
+      const above = paths[before]!;
+      // At this one's depth, and yet not around it: it closed on that row.
+      const closing = above[depth];
+      if (closing) {
+        closing.closeRow = row;
+        if (row > before + 1) paths.fill(above.slice(0, depth + 1), before + 1, row);
+      }
+    }
+    before = row;
   }
 };
 
@@ -198,6 +221,7 @@ const build = (hunk: DiffHunk, { left, right }: HunkTables, side: Side | null): 
     const numbers = lines.map((line) => line.newNumber);
     paths = right ? sidePaths("RIGHT", right, numbers, newStart) : lines.map(() => NO_PATH);
     if (left) addDeleted(paths, hunk, left);
+    joinSiblings(paths, () => false);
   } else {
     const pairs = splitPairs(lines);
     const table = side === "LEFT" ? left : right;
@@ -207,6 +231,7 @@ const build = (hunk: DiffHunk, { left, right }: HunkTables, side: Side | null): 
     paths = table
       ? sidePaths(side, table, numbers, side === "LEFT" ? oldStart : newStart)
       : pairs.map(() => NO_PATH);
+    joinSiblings(paths, (row) => numbers[row] === null);
   }
   return {
     rowCount: paths.length,
@@ -276,8 +301,8 @@ export const pinnedRows = (
   let count = 0;
   for (let slot = most - 1; slot >= 0; slot--) {
     const y = offset + slot * ROW_HEIGHT;
-    if (y > end) continue;
-    const row = y < 0 ? -1 : y === end ? rowCount : tops.rowAt(y);
+    // Past the end are the blocks that close below the hunk: there only its end hides rows.
+    const row = y < 0 ? -1 : y >= end ? rowCount : tops.rowAt(y);
     path = row < 0 ? pins.hidden : pins.pathAtRow(Math.min(row, rowCount - 1));
     count = path.length;
     // At the very top of the row a block closes on, it is still pinned, unless one that opens
@@ -287,7 +312,7 @@ export const pinnedRows = (
       path = pins.pathAtRow(row - 1);
       count = path.length;
     }
-    const from = isTop || row < 0 ? row : row + 1;
+    const from = isTop || row < 0 || row === rowCount ? row : row + 1;
     while (count > slot && path[count - 1]!.closeRow < from) count--;
     if (count > slot) {
       // The last slot is every deeper block's too.
@@ -304,6 +329,10 @@ export const pinnedRows = (
   if (rows.length > fitting) rows.length = fitting;
 
   const bottom = offset + rows.length * ROW_HEIGHT;
+  // Its closer pushes the last row out, or that would be covered and then uncovered. Not when
+  // levels are left out: the next one out then takes the row's place.
+  const closerTop = tops.topOf(rows.at(-1)!.block.closeRow);
+  if (count <= most && closerTop < bottom) return { rows, push: bottom - closerTop };
   if (bottom <= 0 || bottom === end) return { rows, push: 0 };
   const row = tops.rowAt(bottom);
   const top = tops.topOf(row);
