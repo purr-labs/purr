@@ -450,7 +450,7 @@ describe("the page of a walkthrough", () => {
     const { parts } = STOPS;
     const others = parts[0]!.stops.filter(({ id }) => id !== "one");
     const walk = makeWalkthrough([{ ...parts[0]!, stops: others }], { revs: REVS, last: [aside] });
-    await mount("mountWalk", walk);
+    await mount("mountWalk", walk, { ...UI, panels: at(FIRST, "two") });
     await call("clickRow", "Put aside");
     expect(await call("clickRow", "second.ts")).toMatchObject({ path: SECOND });
     await call("clickRow", "Stop two");
@@ -605,6 +605,40 @@ describe("the page of a walkthrough", () => {
         expect(await call("topInWindow", { path, key })).toBeNull();
         await call("learn", seeded({ ...told, revs: pushed }, { revs: pushed }));
         expect(await call("topInWindow", { path, key })).toBe(before);
+      }
+    }, 120_000);
+
+    it("keeps the line that is read where it is when the words over the code change", async () => {
+      const long =
+        "A token that ran out was asked for by every request at once, and the last answer won. ";
+      const worded = (title: string, problem: string): Walkthrough =>
+        makeWalkthrough([{ ...walkPart("p", [walkStop("one", files("one"))]), title, problem }], {
+          revs: REVS,
+          last: leftOf("two", "three"),
+        });
+      const height = (): Promise<number> => call("headerHeight");
+      for (const width of [1360, 860]) {
+        await widen(width);
+        await mount("mountWalk", worded("Stop one", ""), UI, { isWriting: true });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        const heights = [await height()];
+        for (const walk of [
+          worded("Stop one", long.repeat(2)),
+          worded("One place decides when a token is refreshed", long.repeat(2)),
+          worded("One place decides when a token is refreshed", long),
+          worded("Stop one", ""),
+        ]) {
+          await call("learn", seeded(walk, { isWriting: true }));
+          heights.push(await height());
+          const drift = Math.abs((await call<number>("topInWindow", { path, key })) - before);
+          expect(drift).toBeLessThanOrEqual(0.5);
+        }
+        // They did take another room each time.
+        expect(heights[1]).toBeGreaterThan(heights[0]!);
+        expect(heights[2]).toBeGreaterThan(heights[1]!);
+        expect(heights.at(-1)).toBe(heights[0]);
       }
     }, 120_000);
 

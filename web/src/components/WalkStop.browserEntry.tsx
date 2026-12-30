@@ -199,6 +199,10 @@ export const listed = (): { title: string; top: number }[] =>
 export const noticed = (): string | null =>
   document.querySelector<HTMLElement>("[data-walk-notice]")?.innerText ?? null;
 
+/** How much room what is over the code takes. */
+export const headerHeight = (): number =>
+  document.querySelector<HTMLElement>("[data-walk-header]")!.getBoundingClientRect().height;
+
 /** Goes to a file of `stop` on the path, the first unless another is asked for. */
 export const walkTo = async (stop: string, file = 0): Promise<void> => {
   const steps = walkViewNow()!.steps.filter((one) => one.stop.id === stop);
