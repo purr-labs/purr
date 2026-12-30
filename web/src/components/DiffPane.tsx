@@ -4138,7 +4138,7 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride,
   showUnplaced = true,
   expandThreads = true,
-  loading,
+  loading = DEFAULT_DIFF_LOADING,
   children,
 }: {
   file: F;
@@ -4147,7 +4147,7 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride?: string;
   showUnplaced?: boolean;
   expandThreads?: boolean;
-  /** Shown for the rows in a stop whose lines are not known for them yet. */
+  /** Shown for the file, as rows or rendered, while a stop's lines are not known for it. */
   loading?: ReactNode;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
@@ -4257,12 +4257,12 @@ const PlacementsProvider = <F extends PlacementFile>({
                   </>
                 )}
                 <WalkStopContext.Provider value={at}>
-                  {typeof children !== "function" ? (
-                    children
-                  ) : part === null ? (
+                  {part === null && file.hunks !== undefined ? (
                     <ReplacedRows path={filePath}>{loading}</ReplacedRows>
+                  ) : typeof children === "function" ? (
+                    part !== null && children(part)
                   ) : (
-                    children(part)
+                    children
                   )}
                 </WalkStopContext.Provider>
               </SymbolMetaContext.Provider>

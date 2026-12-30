@@ -1,4 +1,5 @@
 import type {
+  BlobPayload,
   ChangedSinceReviewEntry,
   ChangedSymbol,
   CodeMove,
@@ -42,6 +43,7 @@ import {
   marksKey,
   movedSinceReviewKey,
   notesKey,
+  prBlobQuery,
   reviewKey,
   SNIPPET_CONTEXT,
 } from "../queries.ts";
@@ -728,6 +730,50 @@ const holdNext = (part: string): ((answer?: Response) => void) => {
   return held.resolve;
 };
 
+const DOC = "src/widget.md";
+
+/** One more file, of the first stop alone and so shown rendered, with the lines of `RUNS`. */
+const seedDoc = (): void => {
+  const more = makeFile(DOC, { additions: 14, deletions: 4 });
+  seedSession(queryClient, fixtureRef, { ...session, headFiles: [...session.headFiles, more] });
+  for (const ws of ["shown", "hidden"] as const) {
+    const rows = fileRows(RUNS, ws);
+    const changed = (type: "add" | "del"): [number, number][] =>
+      rows.flatMap((row) => {
+        const line = type === "add" ? row.newNumber : row.oldNumber;
+        return row.type === type && line !== null ? [[line, line]] : [];
+      });
+    const doc = walkFile(DOC, changed("add"), changed("del"));
+    const walk = makeWalkthrough([walkPart("p", [walkStop("one", [doc])])], { revs: REVS });
+    queryClient.setQueryData(walkKey(ws), walkPayload(walk));
+    queryClient.setQueryData(
+      diffKeyFor(DOC, ws),
+      diffOf(DOC, hunksAt(rows, 3), ws === "hidden" ? { whitespace: "hidden" } : {}),
+    );
+  }
+  for (const [rev, gone] of [
+    [REVS.left, "add"],
+    [REVS.right, "del"],
+  ] as const) {
+    const lines = fileRows(RUNS, "shown").flatMap(({ type, text }) =>
+      type === gone ? [] : [text],
+    );
+    const blob: BlobPayload = {
+      owner: "octo",
+      repo: "purr",
+      rev,
+      oid: `blob-${rev}`,
+      path: DOC,
+      content: lines.join("\n"),
+      lines,
+      totalLines: lines.length,
+      binary: false,
+      size: lines.join("\n").length,
+    };
+    queryClient.setQueryData(prBlobQuery(fixtureRef, "snap-1", DOC, rev).queryKey, blob);
+  }
+};
+
 describe("nothing is marked but what is shown now", () => {
   const OLDER = { ...REVS, right: "older-sha" };
 
@@ -754,7 +800,12 @@ describe("nothing is marked but what is shown now", () => {
   });
 
   const byR = (): void => act(() => toggleReviewed());
-  const byTick = (): void => void fireEvent.click(sectionTick(SHARED));
+  const byTick = (): void => {
+    fireEvent.click(sectionTick(SHARED));
+  };
+  const byDocTick = (): void => {
+    fireEvent.click(sectionTick(DOC));
+  };
 
   it.each([
     ["the walkthrough", "r", walkKey("shown"), byR],
@@ -820,6 +871,43 @@ describe("nothing is marked but what is shown now", () => {
       mark();
       await settled();
       expect(covered()).toEqual(linesOf("one", "shown"));
+    },
+  );
+
+  it.each([
+    ["r", byR],
+    ["the tick", byDocTick],
+  ] as const)(
+    "marks nothing by %s in a rendered file whose diff was refused and is read again",
+    async (_, mark) => {
+      seedDoc();
+      const key = diffKeyFor(DOC, "shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", {
+        hideWhitespace: true,
+        markdownDiffMode: "rendered",
+        path: DOC,
+        panels: stopPanel("one", DOC),
+      });
+      const rendered = (): Element | null => section(DOC).querySelector(".md-diff-table");
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      const refuse = holdNext("/diff?");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      const retry = await within(section(DOC)).findByRole("button", { name: "Retry" });
+      holdNext("/diff?");
+      fireEvent.click(retry);
+      await settled();
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      mark();
+      await waitFor(() => expect(asked).toHaveLength(1));
+      expect(asked[0]).toMatchObject({ mode: "shown" });
     },
   );
 
