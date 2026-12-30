@@ -474,8 +474,12 @@ describe("where a place leads", () => {
     // The stop on the page has one of these lines.
     await click(/both/);
     expect(whereabouts()).toBe("one src/a.ts");
+    expect(await markedBy(world)).toEqual(["src/a.ts RIGHT 4-5"]);
+    cleanup();
+    const again = await start(walk);
     await click(/counts/);
     expect(whereabouts()).toBe("three src/a.ts");
+    expect(await markedBy(again)).toEqual(["src/a.ts RIGHT 36-38"]);
   });
 
   it("is beside the page for a line of a file that changed without lines, then the file", async () => {
