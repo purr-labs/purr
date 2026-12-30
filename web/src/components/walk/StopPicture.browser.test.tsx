@@ -403,8 +403,11 @@ describe("where the reader is", () => {
       .poll(async () => (await now()).here?.words, { timeout: 10_000 })
       .toContain("later lines");
     // Where a click leads counts from then on, not what was on screen before it.
+    // The page is read once it is at rest, which is after the lines are there.
     await call("clickMarks", "places", "one", [[`${QUEUE}:10`]]);
-    expect((await now()).here?.words).toContain("first lines");
+    await expect
+      .poll(async () => (await now()).here?.words, { timeout: 10_000 })
+      .toContain("first lines");
   });
 });
 
