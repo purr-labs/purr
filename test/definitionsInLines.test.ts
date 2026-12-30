@@ -210,10 +210,17 @@ void test("a click where the resolver could not answer is asked again", async ()
   const byName = await findDefinitions(at, deps);
   assert.equal(byName.candidates[0]?.line, 4);
   assert.equal(byName.transient, true);
-  const unread = await findDefinitions(at, {
-    ...deps,
+});
+
+void test("a click in a file that could not be read is asked again", async () => {
+  const { deps } = depsOver(FILES, {
+    resolveFor: async () => null,
     fileText: () => Promise.reject(new Error("git cat-file")),
   });
+  const unread = await findDefinitions(
+    { commit: "c", path: "src/run.ts", line: 9, column: 2 },
+    deps,
+  );
   assert.deepEqual(unread, { name: "", candidates: [], complete: false, transient: true });
 });
 
