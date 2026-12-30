@@ -7,7 +7,7 @@ import { freshWalk } from "./lib/walkState.ts";
 import { isArea } from "./queries/keys.ts";
 import { walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
-import { useUi, type UiState } from "./store.ts";
+import { setFileFilterQuery, useUi, type UiState } from "./store.ts";
 import { NOBODY } from "./test/aiFixtures.ts";
 import { walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import { walkSettled, whereabouts } from "./test/walkWorld.tsx";
@@ -323,6 +323,76 @@ describe("while it is written", () => {
     await world.brings({ parts: AFTER_ONE.parts, last: [] });
     await world.ends("done");
     expect(endPage()).toContain("Stop one");
+  });
+});
+
+describe("what comes next while more is written", () => {
+  /** At stop two, with stop one put off. */
+  const atTwo = async (): Promise<WritingWorld> => {
+    const world = await start(AFTER_ONE, AFTER_TWO);
+    await press("Go to stop 1");
+    await press("Skip for now");
+    expect(whereabouts()).toBe("two src/b.ts");
+    const bar = document.querySelector("[data-guide-bar]")!.textContent;
+    expect(bar).toContain("Next: the stop that is being written");
+    return world;
+  };
+
+  it.each([
+    ["r", markHere],
+    ["skipping", () => press("Skip for now")],
+  ])("is what the guide says, by %s, and what was skipped once all is written", async (_, go) => {
+    const world = await atTwo();
+    await go();
+    expect(whereabouts()).toBe("two src/b.ts");
+    expect(endPage()).toContain("You are through what is written so far");
+    await world.brings({ parts: AFTER_TWO.parts, last: [] });
+    await world.ends("done");
+    expect(endPage()).toContain("Stop one");
+    await press(/^Go on/);
+    expect(whereabouts()).toBe("one src/a.ts");
+  });
+});
+
+describe("a first stop that cannot be gone to", () => {
+  it("is not left for while the filter hides it, which can be cleared", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    act(() => setFileFilterQuery("a.ts"));
+    await world.brings({ parts: [walkPart("n", [THREE])], last: [] });
+    const words = "Stop 1 of the new walkthrough is ready, but your filter hides all of it";
+    expect(notice()).toContain(words);
+    expect(side()).toContain("Your filter hides all of it.");
+    expect(has("Go to stop 1")).toBe(false);
+    expect(has("Show the new one")).toBe(false);
+    fireEvent.click(
+      within(screen.getByLabelText("Your walkthrough")).getByRole("button", {
+        name: "Show all files",
+      }),
+    );
+    await walkSettled();
+    expect(useUi.getState().filter.query).toBe("");
+    expect(whereabouts()).toBe("one src/a.ts");
+    await press("Go to stop 1");
+    expect(whereabouts()).toBe("three src/c.ts");
+  });
+
+  it("is not called ready while this view shows no line of it", async () => {
+    const world = await startWritten();
+    await pick("Write a new one");
+    // As of one whose first stop is only whitespace, which is hidden.
+    await world.brings({ parts: [], last: [] });
+    expect(notice()).toBeNull();
+    expect(has("Show the new one")).toBe(false);
+    expect(side()).toContain("is writing a new walkthrough");
+    await world.ends("done");
+    expect(notice()).toBeNull();
+    expect(side()).toContain(
+      "The new walkthrough is written, but this view shows none of its lines",
+    );
+    expect(whereabouts()).toBe("one src/a.ts");
+    await world.becomes({ parts: [walkPart("n", [THREE])], last: [] });
+    expect(notice()).toContain("The new walkthrough is ready");
   });
 });
 

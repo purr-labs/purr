@@ -13,7 +13,7 @@ import { pushDismissible } from "../../lib/dismissStack.ts";
 import { showInList } from "../../lib/showInList.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import { nameIn, type WalkStep } from "../../lib/walkPath.ts";
+import { nameIn, stepsOf, type WalkStep } from "../../lib/walkPath.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -614,7 +614,7 @@ export const WalkSidebar = ({
           );
         })}
         <Stops {...list} steps={view.steps.filter(({ part }) => part === null)} at={at} />
-        {view.steps.length === 0 && <EmptyState compact title="No file matches the filter" />}
+        {view.steps.length === 0 && <EmptyState compact title={noStops(view)} />}
         {hidden > 0 && (
           <div className={noteClass} data-walk-hidden="">
             <span>{hiddenText(hidden, hiddenLeft)}</span>
@@ -639,6 +639,14 @@ export const WalkSidebar = ({
       </div>
     </>
   );
+};
+
+/** Why the list is empty. */
+const noStops = ({ walk }: WalkView): string => {
+  if (stepsOf(walk, () => true).length > 0) return "No file matches the filter";
+  return walk.isWriting === true
+    ? "The first stop is being written"
+    : "This view shows none of its lines";
 };
 
 /** What the filter hides, and that none of it, or how much, was reviewed. */

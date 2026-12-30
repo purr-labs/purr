@@ -50,8 +50,8 @@ import { subscribeReviewModels } from "./lib/reviewModels.ts";
 import {
   filesProgress,
   guideOf,
-  nextStep,
   nameIn,
+  onwardFrom,
   ownerOf,
   stepsOf,
   stopsOf,
@@ -768,29 +768,36 @@ const passedIn = (view: WalkView, { passed }: WalkState, at: string | null): rea
     : [...passed, step.id];
 };
 
-/** To the next open step, or one that was passed over; to the end once there is none. */
+/** To where the path leads from `at` (`onwardFrom`). */
 const goOnFrom = (view: WalkView, at: string | null, skipped: readonly string[]): void => {
   const { state } = walkSpotNow(view);
   const passed = passedIn(view, state, at);
   if (passed !== state.passed) patch(view, { passed });
-  const next = nextStep(
+  const next = onwardFrom(
+    view.walk,
     view.steps,
     at,
     (step) => step.id === at || isOver(view, { passed }, step),
     new Set(skipped),
   );
-  if (next !== null) goToStep(next.id);
+  // The end is also where the next stop is waited for.
+  if (typeof next === "object") goToStep(next.id);
   else goToEnd(view);
 };
 
 /**
- * What is open for a reader at the end: a stop written since they came there, or one that opened
- * again. What they skipped comes after all that is still being written.
+ * What is open for a reader at the end: a stop written since they came there, one that opened again,
+ * or, once all is written, one they skipped.
  */
 export const openAtEnd = (view: WalkView, state: WalkState): WalkStep | null => {
-  const isSkipped = new Set(state.skipped);
-  const next = nextStep(view.steps, state.path, (step) => isOver(view, state, step), isSkipped);
-  return view.walk.isWriting === true && next !== null && isSkipped.has(next.id) ? null : next;
+  const next = onwardFrom(
+    view.walk,
+    view.steps,
+    state.path,
+    (step) => isOver(view, state, step),
+    new Set(state.skipped),
+  );
+  return typeof next === "object" ? next : null;
 };
 
 /** From the end, to what is open. */

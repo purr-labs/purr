@@ -159,6 +159,25 @@ export const nameIn = (walk: Walkthrough, path: string): string => {
   return names.get(path) ?? baseName(path);
 };
 
+/** Where the path leads from a step: to another one, to what is still to be written, or to the end. */
+export type Onward = WalkStep | "wait" | "end";
+
+/**
+ * The one answer to what comes next, for the words of the guide, for whoever goes on, and for the end
+ * page. While more is written, `skipped` work is not offered again: what comes then is new.
+ */
+export const onwardFrom = (
+  { isWriting }: Pick<Walkthrough, "isWriting">,
+  steps: readonly WalkStep[],
+  at: string | null,
+  isDone: (step: WalkStep) => boolean,
+  skipped: ReadonlySet<string>,
+): Onward => {
+  const next = nextStep(steps, at, isDone, skipped);
+  if (isWriting === true && (next === null || skipped.has(next.id))) return "wait";
+  return next ?? "end";
+};
+
 const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
   if (path !== null) return `Mark ${nameIn(walk, path)} reviewed`;
   // A filter hides files, so the number of all places would be more than is marked.
@@ -198,17 +217,16 @@ export const guideOf = (
   skipped: ReadonlySet<string>,
 ): WalkGuide => {
   const index = steps.findIndex(({ id }) => id === at.id);
-  const next = nextStep(steps, at.id, (step) => step.id === at.id || isDone(step), skipped);
-  const isWriting = walk.isWriting === true;
-  let leads: string | null = isWriting ? "Next: the stop that is being written" : null;
-  if (next !== null && !(isWriting && skipped.has(next.id))) {
+  const next = onwardFrom(walk, steps, at.id, (step) => step.id === at.id || isDone(step), skipped);
+  let leads: string | null = next === "wait" ? "Next: the stop that is being written" : null;
+  if (typeof next === "object") {
     const name = nameFrom(next, at, walk);
     if (skipped.has(next.id)) leads = `Next: ${name}, which you skipped`;
     else if (steps.indexOf(next) < index) leads = `Next: back to ${name}`;
     else leads = `Next: ${name}`;
   }
   return {
-    position: `${String(index + 1)} of ${String(steps.length)}${isWriting ? " so far" : ""}`,
+    position: `${String(index + 1)} of ${String(steps.length)}${walk.isWriting === true ? " so far" : ""}`,
     mark: isDone(at) ? null : markText(at, walk),
     next: leads,
   };
