@@ -278,6 +278,11 @@ void test("two long paths are cut so that they can be told apart", () => {
       "packages/account-modern-service/src/components/AccountSettings.ts",
       "…legacy-…/…/Accou…ettings.ts to …modern-…/…/Accou…ettings.ts",
     ],
+    [
+      "packages/account-🐱-service/src/components/AccountSettings.ts",
+      "packages/account-🐶-service/src/components/AccountSettings.ts",
+      "…🐱-serv…/…/Accou…ettings.ts to …🐶-serv…/…/Accou…ettings.ts",
+    ],
     [`${base}/a.ts`, "b.ts", null],
     [`${base}/a.ts`, `${base}-2/a.ts`, null],
     [`src/${base}-one-${base}.ts`, `src/${base}-two-${base}.ts`, null],

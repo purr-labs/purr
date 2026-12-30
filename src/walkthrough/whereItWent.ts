@@ -112,7 +112,7 @@ interface Parting {
 /** `name`, one of two that part after so many letters, in at most `most` of them. */
 const shortName = (name: string, letters: number, most: number): string => {
   if (name.length <= most || letters === 0) return cutOff(name, most);
-  return cutOff(`…${name.slice(letters).replace(/^[\uDC00-\uDFFF]/, "")}`, most);
+  return cutOff(`…${name.slice(letters)}`, most);
 };
 
 /** `path` in at most `most` letters: the name that tells it from the other one, and its last. */
@@ -139,7 +139,10 @@ const partOf = (one: ArrayLike<string>, other: ArrayLike<string>): number => {
 const shortPair = (one: string, other: string, most: number): [string, string] => {
   const [names, others] = [one.split("/"), other.split("/")];
   const name = partOf(names, others);
-  const parting = { name, letters: partOf(names[name] ?? "", others[name] ?? "") };
+  const mine = names[name] ?? "";
+  const alike = mine.slice(0, partOf(mine, others[name] ?? ""));
+  // Two letters of two units each can part at the second.
+  const parting = { name, letters: alike.replace(/[\uD800-\uDBFF]$/, "").length };
   return [shortPath(one, parting, most), shortPath(other, parting, most)];
 };
 
