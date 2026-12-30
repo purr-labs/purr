@@ -1,0 +1,80 @@
+# TEMPORARY: measures the runners' noise for the perf gate. Removed before merge.
+name: Perf calibration
+on:
+  push:
+    branches: [perf/ci-gate]
+permissions:
+  contents: read
+concurrency:
+  group: perf-calibrate
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  sample:
+    name: ${{ matrix.group.name }} (${{ matrix.rep }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        rep: [1, 2]
+        group:
+          - { name: scroll-a, only: "single-full-scroll,markdown-scroll,find-scroll,hover-scroll" }
+          - { name: scroll-b, only: "folder-full-scroll,artifacts-large-markdown,hold-next" }
+          - {
+              name: switch,
+              only: "context-switch,prefetch-full,time-to-colour,artifacts-initial-load",
+            }
+          - {
+              name: step,
+              only: "artifacts-commit-stepping,artifacts-commit-stepping-control,request-focus",
+            }
+          - {
+              name: exact-a,
+              only: "folder-unmeasured-scroll,single-unmeasured-scroll,folder-estimate,single-estimate,folder-gate-above",
+            }
+          - {
+              name: exact-b,
+              only: "memory-tabs,artifacts-inspector-drift,search-dock-drift,conversation-drift",
+            }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+      - id: grammars-cache
+        uses: actions/cache@v6
+        with:
+          path: grammars/dist
+          key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
+      - if: steps.grammars-cache.outputs.cache-hit != 'true'
+        run: bun run build:grammars
+      - run: bun run build:web:perf
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'; google-chrome --version
+      - run: bun perf/perf.mjs sample --runs 5 --only "$ONLY"
+        env:
+          ONLY: ${{ matrix.group.only }}
+  server:
+    name: server budgets (${{ matrix.rep }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+      - id: grammars-cache
+        uses: actions/cache@v6
+        with:
+          path: grammars/dist
+          key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
+      - if: steps.grammars-cache.outputs.cache-hit != 'true'
+        run: bun run build:grammars
+      - run: bun run test:perf

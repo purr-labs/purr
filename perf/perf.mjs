@@ -189,6 +189,70 @@ export const measure = async ({ root, runs, only, budgets }) => {
   return samples;
 };
 
+/** The scenarios `--only a,b` names, in the order they are listed; all of them without it. */
+export const scenariosNamed = (only) => {
+  if (only === undefined) return SCENARIOS;
+  const names = only.split(",");
+  for (const name of names) {
+    if (!SCENARIOS.some((scenario) => scenario.name === name)) {
+      throw new Error(
+        `unknown scenario: ${name} (scenarios: ${SCENARIOS.map((scenario) => scenario.name).join(", ")})`,
+      );
+    }
+  }
+  return SCENARIOS.filter((scenario) => names.includes(scenario.name));
+};
+
+/**
+ * Measures two built checkouts side by side on one machine: each has a server
+ * of its own, and their runs alternate (base first, then head first), so what
+ * the machine does meanwhile falls on both. Every run is kept, in order. A run
+ * that throws is kept as `{ error }` and does not stop the others: whoever
+ * judges the samples must count it as a failure.
+ */
+export const samplePair = async ({ head, base, runs, only }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-pair-"));
+  const sides = [];
+  let chrome;
+  const samples = {};
+  try {
+    for (const [side, root] of [
+      ["base", base],
+      ["head", head],
+    ]) {
+      const port = await getFreePort();
+      const server = await bootFixture({ root, port, dir: path.join(dir, side) });
+      sides.push({ side, root, server });
+    }
+    chrome = await ChromeClient.launch(path.join(dir, "chrome"), {
+      extraArgs: ["--enable-precise-memory-info"],
+    });
+    for (const scenario of scenariosNamed(only)) {
+      const kept = { base: [], head: [] };
+      const started = Date.now();
+      for (let run = 0; run < runs; run++) {
+        for (const { side, root, server } of run % 2 === 0 ? sides : sides.toReversed()) {
+          try {
+            const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
+            delete metrics.heapProfile;
+            kept[side].push(metrics);
+          } catch (error) {
+            console.error(`perf: ${scenario.name} (${side}) threw: ${error.message}`);
+            kept[side].push({ error: error.message });
+          }
+        }
+      }
+      samples[scenario.name] = { ...kept, seconds: (Date.now() - started) / 1000 };
+      console.error(`perf: ${scenario.name} ${runs} pairs, ${samples[scenario.name].seconds}s`);
+    }
+  } finally {
+    await chrome?.close();
+    for (const { server } of sides) await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return samples;
+};
+
 const medians = (samples) =>
   Object.fromEntries(
     Object.entries(samples).map(([scenario, metrics]) => [
@@ -407,6 +471,12 @@ const main = async () => {
   const runs = Number(arg("--runs", "5"));
   const only = arg("--only", undefined);
   const heapScenario = arg("--heap", undefined);
+  if (command === "sample") {
+    await takeMachineLock();
+    const samples = await samplePair({ head: ROOT, base: arg("--against", ROOT), runs, only });
+    console.log(`PERF-SAMPLES ${JSON.stringify(samples)}`);
+    return;
+  }
   for (const name of [only, heapScenario]) {
     if (name !== undefined && !SCENARIOS.some((scenario) => scenario.name === name)) {
       throw new Error(
