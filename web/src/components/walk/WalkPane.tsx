@@ -293,15 +293,10 @@ const linkRecipe = cva({
   },
 });
 
-/** Whether `at` is what the rows of a file begin with: nothing that changed is before it. */
-const isFirst = (hunks: readonly DiffHunk[], at: WalkPlace): boolean => {
-  for (const { lines } of hunks) {
-    for (const line of lines) {
-      if (isAt(line, at)) return true;
-      if (line.type !== "context") return false;
-    }
-  }
-  return false;
+/** Whether `at` is what the rows of a file begin with: any row before it can put it out of sight. */
+const isFirst = ([first]: readonly DiffHunk[], at: WalkPlace): boolean => {
+  const line = first?.elsewhere === undefined ? first?.lines[0] : undefined;
+  return line !== undefined && isAt(line, at);
 };
 
 const isAt = (

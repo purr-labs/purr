@@ -278,14 +278,19 @@ describe("the page of a walkthrough", () => {
       ),
       walkFile("src/a.test.ts", [[4, 5]], [], lookAt("src/a.test.ts", 4, 5)),
       walkFile("src/b.ts", [[4, 4]], [[4, 4]], lookAt("src/b.ts", 4, 4)),
+      walkFile("bun.lock", [[1, 1]], [], lookAt("bun.lock", 1, 1)),
     ]);
     await start(makeWalkthrough([walkPart("p", [stop])], { revs: WALK_REVS }));
     const links = (): string[] =>
       within(page())
         .queryAllByRole("button", { name: /^Go to the main lines/ })
         .map((one) => one.getAttribute("aria-label")!);
-    // The second begins with its main lines; the third has a removed line before them.
-    expect(links()).toEqual(["Go to the main lines, 16", "Go to the main lines, 4"]);
+    // Only the last has them as its first rows; the second has nothing but context before them.
+    expect(links()).toEqual([
+      "Go to the main lines, 16",
+      "Go to the main lines, 4",
+      "Go to the main lines, 4",
+    ]);
   });
 
   it("shows one place of the same edit, how many there are, and the others when asked", async () => {
