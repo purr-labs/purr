@@ -8,7 +8,12 @@ import { cellLocationOf } from "../lib/cellLocation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { createPrefetchQueue } from "../lib/prefetch.ts";
 import { useUi } from "../store.ts";
-import { blockStartOf, useDefinitionsBlock, type DefinitionsBlock } from "../queries/definition.ts";
+import {
+  blockStartOf,
+  useDefinitionsBlock,
+  useIsCodeLoading,
+  type DefinitionsBlock,
+} from "../queries/definition.ts";
 
 /** How long rows may keep arriving before the pane is looked at. */
 const LOOK_DELAY_MS = 100;
@@ -68,6 +73,7 @@ export const DefinitionsInView = ({
 }): ReactNode => {
   const owner = useId();
   const blockFor = useDefinitionsBlock();
+  const isCodeLoading = useIsCodeLoading();
   const scope = useUi((state) => state.scope);
   // The pane's element can mount after this, or be swapped.
   const [pane, setPane] = useState<HTMLElement | null>(null);
@@ -102,6 +108,10 @@ export const DefinitionsInView = ({
         waitForStill();
         return;
       }
+      if (isCodeLoading()) {
+        lookSoon();
+        return;
+      }
       const blocks = new Map<string, DefinitionsBlock>();
       for (const cell of cellsInView(pane)) {
         const at = cellLocationOf(cell);
@@ -130,7 +140,7 @@ export const DefinitionsInView = ({
       pane.removeEventListener("scroll", onScroll, true);
       queue.release(owner);
     };
-  }, [pane, blockFor, scope, owner]);
+  }, [pane, blockFor, isCodeLoading, scope, owner]);
 
   return null;
 };

@@ -18,6 +18,7 @@ import {
   definitionsKey,
   repoDefinitionKey,
   repoDefinitionsKey,
+  keyArea,
   repoParentParam,
   type DefinitionParams,
   type DefinitionsParams,
@@ -272,6 +273,23 @@ export interface DefinitionsBlock {
   /** Settles with the request, or once `signal` aborts: it is then cancelled unless wanted elsewhere. */
   fetch: (signal: AbortSignal) => Promise<void>;
 }
+
+const SHOWN_CODE_AREAS: readonly unknown[] = ["diff", "blob", "highlight", "symbols"];
+
+/**
+ * Whether code a reader waits for, its colour or its marks are on their way:
+ * definitions looked up meanwhile would take the server's time from them.
+ */
+export const useIsCodeLoading = (): (() => boolean) => {
+  const queryClient = useQueryClient();
+  return useCallback(
+    () =>
+      queryClient.isFetching({
+        predicate: ({ queryKey }) => SHOWN_CODE_AREAS.includes(keyArea(queryKey)),
+      }) > 0,
+    [queryClient],
+  );
+};
 
 /** Fetches the definitions of a block of lines, which `useDefinition` starts from, before any is shown. */
 export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlock | null) => {

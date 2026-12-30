@@ -1259,6 +1259,16 @@ void test("GET .../definition resolves same-file and cross-file candidates throu
   const opened = await fetch(`${prUrl}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
 
+  // What nobody has asked for yet is read by workers of the server's own, whoever
+  // made the service it was given: that one stays free for what a reader opens.
+  const ahead = await fetch(
+    `${prUrl}/definitions?rev=${headOid}&side=RIGHT&path=src%2Fapp.ts&from=1&to=6`,
+  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the route's payload, as the client reads it
+  const { answers } = (await ahead.json()) as DefinitionsPayload;
+  assert.ok(answers.some(({ definition }) => definition.name === "helper"));
+  assert.equal(resolveCalls.length, 0);
+
   // 1. `helper()` usage on line 5 of src/app.ts is a proven same-file `module` binding.
   const res = await fetch(
     `${prUrl}/definition?rev=head&side=RIGHT&path=src%2Fapp.ts&line=5&column=9`,

@@ -2230,6 +2230,21 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
     });
 
+    it.each(["diff", "highlight", "symbols"])(
+      "waits for what the reader waits for: the %s on its way",
+      async (area) => {
+        const shown = Promise.withResolvers<null>();
+        const queryKey = area === "highlight" ? ["global", area, "p"] : ["pr", "p", area, "s"];
+        void queryClient.fetchQuery({ queryKey, queryFn: () => shown.promise });
+        show();
+        await settle(1000);
+        expect(blocks()).toEqual([]);
+        shown.resolve(null);
+        await settle();
+        expect(blocks()).toEqual(["RIGHT 1-100"]);
+      },
+    );
+
     it("asks nothing while scrolling, then for where the reader stopped", async () => {
       show();
       await settle();
