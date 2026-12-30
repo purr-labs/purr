@@ -4189,6 +4189,17 @@ const PlacementsProvider = <F extends PlacementFile>({
     isOtherScope: scopeOverride !== undefined,
     panelId: useContext(PanelIdContext),
   });
+  // The rows come back in the place of what stood for them, which may be of another height.
+  // `RowModelHold` went with the rows, so it takes these for the first there are.
+  const reader = useContext(ReaderPlaceContext);
+  const rowsAre = useRef<"none" | "shown" | "replaced">("none");
+  const hasRows = part !== null;
+  useLayoutEffect(() => {
+    if (hasRows) {
+      if (rowsAre.current === "replaced") reader?.rowsChanged();
+      rowsAre.current = "shown";
+    } else if (rowsAre.current === "shown") rowsAre.current = "replaced";
+  }, [hasRows, reader]);
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
   const landing = useThreadLandingRequest(

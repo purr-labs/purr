@@ -66,7 +66,12 @@ const RUNS = Array.from({ length: 12 }, () => STRETCH).flat();
 
 /** Every fifth line is too long for the pane. */
 const rows: DiffLine[] = fileRows(RUNS.map(([run]) => run)).map((row, index) =>
-  index % 5 === 0 ? { ...row, text: `${row.text} // ${"and so on ".repeat(30)}` } : row,
+  index % 5 === 0
+    ? {
+        ...row,
+        text: `${row.text} // ${"and so on, unquestionablyAndWithoutException ".repeat(7)}`,
+      }
+    : row,
 );
 
 /** The lines of `path` that are of `stop`. */
@@ -115,15 +120,22 @@ interface Known {
   open?: ChangedSinceReviewEntry[];
   /** More of the walkthrough is being written. */
   isWriting?: boolean;
+  /** The versions the change is at, which a push moves before the walkthrough follows. */
+  revs?: { left: string; right: string };
 }
 
 /** What the page knows of a change with `walk`. */
-const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unknown => {
+const seeded = (
+  walk = STOPS,
+  { open = [], isWriting = false, revs = REVS }: Known = {},
+): unknown => {
   const client = new QueryClient();
   const base = makeSession();
   const session = makeSession({
     summary: { ...base.summary, changedSinceReview: open },
     snapshotId: "snap-1",
+    base: revs.left,
+    head: revs.right,
     headFiles: FILES.map((path) =>
       makeFile(path, {
         additions: 240,
@@ -139,8 +151,8 @@ const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unk
   client.setQueryData(notesKey(fixtureRef, "snap-1"), emptyNotes);
   client.setQueryData(marksKey(fixtureRef, "snap-1", "head", "shown"), {
     ...emptyMarks,
-    base: REVS.left,
-    head: REVS.right,
+    base: revs.left,
+    head: revs.right,
   });
   // As the one the server picks, and by its name for a reader who is in it.
   for (const of of [null, walk.id]) {
@@ -163,10 +175,10 @@ const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unk
   }
   for (const path of FILES) {
     for (const context of [3, 12, FULL_CONTEXT]) {
-      client.setQueryData(
-        diffKey(fixtureRef, "snap-1", "head", path, context, false),
-        diffOf(path, hunksAt(rows, context)),
-      );
+      client.setQueryData(diffKey(fixtureRef, "snap-1", "head", path, context, false), {
+        ...diffOf(path, hunksAt(rows, context)),
+        revs,
+      });
     }
   }
   return dehydrate(client);
@@ -574,6 +586,24 @@ describe("the page of a walkthrough", () => {
           if (walk.push === null) expect(said).toBeNull();
           else expect(said).toContain("9 lines are new");
         }
+      }
+    }, 120_000);
+
+    it("keeps the line that is read where it is while a push is followed", async () => {
+      const parts = [begun("one", "two")];
+      const pushed = { left: "base-sha", right: "pushed-sha" };
+      const told = makeWalkthrough(parts, { revs: REVS });
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount("mountWalk", told, { ...UI, wrap: true });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        // The rows of the new version are there before it is known which are the stop's.
+        await call("learn", seeded(told, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBeNull();
+        await call("learn", seeded({ ...told, revs: pushed }, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBe(before);
       }
     }, 120_000);
 
