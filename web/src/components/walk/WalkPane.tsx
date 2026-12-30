@@ -359,8 +359,8 @@ const isAt = (
 };
 
 /** Beside a file's name, which goes first where the page is narrow. */
-const wideClass = css({ "@media (max-width: 1200px)": { display: "none" } });
-const narrowClass = css({ "@media (min-width: 1200.02px)": { display: "none" } });
+const wideClass = css({ "@container stop-files (max-width: 940px)": { display: "none" } });
+const narrowClass = css({ "@container stop-files (min-width: 940.02px)": { display: "none" } });
 
 /** The way to the main lines, where the file does not begin with them. */
 export const MainLines = ({ path }: { path: string }): ReactNode => {

@@ -184,9 +184,15 @@ const UI: Partial<UiState> = {
 let page: StopPage;
 const call = <T,>(name: string, ...args: unknown[]): Promise<T> => page.call<T>(name, ...args);
 
-const mount = async (name = "mount", walk = STOPS, ui = UI, known: Known = {}): Promise<void> => {
+const mount = async (
+  name = "mount",
+  walk = STOPS,
+  ui = UI,
+  known: Known = {},
+  panel?: number,
+): Promise<void> => {
   await page.load();
-  await call(name, seeded(walk, known), ui);
+  await call(name, seeded(walk, known), ui, panel);
 };
 
 beforeAll(async () => {
@@ -331,15 +337,16 @@ describe("the page of a walkthrough", () => {
   );
 
   it.each([
-    [860, true],
-    [1360, false],
+    [860, undefined, true],
+    [1360, 380, true],
+    [1360, undefined, false],
   ])(
-    "has all the words of a tick that closes more, at %i px, also when it is folded",
-    async (width, isUnder) => {
+    "has all the words of a tick that closes more, at %i px with %s for the panel, also folded",
+    async (width, panel, isUnder) => {
       await widen(width);
       const mode = walkStop("one", [walkFile(LONG, [], [], { isLineless: true })]);
       const walk = makeWalkthrough([walkPart("p", [mode])], { revs: REVS });
-      await mount("mountWalk", walk, AT_LONG, { open: [openIn(LONG)] });
+      await mount("mountWalk", walk, AT_LONG, { open: [openIn(LONG)] }, panel);
       for (const isFolded of [false, true]) {
         if (isFolded) await call("foldFirst");
         const { name, tick, head, under } = await call<HeadParts>("headParts");

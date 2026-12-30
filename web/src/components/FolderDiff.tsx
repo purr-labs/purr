@@ -216,15 +216,17 @@ const stopPathClass = css({
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
-// Where the page is narrow, what a stop says beside the name of a file has a line of its own under
-// it, and so has the tick that says more. What sticks below the head goes by the same height.
+// Where the pane is narrow, however wide the window is, what a stop says beside the name of a file
+// has a line of its own under it, and so has the tick that says more. What sticks below the head
+// goes by the same height.
+const filesClass = css({ containerType: "inline-size", containerName: "[stop-files]" });
 const linesRecipe = cva({
   base: {},
   variants: {
     lines: {
       1: {},
-      2: { "@media (max-width: 1200px)": { "--file-section-head-h": "[62px]" } },
-      3: { "@media (max-width: 1200px)": { "--file-section-head-h": "[87px]" } },
+      2: { "@container stop-files (max-width: 940px)": { "--file-section-head-h": "[62px]" } },
+      3: { "@container stop-files (max-width: 940px)": { "--file-section-head-h": "[87px]" } },
     },
   },
 });
@@ -235,7 +237,7 @@ const headRecipe = cva({
   variants: {
     isWithWords: {
       true: {
-        "@media (max-width: 1200px)": {
+        "@container stop-files (max-width: 940px)": {
           flexWrap: "wrap",
           alignContent: "space-between",
           "& > [data-said]": {
@@ -253,7 +255,7 @@ const headRecipe = cva({
     },
     isWithOpen: {
       true: {
-        "@media (max-width: 1200px)": {
+        "@container stop-files (max-width: 940px)": {
           flexWrap: "wrap",
           alignContent: "space-between",
           // After all of the others, in a row by itself.
@@ -1187,7 +1189,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
   });
 
   return (
-    <div className="folder-diff" ref={wrap}>
+    <div className={at === null ? "folder-diff" : `folder-diff ${filesClass}`} ref={wrap}>
       <PlaceBlock>
         <MoveStatusBanner />
       </PlaceBlock>

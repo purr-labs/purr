@@ -120,7 +120,8 @@ const withFirst = (walk: Walkthrough, files: WalkFile[]): Walkthrough => {
   return { ...walk, parts: [{ ...part!, stops: [{ ...stop!, files }, ...stops] }, ...parts] };
 };
 
-const seeded = (walk: Walkthrough): DehydratedState => {
+/** What the page asks for, with `words` at the end of each line of code. */
+const seeded = (walk: Walkthrough, words = ""): DehydratedState => {
   const client = new QueryClient();
   const session = makeSession({
     snapshotId: "snap-1",
@@ -138,7 +139,8 @@ const seeded = (walk: Walkthrough): DehydratedState => {
     aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
     walkPayload(walk),
   );
-  for (const [path, rows] of Object.entries(ROWS)) {
+  for (const [path, own] of Object.entries(ROWS)) {
+    const rows = own.map((row) => ({ ...row, text: `${row.text} ${words}`.trimEnd() }));
     for (const context of [3, FULL_CONTEXT]) {
       client.setQueryData(diffKey(fixtureRef, "snap-1", "head", path, context, false), {
         ...diffOf(path, hunksAt(rows, context)),
@@ -172,11 +174,23 @@ const now = (): Promise<PictureNow> => call("pictureNow");
 
 const open = async (
   walk: Walkthrough,
-  { width = 1360, height = 900 }: { width?: number; height?: number } = {},
+  {
+    width = 1360,
+    height = 900,
+    panel,
+    words,
+    ui = {},
+  }: {
+    width?: number;
+    height?: number;
+    panel?: number;
+    words?: string;
+    ui?: Partial<UiState>;
+  } = {},
 ): Promise<void> => {
   await page.resize(width, height);
   await page.load();
-  await call("mountWalk", seeded(walk), UI);
+  await call("mountWalk", seeded(walk, words), { ...UI, ...ui }, panel);
   // Its rows are there, and it is at rest.
   await call("frames", 20);
 };
@@ -578,6 +592,24 @@ describe("the lines on screen", () => {
     const long = small("places", { [LONG_WORDS]: at(QUEUE, 10, 15) });
     await open(world([long]), { width: 380 + SIDEBAR, height: 900 });
     expect(await call("isHeadCut", QUEUE)).toBe(false);
+  });
+
+  it.each([
+    ["narrow", 380 + SIDEBAR],
+    ["wide", 1360],
+  ])("are said beside that name in a narrow panel of a %s window", async (_name, width) => {
+    const look = { look: at(QUEUE, 47, 52) };
+    const files = [walkFile(QUEUE, linesFor("one"), [], look)];
+    await open(withFirst(world([pictureOf("cases")]), files), { width, panel: 380 });
+    await call("walkTo", "one");
+    await call("drawnInScroll", 700, 4);
+    expect(await call("headWords", QUEUE)).toContain("Line 47");
+    const said = await call<{ text: string; isReadable: boolean }>("saidOf", QUEUE);
+    expect(said.text).not.toBe("");
+    expect(said.isReadable).toBe(true);
+    expect(await call("isHeadCut", QUEUE)).toBe(false);
+    // What sticks under the head goes by the height it has here.
+    expect(Math.abs(await call<number>("gapUnderHead", QUEUE))).toBeLessThanOrEqual(1);
   });
 
   it.each([380, 700])(

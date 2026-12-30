@@ -72,13 +72,27 @@ const counted = (part: ReactNode): ReactNode => (
   </Profiler>
 );
 
-/** The page of a walkthrough: the list, the header, the diff and the bar, as the app lays them out. */
-export const mountWalk = (state: DehydratedState, ui: Partial<UiState>): Promise<void> =>
+/**
+ * The page of a walkthrough: the list, the header, the diff and the bar, as the app lays them out;
+ * `width` px of the window for the panel, which has all that the list leaves without it.
+ */
+export const mountWalk = (
+  state: DehydratedState,
+  ui: Partial<UiState>,
+  width?: number,
+): Promise<void> =>
   showPage(state, ui, {
     page: (
       <>
         {counted(<Sidebar />)}
-        <div style={{ flex: "1", minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <div
+          style={{
+            flex: width === undefined ? "1" : `0 0 ${String(width)}px`,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
           <div style={{ flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column" }}>
             {counted(<WalkHeader panelId="main" />)}
             <BesideArea panelId="main">
@@ -539,6 +553,31 @@ export const wholeRows = (): number =>
       });
     },
   ).length;
+
+/** How much of the height of the pane is code that can be seen, in pixels. */
+export const codeSeen = (): number => {
+  const { left, width, top, bottom } = pane().getBoundingClientRect();
+  let seen = 0;
+  for (let y = Math.ceil(top); y < bottom; y++) {
+    const hit = document.elementFromPoint(left + width / 2, y);
+    if (hit?.closest("tr[data-right-key], tr[data-left-key]")) seen++;
+  }
+  return seen;
+};
+
+/** How far below the head of the file at `path` the hunk heads that stick there are, the nearest. */
+export const gapUnderHead = (path: string): number => {
+  const section = pane().querySelector<HTMLElement>(`[data-section-path="${path}"]`)!;
+  const { bottom } = section.querySelector("[data-section-head]")!.getBoundingClientRect();
+  const gaps = [...section.querySelectorAll("[data-hunk-head]")].map(
+    (row) => row.firstElementChild!.getBoundingClientRect().top - bottom,
+  );
+  return gaps.toSorted((one, other) => Math.abs(one) - Math.abs(other))[0]!;
+};
+
+/** The words that can be read in the head of the file at `path`. */
+export const headWords = (path: string): string =>
+  pane().querySelector<HTMLElement>(`[data-section-path="${path}"] [data-section-head]`)!.innerText;
 
 /** What the head of the file at `path` says of it in the picture, and whether all of it is read. */
 export const saidOf = (path: string): { text: string; isReadable: boolean } | null => {
