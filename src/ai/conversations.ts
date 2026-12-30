@@ -295,6 +295,13 @@ const moreOf = (
     : null;
 
 /**
+ * Whether an answer that ended so can go on: one that a limit stopped, and one that ended early in
+ * any other way where the feature tells the model what it has saved by then.
+ */
+const canGoOnAfter = (feature: Feature, outcome: AiOutcome | null): boolean =>
+  outcome === "limit" || (feature.goOn !== undefined && outcome !== null && outcome !== "done");
+
+/**
  * Asks for the rest of the last answer in `turns`, which a limit stopped. It names the question:
  * a model that starts again may be told only a part of what was asked.
  */
@@ -1338,8 +1345,11 @@ export const createAiConversations = (options: {
           const { feature, repo, limits, turns } = state;
           if (turns.length >= limits.turns) throw new AiRefusedError("ai-turn-limit");
           const last = turns.at(-1);
-          if ("goOn" in request && (last?.id !== request.goOn || last.outcome !== "limit")) {
-            throw new BadRequest("That answer was not stopped by a limit, or already went on.");
+          if (
+            "goOn" in request &&
+            (last?.id !== request.goOn || !canGoOnAfter(feature, last.outcome))
+          ) {
+            throw new BadRequest("That answer cannot go on, or already did.");
           }
           const more = moreOf(feature, turns);
           if ("moreOn" in request && (last?.id !== request.moreOn || more === null)) {
@@ -1575,7 +1585,7 @@ export const createAiConversations = (options: {
     return {
       ...summary,
       turns: turns.map(shown),
-      canGoOn: takesMore && last === "limit",
+      canGoOn: takesMore && canGoOnAfter(feature, last),
       goesOnUnlimited: feature?.goesOnUnlimited ?? false,
       canAskMore: takesMore && moreOf(feature, turns) !== null,
     };

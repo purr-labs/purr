@@ -13,8 +13,9 @@ import {
   type ResultRecord,
   type ToolAnswer,
 } from "../src/ai/tools/tool.ts";
+import { BadRequest } from "../src/scope.ts";
 import { newStart, outcomeOf, watch, world } from "./helpers/aiWorld.ts";
-import { aborted, says, type Script } from "./helpers/fakeAi.ts";
+import { aborted, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
 
 const seat = z.strictObject({ seat: z.int(), who: z.string() });
 
@@ -135,6 +136,41 @@ void test("started again, a result is still checked against all before it, and t
   await watch(later.conversations, owner, more).ended;
   assert.deepEqual(later.ai.prompts, [`At ${repo.after}: Ann! have a seat. Go on.`]);
   assert.deepEqual(answers, [repo.after, "Ann! sits there.", "Saved as take-2. 1 left."]);
+});
+
+void test("a feature that says how to go on does so after any early end, and only it", async (t) => {
+  const saves: Script = async function* ({ call }) {
+    yield says((await call("take", { seat: 1, who: "Ann" })).text);
+    throw new Error("No credit left.");
+  };
+  const isDone: Script = async function* () {
+    yield says("Done.");
+  };
+  const breaks: Script = async function* () {
+    yield says("Hm.");
+    throw new Error("No credit left.");
+  };
+  const { ai, conversations, owner, repo, request } = world(t, [saves, isDone, breaks], {
+    features: [seats(), lineFeature()],
+  });
+  const canGoOn = (id: string) => conversations.read(owner, id).canGoOn;
+  const { conversation, turn } = await conversations.start(request(SEATS));
+  const { records, ended } = watch(conversations, owner, { conversation, turn });
+  await ended;
+  assert.equal(outcomeOf(records), "failed");
+  assert.equal(canGoOn(conversation), true);
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, conversation, goOn);
+  await watch(conversations, owner, more).ended;
+  assert.equal(ai.prompts[1], `At ${repo.after}: Ann! have a seat. Go on.`);
+  // Done, there is nothing left to go on with.
+  assert.equal(canGoOn(conversation), false);
+  const again = { ...goOn, start: newStart(), goOn: more.turn };
+  await assert.rejects(conversations.reply(owner, conversation, again), BadRequest);
+
+  const asked = await conversations.start(request());
+  await watch(conversations, owner, asked).ended;
+  assert.equal(canGoOn(asked.conversation), false);
 });
 
 /** Goes on in what `first` began after its last turn, which a limit stopped, in a purr started anew. */

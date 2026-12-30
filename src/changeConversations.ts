@@ -3,7 +3,12 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
+import type {
+  AiConversation,
+  AiPlacesPayload,
+  AiStarted,
+  WalkthroughPayload,
+} from "@purr/api-types";
 import { formatScope, parseScope, sameScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
@@ -27,7 +32,7 @@ import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./ro
 import { BadRequest } from "./scope.ts";
 import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
-import { walkthroughFor } from "./walkthrough/service.ts";
+import { hasSomethingToShow, walkthroughFor } from "./walkthrough/service.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -224,7 +229,27 @@ export const createChangeConversations = (
       },
     });
   };
-  /** The walkthrough last used of those asked for on the view's scope, over the view shown. */
+  /**
+   * The walkthrough to show of view `scope`: that of the conversation `of`, else the last used one
+   * with something to show. The one before stays until another has its first stop.
+   */
+  const walkthroughToShow = (
+    owner: ConversationOwner,
+    scope: string,
+    of: string | null,
+  ): AiConversation | null => {
+    const its = conversations
+      .list(owner)
+      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope))
+      .toReversed();
+    const held = its.filter(({ id }) => id === of);
+    for (const { id } of [...held, ...its]) {
+      const conversation = conversations.read(owner, id);
+      if (hasSomethingToShow(conversation)) return conversation;
+    }
+    return null;
+  };
+  /** That walkthrough, over the view shown. */
   const readWalkthrough = async (
     owner: ConversationOwner,
     { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
@@ -238,15 +263,14 @@ export const createChangeConversations = (
     try {
       const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
       const scope = scopeFor(session, scopes, "query.scope");
-      const last = conversations
-        .list(owner)
-        .findLast(
-          (one) => one.feature === WALKTHROUGH && sameScope(one.scope, formatScope(scope.scope)),
-        );
       const answer = await walkthroughFor(session, {
         scope,
         mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
-        conversation: last ? conversations.read(owner, last.id) : null,
+        conversation: walkthroughToShow(
+          owner,
+          formatScope(scope.scope),
+          url.searchParams.get("of"),
+        ),
       });
       requireSnapshot(snapshot, serving);
       return answer;
@@ -254,6 +278,19 @@ export const createChangeConversations = (
       requireSnapshot(snapshot, serving);
       throw error;
     }
+  };
+  /** Deletes the conversations of one feature, as many as can be. */
+  const removeThoseOf = (owner: ConversationOwner, feature: string): void => {
+    const failures: unknown[] = [];
+    for (const one of conversations.list(owner)) {
+      if (one.feature !== feature) continue;
+      try {
+        conversations.remove(owner, one.id);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw failures[0];
   };
   /** Serves what may be only in the files. */
   const fromFiles = (
@@ -269,7 +306,11 @@ export const createChangeConversations = (
     handlers: {
       "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
-      "DELETE ai/conversations": fromFiles((owner) => conversations.removeAll(owner)),
+      "DELETE ai/conversations": fromFiles((owner, { url }) => {
+        const feature = url.searchParams.get("feature");
+        if (feature === null) conversations.removeAll(owner);
+        else removeThoseOf(owner, feature);
+      }),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
       "GET ai/walkthrough": { change: readWalkthrough },

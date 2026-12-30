@@ -6141,6 +6141,8 @@ export interface WalkPart {
 export interface Walkthrough {
   /** The conversation it was written in. */
   conversation: string;
+  /** More of it is being written: what is Unplaced now can still get a stop. */
+  isWriting?: true;
   /** The versions its lines are of. */
   revs: { left: string; right: string };
   parts: WalkPart[];
@@ -6152,11 +6154,14 @@ export interface Walkthrough {
   push: { added: number; gone: number; old: number } | null;
 }
 
-/** `GET ai/walkthrough?scope=&ws=`. */
+/**
+ * `GET ai/walkthrough?scope=&ws=&of=`: the walkthrough last asked for that has something to show, or
+ * the one of the conversation `of`, for as long as that is there.
+ */
 export interface WalkthroughPayload {
   /** The versions of the view. */
   revs: { left: string; right: string };
-  /** Null when none was written for this view. */
+  /** Null when none was written for this view, or none has a stop yet. */
   walkthrough: Walkthrough | null;
 }
 
@@ -6286,7 +6291,10 @@ export interface AiConversationsPayload {
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
 export interface AiConversation extends Omit<AiConversationSummary, "running"> {
   turns: AiTurn[];
-  /** Whether a limit stopped the last answer, and it can go on (`AiGoOnBody`). */
+  /**
+   * Whether the last answer can go on (`AiGoOnBody`): a limit stopped it, or it ended early in any
+   * way, of a feature that goes on from what it saved.
+   */
   canGoOn: boolean;
   /** Whether it then has no limit on its steps, time and tokens; else it has the same again. */
   goesOnUnlimited: boolean;
