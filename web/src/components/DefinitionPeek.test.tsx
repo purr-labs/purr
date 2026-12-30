@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import {
   act,
   cleanup as unmountAll,
@@ -2230,20 +2230,70 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
     });
 
-    it.each(["diff", "highlight", "symbols"])(
-      "waits for what the reader waits for: the %s on its way",
-      async (area) => {
-        const shown = Promise.withResolvers<null>();
-        const queryKey = area === "highlight" ? ["global", area, "p"] : ["pr", "p", area, "s"];
-        void queryClient.fetchQuery({ queryKey, queryFn: () => shown.promise });
-        show();
-        await settle(1000);
-        expect(blocks()).toEqual([]);
-        shown.resolve(null);
-        await settle();
-        expect(blocks()).toEqual(["RIGHT 1-100"]);
-      },
-    );
+    /** A read a component shown now waits for, until `land`. */
+    const awaited = (queryKey: readonly unknown[]) => {
+      const response = Promise.withResolvers<null>();
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: () => response.promise,
+      });
+      return { leave: observer.subscribe(() => {}), land: () => response.resolve(null) };
+    };
+
+    it.each([
+      ["diff", ["pr", "p", "diff", "s"]],
+      ["commit diff", ["pr", "p", "commitDiff", "s"]],
+      ["colour", ["global", "highlight", "p"]],
+      ["marks", ["pr", "p", "symbols", "s"]],
+    ])("waits for what the reader waits for: the %s on its way", async (_what, queryKey) => {
+      const shown = awaited(queryKey);
+      show();
+      await settle(1000);
+      expect(blocks()).toEqual([]);
+      shown.land();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      shown.leave();
+    });
+
+    it("does not wait for code fetched ahead, which nobody is shown", async () => {
+      const ahead = Promise.withResolvers<null>();
+      void queryClient.fetchQuery({
+        queryKey: ["global", "highlight", "p", "bulk"],
+        queryFn: () => ahead.promise,
+      });
+      show();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      ahead.resolve(null);
+    });
+
+    it("goes on once the code waited for is no longer shown", async () => {
+      const shown = awaited(["pr", "p", "diff", "s"]);
+      show();
+      await settle(1000);
+      expect(blocks()).toEqual([]);
+      shown.leave();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+    });
+
+    it("starts no block it had waiting once other code is on its way", async () => {
+      const slow = Promise.withResolvers<Response>();
+      answer = () => slow.promise.then((response) => response.clone());
+      show();
+      scrollTo(96);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      const next = awaited(["pr", "p", "diff", "other"]);
+      slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      await settle(1000);
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      next.land();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 101-200"]);
+      next.leave();
+    });
 
     it("asks nothing while scrolling, then for where the reader stopped", async () => {
       show();

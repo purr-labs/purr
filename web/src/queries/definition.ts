@@ -5,6 +5,7 @@ import {
   useQuery,
   useQueryClient,
   type DefaultError,
+  type Query,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -274,21 +275,41 @@ export interface DefinitionsBlock {
   fetch: (signal: AbortSignal) => Promise<void>;
 }
 
-const SHOWN_CODE_AREAS: readonly unknown[] = ["diff", "blob", "highlight", "symbols"];
+const SHOWN_CODE_AREAS: readonly unknown[] = ["diff", "commitDiff", "blob", "highlight", "symbols"];
+
+/** Whether a component shown now waits for this read: one made ahead has none. */
+const isAwaitedCode = (query: Query): boolean =>
+  query.state.fetchStatus === "fetching" &&
+  SHOWN_CODE_AREAS.includes(keyArea(query.queryKey)) &&
+  query.isActive();
+
+export interface AwaitedCode {
+  /** Whether code a reader waits for, its colour or its marks are on their way. */
+  isLoading: () => boolean;
+  /** Calls `onStart` when such a read starts, and `onEnd` when one may have ended. */
+  watch: (onStart: () => void, onEnd: () => void) => () => void;
+}
 
 /**
- * Whether code a reader waits for, its colour or its marks are on their way:
- * definitions looked up meanwhile would take the server's time from them.
+ * The code a reader waits for: definitions looked up meanwhile would take the
+ * server's time from it.
  */
-export const useIsCodeLoading = (): (() => boolean) => {
+export const useAwaitedCode = (): AwaitedCode => {
   const queryClient = useQueryClient();
-  return useCallback(
-    () =>
-      queryClient.isFetching({
-        predicate: ({ queryKey }) => SHOWN_CODE_AREAS.includes(keyArea(queryKey)),
-      }) > 0,
-    [queryClient],
-  );
+  return useMemo(() => {
+    const cache = queryClient.getQueryCache();
+    return {
+      isLoading: () => cache.getAll().some(isAwaitedCode),
+      watch: (onStart, onEnd) =>
+        cache.subscribe(({ type, query }) => {
+          // The rest say nothing of what is on its way.
+          if (!/^(?:updated|removed|observerAdded|observerRemoved)$/.test(type)) return;
+          if (!SHOWN_CODE_AREAS.includes(keyArea(query.queryKey))) return;
+          if (isAwaitedCode(query)) onStart();
+          else onEnd();
+        }),
+    };
+  }, [queryClient]);
 };
 
 /** Fetches the definitions of a block of lines, which `useDefinition` starts from, before any is shown. */

@@ -1534,18 +1534,36 @@ export interface DefinitionsRequest {
 /** How many names a block of lines searches the repository for: each search reads the whole tree. */
 export const MAX_NAMES_SEARCHED = 40;
 
-/** `deps` that search the repository once for a name, however many uses of it ask. */
-const searchOnce = (deps: DefinitionLookupDeps): DefinitionLookupDeps => {
-  const { grepFiles } = deps;
-  if (!grepFiles) return deps;
-  // oxlint-disable-next-line purr/no-adhoc-state -- request-scoped: one block's searches
+/**
+ * The repository searches of one block: one per name, however many lookups ask,
+ * and none past `MAX_NAMES_SEARCHED`. A lookup that needed one that failed or
+ * was not made may lack a definition a click would find.
+ */
+const searchesOfBlock = ({ grepFiles }: DefinitionLookupDeps) => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: one block's searches by name, dropped with the request
   const found = new Map<string, Promise<readonly string[]>>();
+  const mayAsk = (name: string): boolean => found.has(name) || found.size < MAX_NAMES_SEARCHED;
+  const search: NonNullable<typeof grepFiles> = async (commit, name, signal) => {
+    if (!mayAsk(name)) throw new Error(`no search left for ${name}`);
+    const files = found.get(name) ?? grepFiles!(commit, name, signal);
+    found.set(name, files);
+    return files;
+  };
   return {
-    ...deps,
-    grepFiles: (commit, name, signal) => {
-      const files = found.get(name) ?? grepFiles(commit, name, signal);
-      found.set(name, files);
-      return files;
+    mayAsk,
+    /** What one lookup searches with, and whether it got every answer it asked for. */
+    forLookup: () => {
+      let answered = true;
+      return {
+        deps: grepFiles && {
+          grepFiles: ((...asked) =>
+            search(...asked).catch((error: unknown) => {
+              answered = false;
+              throw error;
+            })) satisfies typeof grepFiles,
+        },
+        allAnswered: () => answered,
+      };
     },
   };
 };
@@ -1565,13 +1583,16 @@ export const findDefinitionsInLines = async (
   // resolver, such a lookup reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
 
-  const diff = diffReadOnce(searchOnce(deps));
-  const lookUpUse = async ({ line, column, resolved }: ScopeReference) => {
+  const diff = diffReadOnce(deps);
+  const lookUpUse = async (
+    { line, column, resolved }: ScopeReference,
+    searches?: Pick<DefinitionLookupDeps, "grepFiles">,
+  ) => {
     // With all it reads in memory, one lookup would follow another with no turn
     // for the requests a reader waits for.
     await setImmediate();
     at.signal?.throwIfAborted();
-    return lookUp({ ...at, line, column }, diff.deps, "background", resolved);
+    return lookUp({ ...at, line, column }, { ...diff.deps, ...searches }, "background", resolved);
   };
   const answers: DefinitionsPayload["answers"] = [];
   const unproven: ScopeReference[] = [];
@@ -1591,16 +1612,13 @@ export const findDefinitionsInLines = async (
 
   // What a name finds in its own file depends on the line it is used on.
   const named = new Map<string, DefinitionsPayload["answers"][number]>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- request-scoped: one block's names
-  const names = new Set<string>();
+  const searches = searchesOfBlock(deps);
   for (const use of unproven) {
-    names.add(use.resolved.identifier);
-    if (names.size > MAX_NAMES_SEARCHED) break;
-    const found = await lookUpUse(use);
+    if (!searches.mayAsk(use.resolved.identifier)) continue;
+    const search = searches.forLookup();
+    const found = await lookUpUse(use, search.deps);
     const definition = "byName" in found ? await found.byName() : found;
-    if (definition.transient || (!definition.complete && definition.candidates.length === 0)) {
-      continue;
-    }
+    if (definition.transient || !search.allAnswered()) continue;
     const key = JSON.stringify(definition);
     const answer = named.get(key) ?? { at: [], definition };
     answer.at.push([use.line, use.column]);

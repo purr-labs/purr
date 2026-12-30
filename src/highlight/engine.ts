@@ -1325,10 +1325,14 @@ export const createEngine = ({
             chain: [],
             position: "value",
             binding: { kind: "unresolved" },
-            references: referencesIn(rootNode, text, query.referencesIn, (cursor) =>
-              scopeTree
-                ? resolveAt(scopeTree, cursor, resolveOpts)
-                : resolveAstTokenOnly(rootNode, cursor),
+            references: referencesIn(
+              flowTreeFor(grammarId, rootNode),
+              text,
+              query.referencesIn,
+              (cursor) =>
+                scopeTree
+                  ? resolveAt(scopeTree, cursor, resolveOpts)
+                  : resolveAstTokenOnly(rootNode, cursor),
             ),
           };
         }

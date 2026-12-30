@@ -279,13 +279,58 @@ void test("lines that call many names search for the first of them", async () =>
   assert.equal(answers.length, MAX_NAMES_SEARCHED);
 });
 
-void test("a search that failed is no answer to keep", async () => {
-  const { deps } = depsOver(SHOP_FILES, { grepFiles: () => Promise.reject(new Error("git grep")) });
+void test("a search that failed is no answer to keep, whatever else was found", async () => {
+  const files = {
+    "main.go":
+      "package main\n\nfunc serve(n int) int { return n }\n\nfunc main() {\n\ts.serve(1)\n\tnowhere()\n}\n",
+    "other.go": "package main\n\nfunc (s S) serve(n int) int { return n }\n",
+  };
+  const block = { commit: "c", path: "main.go", from: 6, to: 7 };
+  const names = async (deps: DefinitionLookupDeps): Promise<string[]> =>
+    (await findDefinitionsInLines(block, deps)).answers.map((a) => a.definition.name);
+  assert.deepEqual(await names(depsOver(files).deps), ["serve", "nowhere"]);
+  const failing = depsOver(files, { grepFiles: () => Promise.reject(new Error("git grep")) });
+  const clicked = await findDefinitions(
+    { commit: "c", path: "main.go", line: 6, column: 3 },
+    failing.deps,
+  );
+  assert.equal(clicked.candidates.length, 1, "a click still shows what this file has");
+  assert.deepEqual(await names(failing.deps), []);
+});
+
+/** Calls of `run` on receivers imported under other names, each searched for by the name it has there. */
+const renamedReceivers = (count: number): Record<string, string> => ({
+  "src/many.ts": [
+    ...Array.from(
+      { length: count },
+      (_, i) => `import { Real${i} as local${i} } from "./gone.ts";`,
+    ),
+    ...Array.from({ length: count }, (_, i) => `local${i}.run();`),
+  ].join("\n"),
+});
+
+void test("a search for the name a receiver was imported by counts as one that can fail", async () => {
+  const { deps } = depsOver(renamedReceivers(1), {
+    grepFiles: (_commit, name) =>
+      name === "run" ? Promise.resolve([]) : Promise.reject(new Error("git grep")),
+  });
   const { answers } = await findDefinitionsInLines(
-    { commit: "c", path: "src/shop.ts", from: 5, to: 5 },
+    { commit: "c", path: "src/many.ts", from: 2, to: 2 },
     deps,
   );
   assert.deepEqual(answers, []);
+});
+
+void test("every search of a block counts towards its limit, and none past it is an answer", async () => {
+  const count = MAX_NAMES_SEARCHED + 5;
+  const { deps, calls } = depsOver(renamedReceivers(count));
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "src/many.ts", from: count + 1, to: count * 2 },
+    deps,
+  );
+  assert.equal(calls.greps, MAX_NAMES_SEARCHED);
+  // `run` itself took one search, so one receiver fewer had its own.
+  assert.equal(answers.flatMap(({ at }) => at).length, MAX_NAMES_SEARCHED - 1);
 });
 
 void test("a reader who left stops the lookups that remain", async () => {

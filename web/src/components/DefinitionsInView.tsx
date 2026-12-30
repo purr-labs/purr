@@ -10,8 +10,8 @@ import { createPrefetchQueue } from "../lib/prefetch.ts";
 import { useUi } from "../store.ts";
 import {
   blockStartOf,
+  useAwaitedCode,
   useDefinitionsBlock,
-  useIsCodeLoading,
   type DefinitionsBlock,
 } from "../queries/definition.ts";
 
@@ -73,7 +73,7 @@ export const DefinitionsInView = ({
 }): ReactNode => {
   const owner = useId();
   const blockFor = useDefinitionsBlock();
-  const isCodeLoading = useIsCodeLoading();
+  const awaitedCode = useAwaitedCode();
   const scope = useUi((state) => state.scope);
   // The pane's element can mount after this, or be swapped.
   const [pane, setPane] = useState<HTMLElement | null>(null);
@@ -83,6 +83,7 @@ export const DefinitionsInView = ({
     if (!pane) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopWaiting: (() => void) | undefined;
+    let isWaitingForCode = false;
     // Rows come by themselves too: a diff that loads, a file opened in the
     // pane, a chunk mounted. Rows a resize alone reveals wait for the next
     // scroll: the reader's place needs the pane's one resize observer to itself.
@@ -102,16 +103,22 @@ export const DefinitionsInView = ({
         lookSoon();
       });
     };
+    /** Starts nothing more until the code a reader waits for is there: `look` asks again. */
+    const waitForCode = (): void => {
+      isWaitingForCode = true;
+      queue.dropWaiting(owner);
+    };
     const look = (): void => {
       timer = undefined;
       if (isGestureActive()) {
         waitForStill();
         return;
       }
-      if (isCodeLoading()) {
-        lookSoon();
+      if (awaitedCode.isLoading()) {
+        waitForCode();
         return;
       }
+      isWaitingForCode = false;
       const blocks = new Map<string, DefinitionsBlock>();
       for (const cell of cellsInView(pane)) {
         const at = cellLocationOf(cell);
@@ -132,15 +139,19 @@ export const DefinitionsInView = ({
     };
     pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
     watch();
+    const unwatchCode = awaitedCode.watch(waitForCode, () => {
+      if (isWaitingForCode) lookSoon();
+    });
     lookSoon();
     return () => {
+      unwatchCode();
       clearTimeout(timer);
       stopWaiting?.();
       rows.disconnect();
       pane.removeEventListener("scroll", onScroll, true);
       queue.release(owner);
     };
-  }, [pane, blockFor, isCodeLoading, scope, owner]);
+  }, [pane, blockFor, awaitedCode, scope, owner]);
 
   return null;
 };
