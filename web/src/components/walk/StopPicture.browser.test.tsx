@@ -50,6 +50,8 @@ const REVS = { left: "base-sha", right: "head-sha" };
 const [QUEUE, TEST, A, B] = ["src/queue.ts", "test/queue.test.ts", "a.ts", "b.ts"];
 /** A file that ends a stop, and is as long as part of a page. */
 const LAST = "test/last.test.ts";
+/** A file with its old path and folders before its name, all of which that name goes before. */
+const EDITOR = "assets/js/hooks/cell_editor/live_editor.js";
 
 /** What of a file changed, and in which stop; the marks of the pictures lie all over it. */
 const STRETCH: [run: string, stop?: string][] = [[" 9"], ["+6", "one"], [" 14"], ["+8", "two"]];
@@ -61,6 +63,7 @@ const ROWS: Record<string, DiffLine[]> = {
   [LAST]: fileRows([" 3", "+18", " 3"]),
   [A]: LONG,
   [B]: LONG,
+  [EDITOR]: LONG,
 };
 
 const linesFor = (...stops: string[]): [number, number][] => {
@@ -125,7 +128,12 @@ const seeded = (walk: Walkthrough, words = ""): DehydratedState => {
   const client = new QueryClient();
   const session = makeSession({
     snapshotId: "snap-1",
-    headFiles: Object.keys(ROWS).map((path) => makeFile(path, { additions: 100 })),
+    headFiles: Object.keys(ROWS).map((path) =>
+      makeFile(path, {
+        additions: 100,
+        ...(path === EDITOR ? { status: "renamed", oldPath: "assets/js/cell/live_editor.js" } : {}),
+      }),
+    ),
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -491,15 +499,6 @@ describe("a picture that takes most of the page", () => {
       stops: part.stops.map((stop) => ({ ...stop, title })),
     }));
     const own = { ...walk, parts };
-    /** What `call` gives each time, all along the lines of a stop and what is between them. */
-    const allAlong = async (name: string): Promise<number[]> => {
-      const all: number[] = [];
-      for (let scrolled = 0; scrolled < 300; scrolled += 34) {
-        await call("drawnInScroll", 34, 1);
-        all.push(await call<number>(name));
-      }
-      return all;
-    };
 
     it.each([380 + SIDEBAR, 1360])(
       "leaves three whole rows of code under the heads, wherever it is scrolled to, at %d px",
@@ -513,10 +512,10 @@ describe("a picture that takes most of the page", () => {
           expect(height).toBeLessThanOrEqual(600);
         }
         expect(await call("inSight")).toMatchObject({ title });
-        expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+        expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
         await page.resize(width, 640);
         await call("frames", 20);
-        expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+        expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
       },
     );
 
@@ -525,7 +524,7 @@ describe("a picture that takes most of the page", () => {
       await open(own, { width: 380 + SIDEBAR, height: 600, words: LONG_WORDS, ui: { wrap: true } });
       await call("pressButton", "Show picture");
       expect((await now()).name).toBe("Where it goes");
-      expect(Math.min(...(await allAlong("codeSeen")))).toBeGreaterThanOrEqual(60);
+      expect(await call("leastAlong", "codeSeen")).toBeGreaterThanOrEqual(60);
     });
 
     it("keeps the picture folded where that leaves nothing of use, and says why when asked", async () => {
@@ -537,7 +536,7 @@ describe("a picture that takes most of the page", () => {
       expect(await now()).toMatchObject(folded);
       expect(await call("toastNow")).toContain("no room for the picture");
       expect(await call("toggleWords")).toBe("Show picture");
-      expect(Math.min(...(await allAlong("wholeRows")))).toBeGreaterThanOrEqual(3);
+      expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
       await page.resize(380 + SIDEBAR, 600);
       await call("frames", 20);
       expect((await now()).name).toBe("Where it goes");
@@ -668,6 +667,47 @@ describe("the lines on screen", () => {
     const long = small("places", { [LONG_WORDS]: at(QUEUE, 10, 15) });
     await open(world([long]), { width: 380 + SIDEBAR, height: 900 });
     expect(await call("isHeadCut", QUEUE)).toBe(false);
+  });
+
+  /** The first stop with the editor in it, what the picture calls that, and where its main lines are. */
+  const editorWith = (label: string): Walkthrough =>
+    withFirst(world([small("places", { [label]: at(EDITOR, 900) })]), [
+      walkFile(EDITOR, linesFor("one"), [], { look: at(EDITOR, 299) }),
+    ]);
+  const EDITOR_AT: Partial<UiState> = {
+    path: EDITOR,
+    panels: { active: "main", panels: [{ id: "main", path: EDITOR, dir: "", stop: "one" }] },
+  };
+
+  it.each([
+    [380, "Line 299"],
+    [768, "Line 299"],
+    [940, "Line 299"],
+    [960, "Go to the main lines, 299"],
+  ])(
+    "leave the name of the file whole in a panel of %d px, as the link does",
+    async (panel, link) => {
+      const label = "Open editor to Highlighted range";
+      await open(editorWith(label), { panel, ui: EDITOR_AT });
+      expect(await call("isHeadCut", EDITOR)).toBe(false);
+      expect(await call("saidOf", EDITOR)).toEqual({
+        text: `In this file: ${label}`,
+        isReadable: true,
+      });
+      expect(await call("headWords", EDITOR)).toContain(link);
+      // Without the picture the link is beside the name, and has what that leaves.
+      await call("pressButton", "Hide picture");
+      expect(await call("saidOf", EDITOR)).toBeNull();
+      expect(await call("isHeadCut", EDITOR)).toBe(false);
+    },
+  );
+
+  it("are cut before the name of the file is, where there is one line for both", async () => {
+    await open(editorWith(LONG_WORDS), { panel: 945, ui: EDITOR_AT });
+    expect(await call("isHeadCut", EDITOR)).toBe(false);
+    expect(await call("saidOf", EDITOR)).toMatchObject({ isReadable: false });
+    expect(await call("isLinkWhole", EDITOR)).toBe(true);
+    expect(await call("headWords", EDITOR)).toContain("Go to the main lines, 299");
   });
 
   it.each([

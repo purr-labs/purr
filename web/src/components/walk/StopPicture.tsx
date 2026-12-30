@@ -472,7 +472,8 @@ export const useStillCode = (
 };
 
 const inPictureClass = css({
-  flex: "[0 1 auto]",
+  // Cut before anything else beside the name of the file.
+  flex: "[0 99999 auto]",
   minWidth: "[0]",
   maxWidth: "[50%]",
   overflow: "hidden",

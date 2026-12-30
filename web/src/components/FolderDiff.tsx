@@ -206,10 +206,19 @@ const COLLAPSE_ICON = <ChevronDown size={14} className={inlineIconClass} aria-hi
 const RENAME_ARROW = <ArrowRight size={12} className={inlineIconClass} aria-hidden="true" />;
 const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
 
-/** The folders give way to the name of the file, that the bar of the walkthrough names it by. */
+/**
+ * What comes before the name of the file gives way to it, that the bar of the walkthrough names it
+ * by. It asks for no width, so that nothing beside the name is cut for a folder.
+ */
 const stopPathClass = css({
   display: "flex",
-  "& > :first-child": { minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" },
+  "& > :first-child": {
+    flex: "[1 1 0]",
+    width: "[0]",
+    maxWidth: "[max-content]",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
   "& > :last-child": { flex: "none" },
 });
 
@@ -235,9 +244,23 @@ const headRecipe = cva({
     "& > [data-said]": { display: "contents" },
   },
   variants: {
+    // The name of the file is cut last: before it what is said beside it, and then the link there.
+    isInStop: {
+      true: {
+        "& > [data-section-path-title]": { flex: "[1 1 auto]" },
+        "& > [data-said] > button": {
+          flexShrink: "[999]",
+          minWidth: "[0]",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        },
+      },
+      false: {},
+    },
     isWithWords: {
       true: {
         "@container stop-files (max-width: 940px)": {
+          "& > [data-section-path-title]": { flex: "1" },
           flexWrap: "wrap",
           alignContent: "space-between",
           "& > [data-said]": {
@@ -258,6 +281,7 @@ const headRecipe = cva({
         "@container stop-files (max-width: 940px)": {
           flexWrap: "wrap",
           alignContent: "space-between",
+          "& > [data-section-path-title]": { flex: "1" },
           // After all of the others, in a row by itself.
           "& > label": { order: "2", flexBasis: "full", paddingInlineStart: "8" },
         },
@@ -365,9 +389,20 @@ const SectionHeader = memo(function SectionHeader({
 }): ReactNode {
   const at = useContext(WalkStopContext);
   const part = at === null ? null : stopFile(at, file.path);
+  const isRenamed =
+    file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path;
+  const before = isRenamed && (
+    <>
+      <span className="file-section-old-path">{file.oldPath}</span>
+      <span className="file-section-rename-arrow" aria-hidden="true">
+        {" "}
+        {RENAME_ARROW}{" "}
+      </span>
+    </>
+  );
   return (
     <header
-      className={`file-section-head ${headRecipe({ isWithOpen, isWithWords })}`}
+      className={`file-section-head ${headRecipe({ isInStop: at !== null, isWithOpen, isWithWords })}`}
       {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}
     >
       <button
@@ -386,7 +421,7 @@ const SectionHeader = memo(function SectionHeader({
         content={
           file.survivesToHead === false
             ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
-            : file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path
+            : isRenamed
               ? `${file.oldPath} → ${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
               : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
         }
@@ -405,20 +440,17 @@ const SectionHeader = memo(function SectionHeader({
             if (isMiddleClick(event)) openInSplit(file.path);
           }}
         >
-          {file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path ? (
-            <span>
-              <span className="file-section-old-path">{file.oldPath}</span>
-              <span className="file-section-rename-arrow" aria-hidden="true">
-                {" "}
-                {RENAME_ARROW}{" "}
-              </span>
-              <span className="file-section-new-path">{file.path}</span>
-            </span>
-          ) : at === null ? (
-            file.path
+          {at === null ? (
+            <>
+              {before}
+              {isRenamed ? <span className="file-section-new-path">{file.path}</span> : file.path}
+            </>
           ) : (
             <span className={stopPathClass}>
-              <span>{file.path.slice(0, -baseName(file.path).length)}</span>
+              <span>
+                {before}
+                {file.path.slice(0, -baseName(file.path).length)}
+              </span>
               <span>{baseName(file.path)}</span>
             </span>
           )}

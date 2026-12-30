@@ -390,6 +390,7 @@ const MainLinesOf = ({
       type="button"
       className={linkRecipe({ kind: "lines" })}
       aria-label={`Go to the main lines, ${String(look.from)}`}
+      title={`Go to the main lines, ${String(look.from)}`}
       onClick={() => showNamed(at.walk, at.stop.id, look)}
     >
       <span className={wideClass}>Go to the main lines, {look.from}</span>

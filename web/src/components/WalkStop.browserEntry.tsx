@@ -565,6 +565,18 @@ export const codeSeen = (): number => {
   return seen;
 };
 
+/** The least of that, or of the whole rows, all along the lines of a stop and what is between them. */
+export const leastAlong = async (what: "wholeRows" | "codeSeen"): Promise<number> => {
+  const read = { wholeRows, codeSeen }[what];
+  const all: number[] = [];
+  for (let scrolled = 0; scrolled < 300; scrolled += 17) {
+    pane().scrollTop += 17;
+    await frames(3);
+    all.push(read());
+  }
+  return Math.min(...all);
+};
+
 /** How far below the head of the file at `path` the hunk heads that stick there are, the nearest. */
 export const gapUnderHead = (path: string): number => {
   const section = pane().querySelector<HTMLElement>(`[data-section-path="${path}"]`)!;
@@ -657,6 +669,12 @@ export const isHeadCut = (path: string): boolean => {
   )!;
   const head = name.closest("header")!;
   return name.scrollWidth > name.clientWidth || head.scrollWidth > head.clientWidth;
+};
+
+/** Whether all the words of the link to the main lines are read in the head of the file at `path`. */
+export const isLinkWhole = (path: string): boolean => {
+  const link = pane().querySelector(`[data-section-path="${path}"] [data-said] button`)!;
+  return link.scrollWidth <= link.clientWidth && isReached(link);
 };
 
 const peeksNow = (): HTMLElement[] => [
