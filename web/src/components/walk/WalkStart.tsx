@@ -189,6 +189,9 @@ const lineClass = css({
 
 /** Framed for who was led here from the notice, also with the mouse. */
 const reasonClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
   _focus: {
     outlineWidth: "2px",
     outlineStyle: "solid",

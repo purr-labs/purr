@@ -2067,8 +2067,11 @@ describe("after a push", () => {
     await change(LOADING);
     expect(button(/^Back to your place/).matches(":disabled")).toBe(true);
     await change({ commitsLoading: false });
-    act(() => setFileFilterQuery(""));
+    // Their place is one of what is hidden.
     await press(/^Back to your place/);
+    expect(useUi.getState().toast?.message).toBe("a.ts is hidden by your filter");
+    act(() => useUi.getState().toast?.action?.run());
+    await walkSettled();
     expect(whereabouts()).toBe("one src/a.ts");
   });
 
@@ -2096,6 +2099,7 @@ describe("after a push", () => {
     // There is no reason to see any more.
     expect(onPage("See why")).toBeNull();
     expect(side()).toMatch(/\d+% of the change has no stop yet\.Try again/);
+    expect(button("Try again").dataset["variant"]).toBe("default");
     await press("Try again");
     expect(asked(world).at(-1)).toEqual(about("c2"));
   });

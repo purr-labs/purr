@@ -196,22 +196,24 @@ export type Block<A extends Act = Act> = {
   readonly key: string;
   readonly text: string;
   readonly offers: readonly Offer<A>[];
-} & (
-  | { readonly kind: "start" | "busy" | "problem" | "note" }
-  | {
-      readonly kind: "running";
-      /** How far it is. */
-      readonly far: string;
-      readonly hint: string | null;
-    }
-  /** The reason of an end that was not closed. */
-  | {
-      readonly kind: "end";
-      readonly its: AiConversationSummary;
-      readonly title: string | null;
-      readonly isWanted: boolean;
-    }
-);
+} &
+  /** `left`: what there still is to do of an end that the reader knows of, which is no hurry. */
+  (
+    | { readonly kind: "start" | "busy" | "problem" | "note" | "left" }
+    | {
+        readonly kind: "running";
+        /** How far it is. */
+        readonly far: string;
+        readonly hint: string | null;
+      }
+    /** The reason of an end that was not closed. */
+    | {
+        readonly kind: "end";
+        readonly its: AiConversationSummary;
+        readonly title: string | null;
+        readonly isWanted: boolean;
+      }
+  );
 
 export interface Notice<A extends Act = Act> {
   readonly key: string;
@@ -736,7 +738,7 @@ const endedBlocks = (one: One | null, facts: Facts, next: readonly Offer[]): Blo
     left > 0
       ? `${String(left)}% of the change has no stop yet.`
       : "This walkthrough was not finished.";
-  return [{ kind: "note", key, text, offers: next }];
+  return [{ kind: "left", key, text, offers: next }];
 };
 
 const pushBlock = (text = "", offers: readonly Offer[]): Block => ({
@@ -799,7 +801,7 @@ const mainOf = <A extends Act>(
   notice: Notice<A> | null,
   ...order: Act["does"][]
 ): Offer<A> | null => {
-  const offers = blocks.flatMap((block) => block.offers);
+  const offers = blocks.flatMap((block) => (block.kind === "left" ? [] : block.offers));
   const main =
     order.flatMap((does) => offers.find(({ act }) => act?.does === does) ?? []).at(0) ??
     blocks.find(({ kind }) => kind === "start")?.offers[0];

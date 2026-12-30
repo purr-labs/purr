@@ -211,6 +211,8 @@ const RULES: Record<string, (facts: Facts, telling: Telling) => boolean> = {
     const isTwice = main.act !== null && its !== null && nameOf(main.act) === nameOf(its);
     return offersIn(telling).filter((one) => one === main).length === 1 && !isTwice;
   },
+  "what is left of an end that was closed is no hurry": (_, { main, blocks }) =>
+    !blocks.some(({ kind, offers }) => kind === "left" && offers.some((one) => one === main)),
   "every one that runs has its Stop, once": ({ shown, beside, start }, telling) => {
     const runs = [shown.written, beside?.written ?? null].flatMap((one) =>
       one?.how.kind === "writing" ? [one.its.id] : [],
