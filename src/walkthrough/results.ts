@@ -465,8 +465,21 @@ const settleSwaps = async (
     const kind = compareEdit(edit, swaps);
     if (kind !== null) found[kind].push(edit);
   }
+  const list = swapList(swaps);
+  const isAsked = ({ swaps: its = [] }: Claim): boolean =>
+    its.length === list.length &&
+    its.every(({ from, to }) => list.some((one) => one.from === from && one.to === to));
   return (saved) => {
-    const taken = takenBy(change, savedIn(saved).claims);
+    const { claims } = savedIn(saved);
+    // The reader is to see every place that does more before others are marked in one go: so they
+    // stay in one part, whichever call has them.
+    const before = claims.find((claim) => claim.kind === "near" && isAsked(claim));
+    if (before !== undefined && before.part !== of) {
+      return refusedFor([
+        `The places that do more than swap these names are in part ${String(before.part)}. Give the same swaps again for that part.`,
+      ]);
+    }
+    const taken = takenBy(change, claims);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
     const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
     if (allSame.length < LEAST_SAME) {
@@ -474,12 +487,10 @@ const settleSwaps = async (
         `${allSame.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
       ]);
     }
-    // The reader is to see every place that does more before others are marked in one go.
     const near = fitting(allNear, MAX_STOP_CHARS);
     const room = near.length < allNear.length ? 0 : MAX_STOP_CHARS - charsOf(near);
     const fits = fitting(allSame, room);
     const same = fits.length < LEAST_SAME ? [] : fits;
-    const list = swapList(swaps);
     const stops = [
       ...(near.length > 0
         ? [stopOf(taken, near, { title: NEAR_TITLE, kind: "near", swaps: list })]
@@ -501,7 +512,7 @@ const settleSwaps = async (
         ? [
             `${String(over)} more did not fit and ${over === 1 ? "is" : "are"} in no stop yet: ${
               sameLeft >= LEAST_SAME
-                ? "give the same swaps again."
+                ? `give the same swaps again for part ${String(of)}.`
                 : "find what is left with list_unplaced and give it as files."
             }`,
           ]

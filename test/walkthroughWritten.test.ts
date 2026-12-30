@@ -1,6 +1,8 @@
 // A model writes a walkthrough: what it is shown, what it may save, what it is told is wrong, and
 // that whatever it does, each changed line is in one stop.
 import assert from "node:assert/strict";
+import { rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { AiTurn, AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
@@ -13,13 +15,14 @@ import { rawDiffOrNull } from "../src/git.ts";
 import { changedLinesOf } from "../src/marks.ts";
 import { shownDiffFiles } from "../src/shownDiff.ts";
 import { layOut } from "../src/walkthrough/layout.ts";
-import { piecesOf, takenBy } from "../src/walkthrough/pieces.ts";
+import { piecesOf, takenBy, wholeChange } from "../src/walkthrough/pieces.ts";
 import { restOf } from "../src/walkthrough/rest.ts";
 import { claimed, wantedIn } from "../src/walkthrough/results.ts";
 import { savedIn } from "../src/walkthrough/saved.ts";
 import { changeOf, file, historyOf, numbered, type Files } from "./helpers/aiChange.ts";
 import { newStart, outcomeOf, refusal, watch, world } from "./helpers/aiWorld.ts";
 import { aborted, says, type Script, type ScriptedTurn } from "./helpers/fakeAi.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const ALL = { feature: "walkthrough", subject: { about: "all" } };
@@ -741,6 +744,23 @@ void test("a line that no tool can show whole is not taken for one that was read
   }
 });
 
+void test("a file that became another kind is either a piece or without lines, never both", async (t) => {
+  const { dir } = historyOf(t, [{ "a.ts": file(["one"]) }]);
+  symlinkSync("target", join(dir, "icon.png"));
+  const commit = (): string => {
+    builderGit("-C", dir, "add", "-A");
+    builderGit("-C", dir, "commit", "-qm", "change");
+    return builderGit("-C", dir, "rev-parse", "HEAD");
+  };
+  const linked = commit();
+  rmSync(join(dir, "icon.png"));
+  writeFileSync(join(dir, "icon.png"), "\0");
+  writeFileSync(join(dir, "other.png"), "\0");
+  const { texts } = wholeChange(await piecesOf({ dir, before: linked, after: commit() }));
+  assert.match(texts.join("\n"), /icon\.png/);
+  assert.match(texts.at(-1) ?? "", /so no stop can have them:\nother\.png$/);
+});
+
 void test("a part that was saved without a stop is told of when the model goes on", async (t) => {
   const asked = async (after: Files): Promise<string> => {
     const repo = changeOf(t, { "a.ts": file(["one"]), "bun.lock": file(["one"]) }, after);
@@ -927,7 +947,7 @@ void test("an edit in more places than one stop can have is told what to do with
   const two = await renamed(most + 2);
   assert.match(
     taken(two.answers[0]!),
-    / 2 more did not fit and are in no stop yet: give the same swaps again\./,
+    / 2 more did not fit and are in no stop yet: give the same swaps again for part 1\./,
   );
   assert.match(taken(two.answers[1]!), /2 places swap .* Nothing is left to place\./);
 
@@ -969,12 +989,16 @@ void test("every place that does more is seen before the first that is marked wi
     const answers: string[] = [];
     // One call, then a limit: the others come after a restart.
     const script = untilLimit(async (call) => {
-      answers.push(taken(await call("add_stop", RENAME)));
+      answers.push(taken(await call("add_stop", { ...RENAME, part: 2 })));
     });
     const first = await walked(t, repo, [script], { ceilings: { steps: 2 } });
     const { prompt, turns } = await goesOnAfter(t, repo, first, async (call) => {
+      // Part 1 is read before part 2, and with it the places that are marked with others.
+      const other = await call("add_stop", RENAME);
+      assert.ok(other.refused);
+      assert.match(other.text, /are in part 2\. Give the same swaps again for that part\./);
       for (;;) {
-        const { refused, text } = await call("add_stop", RENAME);
+        const { refused, text } = await call("add_stop", { ...RENAME, part: 2 });
         if (refused) return;
         answers.push(text);
       }
@@ -995,7 +1019,7 @@ void test("every place that does more is seen before the first that is marked wi
     answers[0]!,
     new RegExp(
       `^Saved as add_stop-1\\. ${String(most)} places do more than swap these names, in a stop that comes first\\. ` +
-        `${String(110 - most)} more did not fit and are in no stop yet: give the same swaps again\\.`,
+        `${String(110 - most)} more did not fit and are in no stop yet: give the same swaps again for part 2\\.`,
     ),
   );
   assert.match(prompt, /- stop: Places .* \(swaps getUser for getAccount\)/);

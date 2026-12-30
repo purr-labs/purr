@@ -297,7 +297,9 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
 
 /** What of a change is not in `taken`, for a prompt: with what purr places by itself. */
 export const wholeChange = (change: PiecedChange, taken: Taken = takenIn(change.files)): Shown => {
-  const { pieces, byPath, lineless } = change;
+  const { pieces, byPath } = change;
+  // One that became another kind of file can have a piece too, and is all in the stop that takes it.
+  const lineless = change.lineless.filter((path) => !byPath.has(path));
   const ruleOf = ({ path }: Piece): string | null => byPath.get(path)?.setAside ?? null;
   const aside = pieces.filter((piece) => ruleOf(piece) !== null && freeIn(taken, piece) !== null);
   const toPlace = unplacedText(change, taken);
