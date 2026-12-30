@@ -18,6 +18,7 @@ import type {
 
 import { stretches } from "./reviewProgress.ts";
 import { filesProgress, ownerOf, stopsOf, type OwnerOf, type WalkCoverage } from "./walkPath.ts";
+import { isSameRevs } from "./walkState.ts";
 
 /** Another stop's changed line this many rows from an own one, or closer, is in sight with it. */
 const NEAR_ROWS = 3;
@@ -291,7 +292,7 @@ export const isSameStop = (a: ShownStop, b: ShownStop): boolean =>
 export const isOfRevs = (
   { walk }: Pick<StopView, "walk">,
   revs: { left: string; right: string },
-): boolean => walk.revs.left === revs.left && walk.revs.right === revs.right;
+): boolean => isSameRevs(walk.revs, revs);
 
 /** What `at` shows of the file `path`; null for a file the stop is not about. */
 export const stopFile = ({ stop }: StopView, path: string): WalkFile | null =>

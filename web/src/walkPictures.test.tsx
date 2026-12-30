@@ -1,18 +1,19 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import type {
+  DiffFile,
   SessionPayload,
   WalkMark,
   WalkPicture,
   WalkPlace,
   Walkthrough,
 } from "@purr/api-types";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { incarnationOf } from "./api.ts";
 import { QUIET_MS } from "./components/walk/usePathFollower.ts";
 import * as sight from "./lib/linesInSight.ts";
 import { readGlobal } from "./lib/uiState.ts";
-import { marksKey, sessionKey } from "./queries.ts";
+import { diffKey, marksKey, sessionKey } from "./queries.ts";
 import { aiWalkthroughKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setFileFilterQuery, useUi } from "./store.ts";
@@ -152,6 +153,11 @@ const push = async (): Promise<{ answer: (walk: Walkthrough) => Promise<void> }>
   const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
   const pushed = makeSession({ ...session, snapshotId: "snap-2", head: revs.right });
   act(() => {
+    // The files are as they were.
+    const queryKey = diffKey(fixtureRef, "snap-1", "head", "", 3, false).slice(0, 4);
+    for (const [key, diff] of queryClient.getQueriesData<DiffFile>({ queryKey })) {
+      queryClient.setQueryData(key.with(3, "snap-2"), diff && { ...diff, revs });
+    }
     queryClient.setQueryData(marksKey(fixtureRef, "snap-2", "head", "shown"), {
       ...emptyMarks,
       base: revs.left,
@@ -522,9 +528,34 @@ describe("where a place leads", () => {
     expect(whereabouts()).toBe("two src/b.ts");
     cleanup();
     await start(arrowOf(after("src/a.ts", 20)));
+    const arrow = within(picture("Where it goes")).getByRole("button", { name: /asks/ });
+    expect(arrow.getAttribute("aria-label")).toContain("opens src/a.ts, line 20");
+    expect(arrow.title).toBe("Opens src/a.ts, line 20");
     await click(/asks/, picture("Where it goes"));
     expect(peeks()).toEqual([expect.stringMatching(/^src\/a\.tsline 20/)]);
     expect(bar().textContent).toContain("asks");
+  });
+
+  it("is named by that place for an arrow with one and no words, not by two ends", async () => {
+    const { parts } = arrowOf({ ...after("src/a.ts", 20), side: "before" });
+    const mute = parts.map((part) => ({
+      ...part,
+      pictures: part.pictures.map((one) =>
+        one.drawing.kind === "flow"
+          ? {
+              ...one,
+              drawing: {
+                ...one.drawing,
+                arrows: one.drawing.arrows.map((arrow) => ({ ...arrow, text: undefined })),
+              },
+            }
+          : one,
+      ),
+    }));
+    await start({ ...WALK, parts: mute });
+    await click(/opens src\/a\.ts, line 20, before the change/, picture("Where it goes"));
+    expect(bar().textContent).toContain("src/a.ts, line 20, before the change");
+    expect(bar().textContent).not.toContain("Reader");
   });
 });
 
@@ -567,6 +598,22 @@ describe("lines shown over the page, after a push", () => {
     expect(lit).toThrow();
   });
 
+  it("close where purr drew the picture, which has other rows for other versions", async () => {
+    const moved = (...at: WalkPlace[]): Walkthrough => ({
+      ...WALK,
+      overall: table("where-it-went", "Where the change went", [{ text: "moved here", at }]),
+    });
+    await start(moved(after("src/a.ts", 4), after("src/b.ts", 4)));
+    fireEvent.click(screen.getByRole("radio", { name: "Where the change went" }));
+    await click(/moved here/, picture("Where the change went"));
+    expect(peeks()).toHaveLength(2);
+    await (await push()).answer(moved(after("lib/far.ts", 7), after("lib/uses.ts", 2)));
+    expect(over()).toBeNull();
+    expect(useUi.getState().toast?.message).toBe(
+      "The code changed, so this place is not known any more.",
+    );
+  });
+
   it("close for a change that has no test any more", async () => {
     await start();
     fireEvent.click(screen.getByRole("button", { name: "See it with its test" }));
@@ -579,6 +626,55 @@ describe("lines shown over the page, after a push", () => {
     await (await push()).answer({ ...WALK, parts: [{ ...first!, stops }, ...others] });
     expect(over()).toBeNull();
     expect(useUi.getState().toast?.message).toContain("not known any more");
+  });
+});
+
+describe("the page of a stop, after a push", () => {
+  const litRows = (): (string | null)[] =>
+    [...document.querySelectorAll("tr.lit")].map((row) => row.getAttribute("data-right-key"));
+
+  it("has no lines lit that a click led to before it", async () => {
+    await start();
+    await click("Now: counts, in this file");
+    expect(litRows()).toEqual(["RIGHT:36", "RIGHT:37", "RIGHT:38"]);
+    const { answer } = await push();
+    await answer(WALK);
+    expect(whereabouts()).toBe("three src/a.ts");
+    expect(litRows()).toEqual([]);
+  });
+
+  it("keeps the picture as it was, which leads nowhere, until the reader asks for a higher one", async () => {
+    const heights = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.querySelectorAll("tr").length * 20;
+      });
+    onTestFinished(() => heights.mockRestore());
+    await start(withTable({ text: "reads it too", at: [after("src/a.ts", 4, 5)] }));
+    const { answer } = await push();
+    await answer(
+      withTable({ text: "reads it now", at: [after("src/a.ts", 4, 5)] }, { text: "and more" }),
+    );
+    // The other one is there as well, unseen, to be measured.
+    const [drawn, next] = screen.getAllByRole("group", { name: "Case by case" });
+    expect(drawn!.textContent).toContain("reads it too");
+    expect(drawn!.querySelector("button")).toBeNull();
+    expect(next!.closest("[inert]")).not.toBeNull();
+    expect(document.querySelector("[data-in-picture]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Picture ready" }));
+    await walkSettled();
+    expect(here()).toEqual(["Now: reads it now, you are here"]);
+    expect(words("src/a.ts")).toBe("In the picture: reads it now");
+    expect(screen.getByRole("button", { name: "Hide picture" })).toBeDefined();
+  });
+
+  it("has the new picture for the next step", async () => {
+    await start();
+    const { answer } = await push();
+    await answer(withTable({ text: "drops it now", at: [after("src/b.ts", 4)] }));
+    act(() => goToStop(1));
+    await walkSettled();
+    expect(here()).toEqual(["Now: drops it now, you are here"]);
   });
 });
 

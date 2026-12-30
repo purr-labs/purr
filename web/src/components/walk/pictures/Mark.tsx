@@ -1,13 +1,18 @@
 import type { ReactNode, Ref } from "react";
 import type { WalkPlace } from "@purr/api-types";
 import { PictureButton, PictureText, type PictureMarkLook } from "@/ui";
-import type { MarkState, PictureMark } from "../../../lib/walkPicture.ts";
+import {
+  onlyPlaceOf,
+  placeWords,
+  type MarkState,
+  type PictureMark,
+} from "../../../lib/walkPicture.ts";
 
 /** What the drawings of all kinds of picture share. */
 export interface MarksProps {
   stateOf: (mark: PictureMark) => MarkState;
   onOpen: (places: WalkPlace[], mark: PictureMark) => void;
-  /** Given the mark the reader is at, while there is one. */
+  /** Given the mark the reader is at, or that of what their test checks, while there is one. */
   hereRef?: Ref<HTMLButtonElement> | undefined;
 }
 
@@ -67,12 +72,16 @@ export const Mark = ({
   };
   const place = listOf([context, when]);
   const before = place === "" ? "" : `${place}: `;
+  // An arrow with one place opens no two ends, whatever it is drawn between.
+  const only = onlyPlaceOf(mark);
+  const opens = only && `opens ${placeWords(only)}`;
   const said = listOf([
     tone,
     isOutside ? "outside the repository" : null,
     isOutside && at ? "opens the line that uses it" : null,
     isOld ? "changed since" : null,
     STATES[state],
+    opens,
   ]);
   const after = said === "" ? "" : `, ${said}`;
 
@@ -80,10 +89,16 @@ export const Mark = ({
   return (
     <PictureButton
       {...look}
-      ref={state === "here" ? hereRef : undefined}
+      ref={state === "here" || state === "tested" ? hereRef : undefined}
       state={state}
       aria-label={`${before}${name ?? text}${after}`}
-      title={isOutside ? "Outside the repository. Opens the line that uses it." : name}
+      title={
+        isOutside
+          ? "Outside the repository. Opens the line that uses it."
+          : opens === null
+            ? name
+            : `O${opens.slice(1)}`
+      }
       onClick={() => onOpen(at, mark)}
     />
   );

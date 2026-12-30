@@ -15,16 +15,21 @@ import { flushSync } from "react-dom";
 import { css, cva } from "styled-system/css";
 
 import { Button, Segmented, Text } from "@/ui";
+import { cssEscape } from "../../lib/cssEscape.ts";
 import { shiftPane } from "../../lib/paneHolds.ts";
+import { heightWithRows } from "../../lib/panels.ts";
 import { PICTURE_ROOM_ATTRIBUTE, revealInPicture } from "../../lib/pictureScroll.ts";
-import type { PictureMark } from "../../lib/walkPicture.ts";
+import type { MarkState, PictureMark } from "../../lib/walkPicture.ts";
+import { walkStateIn } from "../../lib/walkState.ts";
 import { currentNav } from "../../navTransaction.ts";
 import { useConsumerSession } from "../../queries.ts";
 import type { DocumentStop } from "../../shownStop.ts";
 import { setShowWalkPicture, useUi } from "../../store.ts";
 import type { WalkView } from "../../walk.ts";
 import {
+  isOffered,
   offerAll,
+  offerNow,
   openMark,
   picturesOver,
   showPicture,
@@ -42,8 +47,12 @@ const MOST = 0.58;
 const SPARE = 8;
 /** What one that the reader opened gets of the panel at least, in pixels, or half where that is less. */
 const LEAST = 200;
+/** Less than this shows none of its marks: it stays folded then. */
+const LEAST_SEEN = 64;
 /** What the words over it keep then: one line, which scrolls. */
 const WORDS_LEAST = 28;
+/** The rows of code that a reader keeps whatever they open. */
+const ROWS_LEAST = 3;
 
 const ROOM_PROP = { [PICTURE_ROOM_ATTRIBUTE]: "" } as const;
 
@@ -117,7 +126,7 @@ const wordsFor = ({ name, how }: PlaceInPicture): ReactNode =>
     </>
   );
 
-/** How high a picture that is cut may be, and the header with it, in pixels. */
+/** How high a picture that is cut may be, none where that is 0, and the header with it, in pixels. */
 interface CutRoom {
   header: number;
   picture: number;
@@ -125,15 +134,21 @@ interface CutRoom {
 
 interface PictureOver {
   picture: WalkPicture | null;
-  /** One that came while the reader is in this step, and is not shown. */
-  late: WalkPicture | null;
+  /** One that came, or was drawn anew, while the reader is in this step, and is not shown. */
+  waiting: WalkPicture | null;
+  /** It is of other versions than the code under it. */
+  isOld: boolean;
   isOpen: boolean;
   /** Whether it is folded for want of room, and not hidden by the reader. */
   isFolded: boolean;
+  /** Whether the reader can have it open here. */
+  hasRoom: boolean;
   /** Set while it is open though not all of it can be seen. */
   cut: CutRoom | null;
   room: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
+  /** What `waiting` is drawn in, unseen, where it is another drawing of `picture`. */
+  next: RefObject<HTMLDivElement | null>;
   show: () => void;
 }
 
@@ -147,15 +162,34 @@ interface HeaderParts {
 /** Null while the header with all of its picture leaves the code enough of the panel around it. */
 const cutRoomOf = (
   { header, words, room, content }: HeaderParts,
+  codeLeast: number,
   wasTooHigh: boolean,
 ): CutRoom | null => {
   const panel = header.parentElement?.clientHeight ?? 0;
+  if (panel === 0) return null;
+  const most = panel - codeLeast;
   const around = header.offsetHeight - room.offsetHeight - words.clientHeight;
   const whole = around + words.scrollHeight + content.offsetHeight;
-  if (whole <= panel * MOST - (wasTooHigh ? SPARE : 0)) return null;
-  const picture = Math.min(LEAST, Math.floor(panel / 2), content.offsetHeight);
-  const least = around + Math.min(WORDS_LEAST, words.scrollHeight) + picture;
-  return { header: Math.min(panel, Math.max(Math.floor(panel * MOST), least)), picture };
+  if (whole <= Math.min(panel * MOST, most) - (wasTooHigh ? SPARE : 0)) return null;
+  const others = around + Math.min(WORDS_LEAST, words.scrollHeight);
+  const least = Math.min(LEAST, Math.floor(panel / 2), content.offsetHeight);
+  const picture = Math.min(least, most - others);
+  return picture < Math.min(LEAST_SEEN, content.offsetHeight)
+    ? { header: 0, picture: 0 }
+    : { header: Math.min(most, Math.max(Math.floor(panel * MOST), others + least)), picture };
+};
+
+/** What the code under `header` needs, for the file at `path`, with what else is over it. */
+const codeLeastOf = (header: HTMLElement, path: string | null): number => {
+  const pane = header.parentElement?.querySelector<HTMLElement>("[data-diff-root]");
+  if (!pane) return 0;
+  const section =
+    path === null
+      ? null
+      : pane.querySelector<HTMLElement>(`[data-section-path="${cssEscape(path)}"]`);
+  const over = (header.nextElementSibling?.clientHeight ?? 0) - pane.clientHeight;
+  // One more: the first and the last of them are cut at most places of the page.
+  return over + heightWithRows(section, pane.getBoundingClientRect(), ROWS_LEAST + 1);
 };
 
 /** The picture over `stop` in a panel, and whether there is room for it. */
@@ -167,28 +201,28 @@ export const usePicture = (
   words: RefObject<HTMLElement | null>,
 ): PictureOver => {
   const { walk } = view;
-  const { picture, all } = usePicturesOver(view, stop, panelId);
+  const { picture, waiting, isOld } = usePicturesOver(view, stop, panelId);
   const isWanted = useUi((state) => state.showWalkPicture);
-  const path = useUi(({ panels }) => panels.panels.find(({ id }) => id === panelId)?.path);
+  const path = useUi(({ panels }) => panels.panels.find(({ id }) => id === panelId)?.path ?? null);
 
   // What there is once a jump leads into a step is for that step. Scrolling into the next file is
   // reading on: nothing comes over the lines then.
-  const entered = useRef<string | null>(null);
   const walkNow = useRef(walk);
   walkNow.current = walk;
   useLayoutEffect(() => {
-    if (entered.current !== stop || currentNav() !== null) {
-      offerAll(walkNow.current, stop, panelId);
-    }
-    entered.current = stop;
+    const at = { walk: walkNow.current, stop, panelId };
+    if (!isOffered(at) || currentNav() !== null) offerAll(at);
   }, [stop, path, panelId]);
 
   const room = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [cut, setCut] = useState<CutRoom | null>(null);
-  // One the reader opened though it takes much.
-  const [asked, setAsked] = useState<string | null>(null);
   const id = picture?.id ?? null;
+  const isAsked = useUi(
+    (state) =>
+      id !== null &&
+      (walkStateIn(state, view.scope, walk.conversation)?.tall.includes(id) ?? false),
+  );
   const measured = useRef(cut);
 
   useLayoutEffect(() => {
@@ -202,7 +236,7 @@ export const usePicture = (
         content: content.current,
       };
       const { current: old } = measured;
-      const is = cutRoomOf(parts, old !== null);
+      const is = cutRoomOf(parts, codeLeastOf(parts.header, path), old !== null);
       if (is?.header === old?.header && is?.picture === old?.picture) return;
       measured.current = is;
       setCut(is);
@@ -220,19 +254,59 @@ export const usePicture = (
       isGone = true;
       observer.disconnect();
     };
-  }, [id, stop, isWanted, header, words]);
+  }, [id, stop, path, isWanted, header, words]);
 
-  const late = picture === null ? (all[0] ?? null) : null;
-  const toShow = id ?? late?.id ?? null;
+  const toShow = waiting?.id ?? id;
   const show = useCallback(() => {
     if (toShow === null) return;
-    showPicture(view, { stop, panelId }, toShow);
-    setAsked(toShow);
+    showPicture(view, { stop, panelId }, toShow, true);
     setShowWalkPicture(true);
   }, [view, stop, panelId, toShow]);
-  const isFolded = isWanted && cut !== null && asked !== id;
+  const hasRoom = cut === null || cut.picture > 0;
+  const isFolded = isWanted && cut !== null && !(isAsked && hasRoom);
   const isOpen = id !== null && isWanted && !isFolded;
-  return { picture, late, isOpen, isFolded, cut: isOpen ? cut : null, room, content, show };
+
+  // Another drawing of the same picture is shown at once where that takes nothing from the code.
+  const next = useRef<HTMLDivElement>(null);
+  const isCut = cut !== null;
+  useLayoutEffect(() => {
+    if (waiting === null || waiting.id !== id) return undefined;
+    const take = (): void => offerNow({ walk, stop, panelId }, waiting.id);
+    if (!isWanted) {
+      take();
+      return undefined;
+    }
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const compare = (): void => {
+      if (!next.current || !content.current) return;
+      const more = next.current.offsetHeight - content.current.offsetHeight;
+      // A folded one that is less high now could open by itself.
+      if (isFolded ? more >= 0 : isCut || more <= 0) take();
+    };
+    let isGone = false;
+    queueMicrotask(() => {
+      if (!isGone) flushSync(compare);
+    });
+    const observer = new ResizeObserver(compare);
+    if (next.current) observer.observe(next.current);
+    return () => {
+      isGone = true;
+      observer.disconnect();
+    };
+  }, [walk, waiting, id, stop, panelId, isWanted, isFolded, isCut]);
+  return {
+    picture,
+    waiting,
+    isOld,
+    isOpen,
+    isFolded,
+    hasRoom,
+    cut: isOpen ? cut : null,
+    room,
+    content,
+    next,
+    show,
+  };
 };
 
 const toggleClass = css({
@@ -244,13 +318,26 @@ const toggleClass = css({
 });
 
 /** Hides the picture, for every walkthrough, or shows it. */
-export const PictureToggle = ({ picture, late, isOpen, show }: PictureOver): ReactNode => {
+export const PictureToggle = ({
+  picture,
+  waiting,
+  isOpen,
+  hasRoom,
+  show,
+}: PictureOver): ReactNode => {
   const isWanted = useUi((state) => state.showWalkPicture);
-  const words = isOpen ? "Hide picture" : late && isWanted ? "Picture ready" : "Show picture";
+  const isReady = waiting !== null && isWanted;
+  const words = isReady ? "Picture ready" : isOpen ? "Hide picture" : "Show picture";
+  // One that cannot be opened here has no button that says so.
+  const isThere = isReady || isOpen || (picture !== null && (hasRoom || !isWanted));
   return (
     <div className={toggleClass}>
-      {(picture ?? late) !== null && (
-        <Button size="sm" variant="ghost" onClick={isOpen ? () => setShowWalkPicture(false) : show}>
+      {isThere && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={isOpen && !isReady ? () => setShowWalkPicture(false) : show}
+        >
           {words}
         </Button>
       )}
@@ -262,7 +349,7 @@ export const StopPicture = ({
   view,
   stop,
   panelId,
-  over: { picture, isOpen, isFolded, cut, room, content },
+  over: { picture, waiting, isOld, isOpen, isFolded, cut, room, content, next },
 }: {
   view: WalkView;
   stop: string;
@@ -274,7 +361,7 @@ export const StopPicture = ({
     () => all.map(({ id, name }) => ({ value: id, label: <span>{name}</span>, tooltip: name })),
     [all],
   );
-  const place = usePlaceNow(view, picture, stop, panelId);
+  const place = usePlaceNow(view, isOld ? null : picture, stop, panelId);
   if (picture === null) return null;
   const isDrawn = isOpen || isFolded;
   return (
@@ -320,12 +407,22 @@ export const StopPicture = ({
                 room={isOpen ? room : null}
               />
             </div>
+            {waiting?.id === picture.id && (
+              <div className={foldClass} inert>
+                <div ref={next} className={contentRecipe({ isOpen: false })}>
+                  <Picture picture={waiting} stateOf={noState} onOpen={opensNothing} />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
     </>
   );
 };
+
+const noState = (): MarkState => "none";
+const opensNothing = (): void => {};
 
 const Drawn = ({
   view,
@@ -348,7 +445,7 @@ const Drawn = ({
     [view, picture, stop, panelId],
   );
   const here = useMemo(
-    () => [...states].find(([, state]) => state === "here")?.[0] ?? null,
+    () => [...states].find(([, state]) => state === "here" || state === "tested")?.[0] ?? null,
     [states],
   );
   const hereRef = useRef<HTMLButtonElement>(null);
@@ -399,7 +496,6 @@ export const useStillCode = (
 };
 
 const inPictureClass = css({
-  // The name of the file goes first, then this.
   flex: "[0 1 auto]",
   minWidth: "[0]",
   maxWidth: "[50%]",
@@ -409,6 +505,17 @@ const inPictureClass = css({
   color: "text.muted",
   "& b": { color: "text", fontWeight: "semibold" },
 });
+
+/** The picture over the stop `at` that says something of each file under it; null for none. */
+const useSpeaking = (at: DocumentStop | null, panelId: string): WalkPicture | null => {
+  const scope = useUi((state) => state.scope);
+  const isWanted = useUi((state) => state.showWalkPicture);
+  const over = usePicturesOver(at === null ? null : { walk: at.walk, scope }, at?.stop.id, panelId);
+  return isWanted && !over.isOld ? over.picture : null;
+};
+
+export const useIsSpokenOf = (at: DocumentStop | null, panelId: string): boolean =>
+  useSpeaking(at, panelId) !== null;
 
 const HEAD_WORDS = { here: "In the picture: ", file: "In this file: ", test: "Belongs to: " };
 
@@ -423,10 +530,8 @@ export const InPicture = ({
   panelId: string;
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
-  const isWanted = useUi((state) => state.showWalkPicture);
   const session = useConsumerSession();
-  const { picture } = usePicturesOver({ walk: at.walk, scope }, at.stop.id, panelId);
-  const shown = isWanted ? picture : null;
+  const shown = useSpeaking(at, panelId);
   const place = usePlaceIn({ walk: at.walk, scope, session }, shown, at.stop.id, path, panelId);
   if (place === null) return null;
   const { name, how } = place;
@@ -442,6 +547,33 @@ export const InPicture = ({
       )}
     </span>
   );
+};
+
+/**
+ * Keeps the lines where they are while the heads over them come to say something of the picture, or
+ * no longer do, for which each has a line more on a narrow page.
+ */
+export const useStillHeads = (
+  tail: RefObject<HTMLElement | null>,
+  at: DocumentStop | null,
+  panelId: string,
+): void => {
+  const isSpokenOf = useIsSpokenOf(at, panelId);
+  const stop = at?.stop.id ?? null;
+  const before = useRef({ stop, isSpokenOf });
+  useLayoutEffect(() => {
+    const { current: old } = before;
+    before.current = { stop, isSpokenOf };
+    if (old.stop !== stop || old.isSpokenOf === isSpokenOf) return undefined;
+    if (!tail.current || typeof ResizeObserver === "undefined") return undefined;
+    // Once it is laid out, and before the browser paints.
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      shiftPane(panelId, 0);
+    });
+    observer.observe(tail.current);
+    return () => observer.disconnect();
+  }, [tail, stop, isSpokenOf, panelId]);
 };
 
 /** Whether a picture over the stop `at` can say where its reader is. */

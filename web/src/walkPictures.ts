@@ -7,8 +7,11 @@ import { compilePathFilter, fileInScope } from "./lib/files.ts";
 import { ownerOf, partOfStop, stopById, stopsOf } from "./lib/walkPath.ts";
 import {
   marksOf,
+  onlyPlaceOf,
+  placeWords,
   relationOf,
   statesOf,
+  withoutPlaces,
   wordsOf,
   type MarkState,
   type PictureMark,
@@ -18,10 +21,14 @@ import {
   type ShownPlace,
 } from "./lib/walkPicture.ts";
 import {
+  isSameRevs,
+  lightOf,
   walkStateIn,
   type BesideSource,
   type WalkBeside,
   type WalkEnd,
+  type OfferedPicture,
+  type WalkOffer,
   type WalkSeen,
 } from "./lib/walkState.ts";
 import { pathsAt, sideOf, wayTo, type WayInputs, type WhyNoRow } from "./lib/wayTo.ts";
@@ -29,7 +36,7 @@ import { modeOf } from "./lib/whitespaceMode.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import type { LinesInSight } from "./lib/linesInSight.ts";
 import { walkNow } from "./shownStop.ts";
-import { setActivePanel, useUi } from "./store.ts";
+import { setActivePanel, useUi, type UiState } from "./store.ts";
 import { choosePicture, showLines, walkViewNow, type WalkView } from "./walk.ts";
 
 /** What of a view says which files are in it. */
@@ -52,65 +59,117 @@ export const picturesOver = (walk: Walkthrough, stop: string): WalkPicture[] => 
 export interface PicturesOver {
   /** The one that is shown; null while there is none, or none that the reader was offered. */
   readonly picture: WalkPicture | null;
-  readonly all: readonly WalkPicture[];
+  /** One that came since: it is shown once the reader asks for it, or is at the next step. */
+  readonly waiting: WalkPicture | null;
+  /** `picture` is of other versions than those on screen. It is only drawn, and leads nowhere. */
+  readonly isOld: boolean;
 }
 
+interface StopIn {
+  readonly walk: Walkthrough;
+  readonly stop: string;
+  readonly panelId: string;
+}
+
+const offerIn = (
+  { walkOffers }: Pick<UiState, "walkOffers">,
+  { walk, stop, panelId }: StopIn,
+): WalkOffer | null => {
+  const offer = walkOffers[panelId];
+  return offer?.stop === stop && offer.conversation === walk.conversation ? offer : null;
+};
+
+const NO_PICTURES: PicturesOver = { picture: null, waiting: null, isOld: false };
+
+const isSameDrawing = (one: WalkPicture, other: WalkPicture): boolean =>
+  one === other || JSON.stringify(one) === JSON.stringify(other);
+
 /**
- * The pictures over `stop` in a panel. One that comes while the reader is in a step would lie over
- * the lines they read, so it is not shown until they ask for it or are at the next step.
+ * The pictures over `stop` in a panel. One that comes while the reader is in a step, or is drawn
+ * anew, would lie over the lines they read, so what is shown stays as it is until they go on.
  */
 export const usePicturesOver = (
-  { walk, scope }: Pick<WalkView, "walk" | "scope">,
-  stop: string,
+  view: Pick<WalkView, "walk" | "scope"> | null,
+  stop: string | undefined,
   panelId: string,
 ): PicturesOver => {
-  const chosen = useUi((state) => walkStateIn(state, scope, walk.conversation)?.picture ?? null);
-  const offer = useUi(({ walkOffers: { [panelId]: one } }) => (one?.stop === stop ? one : null));
+  const walk = view?.walk;
+  const chosen = useUi((state) =>
+    view === null
+      ? null
+      : (walkStateIn(state, view.scope, view.walk.conversation)?.picture ?? null),
+  );
+  const offer = useUi((state) => (walk && stop ? offerIn(state, { walk, stop, panelId }) : null));
   return useMemo(() => {
+    if (walk === undefined || stop === undefined) return NO_PICTURES;
     const all = picturesOver(walk, stop);
-    const offered = offer === null ? all : all.filter(({ id }) => offer.pictures.includes(id));
-    return { all, picture: offered.find(({ id }) => id === chosen) ?? offered[0] ?? null };
+    const first = all[0] ?? null;
+    const isChosen = ({ id }: WalkPicture): boolean => id === chosen;
+    if (offer === null)
+      return { picture: all.find(isChosen) ?? first, waiting: null, isOld: false };
+    const offered = offer.pictures.find(({ picture }) => isChosen(picture)) ?? offer.pictures[0];
+    const now = all.find(({ id }) => id === offered?.picture.id);
+    if (offered === undefined || now === undefined) {
+      return { picture: null, waiting: first, isOld: false };
+    }
+    if (isSameDrawing(offered.picture, now)) return { picture: now, waiting: null, isOld: false };
+    const isOld = !isSameRevs(offered.revs, walk.revs);
+    const { picture } = offered;
+    return { picture: isOld ? withoutPlaces(picture) : picture, waiting: now, isOld };
   }, [walk, stop, chosen, offer]);
 };
 
-const offerPictures = (panelId: string, stop: string, pictures: readonly string[]): void => {
-  const { walkOffers } = useUi.getState();
-  const old = walkOffers[panelId];
-  if (old?.stop === stop && old.pictures.join("\0") === pictures.join("\0")) return;
-  useUi.setState({ walkOffers: { ...walkOffers, [panelId]: { stop, pictures } } });
+const setOffer = ({ walk, stop, panelId }: StopIn, pictures: readonly OfferedPicture[]): void => {
+  const { conversation } = walk;
+  useUi.setState(({ walkOffers }) => ({
+    walkOffers: { ...walkOffers, [panelId]: { conversation, stop, pictures } },
+  }));
 };
 
 /** The reader of a panel came to a step in `stop`: all the pictures there are by now are for it. */
-export const offerAll = (walk: Walkthrough, stop: string, panelId: string): void =>
-  offerPictures(
-    panelId,
-    stop,
-    picturesOver(walk, stop).map(({ id }) => id),
+export const offerAll = (at: StopIn): void =>
+  setOffer(
+    at,
+    picturesOver(at.walk, at.stop).map((picture) => ({ picture, revs: at.walk.revs })),
   );
 
-/** The reader asked for the picture `id`, also for one that came since they are at their step. */
+/** Whether a panel was offered pictures for `stop`: its reader is in a step there. */
+export const isOffered = (at: StopIn): boolean => offerIn(useUi.getState(), at) !== null;
+
+/** Offers the picture `id` as it is drawn in `walk`, also while the reader is in their step. */
+export const offerNow = (at: StopIn, id: string): void => {
+  const { walk, stop } = at;
+  const picture = picturesOver(walk, stop).find((one) => one.id === id);
+  const offer = offerIn(useUi.getState(), at);
+  if (picture === undefined || offer === null) return;
+  const now = { picture, revs: walk.revs };
+  const isKnown = offer.pictures.some((one) => one.picture.id === id);
+  setOffer(
+    at,
+    isKnown
+      ? offer.pictures.map((one) => (one.picture.id === id ? now : one))
+      : [...offer.pictures, now],
+  );
+};
+
+/** The reader asked for the picture `id`: `isOpened` by the button that shows it, however tall. */
 export const showPicture = (
   view: WalkView,
-  { stop, panelId }: { stop: string; panelId: string },
+  at: { stop: string; panelId: string },
   id: string,
+  isOpened = false,
 ): void => {
-  const offer = useUi.getState().walkOffers[panelId];
-  if (offer?.stop === stop && !offer.pictures.includes(id)) {
-    offerPictures(panelId, stop, [...offer.pictures, id]);
-  }
-  choosePicture(view, id);
+  offerNow({ walk: view.walk, ...at }, id);
+  choosePicture(view, id, isOpened);
 };
 
 /* ------------------------------------------------------------ where the reader is */
-
-const isSame = (one: Walkthrough["revs"], other: Walkthrough["revs"]): boolean =>
-  one.left === other.left && one.right === other.right;
 
 const isSameSeen = (one: WalkSeen, other: WalkSeen): boolean =>
   one.stop === other.stop &&
   one.file === other.file &&
   one.isLanded === other.isLanded &&
-  isSame(one.revs, other.revs) &&
+  isSameRevs(one.revs, other.revs) &&
   one.at.length === other.at.length &&
   one.at.every((place, index) => {
     const { path, side, from, to, middle } = other.at[index]!;
@@ -172,12 +231,15 @@ const useShown = (
   panelId: string,
 ): Shown => {
   const seen = useUi(({ walkSeen: { [panelId]: one } }) =>
-    one !== undefined && one.file === path && one.stop === stop?.id && isSame(one.revs, walk.revs)
+    one !== undefined &&
+    one.file === path &&
+    one.stop === stop?.id &&
+    isSameRevs(one.revs, walk.revs)
       ? one
       : null,
   );
   const light = useUi((state) => {
-    const lit = walkStateIn(state, scope, walk.conversation)?.light ?? null;
+    const lit = lightOf(state, scope, walk);
     return lit !== null && lit.stop === stop?.id && lit.file === path ? lit : null;
   });
   const focused = useUi((state) =>
@@ -253,7 +315,7 @@ export const useMarkStates = (
   const shown = useShown(view, at, useFileOf(panelId), picture.id, panelId);
   return useMemo(() => {
     // It opens where each of its piles begins, which says nothing of the rest of a pile.
-    const isOverall = picture === view.walk.overall;
+    const isOverall = picture.id === view.walk.overall?.id;
     return statesOf(picture, shown, isOverall ? () => false : isReviewedIn(view));
   }, [view, picture, shown]);
 };
@@ -337,16 +399,17 @@ const endsIn = (walk: Walkthrough, from: BesideSource): WalkEnd[] => {
     const file = stopById(walk, from.stop)?.files.find(({ path }) => path === from.path);
     return file?.test === undefined ? [] : endsOfTest(file.test);
   }
-  const picture = [...walk.parts.flatMap(({ pictures }) => pictures), walk.overall].find(
-    (one) => one?.id === from.picture,
-  );
+  // Nothing says which row of where the change went is the same one: purr draws it anew each time.
+  const picture = walk.parts
+    .flatMap(({ pictures }) => pictures)
+    .find((one) => one.id === from.picture);
   const mark = picture && marksOf(picture).find(({ key }) => key === from.mark)?.mark;
   return mark && wordsOf(picture, mark) === from.words ? endsOf(picture, mark) : [];
 };
 
 /** `beside` with its lines as `walk` has them; null when other versions have no place for it. */
 export const besideIn = (walk: Walkthrough, beside: WalkBeside): WalkBeside | null => {
-  if (isSame(walk.revs, beside.revs)) return beside;
+  if (isSameRevs(walk.revs, beside.revs)) return beside;
   const ends = endsIn(walk, beside.from);
   return ends.length === 0 ? null : { ...beside, revs: walk.revs, ends };
 };
@@ -378,7 +441,9 @@ export const openMark = (
   }
   const words = wordsOf(picture, mark);
   const from = { kind: "mark", picture: picture.id, mark: key, words } as const;
-  openBeside({ panelId, title: words, revs: view.walk.revs, from, ends });
+  const only = onlyPlaceOf(mark);
+  const title = only === null || mark.text !== undefined ? words : placeWords(only);
+  openBeside({ panelId, title, revs: view.walk.revs, from, ends });
 };
 
 /** The change in the file at `path` and the lines of its test that check it, over the page. */

@@ -1376,7 +1376,7 @@ const lightIn = (
   const { walk } = view;
   const line = { side: sideOf(at), line: at.from };
   bringOnPage(stop.id, path);
-  patch(view, { light: { stop: stop.id, file: path, at, from } });
+  patch(view, { light: { revs: walk.revs, stop: stop.id, file: path, at, from } });
   void jump(async () => ({
     kind: "diff",
     path,
@@ -1433,5 +1433,11 @@ export const noteScrolledTo = (panelId: string, path: string): void => {
   if (state.path !== step.id) patch(view, { path: step.id });
 };
 
-/** Which of the pictures of a part is shown. */
-export const choosePicture = (view: WalkView, picture: string): void => patch(view, { picture });
+/** Which of the pictures of a part is shown; one the reader opened stays open, however tall. */
+export const choosePicture = (view: WalkView, picture: string, isOpened: boolean): void => {
+  const { tall } = walkSpotNow(view).state;
+  patch(view, {
+    picture,
+    ...(isOpened && !tall.includes(picture) ? { tall: [...tall, picture] } : {}),
+  });
+};

@@ -1,11 +1,13 @@
 // Where a reader is in the walkthrough of one view. What is reviewed is not here: marks say that.
-import type { WalkPlace, Walkthrough } from "@purr/api-types";
+import type { WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
 
 import type { Place } from "./visitList.ts";
 import type { ShownPlace } from "./walkPicture.ts";
 
 /** Lines of `file`, as the stop on the page has it, that something said points at. */
 export interface WalkLight {
+  /** The versions these lines are of: in others they are lit no more. */
+  readonly revs: Walkthrough["revs"];
   readonly stop: string;
   readonly file: string;
   readonly at: WalkPlace;
@@ -24,10 +26,21 @@ export interface WalkSeen {
   readonly isLanded: boolean;
 }
 
-/** The pictures a stop had when its reader came to the step they are at: others wait for the next. */
+/**
+ * The pictures a stop had when its reader came to the step they are at, as they were drawn then:
+ * others wait for the next step, and so does another drawing of the same one.
+ */
 export interface WalkOffer {
+  /** The walkthrough of the stop: another one can have a stop of the same name. */
+  readonly conversation: string;
   readonly stop: string;
-  readonly pictures: readonly string[];
+  readonly pictures: readonly OfferedPicture[];
+}
+
+export interface OfferedPicture {
+  readonly picture: WalkPicture;
+  /** The versions its places are of. */
+  readonly revs: Walkthrough["revs"];
 }
 
 /** Lines shown over the page of a panel, which stays as it is under them. */
@@ -86,6 +99,8 @@ export interface WalkState {
   readonly light: WalkLight | null;
   /** The picture the reader chose, of several; null for the first. */
   readonly picture: string | null;
+  /** The pictures the reader opened although they take much of the page, by id. */
+  readonly tall: readonly string[];
 }
 
 /** What a reader did about having a walkthrough of one view written. Without it they did nothing. */
@@ -112,7 +127,21 @@ export const freshWalk = (conversation: string): WalkState => ({
   isAtEnd: false,
   light: null,
   picture: null,
+  tall: [],
 });
+
+export const isSameRevs = (one: Walkthrough["revs"], other: Walkthrough["revs"]): boolean =>
+  one.left === other.left && one.right === other.right;
+
+/** The lines the reader asked to see in `walk`; null for none, or once other versions are there. */
+export const lightOf = (
+  state: { walks: Readonly<Record<string, WalkState>> },
+  scope: string,
+  { conversation, revs }: Pick<Walkthrough, "conversation" | "revs">,
+): WalkLight | null => {
+  const light = walkStateIn(state, scope, conversation)?.light ?? null;
+  return light !== null && isSameRevs(light.revs, revs) ? light : null;
+};
 
 /**
  * What is known of the walkthrough over `scope` that `conversation` wrote; null before any. What is
