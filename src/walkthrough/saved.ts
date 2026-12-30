@@ -137,6 +137,9 @@ export interface SavedPicture {
   drawing: WalkDrawing;
 }
 
+/** Of one that is all there: the parts of a drawing can still not fit each other. */
+const canBeDrawn = (drawn: WalkDrawing): boolean => shapeProblems(drawn).length === 0;
+
 /**
  * A walkthrough as it stood after a push, which another one begins with: `SavedWalk`, with the ids
  * that its stops and pictures had.
@@ -149,7 +152,9 @@ const carried: z.ZodType<CarriedWalk> = z.object({
       part,
       title: words.nullable(),
       problem: z.string(),
-      pictures: z.array(z.object({ id: words, name: words, drawing })),
+      pictures: z
+        .array(z.object({ id: words, name: words, drawing }))
+        .transform((pictures) => pictures.filter((picture) => canBeDrawn(picture.drawing))),
     }),
   ),
 });
@@ -217,7 +222,7 @@ export const savedIn = (results: readonly ResultRecord[]): SavedWalk => {
       stops.forEach((stop, nth) => claims.push({ ...stop, part: of, id: `${id}.${nth + 1}` }));
     } else if (type === "add_picture") {
       const picture = read(SAVED.add_picture);
-      if (picture === undefined || shapeProblems(picture.drawing).length > 0) continue;
+      if (picture === undefined || !canBeDrawn(picture.drawing)) continue;
       const { part: of, name, drawing: drawn } = picture;
       const its = pictures.get(of) ?? new Map<string, WalkPicture>();
       pictures.set(of, its.set(name, { id: its.get(name)?.id ?? id, name, drawing: drawn }));

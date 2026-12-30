@@ -22,7 +22,7 @@ import { z } from "zod";
 
 import { defineFeature, defineResult, type Feature } from "../src/ai/features/feature.ts";
 import { walkthrough as realFeature } from "../src/ai/features/walkthrough.ts";
-import type { ToolAnswer } from "../src/ai/tools/tool.ts";
+import { CARRIED, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import { strandedRevisions } from "../src/carryOver.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
@@ -31,6 +31,7 @@ import { resolvedHeadScope } from "../src/scopeResolver.ts";
 import { startServer } from "../src/server.ts";
 import { MOST } from "../src/walkthrough/pictures.ts";
 import {
+  beforeIn,
   SAVED,
   savedIn,
   WALKTHROUGH,
@@ -2745,6 +2746,41 @@ void test("a saved picture that cannot be drawn is left out, and nothing else wi
       pictures: [{ id: "add_picture-1", name: "What happens when", drawing }],
     },
   ]);
+});
+
+void test("a picture a push carried that cannot be drawn is left out, and nothing else with it", () => {
+  const { drawing } = timeline("Runs on").data;
+  assert.ok(drawing.kind === "timeline");
+  const nowhere = { lane: 2, start: 0, end: 4, when: "both", text: "Nowhere" };
+  const picture = { id: "add_picture-3", name: "What happens when", drawing };
+  const claim = { part: 1, id: "add_stop-2.1", ...only(testing) };
+  const record = {
+    kind: "result",
+    seq: 1,
+    id: "carried-1",
+    type: CARRIED,
+    version: 1,
+    data: {
+      began: "earlier",
+      claims: [claim],
+      parts: [
+        {
+          ...thePart.data,
+          pictures: [
+            {
+              id: "add_picture-4",
+              name: "Where it goes",
+              drawing: { ...drawing, spans: [...drawing.spans, nowhere] },
+            },
+            picture,
+          ],
+        },
+      ],
+    },
+  } as const;
+  const walk = { claims: [claim], parts: [{ ...thePart.data, pictures: [picture] }] };
+  assert.deepEqual(savedIn([record]), walk);
+  assert.deepEqual(beforeIn([record]), { kind: "read", walk: { began: "earlier", ...walk } });
 });
 
 void test("a saved picture with more in it than a model may give is left out, and its stops stay", () => {
