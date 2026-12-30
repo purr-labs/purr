@@ -4,11 +4,10 @@ import { useLayoutEffect, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, Kbd, Spacer } from "@/ui";
-import { baseName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
-import { isYetToBePlaced } from "../../lib/walkPath.ts";
+import { isYetToBePlaced, nameIn } from "../../lib/walkPath.ts";
 import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -188,9 +187,17 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   if (isOffPath) {
     const file = isOnStop ? null : markableFile(view);
     const mark =
-      guide === null ? (file === null ? null : `Mark ${baseName(file)} reviewed`) : guide.mark;
+      guide === null
+        ? file === null
+          ? null
+          : `Mark ${nameIn(view.walk, file)} reviewed`
+        : guide.mark;
     const to =
-      kept === undefined ? null : kept.path === null ? kept.stop.title : baseName(kept.path);
+      kept === undefined
+        ? null
+        : kept.path === null
+          ? kept.stop.title
+          : nameIn(view.walk, kept.path);
     return (
       <Bar isOffPath>
         <span className={placeClass}>You left the path</span>

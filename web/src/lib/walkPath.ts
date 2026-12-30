@@ -9,7 +9,7 @@ import type {
   Walkthrough,
 } from "@purr/api-types";
 
-import { baseName } from "./fileName.ts";
+import { baseName, namesApart } from "./fileName.ts";
 import { fileCoverage, symbolProgress } from "./reviewProgress.ts";
 
 /** What one press of the main button marks: a file of a stop, or all of a group. */
@@ -141,8 +141,22 @@ export const nextStep = (
   return open.find(({ id }) => !skipped.has(id)) ?? open[0] ?? null;
 };
 
+const NAMES = new WeakMap<Walkthrough, ReadonlyMap<string, string>>();
+
+/** What `path` is called in `walk`: with a folder when another file of it has the same name. */
+export const nameIn = (walk: Walkthrough, path: string): string => {
+  let names = NAMES.get(walk);
+  if (names === undefined) {
+    names = namesApart(
+      placedStops(walk).flatMap(({ stop }) => stop.files.map((file) => file.path)),
+    );
+    NAMES.set(walk, names);
+  }
+  return names.get(path) ?? baseName(path);
+};
+
 const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
-  if (path !== null) return `Mark ${baseName(path)} reviewed`;
+  if (path !== null) return `Mark ${nameIn(walk, path)} reviewed`;
   // A filter hides files, so the number of all places would be more than is marked.
   const isWhole = stopById(walk, stop.id)?.files.length === stop.files.length;
   if (stop.places !== undefined && stop.places > 1 && isWhole) {
@@ -150,12 +164,12 @@ const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
   }
   const [only] = stop.files;
   return stop.files.length === 1 && only !== undefined
-    ? `Mark ${baseName(only.path)} reviewed`
+    ? `Mark ${nameIn(walk, only.path)} reviewed`
     : `Mark ${String(stop.files.length)} files reviewed`;
 };
 
 const nameFrom = (step: WalkStep, at: WalkStep, walk: Walkthrough): string => {
-  if (step.stop.id === at.stop.id && step.path !== null) return baseName(step.path);
+  if (step.stop.id === at.stop.id && step.path !== null) return nameIn(walk, step.path);
   if (step.part === null || step.part.id === at.part?.id || walk.parts.length === 1) {
     return step.stop.title;
   }

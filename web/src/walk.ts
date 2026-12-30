@@ -52,6 +52,7 @@ import {
   filesProgress,
   guideOf,
   nextStep,
+  nameIn,
   ownerOf,
   stepsOf,
   stopsOf,
@@ -555,7 +556,7 @@ const wordsOf = (view: WalkView, step: WalkStep, deed: Deed, mark: string): stri
   }
   const next = deed.does === "mark" ? deed.open : null;
   if (next?.kind === "one" && next.count > 1) {
-    return `Mark the first of ${String(next.count)} in ${baseName(path)} reviewed`;
+    return `Mark the first of ${String(next.count)} in ${nameIn(view.walk, path)} reviewed`;
   }
   return next?.kind === "check" && next.withFile
     ? `${mark}, with its change in this pull request`
@@ -912,10 +913,12 @@ export const itemsOf = (steps: readonly WalkStep[]): StopFiles[] =>
   }));
 
 /** What a mark of `items` is called: the file, or how many. */
-export const nameOf = (items: readonly StopFiles[]): string => {
+export const nameOf = (walk: Walkthrough, items: readonly StopFiles[]): string => {
   const paths = pathsIn(items);
   const [only] = paths;
-  return paths.length === 1 && only !== undefined ? baseName(only) : count(paths.length, "file");
+  return paths.length === 1 && only !== undefined
+    ? nameIn(walk, only)
+    : count(paths.length, "file");
 };
 
 /**
@@ -937,7 +940,7 @@ export const setItemsReviewed = (
     return false;
   }
   const at = { walk, ws: modeOf(useUi.getState()) };
-  const what = nameOf(items);
+  const what = nameOf(walk, items);
   if (!setStopFilesReviewed(at, items, reviewed, { what, withOpen, panelId })) return false;
   if (!reviewed) return true;
   const { skipped } = walkSpotNow(view).state;

@@ -4,9 +4,8 @@ import { css } from "styled-system/css";
 import { Button, HStack } from "@/ui";
 import { COMMAND_HANDLERS } from "../../lib/commandPalette.ts";
 import { sessionOffers } from "../../actions.ts";
-import { baseName } from "../../lib/fileName.ts";
 import { scopeWords } from "../../lib/scope.ts";
-import type { WalkStep } from "../../lib/walkPath.ts";
+import { nameIn, type WalkStep } from "../../lib/walkPath.ts";
 import {
   goToOpenAtEnd,
   goToPreviousStep,
@@ -112,7 +111,7 @@ const AllReviewed = ({ view }: { view: WalkView }): ReactNode => {
               <li key={id}>
                 <span className={leftNameClass}>{path ?? stop.title}</span>
                 <Button size="sm" onClick={() => goToStep(id)}>
-                  {path === null ? "Look at it" : `Look at ${baseName(path)}`}
+                  {path === null ? "Look at it" : `Look at ${nameIn(view.walk, path)}`}
                 </Button>
               </li>
             ))}

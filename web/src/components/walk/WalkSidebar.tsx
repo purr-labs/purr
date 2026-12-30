@@ -1,19 +1,19 @@
 // The sidebar of a walkthrough: its parts, the stops of the one the reader is in, and the files of
 // that stop. A click is a jump, a tick marks all of what it stands for in one go.
-import type { WalkFile } from "@purr/api-types";
+import type { WalkFile, Walkthrough } from "@purr/api-types";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
 import { activePanelStop } from "../../lib/panels.ts";
-import { baseName, splitName } from "../../lib/fileName.ts";
+import { splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
 import { showInList } from "../../lib/showInList.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import type { WalkStep } from "../../lib/walkPath.ts";
+import { nameIn, type WalkStep } from "../../lib/walkPath.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -200,7 +200,7 @@ const countOf = (count: number, one: string): string =>
   `${count.toLocaleString("en-US")} ${one}${count === 1 ? "" : "s"}`;
 
 /** What the button of a plan says it marks. */
-const markWords = ({ items, unseen, withOpen }: MarkPlan): string => {
+const markWords = (walk: Walkthrough, { items, unseen, withOpen }: MarkPlan): string => {
   const [only] = unseen;
   if (items.length === 1 && only !== undefined && withOpen.length === 0) {
     const { places } = placesOf(only, only.files);
@@ -211,18 +211,20 @@ const markWords = ({ items, unseen, withOpen }: MarkPlan): string => {
       ? ""
       : items.flatMap(({ paths }) => paths).length === 1
         ? ", with what is still open in it"
-        : `, with what is still open in ${withOpen.map(baseName).join(", ")}`;
-  return `Mark ${nameOf(items)} reviewed${open}`;
+        : `, with what is still open in ${withOpen.map((path) => nameIn(walk, path)).join(", ")}`;
+  return `Mark ${nameOf(walk, items)} reviewed${open}`;
 };
 
 /** In the place of a tick: what it would mark that is not on the screen, and whether to. */
 const Ask = ({
   ref,
+  walk,
   plan,
   onMark,
   onClose,
 }: {
   ref: RefObject<HTMLDivElement | null>;
+  walk: Walkthrough;
   plan: MarkPlan;
   onMark: () => void;
   onClose: () => void;
@@ -256,8 +258,9 @@ const Ask = ({
       {plan.leftOut.map(({ stop, paths }) => (
         <div key={stop.id}>
           <p>
-            Something is still open since your review in {paths.map(baseName).join(", ")}. Look at
-            it first: {paths.length === 1 ? "this file is" : "these files are"} not marked here.
+            Something is still open since your review in{" "}
+            {paths.map((path) => nameIn(walk, path)).join(", ")}. Look at it first:{" "}
+            {paths.length === 1 ? "this file is" : "these files are"} not marked here.
           </p>
           <Button
             size="sm"
@@ -270,14 +273,14 @@ const Ask = ({
               );
             }}
           >
-            Go to {baseName(paths[0]!)}
+            Go to {nameIn(walk, paths[0]!)}
           </Button>
         </div>
       ))}
       <div className={askButtonsClass}>
         {plan.items.length > 0 && (
           <Button size="sm" variant="primary" onClick={onMark}>
-            {markWords(plan)}
+            {markWords(walk, plan)}
           </Button>
         )}
         <Button size="sm" variant="ghost" onClick={onClose}>
@@ -322,7 +325,7 @@ const Row = ({
   const { changed, isDone, isSome } = view.progressOf(files);
   // These are marked one change at a time, on their page: nothing else shows what is marked.
   const isOneByOne = files.some(({ open }) => open !== undefined);
-  const name = isFile ? baseName(label) : label;
+  const name = isFile ? nameIn(view.walk, label) : label;
   const [start, end] = isFile ? splitName(name) : [name, ""];
   const drawn = saidOfItems(view, items);
   const { props: press, isAsSaid } = usePress(drawn, isSaid);
@@ -394,6 +397,7 @@ const Row = ({
           // Asked anew, it is another question.
           key={asked.said.what}
           ref={askRef}
+          walk={view.walk}
           plan={plan}
           onClose={() => setAsked(null)}
           onMark={() => {

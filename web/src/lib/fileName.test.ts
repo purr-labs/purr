@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { baseName, splitName } from "./fileName.ts";
+import { baseName, namesApart, splitName } from "./fileName.ts";
 
 describe("the name of a file", () => {
   it("is what comes after its folders", () => {
@@ -16,5 +16,27 @@ describe("the name of a file", () => {
     [".gitignore", ["", ".gitignore"]],
   ])("keeps the end of %s, that tells it from its test", (name, parts) => {
     expect(splitName(name)).toEqual(parts);
+  });
+
+  it("takes as many of its folders as tell it from the others called the same", () => {
+    const paths = [
+      "versions.tf",
+      "examples/karpenter/versions.tf",
+      "examples/fargate/versions.tf",
+      "tests/fargate/versions.tf",
+      "fargate/versions.tf",
+      "main.tf",
+      "examples/karpenter/main.tf.json",
+      "main.tf",
+    ];
+    expect([...namesApart(paths)]).toEqual([
+      ["versions.tf", "versions.tf"],
+      ["examples/karpenter/versions.tf", "karpenter/versions.tf"],
+      ["examples/fargate/versions.tf", "examples/fargate/versions.tf"],
+      ["tests/fargate/versions.tf", "tests/fargate/versions.tf"],
+      ["fargate/versions.tf", "fargate/versions.tf"],
+      ["main.tf", "main.tf"],
+      ["examples/karpenter/main.tf.json", "main.tf.json"],
+    ]);
   });
 });

@@ -145,6 +145,27 @@ describe("the list of a walkthrough", () => {
     expect(barText()).not.toContain("part");
   });
 
+  it("tells files with the same name apart by a folder, in the list and in the bar", async () => {
+    const files = ["versions.tf", "examples/a/versions.tf", "examples/b/versions.tf"];
+    const stop = walkStop(
+      "one",
+      files.map((path) => walkFile(path, [[2, 3]])),
+    );
+    await start(
+      makeWalkthrough([walkPart("p", [stop])], { revs: WALK_REVS }),
+      Object.fromEntries(files.map((path) => [path, FILES["src/a.test.ts"]])),
+    );
+    expect(rows().slice(1)).toEqual([
+      "[ ] versions.tf 2 <",
+      "[ ] a/versions.tf 2",
+      "[ ] b/versions.tf 2",
+    ]);
+    expect(barText()).toContain("Next: a/versions.tf");
+    open("a/versions.tf");
+    await walkSettled();
+    expect(barText()).toContain("Mark a/versions.tf reviewed");
+  });
+
   it("marks a part in one write, that one undo takes back", async () => {
     const world = await start();
     fireEvent.click(tickOf("Part q"));
