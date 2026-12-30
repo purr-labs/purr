@@ -1,8 +1,12 @@
 import type { BlockKind, CodeBlock, Side } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The highlighter's and the block extractor's own answer (test/blocksExtract.test.ts pins it).
+import crlf from "../../../test/fixtures/crlfBlocks.json";
+
 import { fakeLayout, type FakeLayout } from "../test/scopeBrackets.ts";
 import { blockTable } from "./blockTable.ts";
+import { decodeHtmlText } from "./markRanges.ts";
 import { createScopeLine, spotAt, type ScopeLineController, type ScopeSpot } from "./scopeLine.ts";
 
 const PATH = 'src/"odd".ts';
@@ -501,6 +505,22 @@ describe("the scope line's brackets", () => {
   it("are marked inside a changed word", () => {
     withOpener('\tif (x) <mark class="intraline">{</mark>');
     expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+  });
+
+  it("are marked in a CRLF file, whose lines end in \\r in the answer and \\n in the DOM", () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON widens the literals
+    const found = blockTable(crlf.blocks as CodeBlock[]);
+    line.dispose();
+    line = createScopeLine(
+      root,
+      () => found,
+      (_path, _side, n) => decodeHtmlText(crlf.lines[n - 1]!),
+    );
+    expect(decodeHtmlText(crlf.lines[1]!)).toBe("  if (ok) {\r");
+    show(chunk(crlf.lines.map((html, i) => ({ old: i + 1, neu: i + 1, text: html }))));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(3, 3));
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:4 }"]);
   });
 
   it("are not guessed in a row showing other text than the block's side has", () => {

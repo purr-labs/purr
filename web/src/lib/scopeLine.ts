@@ -143,8 +143,9 @@ const isMatched = (text: Text, cell: Element): boolean => {
 /** The mark's text in the cell, if the cell shows `text`, the line the mark was found in. */
 const rangeIn = (cell: Element, { column, length }: BlockMark, text: string): Range | null => {
   const { textNodes, nodeStarts, fullText } = collectCodeTextNodes(cell);
-  // A row of the other side can show other text (a re-indented line).
-  if (!fullText.startsWith(text)) return null;
+  // A row of the other side can show other text (a re-indented line). Without the `\r` a line of
+  // a CRLF file ends with: the browser's HTML parser makes it a `\n`.
+  if (!fullText.startsWith(text.replace(/\r$/, ""))) return null;
   const end = column + length;
   let range: Range | null = null;
   for (const [index, node] of textNodes.entries()) {

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { CodeBlock } from "@purr/api-types";
@@ -988,4 +989,17 @@ void test("a language without a block query has none", async () => {
   for (const language of ["typescript", "tsx", "javascript", "jsx", "python", "go"]) {
     assert.equal(hasBlocksForLanguage(language), true, language);
   }
+});
+
+// The web app's tests draw on this answer, as they have no grammars (web/src/lib/scopeLine.test.ts).
+void test("a CRLF file has the blocks of its LF twin, and lines that keep their \\r", async () => {
+  const text = ["export function a() {", "  if (ok) {", "    work();", "  }", "}", ""];
+  const crlf = text.join("\r\n");
+  const lines = await engine.highlightLines(crlf, "typescript");
+  const blocks = await blocksOf("typescript", crlf);
+  const pinned: unknown = JSON.parse(
+    readFileSync(join(process.cwd(), "test", "fixtures", "crlfBlocks.json"), "utf8"),
+  );
+  assert.deepEqual({ lines, blocks }, pinned);
+  assert.deepEqual(blocks, await blocksOf("typescript", text));
 });
