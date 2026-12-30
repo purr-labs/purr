@@ -10,8 +10,9 @@ import type {
   Walkthrough,
 } from "@purr/api-types";
 import type { DiffFileInput } from "../marks.ts";
-import { claimLines, leftIn, takenIn, type Claim, type Taken } from "./claims.ts";
-import { editsIn, provenGroup, type EditsAt } from "./group.ts";
+import type { Edit } from "../sameEdit.ts";
+import { claimLines, leftIn, takenIn, type Claim, type ClaimedFile, type Taken } from "./claims.ts";
+import { editsIn, filesWith, placesOf, seenOf, toldOf } from "./group.ts";
 import { REST_WORDS, type RestRow } from "./rest.ts";
 
 /** What is said of a part. Its stops and pictures can be there before its words are. */
@@ -63,14 +64,6 @@ const isIn = (
   names.get(path)?.[side].has(at) === true &&
   lines[side].some(({ start, end }) => start <= to && from <= end);
 
-interface Diff {
-  /** With nothing hidden. */
-  taken: Taken;
-  onScreen: Taken;
-  names: Names;
-  editsAt: EditsAt;
-}
-
 /** `claim` with each of its files once: that is one step for the reader. */
 const withFilesOnce = (claim: Claim): Claim => ({
   ...claim,
@@ -83,21 +76,48 @@ const withFilesOnce = (claim: Claim): Claim => ({
   })),
 });
 
-/** `saved` with the lines it gets, without the files it gets nothing of; null when that is all. */
-const stopOf = ({ taken, onScreen, names, editsAt }: Diff, saved: Claim): WalkStop | null => {
-  const claim = withFilesOnce(saved);
-  const { id, title, kind } = claim;
-  const proven = kind === "story" ? { files: claim.files } : provenGroup(taken, editsAt, claim);
-  const files = proven.files.flatMap(({ look, ...file }): WalkFile[] => {
-    const wanted = { path: file.path, by: title };
-    const all = claimLines(taken, { ...wanted, lines: file.lines });
-    if ("problem" in all) return [];
-    const got = claimLines(onScreen, { ...wanted, lines: all.lines });
-    if ("problem" in got) return [];
-    const its = { ...file, ...got };
-    return [look && isIn(look, its, names) ? { ...its, look } : its];
+/** What a claim has of the diff with nothing hidden. */
+interface Settled {
+  claim: Claim;
+  /** With the lines it has, without those it has nothing of. */
+  files: ClaimedFile[];
+  /** Of a `same` or `near` stop. */
+  places: Edit[];
+}
+
+/**
+ * Who has what, in the order the claims were saved. This is worked out before anything is hidden:
+ * what hidden whitespace leaves of an edit can look like another one.
+ */
+const settle = (shown: readonly DiffFileInput[], claims: readonly Claim[]): Settled[] => {
+  const taken = takenIn(shown);
+  const editsAt = editsIn(shown);
+  return claims.map((saved) => {
+    const claim = withFilesOnce(saved);
+    const places = claim.kind === "story" ? [] : placesOf(taken, editsAt, claim);
+    const wanted = claim.kind === "story" ? claim.files : filesWith(claim.files, places);
+    const files = wanted.flatMap((file) => {
+      const got = claimLines(taken, { path: file.path, lines: file.lines, by: claim.title });
+      return "problem" in got ? [] : [{ ...file, lines: got.lines }];
+    });
+    return { claim, files, places };
   });
-  return files.length > 0 ? { id, title, kind, ...proven, files } : null;
+};
+
+/** What the reader sees of a stop: the lines it has that are on screen; null for none. */
+const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | null => {
+  const { claim } = settled;
+  const { id, title, kind } = claim;
+  const places = seenOf(onScreen, settled.places);
+  const its = kind === "story" ? settled.files : filesWith(settled.files, places);
+  const files = its.flatMap(({ look, ...file }): WalkFile[] => {
+    const got = claimLines(onScreen, { path: file.path, lines: file.lines, by: title });
+    if ("problem" in got) return [];
+    const one = { ...file, ...got };
+    return [look && isIn(look, one, names) ? { ...one, look } : one];
+  });
+  if (files.length === 0) return null;
+  return { id, title, kind, ...(kind === "story" ? {} : toldOf(claim, places)), files };
 };
 
 /** What is open since the last review, with the files that are in the diff no more after the others. */
@@ -138,16 +158,12 @@ export const layOut = ({
   outstanding,
 }: LayoutInput): Pick<Walkthrough, "parts" | "last"> => {
   const onScreen = takenIn(files);
-  const diff = {
-    taken: takenIn(shown),
-    onScreen,
-    names: namesIn(files),
-    editsAt: editsIn(shown, onScreen),
-  };
+  const names = namesIn(files);
   const stops = new Map<number, WalkStop[]>();
-  for (const claim of claims) {
-    const stop = stopOf(diff, claim);
-    if (stop !== null) stops.set(claim.part, [...(stops.get(claim.part) ?? []), stop]);
+  for (const settled of settle(shown, claims)) {
+    const stop = stopOf(onScreen, names, settled);
+    const { part } = settled.claim;
+    if (stop !== null) stops.set(part, [...(stops.get(part) ?? []), stop]);
   }
   const kinds = new Map(rest.flatMap(({ kind, paths }) => paths.map((path) => [path, kind])));
   const left = Map.groupBy(leftIn(onScreen), ({ path }) => kinds.get(path) ?? "unplaced");

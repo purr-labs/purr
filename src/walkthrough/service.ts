@@ -106,6 +106,8 @@ export const walkthroughFor = async (
     kind: shown.cached ? "ok" : "failure",
     value: await restOf(session, shown.files),
   }));
+  // Of a changed file nothing stands that is without a line on screen: its new mode or name would
+  // go with a claim on lines. Who has a line on screen is the same either way.
   const { isKnown, ...saved } = await standingIn(
     session,
     savedIn(results),

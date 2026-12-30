@@ -3,13 +3,8 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type {
-  AiConversationSummary,
-  AiPlacesPayload,
-  AiStarted,
-  WalkthroughPayload,
-} from "@purr/api-types";
-import { formatScope, parseScope } from "@purr/scope";
+import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
+import { formatScope, parseScope, sameScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
@@ -26,17 +21,11 @@ import {
   type LocalHandlers,
 } from "./changeRoutes.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
-import { parseSinceScope, resolveSince } from "./range.ts";
+import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
 import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import {
-  resolutionOf,
-  resolvedHeadScope,
-  toScope,
-  validateScope,
-  type ResolvedScope,
-} from "./scopeResolver.ts";
+import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
 import { walkthroughFor } from "./walkthrough/service.ts";
 
@@ -55,32 +44,6 @@ const hasLeft = (session: Session, raw: string | null): boolean => {
     session.reviewCommitsBefore === null &&
     resolveSince(commits, session.head, scope.oid, session.base, session.reviewCommits) === null
   );
-};
-
-/**
- * Whether a conversation was begun on `view`: a range from its last commit to its first names the
- * same one. Never when the change no longer has its commits.
- */
-const isOfScope = (
-  session: Session,
-  { scope: raw, revs }: Pick<AiConversationSummary, "scope" | "revs">,
-  view: ResolvedScope,
-): boolean => {
-  const { scope, left, right } = view;
-  // Older ones have a commit as shortly as it was written, which can be another commit by now. It
-  // is this one when they were shown what is since it, or what the view shows.
-  const short = raw === null || parseScope(raw) ? null : parseSinceScope(raw);
-  if (short !== null) {
-    const isShown = revs.left === left && revs.right === right;
-    const isSince = scope.kind === "since" && scope.oid.startsWith(short);
-    return isSince && (revs.left === scope.oid || isShown);
-  }
-  try {
-    return formatScope(validateScope(session, toScope(raw))) === formatScope(scope);
-  } catch (error) {
-    if (error instanceof BadRequest) return false;
-    throw error;
-  }
 };
 
 /** What an AI route is asked of any change. */
@@ -277,7 +240,9 @@ export const createChangeConversations = (
       const scope = scopeFor(session, scopes, "query.scope");
       const last = conversations
         .list(owner)
-        .findLast((one) => one.feature === WALKTHROUGH && isOfScope(session, one, scope));
+        .findLast(
+          (one) => one.feature === WALKTHROUGH && sameScope(one.scope, formatScope(scope.scope)),
+        );
       const answer = await walkthroughFor(session, {
         scope,
         mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",

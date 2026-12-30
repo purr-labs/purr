@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -163,14 +163,8 @@ const change = async (t: TestContext, base: Commit, commits: Commit[], ...script
       assert.ok(session);
       return session;
     },
-    /** Starts purr again, with `edit` done to each file of its conversations meanwhile. */
-    restart: async (edit?: (saved: string) => string) => {
+    restart: async () => {
       await s.close();
-      const dir = join(s.stateDirectory, "ai", "conversations");
-      for (const name of edit ? readdirSync(dir, { recursive: true, encoding: "utf8" }) : []) {
-        const file = join(dir, name);
-        if (edit && name.endsWith(".json")) writeFileSync(file, edit(readFileSync(file, "utf8")));
-      }
       s = await start(s.stateDirectory);
     },
     /** With `like`, its id begins as that one does; with `isInstead`, no other commit is left. */
@@ -721,36 +715,32 @@ void test("a page finds it however the scope was written, also once purr started
 });
 
 void test("a scope with a short commit id stays the one it was asked on after a push", async (t) => {
-  for (const isOld of [false, true]) {
-    const s = await change(
-      t,
-      { "a.ts": text("0") },
-      [{ "a.ts": text("1") }, { "a.ts": text("2") }],
-      writes(storyOf("Since the first", "a.ts", [range(1)], [range(1)])),
-    );
-    const [first = ""] = s.oids;
-    const [short, full] = [`since:${first.slice(0, 4)}`, `since:${first}`];
-    const page = await s.page();
-    const marks = await fetch(`${s.pr()}/marks?scope=${full}`, { headers: page.headers });
-    const { identity: resolution } = await ok<MarksPayload>(marks);
-    const id = await written(page, { scope: short, resolution });
-    const saved = await ok<AiConversation>(await page.send("GET", `/${id}`));
-    assert.equal(saved.scope, full);
-    // Older conversations have it as it was asked.
-    if (isOld) await s.restart((files) => files.replaceAll(`"${full}"`, `"${short}"`));
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+    writes(storyOf("Since the first", "a.ts", [range(1)], [range(1)])),
+  );
+  const [first = ""] = s.oids;
+  const [short, full] = [`since:${first.slice(0, 4)}`, `since:${first}`];
+  const page = await s.page();
+  const marks = await fetch(`${s.pr()}/marks?scope=${full}`, { headers: page.headers });
+  const { identity: resolution } = await ok<MarksPayload>(marks);
+  const id = await written(page, { scope: short, resolution });
+  const saved = await ok<AiConversation>(await page.send("GET", `/${id}`));
+  assert.equal(saved.scope, full);
 
-    // Now it could be either of two commits, and then only another one.
-    await s.push({ "b.ts": text("3") }, { like: first });
-    const walkthrough = await walkOf(s.pr(), await s.page(), `?scope=${full}`);
-    assert.deepEqual(outline(walkthrough), [
-      ["story", "Since the first", "a.ts"],
-      ["unplaced", "Unplaced changes", "b.ts"],
-    ]);
-    await s.push({ "a.ts": text("4") }, { like: first, isInstead: true });
-    const [other = ""] = s.oids;
-    assert.ok(other !== first && other.startsWith(first.slice(0, 4)));
-    assert.equal(await read(s.pr(), await s.page(), `?scope=since:${other}`), null);
-  }
+  // Now it could be either of two commits, and then only another one.
+  await s.push({ "b.ts": text("3") }, { like: first });
+  const walkthrough = await walkOf(s.pr(), await s.page(), `?scope=${full}`);
+  assert.deepEqual(outline(walkthrough), [
+    ["story", "Since the first", "a.ts"],
+    ["unplaced", "Unplaced changes", "b.ts"],
+  ]);
+  await s.push({ "a.ts": text("4") }, { like: first, isInstead: true });
+  const [other = ""] = s.oids;
+  assert.ok(other !== first && other.startsWith(first.slice(0, 4)));
+  assert.equal(await read(s.pr(), await s.page(), `?scope=since:${other}`), null);
 });
 
 /** Marks all of the file at `path` reviewed, in all changes. */
@@ -875,10 +865,16 @@ void test("a claim on lines a push took back is not one on the file's new mode",
   const page = await s.page();
   await written(page);
   assert.equal((await walkOf(s.pr(), page)).parts.length, 1);
-  await s.push({ "run.sh": before });
-  const { parts, last } = await walkOf(s.pr(), await s.page());
-  assert.deepEqual(parts, []);
-  assert.deepEqual(last[0]?.files, [{ path: "run.sh", lines: lines([], []), isLineless: true }]);
+  // It has no line in the diff then, or none that is on screen.
+  for (const [now, query] of [
+    [before, ""],
+    [`  ${before}`, "?ws=hide"],
+  ] as const) {
+    await s.push({ "run.sh": now });
+    const { parts, last } = await walkOf(s.pr(), await s.page(), query);
+    assert.deepEqual(parts, []);
+    assert.deepEqual(last[0]?.files, [{ path: "run.sh", lines: lines([], []), isLineless: true }]);
+  }
 });
 
 void test("after a push, what was said of a file that changed is gone, and the rest stands", async (t) => {
