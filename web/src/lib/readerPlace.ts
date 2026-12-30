@@ -142,6 +142,8 @@ export type PlaceEvent =
   | { kind: "viewport-resized"; withContent: boolean }
   /** The dock is about to change the pane's height, which is scrolled to `scrollTop`. */
   | { kind: "hold"; windowMs: number; scrollTop: number }
+  /** What is above the pane grew or shrank: at `scrollTop` its lines are where they were on screen. */
+  | { kind: "shifted"; windowMs: number; scrollTop: number }
   /** A layout change the reader did not scroll through. */
   | { kind: "intent"; windowMs: number }
   /**
@@ -255,6 +257,15 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
         holdUntil: now + event.windowMs,
         heldTop: state.heldTop ?? event.scrollTop,
       });
+    case "shifted":
+      return {
+        state: {
+          ...state,
+          holdUntil: Math.max(state.holdUntil, now + event.windowMs),
+          heldTop: event.scrollTop,
+        },
+        command: "hold-position",
+      };
     case "intent": {
       const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
       return {
@@ -360,7 +371,7 @@ const stepRestoring = (state: PlaceState, event: PlaceEvent, now: number): Resul
         command: "align",
       };
     default:
-      // focus, scroll, settled, captured, intent, extend, hold, viewport-resized,
+      // focus, scroll, settled, captured, intent, extend, hold, shifted, viewport-resized,
       // followed, rows-changed, awaiting-data, data-arrived: the saved place stays.
       return none(state);
   }

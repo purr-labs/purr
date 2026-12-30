@@ -46,6 +46,7 @@ beforeEach(() => {
     frames = [];
   });
   withdraw = registerPaneHold("main", {
+    shift: () => {},
     begin: () => {
       events.push(`hold at ${height()}`);
       return { extend: () => events.push(`extend at ${height()}`) };

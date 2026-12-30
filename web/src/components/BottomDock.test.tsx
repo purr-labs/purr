@@ -245,6 +245,7 @@ describe("the diff's place", () => {
   beforeEach(() => {
     heldAt = [];
     withdraw = registerPaneHold("main", {
+      shift: () => {},
       begin: () => {
         heldAt.push(dockOccupant(useUi.getState()));
         return { extend: () => {} };

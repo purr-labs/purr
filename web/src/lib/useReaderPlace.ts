@@ -169,6 +169,11 @@ export interface ReaderPlace {
   /** Before the dock changes the pane's height: holds its scroll position through that. */
   begin: (windowMs: number) => PlaceHold;
   /**
+   * What is above the pane grew by `by` (or shrank, below 0) and is laid out: its lines stay where
+   * they were on screen. Only at the document's start can they not, with nothing to scroll back to.
+   */
+  shift: (by: number) => void;
+  /**
    * The file's code-row model changed without an intent (context spliced
    * around a hidden thread, a diff refetched): hold the place while the rows
    * settle. See `readerPlace.ts`'s `rows-changed`.
@@ -638,7 +643,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       stopLoop();
       if (node.scrollTop !== top) node.scrollTop = top;
       // Content that changed too may have clamped the pane: that is not the dock's shift.
-      const shownTop = withContent ? top : node.scrollTop;
+      const shownTop = withContent ? Math.max(0, top) : node.scrollTop;
       const pane = node.getBoundingClientRect();
       const uncut = uncutRef.current;
       if (uncut) {
@@ -952,6 +957,21 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     },
     [container, stopLoop, onScroll, ownWrite],
   );
+  const shift = useCallback(
+    (by: number): void => {
+      const node = container.current;
+      // A restore puts its line by the pane's top, wherever that is now.
+      if (!node || by === 0 || restoreRef.current !== null) return;
+      const { scrollTop } = node;
+      const previous = lastTopRef.current ?? scrollTop;
+      // The pane grew where the other shrank, and the browser may have moved it up to its new end.
+      const isAtEnd = scrollTop >= node.scrollHeight - node.clientHeight - 1;
+      const from = by < 0 && isAtEnd ? Math.max(previous, scrollTop) : scrollTop;
+      const top = (stateRef.current.heldTop ?? from) + by;
+      dispatchRef.current({ kind: "shifted", windowMs: LAYOUT_CORRECTION_MS, scrollTop: top });
+    },
+    [container],
+  );
   // Stable identity: this object is a context value (DiffPane's
   // ReaderPlaceContext), and a fresh one per render would re-render every
   // consumer (each section's divider) on every DiffPane render.
@@ -960,6 +980,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       hold,
       extend,
       begin,
+      shift,
       rowsChanged,
       holdNearest,
       rowsMounted,
@@ -977,6 +998,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       hold,
       extend,
       begin,
+      shift,
       rowsChanged,
       holdNearest,
       rowsMounted,

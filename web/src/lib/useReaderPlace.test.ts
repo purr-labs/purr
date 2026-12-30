@@ -527,6 +527,32 @@ describe("useReaderPlace", () => {
       expect(view.top).toBe(2400);
     });
 
+    it.each([
+      ["in the middle", 1000],
+      ["at the document's end, where the taller pane is clamped", 2400],
+    ])("keeps the text on screen when what is above the pane changes: %s", (_name, from) => {
+      const { result, view, resizeTo } = layOut(from);
+      const [line] = result.current.placeRef.current!.anchors;
+      resizeTo(800);
+      result.current.shift(-300);
+      expect(view.top).toBe(from - 300);
+      const held = result.current.placeRef.current!.anchors.find(({ key }) => key === line!.key);
+      expect(held?.offsetTop).toBe(line!.offsetTop + 300);
+      resizeTo(500);
+      result.current.shift(300);
+      expect(view.top).toBe(from);
+    });
+
+    it("gives back what the document's start kept from what is above the pane", () => {
+      const { result, view, resizeTo } = layOut(50);
+      resizeTo(800);
+      result.current.shift(-300);
+      expect(view.top).toBe(0);
+      resizeTo(500);
+      result.current.shift(300);
+      expect(view.top).toBe(50);
+    });
+
     it("is left alone outside a hold", () => {
       const { view, resizeTo } = layOut(2400);
       resizeTo(800);
