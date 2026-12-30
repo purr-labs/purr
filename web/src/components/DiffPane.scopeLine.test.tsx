@@ -509,7 +509,7 @@ describe("the Show the current block setting", () => {
     act(() => openExclusiveModal("settings"));
     const toggle = screen.getByRole("button", { name: "Show the current block" });
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("Draw a line down the block you point at")).toBeTruthy();
+    expect(screen.getByText("Draw a line down the block you point at.")).toBeTruthy();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(useUi.getState().showCurrentBlock).toBe(false);

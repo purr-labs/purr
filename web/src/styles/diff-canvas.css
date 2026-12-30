@@ -1405,13 +1405,14 @@ td.code.draft-range {
    image a code cell has, and outranks the row tints' `background` shorthands. */
 
 table.diff-table td.code:is([data-code-cell], [data-blank-cell])[data-scope-line] {
+  --scope-x: calc(12px + (var(--scope-col) + 0.5) * 1ch - var(--scope-scroll, 0px));
   background-image: linear-gradient(var(--text-muted), var(--text-muted)), var(--row-wash, none);
   background-size:
     1px 100%,
     auto;
   background-repeat: no-repeat, repeat;
   background-position:
-    calc(12px + (var(--scope-col) + 0.5) * 1ch - var(--scope-scroll, 0px)) 0,
+    var(--scope-x) 0,
     0 0;
 }
 
@@ -1422,6 +1423,49 @@ table.diff-table.split.nowrap td.code[data-scope-line][data-side="LEFT"] {
 
 table.diff-table.split.nowrap td.code[data-scope-line][data-side="RIGHT"] {
   --scope-scroll: var(--split-scroll-right, 0px);
+}
+
+/* A changed word's fill or outline would cut the line, most of all where code moved into a new
+   block: the added indentation is marked right where the line runs. In a cell with one, the line is
+   drawn again over the marks, at the same place. It only ever darkens (in dark themes, lightens)
+   what is there: every fill gives way to it, whatever the row's tint, and text stays readable. */
+table.diff-table td.code[data-scope-line]:has(mark.intraline) .code-body {
+  isolation: isolate;
+}
+
+table.diff-table td.code[data-scope-line]:has(mark.intraline) .code-body::after {
+  content: "";
+  position: absolute;
+  /* Clear of a moved block's frame. */
+  inset: 2px 0;
+  background: linear-gradient(var(--text-muted), var(--text-muted)) var(--scope-x) 0 / 1px 100%
+    no-repeat;
+  mix-blend-mode: darken;
+  pointer-events: none;
+}
+
+[data-theme="dark"]
+  table.diff-table
+  td.code[data-scope-line]:has(mark.intraline)
+  .code-body::after {
+  mix-blend-mode: lighten;
+}
+
+/* Where the code body, not the cell, is what the line is placed in: out to the cell's edges. */
+table.diff-table.split.nowrap td.code[data-scope-line]:has(mark.intraline) .code-body::after,
+table.diff-table.split
+  td.code.symbol-fold-marker-cell[data-scope-line]:has(mark.intraline)
+  .code-body::after {
+  left: calc(var(--scope-scroll, 0px) - 12px);
+  right: calc(-10px - var(--scope-scroll, 0px));
+}
+
+/* Matches and matching words stay over the line. */
+table.diff-table
+  td.code[data-scope-line]:has(mark.intraline)
+  mark:is(.find-match, .find-current, .occurrence) {
+  position: relative;
+  z-index: 1;
 }
 
 ::highlight(purr-scope) {

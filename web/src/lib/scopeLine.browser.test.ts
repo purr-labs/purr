@@ -333,4 +333,126 @@ describe.each(THEMES)("the scope line as painted, %s", (theme) => {
       await expectOnlyBracket(2, "}");
     },
   );
+
+  /** Lines 1 to 3 with line 2 re-indented: the added spaces are marked, on both sides. */
+  const reindented = (text = "go();"): Pick<TestDocument, "lines" | "rows"> => {
+    const html = `  <mark class="intraline">  </mark>${text}`;
+    return {
+      lines: ["  if (ready) {", `    ${text}`, "  }"],
+      rows: [
+        { old: 1, neu: 1 },
+        { neu: 2, html },
+        { old: 2, html },
+        { old: 3, neu: 3 },
+      ],
+    };
+  };
+  const documentWith = (
+    { lines, rows }: Pick<TestDocument, "lines" | "rows">,
+    over: Partial<TestDocument>,
+  ): TestDocument => documentOf(lines, { rows, ...over });
+
+  /** Expects one column to have changed in the row, with no gap in it and no text covered. */
+  const expectUnbroken = async (row: number, side: Side = "RIGHT"): Promise<number> => {
+    const columns = await changedIn(row, side);
+    expect(columns, `row ${row}: the marks are as they were but for the line`).toHaveLength(1);
+    const x = columns[0]![0];
+    expect(
+      await call(
+        "weakerPixels",
+        x,
+        await call("cellBox", row, side),
+        await call("painted", "var(--text-muted)"),
+      ),
+      `row ${row}`,
+    ).toEqual({ thanLine: 0, thanBefore: 0 });
+    return x;
+  };
+
+  it.each([
+    ["filled", "unified", false],
+    ["filled", "split", false],
+    ["outlined", "unified", true],
+    ["outlined", "split", true],
+  ] as const)(
+    "%s changed words, %s: the line is unbroken over added indentation",
+    async (_, view, outline) => {
+      for (const over of [{ wrap: true }, { wrap: false }]) {
+        const doc = documentWith(reindented(), { view, outline, ...over });
+        for (const [row, side] of [
+          [1, "RIGHT"],
+          [2, "LEFT"],
+        ] as const) {
+          await draw(doc, theme, 1, { side });
+          await expectInOpenerColumn(await expectUnbroken(row, side), 0, "if", side);
+          // The same line as where there is no mark, not a fainter one.
+          if (!outline) await lineColumn([row], theme, { side });
+        }
+      }
+    },
+    60_000,
+  );
+
+  it.each(["unified", "split"] as const)(
+    "%s, 200 px sideways: the line is unbroken over a mark",
+    async (view) => {
+      const indent = " ".repeat(48);
+      const lines = [
+        `${indent}if (ready) {`,
+        `${indent}  go("${"long ".repeat(60)}");`,
+        `${indent}}`,
+      ];
+      const html = `${indent}<mark class="intraline">  </mark>${lines[1]!.trimStart()}`;
+      const rows = [
+        { old: 1, neu: 1 },
+        { neu: 2, html },
+        { old: 3, neu: 3 },
+      ];
+      await draw(documentOf(lines, { view, rows, wrap: false }), theme, 1, { scroll: 200 });
+      await expectInOpenerColumn(await lineColumn([1], theme), 0, "if");
+    },
+    60_000,
+  );
+
+  it.each([
+    ["a draft's", { tint: "draft-range" }],
+    ["a selection's", { tint: "range-selected" }],
+    ["a reviewed line's", { reviewed: true }],
+  ])("over %s tint too", async (_, state) => {
+    const { lines, rows } = reindented();
+    const tinted = rows.map((row) => (row === "comment" ? row : { ...row, ...state }));
+    await draw(documentOf(lines, { rows: tinted }), theme, 1);
+    await lineColumn([1, 2], theme);
+  });
+
+  it("a wrapped line's text stays over the line, marked or not", async () => {
+    const words = "wrapped words, ".repeat(12);
+    for (const outline of [false, true]) {
+      for (const text of [words, `<mark class="intraline">${words}</mark>`]) {
+        const { lines, rows } = reindented(text);
+        await draw(documentOf(lines, { rows, outline, width: 560 }), theme, 1);
+        const { top, bottom } = await call<Box>("cellBox", 1, "RIGHT");
+        expect(bottom - top).toBeGreaterThanOrEqual(60);
+        await expectUnbroken(1);
+      }
+    }
+  });
+
+  it("matches and a moved block's frame stay over the line in a row with changed words", async () => {
+    for (const mark of ["find-match", "find-match find-current", "occurrence"]) {
+      const lines = ["    if (ready) {", "textofline", "    }"];
+      const html = `<mark class="intraline"><mark class="${mark}">textofline</mark></mark>`;
+      const rows: TestRow[] = [
+        { old: 1, neu: 1 },
+        { neu: 2, html, frame: "top" },
+        { old: 3, neu: 3 },
+      ];
+      await draw(documentOf(lines, { rows }), theme, 1);
+      const text = await call<Box>("textBox", 1, "RIGHT", "textofline");
+      expect(await call("changedColumns", text), mark).toEqual([]);
+      const cell = await call<Box>("cellBox", 1, "RIGHT");
+      expect(await call("changedColumns", { ...cell, bottom: cell.top + 1 })).toEqual([]);
+      expect(await changedIn(1)).toHaveLength(1);
+    }
+  });
 });

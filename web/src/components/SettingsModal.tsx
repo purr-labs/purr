@@ -447,7 +447,7 @@ export const SettingsModal = (): ReactNode => {
             </button>
           </Flex>
           <Text as="div" size="caption" tone="muted">
-            Draw a line down the block you point at
+            Draw a line down the block you point at.
           </Text>
         </Stack>
         <Stack gap="4">

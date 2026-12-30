@@ -17,6 +17,9 @@ export interface TestRow {
   readonly html?: string;
   /** The part of a moved block's frame the row draws. */
   readonly frame?: "top" | "mid" | "bottom";
+  /** A class for another tint: a draft's, a selection's. */
+  readonly tint?: string;
+  readonly reviewed?: boolean;
 }
 
 export interface TestDocument {
@@ -27,6 +30,8 @@ export interface TestDocument {
   readonly lines: readonly string[];
   readonly rows: readonly (TestRow | "comment")[];
   readonly block: CodeBlock;
+  /** How changed words are marked: filled, unless outlined. */
+  readonly outline?: boolean;
 }
 
 export interface Box {
@@ -91,7 +96,8 @@ const Row = ({ doc, row }: { doc: TestDocument; row: TestRow }): ReactNode => {
   const tone = toneOf(row);
   return (
     <tr
-      className={doc.view === "unified" ? tone : undefined}
+      className={doc.view === "unified" ? `${tone} ${row.tint ?? ""}` : undefined}
+      data-reviewed={row.reviewed}
       data-left-key={row.old && `LEFT:${row.old}`}
       data-right-key={row.neu && `RIGHT:${row.neu}`}
     >
@@ -155,6 +161,7 @@ let line: ScopeLineController | null = null;
 export const mount = async (doc: TestDocument, theme: "light" | "dark"): Promise<void> => {
   line?.dispose();
   document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.intraline = doc.outline ? "outline" : "background";
   document.body.style.background = "var(--bg)";
   document.body.replaceChildren(document.createElement("div"));
   const root = createRoot(document.body.firstElementChild!);
@@ -243,13 +250,22 @@ export const compare = async (first: string, second: string): Promise<void> => {
 const pixel = ({ data, width }: ImageData, x: number, y: number): string =>
   data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3).join();
 
+/**
+ * Whether a pixel changed. By more than one step of a channel: blending rounds the soft corners of
+ * a mark's fill the other way at times, which nobody can see.
+ */
+const changed = (x: number, y: number): boolean => {
+  const at = (y * after.width + x) * 4;
+  return [0, 1, 2].some((i) => Math.abs(before.data[at + i]! - after.data[at + i]!) > 1);
+};
+
 /** The columns of the box, as far as it is on screen, that changed, with how many of their pixels did. */
 export const changedColumns = ({ left, top, right, bottom }: Box): [x: number, count: number][] => {
   const columns: [number, number][] = [];
   for (let x = Math.round(left); x < Math.min(Math.round(right), after.width); x++) {
     let count = 0;
     for (let y = Math.round(top); y < Math.round(bottom); y++) {
-      if (pixel(before, x, y) !== pixel(after, x, y)) count += 1;
+      if (changed(x, y)) count += 1;
     }
     if (count > 0) columns.push([x, count]);
   }
@@ -260,9 +276,32 @@ export const changedColumns = ({ left, top, right, bottom }: Box): [x: number, c
 export const coloursAt = (x: number, { top, bottom }: Box): string[] => {
   const colours = new Set<string>();
   for (let y = Math.round(top); y < Math.round(bottom); y++) {
-    if (pixel(before, x, y) !== pixel(after, x, y)) colours.add(pixel(after, x, y));
+    if (changed(x, y)) colours.add(pixel(after, x, y));
   }
   return [...colours];
+};
+
+/**
+ * How many of a column's pixels are weaker than `colour` (lighter, or darker in the dark theme): a
+ * gap in it. And how many are weaker than before: text that it covers.
+ */
+export const weakerPixels = (
+  x: number,
+  { top, bottom }: Box,
+  colour: string,
+): { thanLine: number; thanBefore: number } => {
+  const sign = document.documentElement.dataset.theme === "dark" ? -1 : 1;
+  const weaker = (a: string, b: string): boolean => {
+    const other = b.split(",").map(Number);
+    return a.split(",").some((channel, i) => (Number(channel) - other[i]!) * sign > 1);
+  };
+  let thanLine = 0;
+  let thanBefore = 0;
+  for (let y = Math.round(top); y < Math.round(bottom); y++) {
+    if (weaker(pixel(after, x, y), colour)) thanLine += 1;
+    if (weaker(pixel(after, x, y), pixel(before, x, y))) thanBefore += 1;
+  }
+  return { thanLine, thanBefore };
 };
 
 /** A colour as it is painted. */
