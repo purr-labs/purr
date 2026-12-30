@@ -1111,6 +1111,53 @@ describe("one that is written", () => {
     },
   );
 
+  it.each(["theirs", "a new one", "another one"])(
+    "stays as it is while the list cannot tell of %s",
+    async (which) => {
+      const world = await startWritten();
+      await world.beginsElsewhere({ parts: [walkPart("n", [THREE])], last: [] });
+      await world.ends("done");
+      if (which === "another one") {
+        await world.beginsElsewhere();
+        await world.ends("failed", { kind: "error", message: "It broke." });
+      }
+      const before = seen(world);
+      world.ai.unread = new Set([{ theirs: "c1", "a new one": "c2" }[which] ?? "c3"]);
+      // Then purr says nothing of any of this view.
+      world.unreadable(BROKEN);
+      await world.heard();
+      expect(whereabouts()).toBe("one src/a.ts");
+      expect(titles()).toContain("Stop two");
+      expect(side()).toContain("The walkthrough could not be read. It is broken.");
+      expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+      for (const name of ["Go to stop 1", "Show the new one", "Write a new one", "Close"]) {
+        expect(has(name)).toBe(false);
+      }
+      expect(await canDelete()).toBe(false);
+      expect(seen(world)).toEqual(before);
+      world.ai.unread = new Set();
+      world.unreadable(null);
+      await press("Try again");
+      expect(side()).not.toContain("could not be read");
+      expect(side()).toContain(
+        which === "another one" ? "It broke." : "The new walkthrough is ready.",
+      );
+      expect(await canDelete()).toBe(true);
+    },
+  );
+
+  it.each([
+    ["the only one, and begins none", null, false],
+    ["one of another view", "c".repeat(40), true],
+  ])("goes by what the list cannot tell of %s", async (_, scope, canStart) => {
+    const world = await open();
+    world.ai.conversations.push(makeConversation({ id: "c9", feature: "walkthrough", scope }));
+    world.ai.unread = new Set(["c9"]);
+    await world.heard();
+    expect(has("Walk me through it")).toBe(canStart);
+    expect(side().includes("could not be read")).toBe(!canStart);
+  });
+
   it("is not deleted with one that began elsewhere, which the page could not read of", async () => {
     const world = await startWritten();
     world.ai.next("conversations", broken, "GET");

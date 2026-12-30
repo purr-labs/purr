@@ -376,7 +376,10 @@ export const useTelling = (): Telling => {
     setUp: setUp.data === undefined ? readingOf(setUp, aiErrorText) : { state: "read" },
     isReady: useAiReady(),
     list: canBeAny ? readingOf(list, failureText) : { state: "read" },
-    untold: null,
+    untold:
+      list.data?.unread.some(isOfScope(scope)) === true
+        ? problemOf(null, () => void list.refetch(), "One of the walkthroughs could not be read.")
+        : null,
     hasAny: all.length > 0,
     isOnScreen: view !== null,
     shown: {
