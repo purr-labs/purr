@@ -11,7 +11,11 @@ import {
 } from "../src/definition.ts";
 import { MAX_REFERENCES_RESOLVED } from "../src/symbols/scopes.ts";
 import { createEngine } from "../src/highlight/engine.ts";
-import { OutlineUnavailableError, type HighlightPriority } from "../src/highlightService.ts";
+import {
+  OutlineUnavailableError,
+  TooLargeAheadError,
+  type HighlightPriority,
+} from "../src/highlightService.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 
 const engine = createEngine({ grammarsDir: testGrammarsDir() });
@@ -170,6 +174,29 @@ void test("what cannot be read right now is left out, for the click to ask again
     answers.map((a) => a.definition.name),
     ["local", "inner"],
   );
+});
+
+void test("a file too large to read ahead of a click leaves out what needs it, and only that", async () => {
+  const { deps } = depsOver(FILES);
+  const without = (large: string): DefinitionLookupDeps => ({
+    ...deps,
+    resolveFor: (commit, path, ...rest) =>
+      path === large
+        ? Promise.reject(new TooLargeAheadError())
+        : deps.resolveFor(commit, path, ...rest),
+  });
+  const block = { commit: "c", path: "src/run.ts", from: 9, to: 14 };
+
+  const importing = await findDefinitionsInLines(block, without("src/retry.ts"));
+  assert.deepEqual(
+    flat(importing.answers),
+    [
+      "9:2 local -> src/run.ts:4",
+      "9:12 local -> src/run.ts:4",
+      "9:22 inner -> src/run.ts:8",
+    ].toSorted(),
+  );
+  assert.deepEqual(await findDefinitionsInLines(block, without("src/run.ts")), { answers: [] });
 });
 
 void test("a reader who left stops the lookups that remain", async () => {

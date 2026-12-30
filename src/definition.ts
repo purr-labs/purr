@@ -22,7 +22,11 @@ import type {
 import { escapeRegexLiteral, identifierAt } from "@purr/symbols";
 
 import { MAX_HIGHLIGHT_LINE } from "./highlight/policy.ts";
-import { OutlineUnavailableError, type HighlightPriority } from "./highlightService.ts";
+import {
+  OutlineUnavailableError,
+  TooLargeAheadError,
+  type HighlightPriority,
+} from "./highlightService.ts";
 import type { ServerBlobOutline, ServerOutlineSymbol } from "./symbols/extract.ts";
 import type {
   ProvenModuleBinding,
@@ -1528,17 +1532,27 @@ export interface DefinitionsRequest {
   signal?: AbortSignal;
 }
 
+/** What `reading` finds, or null when it came upon a file too large to read ahead of a click. */
+const unlessTooLarge = <T>(reading: Promise<T>): Promise<T | null> =>
+  reading.catch((error: unknown) => {
+    if (error instanceof TooLargeAheadError) return null;
+    throw error;
+  });
+
 /**
  * `findDefinitions` for the functions used in a block of lines, ahead of any
  * click and in the background. Only what the file and its imports prove is
  * answered: a match by name searches the whole tree, which is left to the
- * click, as is anything that could not be read right now.
+ * click, as is anything that could not be read right now or that needs a file
+ * too large to read ahead.
  */
 export const findDefinitionsInLines = async (
   { from, to, ...at }: DefinitionsRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionsPayload> => {
-  const block = await deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } });
+  const block = await unlessTooLarge(
+    deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } }),
+  );
   // Uses that resolve alike have one answer: past the resolver, a proven lookup
   // reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
@@ -1550,9 +1564,11 @@ export const findDefinitionsInLines = async (
     const [first] = uses;
     if (!first) continue;
     const { line, column, resolved } = first;
-    const definition = await lookUp({ ...at, line, column }, diff.deps, "background", resolved);
+    const definition = await unlessTooLarge(
+      lookUp({ ...at, line, column }, diff.deps, "background", resolved),
+    );
     if (diff.failed()) return { answers: [] };
-    if ("byName" in definition || definition.transient) continue;
+    if (!definition || "byName" in definition || definition.transient) continue;
     if (!definition.candidates.some((candidate) => CALLABLE_KINDS.has(candidate.kind))) continue;
     answers.push({ at: uses.map((use) => [use.line, use.column]), definition });
   }

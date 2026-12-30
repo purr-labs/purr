@@ -24,7 +24,12 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { CRASH_MARKER } from "./helpers/crashOnFirstJob.ts";
 import { defaultDiskCacheDeps } from "../src/diskCache.ts";
 import { grammarForLanguage, type GrammarId } from "../src/highlight/policy.ts";
-import { HighlightService, MAX_SNIPPET_QUEUE_CHARS } from "../src/highlightService.ts";
+import {
+  HighlightService,
+  LAZY_OUTLINE_THRESHOLD_CHARS,
+  MAX_SNIPPET_QUEUE_CHARS,
+  TooLargeAheadError,
+} from "../src/highlightService.ts";
 import {
   resolveGrammarsDir,
   resolveRuntimeWasm,
@@ -1674,6 +1679,32 @@ void test("priority: a background resolve waits for the highlighting asked for a
   harness.step();
   assert.equal(harness.dispatched.length, 4);
   assert.equal(harness.dispatched.at(-1)?.text, "block");
+});
+
+void test("a large file is resolved for a click, and holds no worker ahead of one", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-large-resolve-"),
+    poolSize: 1,
+    backgroundIdleMs: 0,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+  const large = "x".repeat(LAZY_OUTLINE_THRESHOLD_CHARS + 1);
+  const resolve = (content: string, priority: "foreground" | "background") =>
+    service.resolve("blob", "typescript", async () => content, 1, 0, undefined, priority);
+
+  const ahead = assert.rejects(resolve(large, "background"), TooLargeAheadError);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(harness.dispatched.length, 0);
+  await ahead;
+  void resolve(large, "foreground").catch(() => undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(
+    harness.dispatched.map((job) => job.text.length),
+    [large.length],
+  );
 });
 
 void test("priority: a foreground highlight goes ahead of foreground outlines already queued", async (t) => {
