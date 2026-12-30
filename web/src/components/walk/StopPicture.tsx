@@ -1,6 +1,6 @@
 // The picture over the code of a stop. What it takes is taken from the code, so it can be hidden,
 // and one that would leave too little of the code starts folded: a line says where the reader is.
-import type { WalkPicture } from "@purr/api-types";
+import type { WalkPicture, Walkthrough } from "@purr/api-types";
 import {
   useCallback,
   useEffect,
@@ -19,6 +19,7 @@ import { shiftPane } from "../../lib/paneHolds.ts";
 import { leastOfCode } from "../../lib/panels.ts";
 import { PICTURE_ROOM_ATTRIBUTE, revealInPicture } from "../../lib/pictureScroll.ts";
 import type { PictureMark } from "../../lib/walkPicture.ts";
+import { stopsOf } from "../../lib/walkPath.ts";
 import { walkStateIn } from "../../lib/walkState.ts";
 import { currentNav } from "../../navTransaction.ts";
 import { useConsumerSession } from "../../queries.ts";
@@ -40,23 +41,44 @@ import {
 } from "../../walkPictures.ts";
 import { Picture } from "./pictures/Picture.tsx";
 
-/** The most of the panel that the header may take with a picture in it. */
+/** The most of the panel that the header may take with a picture in it, and without. */
 const MOST = 0.58;
+const MOST_FOLDED = 0.4;
 /** What one that the reader opened gets of the panel at least, in pixels, or half where that is less. */
 const LEAST = 200;
 /** Less than this shows none of its marks: it stays folded then. */
 const LEAST_SEEN = 64;
 /** What the words over it keep then: one line, which scrolls. */
 const WORDS_LEAST = 28;
+/** The row with the name of a picture, or all their names, and the gap under it. */
+const NAMES = 24;
 
 const ROOM_PROP = { [PICTURE_ROOM_ATTRIBUTE]: "" } as const;
+
+/** All that is of the picture. It gives way before the words of the part do. */
+const pictureRecipe = cva({
+  base: {
+    flexShrink: "[1000]",
+    minHeight: "[0]",
+    display: "flex",
+    flexDirection: "column",
+    gap: "2",
+  },
+  variants: {
+    isOpen: {
+      true: {},
+      // A line that has no room goes into a column that nobody sees, and none is cut in half.
+      false: { flexWrap: "wrap", overflow: "hidden", "& > *": { width: "full" } },
+    },
+  },
+});
 
 const roomRecipe = cva({
   base: { minHeight: "[0]" },
   variants: {
     isOpen: {
-      // It gives way before the words do, and what does not fit scrolls in here.
-      true: { flexShrink: "[1000]", overflowY: "auto", overflowX: "hidden" },
+      // What does not fit scrolls in here.
+      true: { overflowY: "auto", overflowX: "hidden" },
       false: { flex: "none", position: "relative" },
     },
     // A cut with no line under it would look like the end of the picture.
@@ -127,6 +149,8 @@ interface PictureRoom {
   kept: number | null;
   /** The most that it may be with the picture open; null for what the page gives it. */
   most: number | null;
+  /** The most that it may be without an open picture; null for what the page gives it. */
+  folded: number | null;
   /** What the picture keeps of it, before the words over it do. */
   least: number;
   /** Whether all of it fits, only a part, or nothing that would be of use. */
@@ -135,7 +159,14 @@ interface PictureRoom {
   isCut: boolean;
 }
 
-const ALL: PictureRoom = { kept: null, most: null, least: 0, fits: "all", isCut: false };
+const ALL: PictureRoom = {
+  kept: null,
+  most: null,
+  folded: null,
+  least: 0,
+  fits: "all",
+  isCut: false,
+};
 
 interface PictureOver {
   picture: WalkPicture | null;
@@ -147,6 +178,7 @@ interface PictureOver {
   /** The most that the header may take, in pixels; null for what the page gives it. */
   most: number | null;
   space: PictureRoom;
+  whole: RefObject<HTMLDivElement | null>;
   room: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
   show: () => void;
@@ -155,31 +187,44 @@ interface PictureOver {
 const pathIn = ({ panels }: Pick<UiState, "panels">, panelId: string): string | null =>
   panels.panels.find(({ id }) => id === panelId)?.path ?? null;
 
+/** Whether a file of `stop` can have a tick that closes what is still open in it as well. */
+const isWithOpen = (walk: Walkthrough, stop: string): boolean =>
+  stopsOf(walk).some(({ id, files }) => id === stop && files.some(({ isLineless }) => isLineless));
+
 /** What there is over the code in a panel, for as much of it as the code can spare. */
 const roomIn = (
   header: HTMLElement,
-  words: HTMLElement,
-  room: HTMLElement | null,
+  words: HTMLElement | null,
+  whole: HTMLElement | null,
   content: HTMLElement | null,
-  path: string | null,
+  hasOpen: boolean,
 ): PictureRoom => {
   const panel = header.parentElement?.clientHeight ?? 0;
-  if (panel === 0 || room === null || content === null) return ALL;
+  if (panel === 0) return ALL;
   const pane = header.parentElement?.querySelector<HTMLElement>("[data-diff-root]");
   const beside = (header.nextElementSibling?.clientHeight ?? 0) - (pane?.clientHeight ?? 0);
-  const most = panel - (pane ? beside + leastOfCode(pane, path) : 0);
+  const most = panel - (pane ? beside + leastOfCode(pane, hasOpen) : 0);
   // By all that is in the header: it can be cut itself while this is measured.
   const border = header.offsetHeight - header.clientHeight;
-  const around = header.scrollHeight + border - room.offsetHeight - words.clientHeight;
+  const around =
+    header.scrollHeight + border - (whole?.clientHeight ?? 0) - (words?.clientHeight ?? 0);
+  // The title of the stop and the button are there in any case.
+  const said = words?.scrollHeight ?? 0;
+  const bare = around + Math.min(WORDS_LEAST, said);
+  const folded = Math.max(bare, Math.min(Math.floor(panel * MOST_FOLDED), most));
+  if (content === null) return { ...ALL, folded };
   const height = content.offsetHeight;
-  if (around + words.scrollHeight + height <= Math.min(panel * MOST, most)) return ALL;
-  const others = around + Math.min(WORDS_LEAST, words.scrollHeight);
+  if (around + said + NAMES + height <= Math.min(panel * MOST, most)) {
+    return { ...ALL, folded };
+  }
+  const others = bare + NAMES;
   const wanted = Math.min(LEAST, Math.floor(panel / 2), height);
   const least = Math.min(wanted, most - others);
   return least < Math.min(LEAST_SEEN, height)
-    ? { ...ALL, fits: "none" }
+    ? { ...ALL, folded, fits: "none" }
     : {
         kept: null,
+        folded,
         most: Math.min(most, Math.max(Math.floor(panel * MOST), others + wanted)),
         least,
         fits: "part",
@@ -214,6 +259,7 @@ export const usePicture = (
   }, [stop, path, panelId]);
   useLayoutEffect(() => dropGone({ walk, stop, panelId }), [walk, stop, panelId]);
 
+  const whole = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState(ALL);
@@ -232,20 +278,15 @@ export const usePicture = (
         const isSame =
           next.kept === old.kept &&
           next.most === old.most &&
+          next.folded === old.folded &&
           next.least === old.least &&
           next.fits === old.fits &&
           next.isCut === old.isCut;
         return isSame ? old : next;
       });
     const measure = (): void => {
-      if (!words.current) return;
-      const next = roomIn(
-        own,
-        words.current,
-        room.current,
-        content.current,
-        pathIn(useUi.getState(), panelId),
-      );
+      const hasOpen = isWithOpen(walkNow.current, stop);
+      const next = roomIn(own, words.current, whole.current, content.current, hasOpen);
       set(next);
       if (!isPressed.current || next.fits !== "none") return;
       isPressed.current = false;
@@ -286,7 +327,7 @@ export const usePicture = (
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [turn, isWanted, header, words, panelId]);
+  }, [turn, isWanted, header, words, stop]);
 
   const next = picture ?? waiting;
   const show = useCallback(() => {
@@ -304,8 +345,8 @@ export const usePicture = (
   const { fits } = space;
   const isOpen = isShown && (fits === "all" || (fits === "part" && isAsked));
   const isFolded = isShown && !isOpen;
-  const most = space.kept ?? (isOpen ? space.most : null);
-  return { picture, waiting, isOpen, isFolded, most, space, room, content, show };
+  const most = space.kept ?? (isOpen ? space.most : space.folded);
+  return { picture, waiting, isOpen, isFolded, most, space, whole, room, content, show };
 };
 
 const toggleClass = css({
@@ -335,7 +376,7 @@ export const StopPicture = ({
   view,
   stop,
   panelId,
-  over: { picture, isOpen, isFolded, space, room, content },
+  over: { picture, isOpen, isFolded, space, whole, room, content },
 }: {
   view: WalkView;
   stop: string;
@@ -349,32 +390,33 @@ export const StopPicture = ({
   );
   const place = usePlaceNow(view, picture, stop, panelId);
   if (picture === null) return null;
-  const isDrawn = isOpen || isFolded;
+  if (!isOpen && !isFolded) return null;
   return (
-    <>
-      {isDrawn && (
-        <div className={namesClass}>
-          {all.length > 1 ? (
-            <div className={tabsClass}>
-              <Segmented
-                size="mini"
-                aria-label="Pictures"
-                value={picture.id}
-                options={options}
-                onValueChange={(id) => showPicture(view, { stop, panelId }, id)}
-              />
-            </div>
-          ) : (
-            <Text tone="muted" truncate>
-              {picture.name}
-            </Text>
-          )}
-        </div>
-      )}
+    <div
+      ref={whole}
+      className={pictureRecipe({ isOpen })}
+      style={{ minHeight: isOpen ? NAMES + space.least : undefined }}
+    >
+      <div className={namesClass}>
+        {all.length > 1 ? (
+          <div className={tabsClass}>
+            <Segmented
+              size="mini"
+              aria-label="Pictures"
+              value={picture.id}
+              options={options}
+              onValueChange={(id) => showPicture(view, { stop, panelId }, id)}
+            />
+          </div>
+        ) : (
+          <Text tone="muted" truncate>
+            {picture.name}
+          </Text>
+        )}
+      </div>
       <div
         ref={room}
         className={roomRecipe({ isOpen, isCut: isOpen && space.isCut })}
-        style={{ minHeight: isOpen ? space.least : undefined }}
         {...(isOpen ? ROOM_PROP : {})}
       >
         {isFolded && place !== null && (
@@ -382,21 +424,19 @@ export const StopPicture = ({
             {wordsFor(place)}
           </Text>
         )}
-        {isDrawn && (
-          <div className={isOpen ? undefined : foldClass} inert={!isOpen}>
-            <div ref={content} className={contentRecipe({ isOpen })}>
-              <Drawn
-                view={view}
-                picture={picture}
-                stop={stop}
-                panelId={panelId}
-                room={isOpen ? room : null}
-              />
-            </div>
+        <div className={isOpen ? undefined : foldClass} inert={!isOpen}>
+          <div ref={content} className={contentRecipe({ isOpen })}>
+            <Drawn
+              view={view}
+              picture={picture}
+              stop={stop}
+              panelId={panelId}
+              room={isOpen ? room : null}
+            />
           </div>
-        )}
+        </div>
       </div>
-    </>
+    </div>
   );
 };
 

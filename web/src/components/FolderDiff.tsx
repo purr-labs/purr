@@ -228,7 +228,7 @@ const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
 
 // Where the pane is narrow, however wide the window is, what a stop says beside the name of a file
 // has a line of its own under it, and so has the tick that says more. What sticks below the head
-// goes by the same height.
+// goes by the same height, and `leastOfCode` (lib/panels.ts) by the greatest of these.
 const filesClass = css({ containerType: "inline-size", containerName: "[stop-files]" });
 const linesRecipe = cva({
   base: {},

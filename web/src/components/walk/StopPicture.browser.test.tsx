@@ -2,12 +2,12 @@
 // The picture over the code of a stop, in a real browser: each step has its place in it, and it
 // leaves room for the code.
 import { describe, expect, it } from "vitest";
-import type { MarkChange, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
+import type { MarkChange, WalkFile, WalkPicture, WalkPlace, Walkthrough } from "@purr/api-types";
 
 import { marksOf } from "../../lib/walkPicture.ts";
 import type { UiState } from "../../store.ts";
 import { walkFile } from "../../test/walkFixtures.ts";
-import type { MarkAt, PeekHead, Place } from "../WalkStop.browserEntry.tsx";
+import type { MarkAt, PeekHead, Place, WordsNow } from "../WalkStop.browserEntry.tsx";
 import {
   EDITOR,
   linesFor,
@@ -22,8 +22,10 @@ import {
   open,
   withPicturePage,
   resize,
+  pressDown,
   LONG_WORDS,
   CASES,
+  GUIDE,
   NOTICE,
   QUEUE,
   TEST,
@@ -95,8 +97,11 @@ describe("a picture that takes most of the page", () => {
         await open(own, { width, height: 420 });
         for (let height = 440; (await now()).name === null; height += 20) {
           await resize(width, height);
-          await call("pressButton", "Show picture");
           await call("frames", 10);
+          // One that was asked for opens by itself once there is room.
+          if ((await call("toggleWords")) === "Show picture") {
+            await call("pressButton", "Show picture");
+          }
           expect(height).toBeLessThanOrEqual(600);
         }
         expect(await call("inSight")).toMatchObject({ title });
@@ -128,6 +133,74 @@ describe("a picture that takes most of the page", () => {
       await resize(380 + SIDEBAR, 600);
       await call("frames", 20);
       expect((await now()).name).toBe("Where it goes");
+    });
+  });
+
+  describe("over a file of which more is said than of others", () => {
+    const CHECK = "What happens to the items that are still in the queue when the reader stops?";
+    const spoken = (path: string): WalkFile =>
+      walkFile(path, linesFor("one"), [], {
+        sentence: { say: LONG_WORDS, at: at(path, 10) },
+        check: { ask: CHECK, at: at(path, 10) },
+      });
+    const walk = world([pictureOf("path")]);
+    const plain = walkFile(NOTICE, linesFor("one"));
+
+    it.each([
+      // Lines of another stop are folded away in the first.
+      [380, 560, QUEUE],
+      [1100, 500, QUEUE],
+      [380, 560, GUIDE],
+    ])(
+      "leaves three whole rows of code for one who scrolls into it, in %d x %d px, %s",
+      async (panel, height, path) => {
+        const files = [plain, spoken(path)];
+        await open(withFirst(walk, files), { panel, height, ui: { markdownDiffMode: "raw" } });
+        if ((await now()).name === null) await call("pressButton", "Show picture");
+        expect((await now()).name).toBe("Where it goes");
+        expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+        await call("scrollAsReader", { path, key: "RIGHT:10" });
+        expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+        const words = await call<WordsNow>("wordsOf", path);
+        expect(words).toMatchObject({ isRead: true, isKeyed: true });
+        expect(words.hidden).toBeGreaterThan(0);
+      },
+    );
+
+    it("leaves them where the picture is folded, under the title of the stop and the button", async () => {
+      const said = world([pictureOf("path")]);
+      await open(withFirst(withLongWords(said), [spoken(QUEUE)]), { panel: 380, height: 450 });
+      expect((await now()).name).toBeNull();
+      const asItIs = async (): Promise<void> => {
+        expect(await call("inSight")).toMatchObject({ title: "Stop one" });
+        expect(await call("isToggleSeen")).toBe(true);
+        expect(await call("leastAlong", "wholeRows")).toBeGreaterThanOrEqual(3);
+      };
+      await asItIs();
+      // Hidden, there is no line for where the reader is either.
+      await open(withFirst(withLongWords(said), [spoken(QUEUE)]), {
+        panel: 380,
+        height: 450,
+        ui: { showWalkPicture: false },
+      });
+      await asItIs();
+    });
+
+    it("has all that is said of it where there is room, and else scrolls it by the keyboard", async () => {
+      const own = withFirst(walk, [spoken(QUEUE)]);
+      await open(own, { height: 900 });
+      expect(await call("wordsOf", QUEUE)).toMatchObject({ hidden: 0, isKeyed: false });
+      await open(own, { panel: 380, height: 450 });
+      const { hidden, isKeyed } = await call<WordsNow>("wordsOf", QUEUE);
+      expect(isKeyed).toBe(true);
+      await call("focusWords", QUEUE);
+      let scrolled = 0;
+      for (let turn = 0; turn < 6 && scrolled < hidden - 1; turn++) {
+        await pressDown();
+        ({ scrolled } = await call<WordsNow>("wordsOf", QUEUE));
+      }
+      expect(scrolled).toBeGreaterThanOrEqual(hidden - 1);
+      expect((await now()).top).toBe(0);
     });
   });
 

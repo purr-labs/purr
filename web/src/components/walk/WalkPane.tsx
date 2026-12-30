@@ -39,6 +39,7 @@ import { openWithTest } from "../../walkPictures.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
 import { DiffScrollerContext, FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
+import { ScrolledWords } from "./ScrolledWords.tsx";
 import { usePathFollower } from "./usePathFollower.ts";
 import { WalkEnd } from "./WalkEnd.tsx";
 
@@ -296,7 +297,9 @@ export const NoFilesOnPage = ({
 const topClass = css({
   position: "sticky",
   top: "0",
-  zIndex: "sectionHead",
+  // Over all that sticks under the name of the file, where these words are. The section keeps it to
+  // itself.
+  zIndex: "raised",
   background: "bg.raised",
 });
 
@@ -305,9 +308,6 @@ const wordsClass = css({
   paddingBlockStart: "2",
   paddingBlockEnd: "3.5",
   paddingInline: "8",
-  borderBottomWidth: "1px",
-  borderBottomStyle: "solid",
-  borderBottomColor: "hairline",
   fontSize: "title",
   lineHeight: "[1.4]",
   overflowWrap: "anywhere",
@@ -400,8 +400,8 @@ export const MainLines = ({ at, look }: { at: DocumentStop; look: WalkPlace }): 
 const OLD_NOTE = " (from before the push)";
 
 /**
- * The head of a file with what is said of it under it, which stays in sight with it. All of it is
- * the model's words: plain text.
+ * The head of a file with what is said of it under it, which stays in sight with it, and scrolls
+ * where the page is too low for it. All of it is the model's words: plain text.
  */
 export const FileTop = ({
   part,
@@ -420,33 +420,35 @@ export const FileTop = ({
   return (
     <div className={topClass} {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       {children}
-      <div className={wordsClass} data-walk-words="">
-        {sentence !== undefined && (
-          <p>
-            {sentence.say}
-            {sentence.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
-          </p>
-        )}
-        {check !== undefined && (
-          <button
-            type="button"
-            className={linkRecipe({ kind: "check" })}
-            onClick={() => showNamed(at.walk, at.stop.id, check.at)}
-          >
-            <b>Check:</b> {check.ask}
-            {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
-          </button>
-        )}
-        {test !== undefined && (
-          <button
-            type="button"
-            className={linkRecipe({ kind: "lines" })}
-            onClick={() => openWithTest(at, path, panelId ?? "main")}
-          >
-            See it with its test
-          </button>
-        )}
-      </div>
+      <ScrolledWords of="file" label="About this file">
+        <div className={wordsClass} data-walk-words="">
+          {sentence !== undefined && (
+            <p>
+              {sentence.say}
+              {sentence.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
+            </p>
+          )}
+          {check !== undefined && (
+            <button
+              type="button"
+              className={linkRecipe({ kind: "check" })}
+              onClick={() => showNamed(at.walk, at.stop.id, check.at)}
+            >
+              <b>Check:</b> {check.ask}
+              {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
+            </button>
+          )}
+          {test !== undefined && (
+            <button
+              type="button"
+              className={linkRecipe({ kind: "lines" })}
+              onClick={() => openWithTest(at, path, panelId ?? "main")}
+            >
+              See it with its test
+            </button>
+          )}
+        </div>
+      </ScrolledWords>
     </div>
   );
 };

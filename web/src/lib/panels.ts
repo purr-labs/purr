@@ -626,17 +626,27 @@ export const heightWithRows = (section: HTMLElement | null, pane: DOMRect, rows:
   (heightOf(section?.querySelector("tr[data-hunk-head]")) || HUNK_HEAD_HEIGHT) +
   rows * ROW_HEIGHT;
 
+/** The most that the name of a file takes in a stop, by the lines it has where the page is narrow. */
+const NAME_HEIGHTS = { wide: 37, narrow: 62, narrowWithOpen: 87 };
+/** From here on the page of a stop is wide (`stop-files`, components/FolderDiff.tsx). */
+const WIDE_ABOVE = 940;
+/** What is said under that name keeps this much (components/walk/ScrolledWords.tsx). */
+const WORDS_HEIGHT = 36;
+
 /**
- * The least height of a page with three whole rows of the file at `path` on it wherever that is
- * scrolled to, where its lines do not wrap. Over them are its head and that of a hunk; between them
- * can be what is folded away and the head of the next hunk; and two rows can be cut, which together
- * are less than two.
+ * The least height of the page of a stop with three whole rows on it wherever it is scrolled to in
+ * a file, whichever that is, where lines do not wrap. `isWithOpen`: a file there can have a tick
+ * that closes what is still open as well, on a line by itself.
+ *
+ * Over the rows is the greatest head that a file can have: its name and what is said of it, which
+ * lies over the head of the hunk that sticks there. Between them can be what is folded away and the
+ * head of the next hunk, and two rows can be cut, which together are less than two. A file with the
+ * choice of Rendered or Raw needs no more: it is in no other stop, so nothing of it is folded away.
  */
-export const leastOfCode = (page: HTMLElement, path: string | null): number => {
-  const section =
-    path === null ? null : page.querySelector(`[data-section-path="${cssEscape(path)}"]`);
-  const heads = section ? fileHeadsHeight(section, page.getBoundingClientRect()) : 0;
-  return heads + 3 * HUNK_HEAD_HEIGHT + 4 * ROW_HEIGHT;
+export const leastOfCode = (page: HTMLElement, isWithOpen: boolean): number => {
+  const isWide = page.clientWidth > WIDE_ABOVE;
+  const name = NAME_HEIGHTS[isWide ? "wide" : isWithOpen ? "narrowWithOpen" : "narrow"];
+  return name + WORDS_HEIGHT + 2 * HUNK_HEAD_HEIGHT + 4 * ROW_HEIGHT;
 };
 
 /**

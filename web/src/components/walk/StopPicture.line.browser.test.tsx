@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { WalkPicture, Walkthrough } from "@purr/api-types";
 
 import { walkFile } from "../../test/walkFixtures.ts";
-import type { Place } from "../WalkStop.browserEntry.tsx";
+import type { Place, WordsNow } from "../WalkStop.browserEntry.tsx";
 
 import {
   LAST,
@@ -24,6 +24,7 @@ import {
   resize,
   OVERALL,
   LONG_WORDS,
+  NOTICE,
   QUEUE,
   REVS,
   A,
@@ -211,6 +212,32 @@ describe("the line a reader has before them", () => {
       expect(await call("inSight")).toMatchObject({ title: "Stop one" });
     },
   );
+
+  it("stays where it is when there is less room for what is said of its file, or more", async () => {
+    const say = { sentence: { say: `${LONG_WORDS}. ${LONG_WORDS}`, at: at(QUEUE, 10) } };
+    const files = [
+      walkFile(QUEUE, linesFor("one"), [], say),
+      walkFile(NOTICE, linesFor("one"), [], say),
+    ];
+    await open(withFirst(world([pictureOf("path")]), files), { panel: 380, height: 640 });
+    if ((await now()).name === null) await call("pressButton", "Show picture");
+    await call("pressButton", "Hide picture");
+    for (const line of [
+      { path: QUEUE, key: "RIGHT:345" },
+      { path: NOTICE, key: "RIGHT:345" },
+    ]) {
+      await call("scrollAsReader", line);
+      await call("scrollTo", line, 330);
+      const before = await seenAt(line);
+      const hidden: number[] = [];
+      for (const name of ["Show picture", "Hide picture", "Show picture", "Hide picture"]) {
+        await call("pressButton", name);
+        expect(Math.abs((await seenAt(line, name)) - before), name).toBeLessThanOrEqual(0.5);
+        hidden.push((await call<WordsNow>("wordsOf", line.path)).hidden);
+      }
+      expect(hidden[0]).toBeGreaterThan(hidden[1]!);
+    }
+  });
 
   it("is still seen when a picture goes away and comes back, which is a late one then", async () => {
     for (const width of [1360, 700 + SIDEBAR]) {

@@ -772,6 +772,9 @@ const scopeContextBannerRecipe = cva({
   },
 });
 
+// What is said of a file in a stop has a part of the height of the pane.
+const stopPaneClass = css({ containerType: "size", containerName: "[stop-pane]" });
+
 const renderedRawToolbarClass = css({
   position: "sticky",
   top: "0",
@@ -10755,6 +10758,8 @@ interface DiffViewportProps {
   findReady: boolean;
   onActivate?: () => void;
   onScrollNote?: () => void;
+  /** Whether the document is a stop of a walkthrough. */
+  isStop?: boolean;
   onTryRestore?: (restoreIntent: NonNullable<UiState["restoreIntent"]>, memoryKey: string) => void;
   prefetchFiles?: (files: readonly FileView[]) => void;
   sessionContextValue?: { prKey: string; session: SessionWithRanges };
@@ -10785,6 +10790,7 @@ const DiffViewport = ({
   findReady,
   onActivate,
   onScrollNote,
+  isStop = false,
   onTryRestore,
   prefetchFiles = NOOP_PREFETCH_FILES,
   sessionContextValue,
@@ -11249,7 +11255,7 @@ const DiffViewport = ({
       <div
         data-diff-root
         data-panel-id={pane}
-        className={`diff${findOpen ? " find-open" : ""}`}
+        className={`diff${findOpen ? " find-open" : ""}${isStop ? ` ${stopPaneClass}` : ""}`}
         ref={container}
         onWheelCapture={reader.gesture}
         onTouchStartCapture={reader.gesture}
@@ -11462,6 +11468,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       findReady={findReady}
       onActivate={handleActivate}
       onScrollNote={handleScrollNote}
+      isStop={stop !== undefined}
       onTryRestore={handleTryRestore}
       prefetchFiles={prefetchFiles}
       sessionContextValue={sessionContextValue}
