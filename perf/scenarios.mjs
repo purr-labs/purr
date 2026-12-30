@@ -14,7 +14,10 @@ import {
   BIG_FILE,
   BIG_MD,
   LOCKFILE,
+  WALK_FOLDER_STOP,
+  WALK_STEPS,
   bootFixture,
+  walkStepStop,
 } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 import { queriesKeptTooLong } from "./queryLifetimes.mjs";
@@ -35,6 +38,22 @@ const INSPECTOR_MIN_PX = 280;
  * server what its chip stands for. The fixture's reader never chose one: its key names none.
  */
 const KEPT_FOR_GOOD = [["global", "saved-scope", ""]];
+
+/** Any purr can be the base of a comparison: one from before walkthroughs has none to measure. */
+const HAS_WALKTHROUGHS = "web/src/shownStop.ts";
+/** Opens a stop of #42's saved walkthrough from the sidebar; resolves once its rows are drawn. */
+const openStop = (title) => String.raw`
+      await until(() => pane());
+      await setContext("3 lines");
+      const inSidebar = (selector, text) => [...document.querySelectorAll(selector)].find((b) => b.textContent.includes(text));
+      const choice = () => inSidebar('[aria-label="Sidebar"] button, [aria-label="Sidebar"] [role="radio"]', "Walkthrough");
+      await until(choice);
+      choice().click();
+      const row = () => inSidebar("[data-walk-row] button", ${JSON.stringify(title)});
+      await until(row);
+      row().click();
+      await until(() => inSidebar("[data-walk-row][data-current], [data-walk-stop]:has([data-current])", ${JSON.stringify(title)}) && rows() > 0);
+      await wait(800);`;
 
 /**
  * In-page helpers, prepended to every scenario body. The context setting
@@ -497,6 +516,36 @@ const artifactsCommitStepping = async ({ send, evaluate, url }) => {
   };
 };
 
+/**
+ * Presses `keys`, one a frame, as a held key with a new press every fourth, and tells what the
+ * frames and the main thread's time were. Throws when `at`, read in the page after each press, was
+ * fewer than `least` places.
+ */
+const pressLoop = async ({ send, evaluate, keys, at, least }) => {
+  await send("Performance.enable", { timeDomain: "threadTicks" });
+  const taskSeconds = async () =>
+    (await send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value;
+  const before = await taskSeconds();
+  const frames = await evaluate(String.raw`(async () => { ${HELPERS}
+        const at = () => ${at};
+        const seen = new Set([at()]);
+        const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
+        const intervals = []; let prev = await frame();
+        for (const [i, key] of ${JSON.stringify(keys)}.entries()) {
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, repeat: i % 4 !== 0 }));
+          const now = await frame(); intervals.push(now - prev); prev = now;
+          seen.add(at());
+        }
+        for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; seen.add(at()); }
+        po.disconnect();
+        if (seen.size < ${least}) throw new Error("the keys went to too few places: " + [...seen].join(", "));
+        const inFrames = (ms) => Math.round(ms / (1000 / 60));
+        return { maxGapFrames: Math.max(0, ...intervals.map(inFrames)), droppedFrames: intervals.filter((ms) => inFrames(ms) >= 2).length, longFrames: loaf.filter((f) => f.duration > 50).length };
+      })()`);
+  const after = await taskSeconds();
+  return { ...frames, taskMsPerPress: ((after - before) * 1000) / keys.length };
+};
+
 export const SCENARIOS = [
   {
     name: "single-full-scroll",
@@ -776,29 +825,13 @@ export const SCENARIOS = [
         await until(() => rows() > 0);
         await wait(800);
       })()`);
-      await send("Performance.enable", { timeDomain: "threadTicks" });
-      const taskSeconds = async () =>
-        (await send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value;
-      const presses = 40;
-      const before = await taskSeconds();
-      const frames = await evaluate(String.raw`(async () => { ${HELPERS}
-        const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
-        const files = new Set([fileOf()]);
-        const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
-        const intervals = []; let prev = await frame();
-        for (let i = 0; i < ${presses}; i++) {
-          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
-          const now = await frame(); intervals.push(now - prev); prev = now;
-          files.add(fileOf());
-        }
-        for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
-        po.disconnect();
-        if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
-        const inFrames = (ms) => Math.round(ms / (1000 / 60));
-        return { maxGapFrames: Math.max(0, ...intervals.map(inFrames)), droppedFrames: intervals.filter((ms) => inFrames(ms) >= 2).length, longFrames: loaf.filter((f) => f.duration > 50).length };
-      })()`);
-      const after = await taskSeconds();
-      return { ...frames, taskMsPerPress: ((after - before) * 1000) / presses };
+      return await pressLoop({
+        send,
+        evaluate,
+        keys: Array(40).fill("n"),
+        at: `new URLSearchParams(location.hash.slice(1)).get("file")`,
+        least: 3,
+      });
     },
   },
   {
@@ -2038,6 +2071,34 @@ export const SCENARIOS = [
       `}\n})()`,
       );
       return { maxDriftPx: result.max };
+    },
+  },
+  {
+    // A stop of twenty files, cut to its own lines: as `folder-full-scroll`, with what a
+    // walkthrough puts between the rows.
+    name: "walk-stop-scroll",
+    hash: hashFor({ file: `${APP_DIR}/mod-00.ts` }),
+    opensAsOwn: true,
+    needs: HAS_WALKTHROUGHS,
+    heap: true,
+    body: `${openStop(WALK_FOLDER_STOP)}
+      return scrollProbe(100, 600);`,
+  },
+  {
+    // From stop to stop and back, a press a frame, measured as `hold-next` is.
+    name: "walk-step",
+    hash: hashFor({ file: `${APP_DIR}/mod-00.ts` }),
+    opensAsOwn: true,
+    needs: HAS_WALKTHROUGHS,
+    run: async ({ send, evaluate }) => {
+      await evaluate(`(async () => { ${HELPERS} ${openStop(walkStepStop(1))} })()`);
+      return await pressLoop({
+        send,
+        evaluate,
+        keys: [...Array(WALK_STEPS).fill("j"), ...Array(WALK_STEPS).fill("k")],
+        at: `document.querySelector('[data-walk-stop]:has([data-current]) [data-walk-row]')?.textContent ?? ""`,
+        least: WALK_STEPS / 2,
+      });
     },
   },
 ];

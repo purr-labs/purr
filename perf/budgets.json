@@ -100,5 +100,18 @@
   },
   "conversation-drift": {
     "maxDriftPx": 0.5
+  },
+  "walk-stop-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 334,
+    "allocMBPer1000px": 1.5
+  },
+  "walk-step": {
+    "maxGapFrames": 3,
+    "droppedFrames": 6,
+    "longFrames": 0,
+    "taskMsPerPress": 23
   }
 }

@@ -12,6 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { PAGE_SECRET_PARAM } from "@purr/api-types";
+
 import { ChromeClient, ChromeGoneError, getFreePort } from "../.smoke/cdp.mjs";
 import { distMatchesSources } from "../grammars/inputs.ts";
 import { verifyGrammars } from "../grammars/verify.ts";
@@ -71,17 +73,23 @@ const arg = (name, fallback) => {
 };
 
 /** One scenario run in a fresh tab; returns its metrics (and an allocation profile when asked). */
-export const runScenario = async (chrome, url, scenario, { heap, root }) => {
+export const runScenario = async (chrome, url, scenario, options) => {
   const target = await chrome.createTarget();
   try {
-    return await runInTab(chrome, target, url, scenario, { heap, root });
+    return await runInTab(chrome, target, url, scenario, options);
   } finally {
     // A tab left open by a scenario that threw would run beside the next one.
     await chrome.send("Target.closeTarget", { targetId: target.targetId }).catch(() => {});
   }
 };
 
-const runInTab = async (chrome, { targetId, sessionId }, url, scenario, { heap, root }) => {
+const runInTab = async (
+  chrome,
+  { targetId, sessionId },
+  url,
+  scenario,
+  { heap, root, pageSecret },
+) => {
   const send = (method, params) => chrome.send(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
@@ -93,7 +101,10 @@ const runInTab = async (chrome, { targetId, sessionId }, url, scenario, { heap, 
     mobile: false,
   });
   const query = scenario.query ? `?${scenario.query}` : "";
-  await send("Page.navigate", { url: `${url}${query}${scenario.hash ?? ""}` });
+  // Every tab of this Chrome is one that purr opened from then on, as each is for a reader; the
+  // other scenarios come before.
+  const own = scenario.opensAsOwn ? `&${PAGE_SECRET_PARAM}=${pageSecret}` : "";
+  await send("Page.navigate", { url: `${url}${query}${scenario.hash ?? ""}${own}` });
   await new Promise((resolve) => setTimeout(resolve, 2500));
   const evaluate = async (expression) => {
     const res = await send("Runtime.evaluate", {
@@ -168,11 +179,16 @@ export const measure = async ({ root, runs, only, budgets }) => {
   const samples = {};
   try {
     for (const scenario of scenariosNamed(only)) {
+      if (!hasWhatItNeeds(scenario, root)) continue;
       samples[scenario.name] = {};
       const started = Date.now();
       let run = 0;
       while (run < runs) {
-        const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
+        const metrics = await runScenario(chrome, server.url, scenario, {
+          heap: true,
+          root,
+          pageSecret: server.pageSecret,
+        });
         delete metrics.heapProfile;
         for (const metric of Object.keys(budgets?.[scenario.name] ?? {})) {
           metrics[metric] = numberOrNaN(metrics[metric]);
@@ -204,6 +220,9 @@ export const measure = async ({ root, runs, only, budgets }) => {
 
 /** A budgeted value, or NaN, which is over any budget, when a run did not report a number. */
 const numberOrNaN = (value) => (Number.isFinite(value) ? value : Number.NaN);
+
+/** Whether the purr at `root` has what a scenario measures: a base may be from before it. */
+const hasWhatItNeeds = ({ needs }, root) => !needs || fs.existsSync(path.join(root, needs));
 
 /** The scenarios `--only a,b` names, in the order they are listed; all of them without it. */
 export const scenariosNamed = (only) => {
@@ -256,7 +275,12 @@ export const samplePair = async ({ head, base, runs, only, enough }) => {
       for (let run = 0; run < runs; run++) {
         for (const { side, root, server } of run % 2 === 0 ? sides : sides.toReversed()) {
           try {
-            const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
+            if (!hasWhatItNeeds(scenario, root)) throw new Error("not in this purr yet");
+            const metrics = await runScenario(chrome, server.url, scenario, {
+              heap: true,
+              root,
+              pageSecret: server.pageSecret,
+            });
             delete metrics.heapProfile;
             kept[side].push(metrics);
           } catch (error) {
@@ -617,7 +641,11 @@ const main = async () => {
     });
     try {
       const scenario = SCENARIOS.find((s) => s.name === heapScenario);
-      const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root: ROOT });
+      const metrics = await runScenario(chrome, server.url, scenario, {
+        heap: true,
+        root: ROOT,
+        pageSecret: server.pageSecret,
+      });
       console.log(`allocMBPer1000px ${metrics.allocMBPer1000px.toFixed(2)}`);
       for (const [frame, bytes] of topAllocators(metrics.heapProfile))
         console.log(`${(bytes / 1e6).toFixed(1).padStart(8)} MB  ${frame}`);
