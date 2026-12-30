@@ -12,10 +12,14 @@ export const SHARDS = [
   ["folder-estimate", "prefetch-full"],
   // 32, 31
   ["artifacts-inspector-drift", "conversation-drift"],
-  // 24, 11, 14
-  ["artifacts-commit-stepping", "artifacts-commit-stepping-control", "request-focus"],
-  // 7, 7 (both often measured again beside main), 7, 10
-  ["time-to-colour", "artifacts-initial-load", "context-switch", "hover-scroll"],
+  // 24, and on a slower runner often measured again beside the base
+  ["artifacts-commit-stepping"],
+  // 11 (the same), 14
+  ["artifacts-commit-stepping-control", "request-focus"],
+  // 7 (nearly always the same), 10
+  ["time-to-colour", "hover-scroll"],
+  // 7 (nearly always the same), 7
+  ["artifacts-initial-load", "context-switch"],
   // 14, 8, 14, 14
   ["single-full-scroll", "markdown-scroll", "find-scroll", "folder-full-scroll"],
   // 15, 18, 11, 10, 10

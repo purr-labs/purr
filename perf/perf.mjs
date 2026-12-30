@@ -210,9 +210,10 @@ export const scenariosNamed = (only) => {
  * of its own, and their runs alternate (base first, then head first), so what
  * the machine does meanwhile falls on both. Every run is kept, in order. A run
  * that throws is kept as `{ error }` and does not stop the others: whoever
- * judges the samples must count it as a failure.
+ * judges the samples must count it as a failure. `enough`, when given, is asked
+ * after every second pair (so each side went first as often) whether to stop.
  */
-export const samplePair = async ({ head, base, runs, only }) => {
+export const samplePair = async ({ head, base, runs, only, enough }) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-pair-"));
   const sides = [];
   let chrome;
@@ -243,9 +244,12 @@ export const samplePair = async ({ head, base, runs, only }) => {
             kept[side].push({ error: error.message });
           }
         }
+        if (run % 2 === 1 && enough?.(scenario.name, kept)) break;
       }
       samples[scenario.name] = { ...kept, seconds: (Date.now() - started) / 1000 };
-      console.error(`perf: ${scenario.name} ${runs} pairs, ${samples[scenario.name].seconds}s`);
+      console.error(
+        `perf: ${scenario.name} ${kept.head.length} pairs, ${samples[scenario.name].seconds}s`,
+      );
     }
   } finally {
     await chrome?.close();
@@ -281,6 +285,14 @@ export const isSlower = (head, base) =>
 
 const PAIRED_RUNS = 10;
 
+/** One metric's values in runs that did not throw. */
+const valuesOf = (runs, metric) =>
+  runs.map((run) => run[metric]).filter((value) => value !== undefined);
+
+/** Whether six pairs already show `head` no slower: far from the share `isSlower` needs. */
+export const isClearlyNotSlower = (head, base) =>
+  head.length >= 6 && base.length >= 6 && shareWorse(head, base) < 0.6;
+
 /**
  * The gate for a machine whose speed is not known, as CI's runners. First the
  * plain check: every median against its budget. A metric that is not a timing
@@ -304,14 +316,25 @@ const gate = async ({ baseRef, only, budgets }) => {
   console.log(`\nOver budget, maybe for a slow runner: measuring again beside ${baseRef}`);
   const again = [...new Set(retried.map((row) => row.scenario))].join(",");
   const pairs = await withBaseCheckout(baseRef, (dir) =>
-    samplePair({ head: ROOT, base: dir, runs: PAIRED_RUNS, only: again }),
+    samplePair({
+      head: ROOT,
+      base: dir,
+      runs: PAIRED_RUNS,
+      only: again,
+      enough: (scenario, kept) =>
+        !kept.head.some((run) => run.error) &&
+        retried
+          .filter((row) => row.scenario === scenario)
+          .every(({ metric }) =>
+            isClearlyNotSlower(valuesOf(kept.head, metric), valuesOf(kept.base, metric)),
+          ),
+    }),
   );
   console.log(`PERF-SAMPLES ${JSON.stringify(pairs)}`);
   for (const { scenario, metric, budget } of retried) {
-    const [headRuns, baseRuns] = ["head", "base"].map((side) =>
-      pairs[scenario][side].map((run) => run[metric]).filter((value) => value !== undefined),
-    );
-    const threw = headRuns.length < PAIRED_RUNS;
+    const headRuns = valuesOf(pairs[scenario].head, metric);
+    const baseRuns = valuesOf(pairs[scenario].base, metric);
+    const threw = headRuns.length < pairs[scenario].head.length;
     const slower = threw || (median(headRuns) > budget && isSlower(headRuns, baseRuns));
     const baseText = baseRuns.length > 0 ? median(baseRuns).toFixed(1) : "nothing";
     printRows([{ ok: !slower, scenario, metric }], () =>

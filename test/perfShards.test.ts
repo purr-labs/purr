@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
+  isClearlyNotSlower,
   isSlower,
   isTiming,
   scenariosNamed,
@@ -79,4 +80,11 @@ void test("the same code on a slow machine is not slower; a real slowdown is", (
 void test("without base runs a timing over its budget has no excuse", () => {
   assert.equal(isSlower([1], []), true);
   assert.equal(shareWorse([1, 2], [1, 2]), 0.5);
+});
+
+void test("the second look stops early only when the head is clearly no slower", () => {
+  const base = [100, 102, 98, 101, 99, 100];
+  assert.equal(isClearlyNotSlower([101, 99, 100, 98, 102, 100], base), true);
+  assert.equal(isClearlyNotSlower([101, 99, 100, 98, 102], base), false);
+  assert.equal(isClearlyNotSlower([103, 104, 99, 105, 101, 106], base), false);
 });
