@@ -107,6 +107,9 @@ export const pointedAt = (element: Element): Pointed => {
   return isBare ? null : "between";
 };
 
+/** The line the block ends on: its closing bracket's, where a tag's can go on below that. */
+const endOf = ({ close, marks }: CodeBlock): number => marks?.[1].line ?? close;
+
 /**
  * The block's mounted code cells, its ends' too, with their lines on its side. A row that has no
  * line there (a deleted one, for the new side) is in the block when it is between its two ends.
@@ -117,7 +120,8 @@ const cellsOf = (
   block: CodeBlock,
 ): { cell: HTMLElement; line: number | null }[] => {
   const cells: { cell: HTMLElement; line: number | null }[] = [];
-  const { start, openerEnd, close: end } = block;
+  const { start, openerEnd } = block;
+  const end = endOf(block);
   const goesOnPast = (line: number): boolean => line >= openerEnd.line && line < end;
   const chunks = table.tBodies;
   const rangeOf = (index: number) => parseRangeAttr(chunks[index]!, CHUNK_RANGE[side]);
@@ -335,7 +339,7 @@ export const createScopeLine = (
       const unified = cells[0] !== undefined && cells[0].cell.dataset.side === undefined;
       const column = String(indentColumns(unified ? ` ${opener}` : opener));
       // The line is between the ends. Without a closing token, the last line isn't one.
-      const lastLine = block.marks ? block.close - 1 : block.close;
+      const lastLine = block.marks ? endOf(block) - 1 : block.close;
       for (const { cell, line } of cells) {
         if (line === null || (line > block.openerEnd.line && line <= lastLine))
           next.set(cell, column);

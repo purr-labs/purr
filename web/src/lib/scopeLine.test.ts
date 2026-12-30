@@ -673,6 +673,17 @@ describe("the scope line's brackets", () => {
     expect(root.querySelector("[data-scope-bracket]")).toBeNull();
     expect(cell.style.getPropertyValue("--bracket-x")).toBe("");
   });
+
+  // A closing tag can go on below its first line: `</Box` and then `>`.
+  it("end the line where the closing one starts, over blank cells too", () => {
+    const [opening, closing] = BLOCKS[1]!.marks!;
+    blocks = { RIGHT: [{ ...BLOCKS[1]!, close: 7, marks: [opening, { ...closing, line: 5 }] }] };
+    const gone = (old: number): Row => ({ old, text: "gone();" });
+    show(chunk([...both(1, 4), { neu: 5 }, gone(5), { neu: 6 }, gone(6), { neu: 7 }, { neu: 8 }]));
+    line.pointAt(at(3));
+    expect(marked()).toEqual(rows(3, 4));
+    expect(brackets()).toEqual(["RIGHT:2 {", "RIGHT:5 }"]);
+  });
 });
 
 describe("pointedAt", () => {
