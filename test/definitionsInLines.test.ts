@@ -7,15 +7,12 @@ import { identifierAt } from "@purr/symbols";
 import {
   findDefinitions,
   findDefinitionsInLines,
+  MAX_NAMES_SEARCHED,
   type DefinitionLookupDeps,
 } from "../src/definition.ts";
-import { MAX_REFERENCES_RESOLVED } from "../src/symbols/scopes.ts";
+import { MAX_REFERENCES_RESOLVED } from "../src/symbols/references.ts";
 import { createEngine } from "../src/highlight/engine.ts";
-import {
-  OutlineUnavailableError,
-  TooLargeAheadError,
-  type HighlightPriority,
-} from "../src/highlightService.ts";
+import { OutlineUnavailableError, type HighlightPriority } from "../src/highlightService.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 
 const engine = createEngine({ grammarsDir: testGrammarsDir() });
@@ -106,7 +103,7 @@ const flat = (answers: Awaited<ReturnType<typeof findDefinitionsInLines>>["answe
     )
     .toSorted();
 
-void test("a block of lines answers the functions its file and its imports prove", async () => {
+void test("a block of lines answers the functions it uses, by proof before by name", async () => {
   const { deps, calls } = depsOver(FILES);
   const { answers } = await findDefinitionsInLines(
     { commit: "c", path: "src/run.ts", from: 9, to: 14 },
@@ -121,9 +118,11 @@ void test("a block of lines answers the functions its file and its imports prove
       "10:2 backoff -> src/retry.ts:2",
       "10:20 backoff -> src/retry.ts:2",
       "11:6 Clock -> src/retry.ts:3",
+      "11:14 sleep -> src/retry.ts:3",
+      "13:2 elsewhere -> undefined:undefined",
     ].toSorted(),
   );
-  assert.equal(calls.greps, 0, "names that nothing proves are left for a click");
+  assert.equal(calls.greps, 2, "only the names that nothing proves are searched for");
   assert.equal(answers.filter((a) => a.definition.name === "local").length, 1, "one answer, twice");
 });
 
@@ -176,27 +175,90 @@ void test("what cannot be read right now is left out, for the click to ask again
   );
 });
 
-void test("a file too large to read ahead of a click leaves out what needs it, and only that", async () => {
-  const { deps } = depsOver(FILES);
-  const without = (large: string): DefinitionLookupDeps => ({
-    ...deps,
-    resolveFor: (commit, path, ...rest) =>
-      path === large
-        ? Promise.reject(new TooLargeAheadError())
-        : deps.resolveFor(commit, path, ...rest),
-  });
-  const block = { commit: "c", path: "src/run.ts", from: 9, to: 14 };
+const SHOP = [
+  "export function price(cart: any, total: number) {", // 1
+  "  cart.applyTax(total);", // 2
+  "  cart.applyTax(2);", // 3
+  "  cart.owner;", // 4
+  "  nowhere();", // 5
+  "  return new Receipt(total);", // 6
+  "}", // 7
+  "",
+].join("\n");
+const SHOP_FILES: Record<string, string> = {
+  "src/shop.ts": SHOP,
+  "src/tax.ts": "export class Tax { owner = 1; applyTax(n: number) { return n; } }\n",
+  "src/receipt.ts": "export class Receipt { constructor(readonly total: number) {} }\n",
+};
 
-  const importing = await findDefinitionsInLines(block, without("src/retry.ts"));
-  assert.deepEqual(
-    flat(importing.answers),
-    [
-      "9:2 local -> src/run.ts:4",
-      "9:12 local -> src/run.ts:4",
-      "9:22 inner -> src/run.ts:8",
-    ].toSorted(),
+void test("a call that only its name can find is searched for, once a name", async () => {
+  const searched: string[] = [];
+  const { deps } = depsOver(SHOP_FILES, {
+    grepFiles: async (_commit, name) => {
+      searched.push(name);
+      return Object.keys(SHOP_FILES).filter((path) => SHOP_FILES[path]!.includes(name));
+    },
+  });
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "src/shop.ts", from: 1, to: 7 },
+    deps,
   );
-  assert.deepEqual(await findDefinitionsInLines(block, without("src/run.ts")), { answers: [] });
+  assert.deepEqual(flat(answers), [
+    "1:16 price -> src/shop.ts:1",
+    "2:7 applyTax -> src/tax.ts:1",
+    "3:7 applyTax -> src/tax.ts:1",
+    "5:2 nowhere -> undefined:undefined",
+    "6:13 Receipt -> src/receipt.ts:1",
+  ]);
+  assert.deepEqual(
+    searched.toSorted(),
+    ["Receipt", "applyTax", "nowhere"],
+    "no search for `owner`",
+  );
+
+  for (const { at, definition } of answers) {
+    for (const [line, column] of at) {
+      const clicked = await findDefinitions(
+        { commit: "c", path: "src/shop.ts", line, column },
+        deps,
+      );
+      assert.deepEqual(definition, clicked, `${line}:${column}`);
+    }
+  }
+});
+
+void test("a call is found in a language whose scopes are not read", async () => {
+  const files = {
+    "main.go": "package main\n\nfunc main() {\n\tserve(1)\n}\n",
+    "serve.go": "package main\n\nfunc serve(n int) int { return n }\n",
+  };
+  const { deps } = depsOver(files);
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "main.go", from: 1, to: 5 },
+    deps,
+  );
+  assert.deepEqual(flat(answers), ["4:1 serve -> serve.go:3"]);
+});
+
+void test("lines that call many names search for the first of them", async () => {
+  const count = MAX_NAMES_SEARCHED + 5;
+  const text = Array.from({ length: count }, (_, i) => `gone${i}();`).join("\n");
+  const { deps, calls } = depsOver({ "src/many.ts": text });
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "src/many.ts", from: 1, to: count },
+    deps,
+  );
+  assert.equal(calls.greps, MAX_NAMES_SEARCHED);
+  assert.equal(answers.length, MAX_NAMES_SEARCHED);
+});
+
+void test("a search that failed is no answer to keep", async () => {
+  const { deps } = depsOver(SHOP_FILES, { grepFiles: () => Promise.reject(new Error("git grep")) });
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "src/shop.ts", from: 5, to: 5 },
+    deps,
+  );
+  assert.deepEqual(answers, []);
 });
 
 void test("a reader who left stops the lookups that remain", async () => {

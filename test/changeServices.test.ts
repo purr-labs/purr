@@ -134,12 +134,15 @@ const alone = async (t: TestContext, host: Partial<ChangeHost> = {}) => {
 
   const highlight = new HighlightService({ scope, poolSize: 1 });
   t.after(() => highlight.stop());
+  const ahead = new HighlightService({ scope, poolSize: 1 });
+  t.after(() => ahead.stop());
   const moves = new MoveService({ scope });
   t.after(() => moves.terminate());
   const services = createChangeServices({
     moves,
     highlight,
     highlightSides: createHighlightSides(highlight, undefined, { scope }),
+    aheadSides: createHighlightSides(ahead, undefined, { scope }),
     artifacts: createArtifactService({ scope }),
     insightFor: (id: ChangeRef): InsightService => ({
       insight: async () => assert.fail("a package was looked up"),
@@ -162,7 +165,7 @@ const alone = async (t: TestContext, host: Partial<ChangeHost> = {}) => {
     // oxlint-disable-next-line no-unsafe-type-assertion -- the route's payload, as the client reads it
     return (await handle(change, new URL(`http://purr/${tail}?${query}`), body, scopes, {})) as T;
   };
-  return { services, session, asked, ask };
+  return { services, session, asked, ask, highlight, ahead };
 };
 
 void test("a change's diff, symbols, notes and search answer with no server and no account", async (t) => {
@@ -196,6 +199,26 @@ void test("a change's diff, symbols, notes and search answer with no server and 
     declared: ["query.scope"],
   });
   assert.deepEqual([...new Set(found.results.map((result) => result.path))], ["a.ts"]);
+});
+
+void test("definitions asked for ahead of a click hold no worker a reader waits for", async (t) => {
+  const { session, ask, highlight, ahead } = await alone(t);
+  const reads = [highlight, ahead].map((service) => ({
+    resolve: t.mock.method(service, "resolve"),
+    outline: t.mock.method(service, "outline"),
+    highlight: t.mock.method(service, "highlight"),
+  }));
+  const calls = () =>
+    reads.map((of) => Object.values(of).reduce((sum, { mock }) => sum + mock.callCount(), 0));
+  const scope: { declared: ScopeParam[] } = { declared: ["query.scope"] };
+
+  await ask("GET definitions", `path=a.ts&rev=${session.head}&from=1&to=9`, scope);
+  const [shown, before] = calls();
+  assert.equal(shown, 0);
+  assert.ok(before! > 0);
+  await ask("GET definition", `path=a.ts&rev=${session.head}&line=1&column=13`, scope);
+  assert.ok(calls()[0]! > 0);
+  assert.equal(calls()[1], before);
 });
 
 void test("a handler asks the change's own host, and package facts of the change it is given", async (t) => {

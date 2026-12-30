@@ -935,13 +935,22 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
     complete: true,
   } satisfies DefinitionPayload);
 
-  // The same answer comes with its block of lines; `report`, a match by name, does not.
+  // The same answers come with their block of lines, `report` by its name.
+  const byName = await fetch(
+    `${prUrl}/definition?rev=${headOid}&side=RIGHT&path=src%2Freview%2Fscheduler.ts&line=5&column=6`,
+  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the route's payload, as the client reads it
+  const reportPayload = (await byName.json()) as DefinitionPayload;
+  assert.equal(reportPayload.candidates.length, 2);
   const block = await fetch(
     `${prUrl}/definitions?rev=${headOid}&side=RIGHT&path=src%2Freview%2Fscheduler.ts&from=4&to=5`,
   );
   assert.equal(block.status, 200, await block.clone().text());
   assert.deepEqual(await block.json(), {
-    answers: [{ at: [[4, 16]], definition: payload1 }],
+    answers: [
+      { at: [[4, 16]], definition: payload1 },
+      { at: [[5, 6]], definition: reportPayload },
+    ],
   } satisfies DefinitionsPayload);
   for (const lines of ["from=0&to=4", "from=4", "from=5&to=4", "from=1&to=101", "from=1.5&to=9"]) {
     const refused = await fetch(`${prUrl}/definitions?rev=head&path=a.ts&${lines}`);

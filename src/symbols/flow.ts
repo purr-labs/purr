@@ -1850,6 +1850,17 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   };
 };
 
+/**
+ * The name of what `node` calls, constructs or, for a JSX tag, renders; null
+ * when it does none of these. A lowercase tag is an element of the page.
+ */
+export const calleeNameOf = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  if (CALL_NODE_TYPES.has(node.type)) return extractCalleeParts(node)?.calleeIdentNode ?? null;
+  if (node.type !== "jsx_opening_element" && node.type !== "jsx_self_closing_element") return null;
+  const tag = node.childForFieldName("name");
+  return tag && !/^[a-z][^.]*$/.test(tag.text) ? tag : null;
+};
+
 /** Whether the files of a folder share their names, as Go's `package p` says. */
 const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
   let root = node;

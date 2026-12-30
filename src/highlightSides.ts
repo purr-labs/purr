@@ -139,7 +139,6 @@ export interface Highlighter {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
-    priority?: HighlightPriority,
   ) => Promise<ScopeResolveResult | null>;
   flow?: (
     blob: string,
@@ -198,7 +197,7 @@ export const createHighlightSides = (
     sides: HighlightSide[],
     knownRevs?: HighlightKnownRevs,
   ) => Promise<boolean[]>;
-  /** Resolves the binding and member chain at `(line, column)` on `side`, at foreground priority unless told (§3.1). */
+  /** Resolves the binding and member chain at `(line, column)` on `side`, at foreground priority (§3.1). */
   resolve: (
     dir: string,
     side: HighlightSide,
@@ -206,7 +205,6 @@ export const createHighlightSides = (
     column: number,
     knownRevs?: HighlightKnownRevs,
     query?: ScopeResolveQuery,
-    priority?: HighlightPriority,
   ) => Promise<ScopeResolveResult | null>;
   /** Runs intra-file flow slicing or AST call-site extraction on `side` at foreground priority. */
   flow: (
@@ -567,7 +565,7 @@ export const createHighlightSides = (
         if (settled.status === "rejected") throw settled.reason;
         return settled.value;
       }),
-    resolve: async (dir, side, line, column, knownRevs, query, priority) => {
+    resolve: async (dir, side, line, column, knownRevs, query) => {
       if (!service.resolve) return null;
       const resolveFn = service.resolve.bind(service);
       const [resolvedSide] = await resolveRevs(dir, [side], knownRevs);
@@ -578,7 +576,7 @@ export const createHighlightSides = (
       if (!oid) return null;
       const language = languageFor(resolvedSide.path);
       if (!language || blob.generated) return null;
-      return resolveFn(oid, language, () => textOf(oid, dir), line, column, query, priority);
+      return resolveFn(oid, language, () => textOf(oid, dir), line, column, query);
     },
     flow: async (dir, side, query, knownRevs) => {
       if (!service.flow) return null;

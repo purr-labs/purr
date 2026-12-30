@@ -120,19 +120,6 @@ export class OutlineUnavailableError extends Error {
   }
 }
 
-/**
- * Thrown for a background `resolve` of a file over `LAZY_OUTLINE_THRESHOLD_CHARS`:
- * parsing one takes a worker for up to half a second, and a job under way
- * cannot be put aside for the diff a reader opens meanwhile. A reader who asks
- * is answered: this is no property of the file, unlike `null`.
- */
-export class TooLargeAheadError extends Error {
-  constructor() {
-    super("Too large a file to resolve before a reader asks");
-    this.name = "TooLargeAheadError";
-  }
-}
-
 type SettledSnippetResult = { status: "ok"; lines: string[] } | { status: "plain" };
 
 interface SnippetWaiter {
@@ -1174,8 +1161,7 @@ export class HighlightService {
 
   /**
    * Resolves the binding and member chain at `(line, column)` in `blob` as
-   * `language` (§3.1). In the background a large file is refused, with
-   * `TooLargeAheadError`.
+   * `language` (§3.1). Always runs at foreground priority.
    */
   async resolve(
     blob: string,
@@ -1184,7 +1170,6 @@ export class HighlightService {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
-    priority: HighlightPriority = "foreground",
   ): Promise<ScopeResolveResult | null> {
     if (this.stopping) return null;
     const grammarId = grammarForLanguage(language);
@@ -1199,9 +1184,6 @@ export class HighlightService {
     const text = reusedText !== undefined ? reusedText : await load().catch(() => null);
     if (text === null || text.length > MAX_HIGHLIGHT_CHARS || this.stopping) {
       return null;
-    }
-    if (priority === "background" && text.length > LAZY_OUTLINE_THRESHOLD_CHARS) {
-      throw new TooLargeAheadError();
     }
 
     const outcome = await new Promise<WorkerResolveOutcome>((resolveWaiter) => {
@@ -1225,13 +1207,9 @@ export class HighlightService {
           resolveWaiter(res);
         },
       };
-      if (priority === "background") {
-        this.backgroundQueue.push(queued);
-      } else {
-        this.backgroundReady = false;
-        this.cancelBackgroundTimer();
-        this.queue.push(queued);
-      }
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+      this.queue.push(queued);
       this.pump();
     });
 

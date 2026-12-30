@@ -22,16 +22,13 @@ import type {
 import { escapeRegexLiteral, identifierAt } from "@purr/symbols";
 
 import { MAX_HIGHLIGHT_LINE } from "./highlight/policy.ts";
-import {
-  OutlineUnavailableError,
-  TooLargeAheadError,
-  type HighlightPriority,
-} from "./highlightService.ts";
+import { OutlineUnavailableError, type HighlightPriority } from "./highlightService.ts";
 import type { ServerBlobOutline, ServerOutlineSymbol } from "./symbols/extract.ts";
 import type {
   ProvenModuleBinding,
   ScopePositionNamespace,
   ScopeRange,
+  ScopeReference,
   ScopeResolveQuery,
   ScopeResolveResult,
 } from "./symbols/scopes.ts";
@@ -1532,48 +1529,80 @@ export interface DefinitionsRequest {
   signal?: AbortSignal;
 }
 
-/** What `reading` finds, or null when it came upon a file too large to read ahead of a click. */
-const unlessTooLarge = <T>(reading: Promise<T>): Promise<T | null> =>
-  reading.catch((error: unknown) => {
-    if (error instanceof TooLargeAheadError) return null;
-    throw error;
-  });
+/** How many names a block of lines searches the repository for: each search reads the whole tree. */
+export const MAX_NAMES_SEARCHED = 40;
+
+/** `deps` that search the repository once for a name, however many uses of it ask. */
+const searchOnce = (deps: DefinitionLookupDeps): DefinitionLookupDeps => {
+  const { grepFiles } = deps;
+  if (!grepFiles) return deps;
+  // oxlint-disable-next-line purr/no-adhoc-state -- request-scoped: one block's searches
+  const found = new Map<string, Promise<readonly string[]>>();
+  return {
+    ...deps,
+    grepFiles: (commit, name, signal) => {
+      const files = found.get(name) ?? grepFiles(commit, name, signal);
+      found.set(name, files);
+      return files;
+    },
+  };
+};
 
 /**
  * `findDefinitions` for the functions used in a block of lines, ahead of any
- * click and in the background. Only what the file and its imports prove is
- * answered: a match by name searches the whole tree, which is left to the
- * click, as is anything that could not be read right now or that needs a file
- * too large to read ahead.
+ * click and in the background: those the file and its imports prove, then the
+ * calls that only their name can find, up to `MAX_NAMES_SEARCHED` names. What
+ * could not be read right now is left out, for the click to ask again.
  */
 export const findDefinitionsInLines = async (
   { from, to, ...at }: DefinitionsRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionsPayload> => {
-  const block = await unlessTooLarge(
-    deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } }),
-  );
-  // Uses that resolve alike have one answer: past the resolver, a proven lookup
-  // reads nothing of the position it is for.
+  const block = await deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } });
+  // Uses that resolve alike have one answer where the code proves it: past the
+  // resolver, such a lookup reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
 
-  const diff = diffReadOnce(deps);
-  const answers: DefinitionsPayload["answers"] = [];
-  for (const uses of alike.values()) {
+  const diff = diffReadOnce(searchOnce(deps));
+  const lookUpUse = ({ line, column, resolved }: ScopeReference) => {
     at.signal?.throwIfAborted();
-    const [first] = uses;
-    if (!first) continue;
-    const { line, column, resolved } = first;
-    const definition = await unlessTooLarge(
-      lookUp({ ...at, line, column }, diff.deps, "background", resolved),
-    );
+    return lookUp({ ...at, line, column }, diff.deps, "background", resolved);
+  };
+  const answers: DefinitionsPayload["answers"] = [];
+  const unproven: ScopeReference[] = [];
+  for (const uses of alike.values()) {
+    const definition = await lookUpUse(uses[0]!);
     if (diff.failed()) return { answers: [] };
-    if (!definition || "byName" in definition || definition.transient) continue;
-    if (!definition.candidates.some((candidate) => CALLABLE_KINDS.has(candidate.kind))) continue;
+    const calls = uses.filter((use) => use.called);
+    if ("byName" in definition) {
+      unproven.push(...calls);
+      continue;
+    }
+    if (definition.transient) continue;
+    const callable = definition.candidates.some(({ kind }) => CALLABLE_KINDS.has(kind));
+    if (!callable && calls.length === 0) continue;
     answers.push({ at: uses.map((use) => [use.line, use.column]), definition });
   }
+
+  // What a name finds in its own file depends on the line it is used on.
+  const named = new Map<string, DefinitionsPayload["answers"][number]>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- request-scoped: one block's names
+  const names = new Set<string>();
+  for (const use of unproven) {
+    names.add(use.resolved.identifier);
+    if (names.size > MAX_NAMES_SEARCHED) break;
+    const found = await lookUpUse(use);
+    const definition = "byName" in found ? await found.byName() : found;
+    if (definition.transient || (!definition.complete && definition.candidates.length === 0)) {
+      continue;
+    }
+    const key = JSON.stringify(definition);
+    const answer = named.get(key) ?? { at: [], definition };
+    answer.at.push([use.line, use.column]);
+    named.set(key, answer);
+  }
   at.signal?.throwIfAborted();
-  return { answers };
+  return { answers: diff.failed() ? [] : [...answers, ...named.values()] };
 };
 
 /**
