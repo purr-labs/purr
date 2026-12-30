@@ -85,11 +85,13 @@ import {
   walkNow,
 } from "./shownStop.ts";
 import {
+  dismissToast,
   patchWalk,
   setActivePanel,
   setActivePanelLocation,
   toast,
   useUi,
+  type ToastAction,
   type UiState,
 } from "./store.ts";
 import { capturePlace } from "./navRegistry.ts";
@@ -1088,22 +1090,66 @@ const returnToKept = async (
   conversation: string,
   place: NonNullable<WalkState["place"]>,
 ): Promise<void> => {
-  const keep = (change: Partial<Omit<WalkState, "conversation">>): void =>
-    patchWalk(scope, conversation, change);
+  const { pr } = useUi.getState();
+  // By the end the reader can be in another pull request, whose walkthrough this is not of.
+  const keep = (change: Partial<Omit<WalkState, "conversation">>): void => {
+    if (isActivePr(pr)) patchWalk(scope, conversation, change);
+  };
   const outcome = await returnTo(place.at, () =>
     keep({ mode: "walk", place: null, isAtEnd: false, light: null }),
   );
   if (outcome === "gone") keep({ place: null });
   if (outcome === "failed" && keptIn(useUi.getState(), conversationNow()) === null) keep({ place });
   if (outcome === "hidden") {
-    toast(`${baseName(place.at.path)} is hidden by your filter`, {
+    const { scope: onScreen } = useUi.getState();
+    const isKept = (): boolean => {
+      const state = useUi.getState();
+      return (
+        isActivePr(pr) &&
+        state.scope === onScreen &&
+        keptIn(state, conversationNow()) === scope &&
+        state.walks[scope]?.conversation === conversation &&
+        state.walks[scope].place === place
+      );
+    };
+    offerWhile(isKept, `${baseName(place.at.path)} is hidden by your filter`, {
       label: "Show it",
       run: () => {
         useUi.setState({ filter: EMPTY_FILE_FILTER });
-        backToPlace();
+        void returnToKept(scope, conversation, place);
       },
     });
   }
+};
+
+const isActivePr = (pr: UiState["pr"]): boolean => useUi.getState().pr?.locator === pr?.locator;
+
+/** Offers `action` for as long as `isStill`, and does nothing once it is not. */
+const offerWhile = (isStill: () => boolean, message: string, action: ToastAction): void => {
+  if (!isStill()) return;
+  let isWithdrawn = false;
+  const offered: ToastAction = {
+    ...action,
+    run: () => {
+      if (!isWithdrawn && isStill()) action.run();
+    },
+  };
+  toast(message, offered);
+  const watch = (): void => {
+    const isOffered = useUi.getState().toast?.action === offered;
+    if (isOffered && isStill()) return;
+    for (const stop of stops) stop();
+    if (!isOffered) return;
+    isWithdrawn = true;
+    dismissToast();
+  };
+  // Another walkthrough can be written while the reader stays where they are.
+  const stops = [
+    useUi.subscribe(watch),
+    queryClient.getQueryCache().subscribe(({ type }) => {
+      if (type === "updated") watch();
+    }),
+  ];
 };
 
 /**

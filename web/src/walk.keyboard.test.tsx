@@ -1,9 +1,15 @@
 // The keys of the app in a walkthrough, pressed in the app itself: each has another owner outside
 // of one, and what is open decides about Escape.
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { SessionPayload } from "@purr/api-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { incarnationOf } from "./api.ts";
+import { sessionKey } from "./queries.ts";
+import { aiWalkthroughKey } from "./queries/keys.ts";
+import { queryClient } from "./queryClient.ts";
 import { dismissToast, setFileFilterQuery, useUi } from "./store.ts";
+import { fixtureRef } from "./test/fixtures.tsx";
 import { makeWalkthrough, walkFile, walkPart, walkStop } from "./test/walkFixtures.ts";
 import {
   bootWalkApp,
@@ -368,6 +374,81 @@ describe("Escape off the path of a walkthrough", () => {
     await walkSettled();
     expect(useUi.getState().filter.query).toBe("");
     expect(focused()).toBe("one src/a.ts RIGHT:4");
+  });
+
+  describe("to a place that the filter hides", () => {
+    const offer = async (): Promise<() => void> => {
+      await boot();
+      await press("n");
+      await open(/^Part q/);
+      act(() => setFileFilterQuery("!a.ts"));
+      await press("Escape");
+      const { action } = useUi.getState().toast!;
+      expect(action?.label).toBe("Show it");
+      return action!.run;
+    };
+    const walks = () => useUi.getState().walks;
+    const newer = { ...WALK, conversation: "c2" };
+
+    it.each<[string, () => unknown]>([
+      ["the reader goes on along the path", () => press("k")],
+      [
+        "another pull request is opened",
+        () =>
+          act(() =>
+            useUi.setState({ pr: { ...fixtureRef, number: 99, locator: "other#99" }, walks: {} }),
+          ),
+      ],
+      ["another scope is shown", () => act(() => useUi.setState({ scope: "abc123def" }))],
+      [
+        "another walkthrough is written",
+        () =>
+          act(() => {
+            const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+            const key = aiWalkthroughKey(
+              fixtureRef,
+              incarnationOf(session),
+              "snap-1",
+              "head",
+              "shown",
+            );
+            queryClient.setQueryData(key, { revs: newer.revs, walkthrough: newer });
+          }),
+      ],
+      [
+        "another place is kept",
+        () =>
+          act(() =>
+            useUi.setState({
+              walks: Object.fromEntries(
+                Object.entries(walks()).map(([scope, one]) => [
+                  scope,
+                  { ...one, place: one.place && { ...one.place } },
+                ]),
+              ),
+            }),
+          ),
+      ],
+    ])("does not offer it any more once %s", async (_, leave) => {
+      const run = await offer();
+      await leave();
+      expect(useUi.getState().toast?.action?.label).not.toBe("Show it");
+      // Also not to one who was faster than that.
+      act(() => setFileFilterQuery("!unrelated"));
+      const before = whereabouts();
+      act(run);
+      await walkSettled();
+      expect(useUi.getState().filter.query).toBe("!unrelated");
+      expect(whereabouts()).toBe(before);
+    });
+
+    it("goes to that place, and to no other", async () => {
+      const run = await offer();
+      act(run);
+      await walkSettled();
+      expect(useUi.getState().filter.query).toBe("");
+      expect(focused()).toBe("one src/a.ts RIGHT:4");
+    });
   });
 
   it("closes a comment or a reply that is open first", async () => {
