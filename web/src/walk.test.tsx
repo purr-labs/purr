@@ -686,7 +686,7 @@ describe("what is known of a walkthrough", () => {
     fireEvent.click(within(page()).getByRole("button", { name: "Look" }));
     await walkSettled();
     expect(page().querySelector("[data-section-path]")).not.toBeNull();
-    act(() => replaceWalk({ ...WALK, conversation: "another" }));
+    act(() => replaceWalk({ ...WALK, conversation: "another", id: "another" }));
     await walkSettled();
     expect(page().querySelector("[data-section-path]")).toBeNull();
   });
@@ -764,7 +764,7 @@ describe("the walkthrough of a commit", () => {
       walkPart("p", [walkStop("mode", UNPLACED.files, { title: "It can be run" })]),
       walkPart("q", [walkStop("other", [walkFile("bin/two.sh", [], [], { isLineless: true })])]),
     ],
-    { conversation: "c2", revs },
+    { conversation: "c2", id: "c2", revs },
   );
   const atHead: ChangedSinceReviewEntry = {
     path: "bin/run.sh",

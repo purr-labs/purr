@@ -835,7 +835,7 @@ const PageExcerpts = ({
 }): ReactNode => {
   const view = useWalkView()?.view ?? null;
   const whole = useUi((state) =>
-    view === null ? undefined : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
+    view === null ? undefined : walkStateIn(state, view.scope, view.walk.id)?.whole,
   );
   const excerpts = excerptsOf(diff, group, whole ?? []);
   const isDrawn = view !== null;

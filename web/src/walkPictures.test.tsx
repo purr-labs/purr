@@ -170,7 +170,7 @@ const push = async (): Promise<{ answer: (walk: Walkthrough) => Promise<void> }>
     answer: async (walk) => {
       act(() => {
         queryClient.setQueryData(
-          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown"),
+          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown", WALK.id),
           { revs, walkthrough: { ...walk, revs } },
         );
       });
@@ -271,6 +271,7 @@ describe("the picture over the code of a stop", () => {
           "snap-1",
           "head",
           "shown",
+          WALK.id,
         ),
         { revs: WALK_REVS, walkthrough: { ...WALK, overall: OVERALL } },
       );
@@ -292,7 +293,7 @@ describe("the picture over the code of a stop", () => {
     act(() => {
       const session = makeSession({ snapshotId: "snap-1" });
       queryClient.setQueryData(
-        aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+        aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", WALK.id),
         { revs: WALK_REVS, walkthrough: { ...WALK, parts, overall: OVERALL } },
       );
     });

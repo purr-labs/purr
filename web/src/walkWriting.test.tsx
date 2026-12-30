@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { toggleReviewed } from "./actions.ts";
 import { freshWalk } from "./lib/walkState.ts";
 import { isArea } from "./queries/keys.ts";
+import { walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi, type UiState } from "./store.ts";
 import { NOBODY } from "./test/aiFixtures.ts";
@@ -472,5 +473,120 @@ describe("one that is written", () => {
     expect(whereabouts()).toBe("files src/c.ts");
     expect(has("Walk me through it")).toBe(true);
     expect(has("More about this walkthrough")).toBe(false);
+  });
+});
+
+describe("the walkthrough the reader is in", () => {
+  /** Another one, with stops of the same names over other lines. */
+  const OTHER = {
+    parts: [walkPart("p", [walkStop("one", THREE.files, { title: "Other one" })])],
+    last: [],
+  };
+  const written = async (): Promise<WritingWorld> => {
+    const world = writingWorld(FILES);
+    await world.beginsElsewhere(AFTER_TWO);
+    await world.ends("done");
+    return world;
+  };
+
+  it.each([
+    [
+      "with the notice",
+      async () => {
+        await showWritingPage("src/a.ts");
+        await press("Go to stop 1");
+      },
+    ],
+    [
+      "by the sidebar",
+      async () => {
+        await showWritingPage("src/a.ts");
+        await openWalkTab();
+      },
+    ],
+    ["by a link", () => showWritingPage("src/a.ts", AT_ONE)],
+    [
+      "by the way back",
+      async () => {
+        await showWritingPage("src/a.ts", AT_ONE);
+        fireEvent.click(screen.getByRole("radio", { name: "Files" }));
+        await walkSettled();
+        await openWalkTab();
+      },
+    ],
+  ])("stays, once they came to it %s, whatever another window writes", async (_, enter) => {
+    const world = await written();
+    await enter();
+    expect(whereabouts()).toBe("one src/a.ts");
+    const before = titles();
+    await world.beginsElsewhere(OTHER);
+    expect(whereabouts()).toBe("one src/a.ts");
+    expect(titles()).toEqual(before);
+    expect(notice()).toContain("Stop 1 of the new walkthrough is ready");
+    await press("Go to stop 1");
+    expect(whereabouts()).toBe("one src/c.ts");
+    expect(side()).toContain("Other one");
+  });
+
+  it("is left for the files once it was deleted elsewhere, before another one is offered", async () => {
+    const world = await startWritten();
+    await world.beginsElsewhere(OTHER);
+    await world.ends("done");
+    await world.deletedElsewhere("c1");
+    expect(whereabouts()).toBe("files src/a.ts");
+    expect(notice()).toContain("The walkthrough you were in was deleted. There is another one");
+    await press("Go to its first stop");
+    expect(whereabouts()).toBe("one src/c.ts");
+    expect(notice()).toBeNull();
+  });
+
+  it("is never taken for the one the server answers in its place", async () => {
+    const world = await startWritten();
+    await world.beginsElsewhere(OTHER);
+    // Nothing is there to take the reader out of it yet.
+    cleanup();
+    await world.deletedElsewhere("c1");
+    await queryClient.refetchQueries({
+      predicate: ({ queryKey }) => queryKey[4] === "walkthrough",
+    });
+    expect(walkthroughNow()).toBeNull();
+  });
+
+  it("is left for the files when nothing is in its place", async () => {
+    const world = await startWritten();
+    await world.deletedElsewhere("c1");
+    expect(whereabouts()).toBe("files src/a.ts");
+    expect(notice()).toContain("The walkthrough you were in was deleted");
+    fireEvent.click(within(screen.getByLabelText("Your walkthrough")).getByLabelText("Close"));
+    expect(notice()).toBeNull();
+    await openWalkTab();
+    expect(has("Walk me through it")).toBe(true);
+  });
+
+  it("is not called deleted when it is there and cannot be shown", async () => {
+    const world = await startWritten();
+    await world.beginsElsewhere(OTHER);
+    await world.becomes(null, "c1");
+    expect(notice()).toContain("The walkthrough you were in cannot be shown any more");
+  });
+
+  it("is followed while it goes on, and so is the new one beside it", async () => {
+    const world = await start(AFTER_ONE);
+    await press("Go to stop 1");
+    await world.ends("limit");
+    await world.beginsElsewhere(OTHER);
+    await press("Continue");
+    expect(side()).toContain("Claude Code is writing your walkthrough");
+    expect(side()).toContain("Claude Code is writing a new walkthrough");
+    await world.brings(AFTER_TWO, "c1");
+    expect(titles()).toEqual(["Part p", "Stop one", "Stop two"]);
+    expect(side()).toContain("2 stops so far");
+    expect(side()).toContain("1 stop so far, 100% of the change");
+    const [, stopNew] = screen.getAllByRole("button", { name: "Stop" });
+    fireEvent.click(stopNew!);
+    await walkSettled();
+    expect(world.ai.of("POST", "/stop").map(({ path }) => path)).toEqual([
+      "conversations/c2/turns/t1/stop",
+    ]);
   });
 });

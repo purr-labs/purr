@@ -324,10 +324,13 @@ export const walkWorld = (
   queryClient.setQueryData(reviewKey(fixtureRef), over.review ?? emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef, "snap-1"), emptyNotes);
   for (const ws of ["shown", "hidden"] as const) {
-    queryClient.setQueryData(
-      aiWalkthroughKey(fixtureRef, incarnationOf(session()), "snap-1", "head", ws),
-      { revs: walk.revs, walkthrough: walk },
-    );
+    // As the server's pick, and by its name for a reader who is in it.
+    for (const of of [null, walk.id]) {
+      queryClient.setQueryData(
+        aiWalkthroughKey(fixtureRef, incarnationOf(session()), "snap-1", "head", ws, of),
+        { revs: walk.revs, walkthrough: walk },
+      );
+    }
     queryClient.setQueryData(marksKey(fixtureRef, "snap-1", "head", ws), marksOf(ws));
     for (const [path, runs] of Object.entries(files)) {
       const hunks = hunksAt(fileRows(runs, ws), 3);

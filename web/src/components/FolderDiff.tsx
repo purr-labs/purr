@@ -81,7 +81,6 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
-import { walkOf } from "../queries/walkthrough.ts";
 import {
   isStopOpened,
   pathsOnPage,
@@ -1301,7 +1300,7 @@ const StopDocument = ({
   stop: id,
   ...props
 }: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
-  const { at, read } = useDocumentStop(id);
+  const { at, walk, read } = useDocumentStop(id);
   const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
   if (at === null && isPending && (isFetching || provider.isPending)) {
@@ -1322,7 +1321,6 @@ const StopDocument = ({
     );
   }
   if (at === null) {
-    const walk = walkOf(read.data);
     const isThere = walk !== null && stopsOf(walk).length > 0;
     return (
       <EmptyState>

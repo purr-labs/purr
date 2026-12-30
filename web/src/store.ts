@@ -4717,17 +4717,17 @@ export const openFold = (at: string, fold: string): void => {
 };
 
 /**
- * Changes where the reader is in the walkthrough of `scope`, which `conversation` wrote. What is
- * known of another conversation's is forgotten: its steps are not this one's.
+ * Changes where the reader is in the walkthrough `id` of `scope`. What is known of another one is
+ * forgotten: its steps are not this one's.
  */
 export const patchWalk = (
   scope: string,
-  conversation: string,
-  patch: Partial<Omit<WalkState, "conversation">>,
+  id: string,
+  patch: Partial<Omit<WalkState, "id">>,
 ): void => {
   useUi.setState(({ walks }) => {
     const known = walks[scope];
-    const before = known?.conversation === conversation ? known : freshWalk(conversation);
+    const before = known?.id === id ? known : freshWalk(id);
     return { walks: { ...walks, [scope]: { ...before, ...patch } } };
   });
 };

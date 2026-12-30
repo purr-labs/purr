@@ -74,7 +74,7 @@ const offerIn = (
   { walk, stop, panelId }: StopIn,
 ): WalkOffer | null => {
   const offer = walkOffers[panelId];
-  return offer?.stop === stop && offer.conversation === walk.conversation ? offer : null;
+  return offer?.stop === stop && offer.walk === walk.id ? offer : null;
 };
 
 /**
@@ -88,9 +88,7 @@ export const usePicturesOver = (
 ): PicturesOver => {
   const walk = view?.walk;
   const chosen = useUi((state) =>
-    view === null
-      ? null
-      : (walkStateIn(state, view.scope, view.walk.conversation)?.picture ?? null),
+    view === null ? null : (walkStateIn(state, view.scope, view.walk.id)?.picture ?? null),
   );
   const offer = useUi((state) => (walk && stop ? offerIn(state, { walk, stop, panelId }) : null));
   return useMemo(() => {
@@ -110,7 +108,7 @@ const setOffer = (
   pictures: readonly string[],
   turn: number,
 ): void => {
-  const offer: WalkOffer = { conversation: walk.conversation, stop, turn, pictures };
+  const offer: WalkOffer = { walk: walk.id, stop, turn, pictures };
   useUi.setState(({ walkOffers }) => ({ walkOffers: { ...walkOffers, [panelId]: offer } }));
 };
 

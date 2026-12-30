@@ -388,10 +388,17 @@ describe("Escape off the path of a walkthrough", () => {
       return action!.run;
     };
     const walks = () => useUi.getState().walks;
-    const newer = { ...WALK, conversation: "c2" };
+    const newer = { ...WALK, conversation: "c2", id: "c2" };
     const write = (walkthrough: typeof WALK): void => {
       const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
-      const key = aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown");
+      const key = aiWalkthroughKey(
+        fixtureRef,
+        incarnationOf(session),
+        "snap-1",
+        "head",
+        "shown",
+        WALK.id,
+      );
       queryClient.setQueryData(key, { revs: walkthrough.revs, walkthrough });
     };
 
@@ -405,7 +412,7 @@ describe("Escape off the path of a walkthrough", () => {
           ),
       ],
       ["another scope is shown", () => act(() => useUi.setState({ scope: "abc123def" }))],
-      ["another walkthrough is written", () => act(() => write(newer))],
+      ["another walkthrough is in its place", () => act(() => write(newer))],
       [
         "another place is kept",
         () =>

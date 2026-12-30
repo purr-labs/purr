@@ -1,8 +1,10 @@
-// Which conversation a walkthrough is in now. What a push brings is told in a conversation of its
-// own, which keeps the names of all that came before it, so whether one was gone on with is known
-// whatever was deleted in between, and whichever of them this purr can read or was used last.
-import type { AiConversationSummary } from "@purr/api-types";
+// Which conversation a walkthrough is in now: for the server, which picks the one to show, and for
+// the page, which says how each goes. What a push brings is told in a conversation of its own, which
+// keeps the names of all that came before it, so whether one was gone on with is known whatever was
+// deleted in between, and whichever of them this purr can read or was used last.
 import { z } from "zod";
+
+import type { AiConversationSummary } from "./index.ts";
 
 const whatIsNew = z.object({ about: z.literal("new"), line: z.array(z.string()) });
 

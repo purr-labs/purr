@@ -1,23 +1,32 @@
 // Says once that a walkthrough has its first stop, or that it did not get one, wherever the reader
 // is by then. It takes no focus and goes nowhere by itself.
+import type { Walkthrough } from "@purr/api-types";
 import { X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { cva } from "styled-system/css";
 
 import { Button, IconButton, Text } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
-import { useAiConversation, useSeenAi, type AiOwner } from "../../queries/ai.ts";
+import { useAiConversation, useAiReady, useSeenAi, type AiOwner } from "../../queries/ai.ts";
 import { useUi } from "../../store.ts";
+import { useShownWalk } from "../../queries/walkthrough.ts";
 import {
+  clearFilter,
+  closeLost,
   closeNotice,
+  closePush,
   goToFirstStop,
+  isUnderWay,
   showWriting,
   useHasEntered,
-  useIsOtherShown,
+  useIsPushNews,
+  useIsStillKept,
   useSidebarMode,
+  useStayInWalk,
   useWalkAsk,
   useWalkOwner,
-  useWriting,
+  useWritings,
+  writeWhatIsNew,
   type Writing,
 } from "../../walkWriting.ts";
 
@@ -72,8 +81,9 @@ const Panel = ({
   onClose,
 }: {
   words: string;
-  action: string;
-  onAction: () => void;
+  /** Without one, there is only something to know. */
+  action?: string | undefined;
+  onAction?: (() => void) | undefined;
   onClose: () => void;
 }): ReactNode => {
   const guideBar = useUi((state) => state.guideBarHeight);
@@ -90,9 +100,11 @@ const Panel = ({
       <Text role="status" weight="medium">
         {words}
       </Text>
-      <Button variant="primary" onClick={onAction}>
-        {action}
-      </Button>
+      {action !== undefined && (
+        <Button variant="primary" onClick={onAction}>
+          {action}
+        </Button>
+      )}
       <IconButton
         variant="ghost"
         size="xs"
@@ -104,51 +116,142 @@ const Panel = ({
   );
 };
 
-const NoticeOf = ({
+type Followed = Extract<Writing, { kind: "writing" | "early" | "done" }>;
+
+const WritingNotice = ({
   owner,
   writing,
+  isBeside,
+  children,
 }: {
   owner: AiOwner;
-  writing: Extract<Writing, { kind: "writing" | "early" | "done" }>;
+  writing: Followed;
+  isBeside: boolean;
+  /** What is said when there is nothing new of this one. */
+  children?: ReactNode;
 }): ReactNode => {
-  const { its, hasStop, kind } = writing;
-  const isEntered = useHasEntered(its.id);
+  const { its, read, standing, kind } = writing;
+  const { walk } = read;
+  const isEntered = useHasEntered(walk?.id ?? its.id);
   const isClosed = useWalkAsk().closed === its.id;
-  const isOther = useIsOtherShown(its.id);
   const mode = useSidebarMode();
   // Under the switch it says why, and what can be done.
-  const isSaid = kind === "early" && !hasStop && mode === "walk";
-  if (isEntered || isClosed || isSaid) return its.isNew ? <Seen owner={owner} id={its.id} /> : null;
+  const isSaid = kind === "early" && standing === "none" && mode === "walk";
+  if (isEntered || isClosed || isSaid) {
+    return (
+      <>
+        {its.isNew && <Seen owner={owner} id={its.id} />}
+        {children}
+      </>
+    );
+  }
   // One that ended before, and was seen then, is news to nobody.
-  if (kind !== "writing" && !its.isNew) return null;
-  if (hasStop) {
-    const [whole, first] = isOther
+  if (kind !== "writing" && !its.isNew) return children;
+  if (walk !== null && standing !== "none") {
+    const [whole, first] = isBeside
       ? ["The new walkthrough is ready", "Stop 1 of the new walkthrough is ready"]
       : ["Your walkthrough is ready", "Stop 1 is ready"];
-    return (
+    const words = kind === "done" ? whole : first;
+    return standing === "hidden" ? (
       <Panel
-        words={kind === "done" ? whole : first}
+        words={`${words}, but your filter hides all of it`}
+        action="Show all files"
+        onAction={clearFilter}
+        onClose={() => closeNotice(its.id)}
+      />
+    ) : (
+      <Panel
+        words={words}
         action="Go to stop 1"
-        onAction={() => goToFirstStop(its.id)}
+        onAction={() => goToFirstStop(walk)}
         onClose={() => closeNotice(its.id)}
       />
     );
   }
   return kind === "early" ? (
     <Panel
-      words={`The ${isOther ? "new " : ""}walkthrough could not be written`}
+      words={`The ${isBeside ? "new " : ""}walkthrough could not be written`}
       action="See why"
       onAction={showWriting}
       onClose={() => closeNotice(its.id)}
     />
-  ) : null;
+  ) : (
+    children
+  );
 };
 
-/** Follows what is being written of the view on screen, whichever list the sidebar has. */
+/** That the walkthrough the reader was in is gone, and what there is in its place. */
+const LostNotice = ({ id }: { id: string }): ReactNode => {
+  const isKept = useIsStillKept(id);
+  const now = useShownWalk().walk;
+  const { own } = useWritings();
+  const canGo = now !== null && "standing" in own && own.standing === "ready";
+  const why = isKept
+    ? "The walkthrough you were in cannot be shown any more"
+    : "The walkthrough you were in was deleted";
+  return (
+    <Panel
+      words={canGo ? `${why}. There is another one` : why}
+      action={canGo ? "Go to its first stop" : undefined}
+      onAction={canGo ? () => goToFirstStop(now) : undefined}
+      onClose={closeLost}
+    />
+  );
+};
+
+const lines = (n: number): string =>
+  n === 1 ? "1 line is new" : `${n.toLocaleString("en-US")} lines are new`;
+
+const explanations = (n: number, are: string, is: string): string =>
+  n === 1 ? `1 explanation ${is}` : `${String(n)} explanations ${are}`;
+
+/** What a push did, once. It moves nobody: what is new is in the list, and can be told. */
+const PushNotice = ({ walk, own }: { walk: Walkthrough; own: Writing }): ReactNode => {
+  const isReady = useAiReady();
+  const { added = 0, old = 0, gone = 0 } = walk.push ?? {};
+  const said = [
+    ...(added > 0 ? [lines(added)] : []),
+    ...(old > 0 ? [explanations(old, "are from before that", "is from before that")] : []),
+    ...(gone > 0 ? [explanations(gone, "are gone", "is gone")] : []),
+  ];
+  const canTell = added > 0 && isReady && walk.isOlder !== true && !isUnderWay(own);
+  return (
+    <Panel
+      words={`The change was updated: ${said.join(", ")}`}
+      action={canTell ? "Walk me through what's new" : undefined}
+      onAction={canTell ? () => writeWhatIsNew(walk) : undefined}
+      onClose={() => closePush(walk)}
+    />
+  );
+};
+
+/**
+ * What the reader is to be told of the walkthroughs of the view on screen, whichever list the
+ * sidebar has: one thing at a time.
+ */
 export const WalkNotice = (): ReactNode => {
+  useStayInWalk();
   const owner = useWalkOwner();
-  const writing = useWriting();
-  return owner !== null && "its" in writing ? (
-    <NoticeOf key={writing.its.id} owner={owner} writing={writing} />
-  ) : null;
+  const { lost } = useWalkAsk();
+  const { own, other, isBeside } = useWritings();
+  const walk = useShownWalk().walk;
+  const isPush = useIsPushNews(walk);
+  if (owner === null) return null;
+  if (lost !== null) return <LostNotice id={lost} />;
+  const push = isPush && walk !== null && <PushNotice walk={walk} own={own} />;
+  const ofOwn =
+    "its" in own ? (
+      <WritingNotice key={own.its.id} owner={owner} writing={own} isBeside={false}>
+        {push}
+      </WritingNotice>
+    ) : (
+      push
+    );
+  return "its" in other ? (
+    <WritingNotice key={other.its.id} owner={owner} writing={other} isBeside={isBeside}>
+      {ofOwn}
+    </WritingNotice>
+  ) : (
+    ofOwn
+  );
 };

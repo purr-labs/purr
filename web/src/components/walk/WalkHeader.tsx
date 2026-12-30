@@ -211,11 +211,6 @@ export const WalkHeader = ({ panelId }: { panelId: string }): ReactNode => {
 const HeaderOf = ({ stop, panelId }: { stop: string; panelId: string }): ReactNode => {
   const walk = useWalkView();
   return walk === null ? null : (
-    <Header
-      key={`${walk.view.walk.conversation}\0${stop}`}
-      view={walk.view}
-      stop={stop}
-      panelId={panelId}
-    />
+    <Header key={`${walk.view.walk.id}\0${stop}`} view={walk.view} stop={stop} panelId={panelId} />
   );
 };

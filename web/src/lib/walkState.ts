@@ -28,8 +28,8 @@ export interface WalkSeen {
 
 /** The pictures a stop had when its reader came to the step they are at: others wait for the next. */
 export interface WalkOffer {
-  /** The walkthrough of the stop: another one can have a stop of the same name. */
-  readonly conversation: string;
+  /** `Walkthrough.id` of the stop: another one can have a stop of the same name. */
+  readonly walk: string;
   readonly stop: string;
   /** Another one for each step, and each time the reader asks for a picture. */
   readonly turn: number;
@@ -71,8 +71,8 @@ export interface WalkEnd {
 }
 
 export interface WalkState {
-  /** The conversation it is about: steps are named by what it saved. */
-  readonly conversation: string;
+  /** The walkthrough it is of (`Walkthrough.id`): its steps keep their names over every push. */
+  readonly id: string;
   /** What the sidebar lists. A panel that shows a stop is in the walkthrough whatever this says. */
   readonly mode: "files" | "walk";
   /** The step where the course stands (`WalkStep.id`); null before the first. */
@@ -101,16 +101,35 @@ export interface WalkState {
 export interface WalkAsk {
   /** The sidebar is the walkthrough's while the reader is in no stop of it. */
   readonly isListed: boolean;
-  /** The conversation of the walkthrough they stay with while another one is written. */
+  /**
+   * The walkthrough they are in (`Walkthrough.id`), from the first stop they come to. Only what they
+   * choose changes that, whatever is written or deleted beside it.
+   */
   readonly held: string | null;
+  /** When it was last asked for something then: a walkthrough used after that is new to them. */
+  readonly since: number | null;
+  /** The one they are in and had deleted, until it is gone. */
+  readonly letGo: string | null;
   /** The conversation whose notice they closed, or went on from. */
   readonly closed: string | null;
+  /** The versions whose notice of a push they closed. */
+  readonly told: string | null;
+  /** The walkthrough they were in that purr does not show any more, until they were told. */
+  readonly lost: string | null;
 }
 
-export const NOT_ASKED: WalkAsk = { isListed: false, held: null, closed: null };
+export const NOT_ASKED: WalkAsk = {
+  isListed: false,
+  held: null,
+  since: null,
+  letGo: null,
+  closed: null,
+  told: null,
+  lost: null,
+};
 
-export const freshWalk = (conversation: string): WalkState => ({
-  conversation,
+export const freshWalk = (id: string): WalkState => ({
+  id,
   mode: "files",
   path: null,
   place: null,
@@ -131,21 +150,21 @@ export const isSameRevs = (one: Walkthrough["revs"], other: Walkthrough["revs"])
 export const lightOf = (
   state: { walks: Readonly<Record<string, WalkState>> },
   scope: string,
-  { conversation, revs }: Pick<Walkthrough, "conversation" | "revs">,
+  { id, revs }: Pick<Walkthrough, "id" | "revs">,
 ): WalkLight | null => {
-  const light = walkStateIn(state, scope, conversation)?.light ?? null;
+  const light = walkStateIn(state, scope, id)?.light ?? null;
   return light !== null && isSameRevs(light.revs, revs) ? light : null;
 };
 
 /**
- * What is known of the walkthrough over `scope` that `conversation` wrote; null before any. What is
- * kept of another one says nothing of this: their stops can have the same names.
+ * What is known of the walkthrough `id` over `scope`; null before any. What is kept of another one
+ * says nothing of this: their stops can have the same names.
  */
 export const walkStateIn = (
   { walks }: { walks: Readonly<Record<string, WalkState>> },
   scope: string,
-  conversation: string,
+  id: string,
 ): WalkState | null => {
   const known = walks[scope];
-  return known?.conversation === conversation ? known : null;
+  return known?.id === id ? known : null;
 };

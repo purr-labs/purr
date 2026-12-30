@@ -17,7 +17,7 @@ import { ownerOf, stopById } from "./lib/walkPath.ts";
 import { walkStateIn } from "./lib/walkState.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, useConsumerSession } from "./queries.ts";
-import { useWalkthrough, walkOf, walkthroughNow } from "./queries/walkthrough.ts";
+import { useShownWalk, useWalkthrough, walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi, type UiState } from "./store.ts";
 
@@ -90,7 +90,7 @@ export const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its
 export const isStopOpened = (
   ui: Pick<UiState, "walks" | "scope">,
   { walk, stop }: StopView,
-): boolean => walkStateIn(ui, ui.scope, walk.conversation)?.opened.includes(stop.id) ?? false;
+): boolean => walkStateIn(ui, ui.scope, walk.id)?.opened.includes(stop.id) ?? false;
 
 /** The paths of `stop` that are on its page, in its order there (`filesOnPage`). */
 export const pathsOnPage = (
@@ -152,22 +152,25 @@ export interface DocumentStop extends ShownStop {
  */
 export const useDocumentStop = (
   id: string,
-): { at: DocumentStop | null; read: ReturnType<typeof useWalkthrough> } => {
+): {
+  at: DocumentStop | null;
+  walk: Walkthrough | null;
+  read: ReturnType<typeof useWalkthrough>;
+} => {
   const read = useWalkthrough();
-  const { data, isPlaceholderData } = read;
+  const { walk, isPlaceholder } = useShownWalk();
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
   const wanted = useUi(modeOf);
   const readFor = useRef(wanted);
-  if (!isPlaceholderData) readFor.current = wanted;
+  if (!isPlaceholder) readFor.current = wanted;
   const ws = readFor.current;
-  const walk = walkOf(data);
   const stop = walk === null ? null : stopById(walk, id);
   const isCurrent =
-    !isPlaceholderData && walk !== null && isOfSession(walk, session ?? undefined, scope);
+    !isPlaceholder && walk !== null && isOfSession(walk, session ?? undefined, scope);
   const at = useMemo(
     () => (walk === null || stop === null ? null : { walk, stop, ws, isCurrent }),
     [walk, stop, ws, isCurrent],
   );
-  return { at, read };
+  return { at, walk, read };
 };

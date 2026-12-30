@@ -17,7 +17,8 @@ export const stepHere = (): string | null => {
 /** Where a jump starts from, while the reader is on a stop. */
 export interface Leaving {
   readonly scope: string;
-  readonly conversation: string;
+  /** `Walkthrough.id`. */
+  readonly walk: string;
   readonly step: string;
   readonly at: Place;
 }
@@ -28,7 +29,7 @@ export const leavingFrom = (at: Place | null): Leaving | null => {
   const walk = step === null ? null : walkNow();
   return at === null || step === null || walk === null
     ? null
-    : { scope: useUi.getState().scope, conversation: walk.conversation, step, at };
+    : { scope: useUi.getState().scope, walk: walk.id, step, at };
 };
 
 /**
@@ -40,19 +41,19 @@ export const noteJump = (left: Leaving | null, isStart: boolean): void => {
   const { scope } = useUi.getState();
   const walk = walkNow();
   const here = stepHere();
-  const state = walk === null ? null : walkStateIn(useUi.getState(), scope, walk.conversation);
+  const state = walk === null ? null : walkStateIn(useUi.getState(), scope, walk.id);
   if (walk !== null && state !== null) {
-    if (state.isAtEnd) patchWalk(scope, walk.conversation, { isAtEnd: false });
+    if (state.isAtEnd) patchWalk(scope, walk.id, { isAtEnd: false });
     if (state.place !== null && state.place.step === here && isStart) {
-      patchWalk(scope, walk.conversation, { place: null });
+      patchWalk(scope, walk.id, { place: null });
       return;
     }
   }
   if (left === null) return;
-  const before = walkStateIn(useUi.getState(), left.scope, left.conversation);
+  const before = walkStateIn(useUi.getState(), left.scope, left.walk);
   if (before !== null && before.place !== null) return;
   if (left.scope === scope && left.step === here && isStart) return;
-  patchWalk(left.scope, left.conversation, {
+  patchWalk(left.scope, left.walk, {
     mode: "walk",
     path: before?.path ?? left.step,
     place: { step: left.step, at: left.at },

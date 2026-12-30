@@ -7,6 +7,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { earlierOf, laterThan, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
   AiStarted,
@@ -41,7 +42,6 @@ import {
   type SavedStops,
 } from "../src/walkthrough/saved.ts";
 import { walkthroughFor } from "../src/walkthrough/service.ts";
-import { earlierOf, laterThan, walkthroughIdOf } from "../src/walkthrough/succession.ts";
 import { canMean } from "../src/changeConversations.ts";
 import { ok, pageOf, recordsOf, refusedAs } from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";

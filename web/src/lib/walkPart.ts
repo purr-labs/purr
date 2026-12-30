@@ -326,7 +326,7 @@ export const isDoneIn = (
 
 /** Names the folds of `path` in a stop, for what the reader opened of them. */
 export const foldsKey = ({ walk, stop }: StopView, path: string): string =>
-  [walk.conversation, walk.revs.left, walk.revs.right, stop.id, path].join("\0");
+  [walk.id, walk.revs.left, walk.revs.right, stop.id, path].join("\0");
 
 const PARTS = new WeakMap<
   readonly DiffHunk[],

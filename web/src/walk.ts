@@ -67,13 +67,7 @@ import { sideOf, wayTo, type Way } from "./lib/wayTo.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { cachedSession, composedMarks, useConsumerSession, useMarks } from "./queries.ts";
 import { useSnippetsRead } from "./queries/diff.ts";
-import {
-  conversationNow,
-  conversationOf,
-  useWalkthrough,
-  walkOf,
-  walkthroughNow,
-} from "./queries/walkthrough.ts";
+import { idNow, useShownWalk, walkthroughNow } from "./queries/walkthrough.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   firstUnreviewed,
@@ -218,7 +212,7 @@ const spotIn = (
   known: WalkState | null,
   { panels, path }: { panels: PanelLayout; path: string | null },
 ): WalkSpot => {
-  const state = known ?? freshWalk(view.walk.conversation);
+  const state = known ?? freshWalk(view.walk.id);
   const id = activePanelStop(panels);
   const step =
     (id === null
@@ -245,28 +239,28 @@ const spotIn = (
 };
 
 export const walkSpotNow = (view: WalkView): WalkSpot =>
-  spotIn(view, walkStateIn(useUi.getState(), view.scope, view.walk.conversation), useUi.getState());
+  spotIn(view, walkStateIn(useUi.getState(), view.scope, view.walk.id), useUi.getState());
 
-/** What is known of the walkthrough on screen, or was: `conversation` is undefined while it is read. */
+/** What is known of the walkthrough on screen, or was: `id` is undefined while it is read. */
 const stateOnScreen = (
   { walks, scope }: UiState,
-  conversation: string | null | undefined,
+  id: string | null | undefined,
 ): WalkState | null => {
-  if (conversation === undefined) return walks[scope] ?? null;
-  return conversation === null ? null : walkStateIn({ walks }, scope, conversation);
+  if (id === undefined) return walks[scope] ?? null;
+  return id === null ? null : walkStateIn({ walks }, scope, id);
 };
 
 /** Whether the sidebar is the walkthrough's: on a stop, or away from one. */
-const isWalkMode = (ui: UiState, conversation: string | null | undefined): boolean =>
-  activePanelStop(ui.panels) !== null || stateOnScreen(ui, conversation)?.mode === "walk";
+const isWalkMode = (ui: UiState, id: string | null | undefined): boolean =>
+  activePanelStop(ui.panels) !== null || stateOnScreen(ui, id)?.mode === "walk";
 
 /** Whether `r` goes along the path: off it, there is one to come back to. */
 export const isWalking = (): boolean =>
-  isOnStop() || (isWalkMode(useUi.getState(), conversationNow()) && walkNow() !== null);
+  isOnStop() || (isWalkMode(useUi.getState(), idNow()) && walkNow() !== null);
 
 export const useIsWalking = (): boolean => {
-  const conversation = conversationOf(useWalkthrough().data);
-  return useUi((state) => isWalkMode(state, conversation));
+  const { id } = useShownWalk();
+  return useUi((state) => isWalkMode(state, id));
 };
 
 /**
@@ -274,9 +268,9 @@ export const useIsWalking = (): boolean => {
  * or whitespace setting of it is read: it can be looked at, and nothing of it marked.
  */
 export const useWalkView = (): { view: WalkView; isCurrent: boolean } | null => {
-  const { data, isPlaceholderData } = useWalkthrough();
+  const { walk: shown, isPlaceholder } = useShownWalk();
   const booted = useUi((state) => state.booted);
-  const walk = booted ? walkOf(data) : null;
+  const walk = booted ? shown : null;
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
   const session = useConsumerSession() ?? undefined;
@@ -287,21 +281,21 @@ export const useWalkView = (): { view: WalkView; isCurrent: boolean } | null => 
         ? null
         : {
             view: viewOf({ walk, scope, session, marks, filter }),
-            isCurrent: !isPlaceholderData && isOfSession(walk, session, scope),
+            isCurrent: !isPlaceholder && isOfSession(walk, session, scope),
           },
-    [walk, scope, session, marks, filter, isPlaceholderData],
+    [walk, scope, session, marks, filter, isPlaceholder],
   );
 };
 
 export const useWalkSpot = (view: WalkView): WalkSpot => {
-  const known = useUi((state) => walkStateIn(state, view.scope, view.walk.conversation));
+  const known = useUi((state) => walkStateIn(state, view.scope, view.walk.id));
   const panels = useUi((state) => state.panels);
   const path = useUi((state) => state.path);
   return useMemo(() => spotIn(view, known, { panels, path }), [view, known, panels, path]);
 };
 
-const patch = ({ scope, walk }: WalkView, change: Partial<Omit<WalkState, "conversation">>): void =>
-  patchWalk(scope, walk.conversation, change);
+const patch = ({ scope, walk }: WalkView, change: Partial<Omit<WalkState, "id">>): void =>
+  patchWalk(scope, walk.id, change);
 
 /** What settles which file a panel's reader scrolled to, by the panel. */
 const followers = new Map<string, () => void>();
@@ -373,11 +367,7 @@ const openGroups = ({ session, scope }: WalkView, path: string): SinceGroup[] =>
 
 /** The excerpts of `group` on its page; none while its lines are not there. */
 const excerptsNow = ({ scope, walk }: WalkView, group: SinceGroup): Excerpt[] =>
-  excerptsOf(
-    openDiffNow(group),
-    group,
-    walkStateIn(useUi.getState(), scope, walk.conversation)?.whole ?? [],
-  );
+  excerptsOf(openDiffNow(group), group, walkStateIn(useUi.getState(), scope, walk.id)?.whole ?? []);
 
 const cutIn = (view: WalkView, groups: readonly SinceGroup[]): Excerpt[] =>
   groups.flatMap((group) => excerptsNow(view, group)).filter(({ isCut }) => isCut);
@@ -491,9 +481,7 @@ const useDeedInputs = (
   useSnippetsRead(
     view === null || open.length === 0 ? NO_GROUPS : open.flatMap((path) => openGroups(view, path)),
   );
-  useUi((state) =>
-    view === null ? null : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
-  );
+  useUi((state) => (view === null ? null : walkStateIn(state, view.scope, view.walk.id)?.whole));
   useSyncExternalStore(
     subscribeReviewModels,
     () => !isActive || hasRowsNow(view, [{ stop, paths }]),
@@ -1142,52 +1130,52 @@ export const leavePathFor = (leave: () => void): void => {
 
 /**
  * The walkthrough whose place is kept, of the scope on screen first: a jump can change the scope.
- * There, a place in another walkthrough than `conversation` wrote is none.
+ * There, a place in another walkthrough than `id` is none.
  */
-const keptIn = (ui: UiState, conversation: string | null | undefined): string | null => {
+const keptIn = (ui: UiState, id: string | null | undefined): string | null => {
   const { walks, scope } = ui;
   const isKept = (key: string): boolean => {
-    const state = key === scope ? stateOnScreen(ui, conversation) : walks[key];
+    const state = key === scope ? stateOnScreen(ui, id) : walks[key];
     return state?.mode === "walk" && state.place !== null;
   };
   return isKept(scope) ? scope : (Object.keys(walks).find(isKept) ?? null);
 };
 
 /** Whether Escape has a place to go back to. */
-export const hasKeptPlace = (): boolean => keptIn(useUi.getState(), conversationNow()) !== null;
+export const hasKeptPlace = (): boolean => keptIn(useUi.getState(), idNow()) !== null;
 
 export const useKeptScope = (): string | null => {
-  const conversation = conversationOf(useWalkthrough().data);
-  return useUi((state) => keptIn(state, conversation));
+  const { id } = useShownWalk();
+  return useUi((state) => keptIn(state, id));
 };
 
 /**
- * Whether `at` is in the walkthrough over `scope` still, for all we know: that of `conversation`,
+ * Whether `at` is in the walkthrough over `scope` still, for all we know: in the one named `id`,
  * with that stop, and with that file in it.
  */
-const isStillThere = (scope: string, conversation: string, at: Place): boolean => {
-  const now = conversationNow(scope);
+const isStillThere = (scope: string, id: string, at: Place): boolean => {
+  const now = idNow(scope);
   if (now === undefined) return true;
-  if (now !== conversation) return false;
+  if (now !== id) return false;
   const walk = walkthroughNow(scope);
   if (walk === null || at.kind === "blob" || at.stop === undefined) return true;
-  const stop = stopsOf(walk).find(({ id }) => id === at.stop);
+  const stop = stopsOf(walk).find((one) => one.id === at.stop);
   // The page of a stop is of no file.
   return stop?.files.some(({ path }) => at.kind === "page" || path === at.path) ?? false;
 };
 
-/** Back to the `place` kept in the walkthrough over `scope`, which is kept until that is done. */
+/** Back to the `place` kept in the walkthrough `id` over `scope`, which is kept until that is done. */
 const returnToKept = async (
   scope: string,
-  conversation: string,
+  id: string,
   place: NonNullable<WalkState["place"]>,
 ): Promise<void> => {
   const { pr } = useUi.getState();
   // By the end the reader can be in another pull request, whose walkthrough this is not of.
-  const keep = (change: Partial<Omit<WalkState, "conversation">>): void => {
-    if (isActivePr(pr)) patchWalk(scope, conversation, change);
+  const keep = (change: Partial<Omit<WalkState, "id">>): void => {
+    if (isActivePr(pr)) patchWalk(scope, id, change);
   };
-  if (!isStillThere(scope, conversation, place.at)) {
+  if (!isStillThere(scope, id, place.at)) {
     keep({ place: null });
     toast("The place you left is not in the walkthrough any more");
     return;
@@ -1196,7 +1184,7 @@ const returnToKept = async (
     keep({ mode: "walk", place: null, isAtEnd: false, light: null }),
   );
   if (outcome === "gone") keep({ place: null });
-  if (outcome === "failed" && keptIn(useUi.getState(), conversationNow()) === null) keep({ place });
+  if (outcome === "failed" && keptIn(useUi.getState(), idNow()) === null) keep({ place });
   if (outcome === "hidden") {
     const { scope: onScreen } = useUi.getState();
     const isKept = (): boolean => {
@@ -1204,17 +1192,17 @@ const returnToKept = async (
       return (
         isActivePr(pr) &&
         state.scope === onScreen &&
-        keptIn(state, conversationNow()) === scope &&
-        state.walks[scope]?.conversation === conversation &&
+        keptIn(state, idNow()) === scope &&
+        state.walks[scope]?.id === id &&
         state.walks[scope].place === place &&
-        isStillThere(scope, conversation, place.at)
+        isStillThere(scope, id, place.at)
       );
     };
     offerWhile(isKept, `${baseName(place.at.path)} is hidden by your filter`, {
       label: "Show it",
       run: () => {
         useUi.setState({ filter: EMPTY_FILE_FILTER });
-        void returnToKept(scope, conversation, place);
+        void returnToKept(scope, id, place);
       },
     });
   }
@@ -1256,10 +1244,10 @@ const offerWhile = (isStill: () => boolean, message: string, action: ToastAction
  */
 export const backToPlace = (): void => {
   const state = useUi.getState();
-  const scope = keptIn(state, conversationNow());
+  const scope = keptIn(state, idNow());
   const kept = scope === null ? null : state.walks[scope];
   if (scope !== null && kept?.place) {
-    void returnToKept(scope, kept.conversation, kept.place);
+    void returnToKept(scope, kept.id, kept.place);
     return;
   }
   const view = walkViewNow();

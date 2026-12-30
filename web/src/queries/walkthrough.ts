@@ -7,16 +7,23 @@ import {
   type WalkthroughPayload,
   type WhitespaceMode,
 } from "@purr/api-types";
-import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import { hashKey, useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback } from "react";
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
 import { queryClient } from "../queryClient.ts";
-import { patchWalkAsk, useUi } from "../store.ts";
+import { useUi } from "../store.ts";
 import { useCanBeAsked, type AiOwner } from "./ai.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { aiWalkthroughKey, isSameAiWalkthrough } from "./keys.ts";
-import { sessionQuery, useRoutedPr, useSessionIncarnation, useSnapshotId } from "./session.ts";
+import {
+  sessionQuery,
+  useCommitsLoading,
+  useRoutedPr,
+  useSessionIncarnation,
+  useSnapshotId,
+} from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 /** The view a walkthrough is of. */
@@ -24,7 +31,7 @@ interface WalkView {
   snapshotId: string;
   scope: string;
   ws: WhitespaceMode;
-  /** The conversation it was written in; without it, the one the server picks. */
+  /** `Walkthrough.id` of the one wanted; without it, the one the server picks. */
   of?: string | null;
 }
 
@@ -67,7 +74,7 @@ const NO_WALKTHROUGH = {
 
 type AskedView = ReturnType<typeof walkthroughQuery> | typeof NO_WALKTHROUGH;
 
-/** The view on screen, with the walkthrough of the conversation `of`. */
+/** The view on screen, with the walkthrough `of`. */
 const useAskedView = (of: string | null): { asked: AskedView; enabled: boolean } => {
   const pr = useRoutedPr();
   const snapshotId = useSnapshotId(pr);
@@ -75,23 +82,36 @@ const useAskedView = (of: string | null): { asked: AskedView; enabled: boolean }
   const scope = useUi((state) => state.scope);
   const ws = useUi((state) => (state.hideWhitespace ? "hidden" : "shown"));
   const canBeAny = useCanBeAsked();
+  // Where its lines went with a push is not known before all commits are.
+  const isWaiting = useCommitsLoading(pr);
   const isKnown = pr !== null && snapshotId !== undefined && incarnation !== undefined;
   return {
     asked: isKnown
       ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws, of })
       : NO_WALKTHROUGH,
-    enabled: isKnown && canBeAny,
+    enabled: isKnown && canBeAny && !isWaiting,
   };
 };
 
 /**
- * The walkthrough of the scope on screen: the one its reader stays with, or else the last one. Read
- * again when the turn that writes it brings a result or ends (`aiTurnQuery`). While another version
- * or whitespace setting of the same scope is read, the one before stays: the page of a stop would
- * empty under its reader. It says which versions its lines are of.
+ * `payload` for a reader who is in the walkthrough `held`: asked for one that it does not have, the
+ * server answers another, whose stops can have the same names.
+ */
+const asHeld = (payload: WalkthroughPayload, held: string | null): WalkthroughPayload =>
+  held === null || payload.walkthrough === null || payload.walkthrough.id === held
+    ? payload
+    : { ...payload, walkthrough: null };
+
+const useHeld = (): string | null => useUi(({ walkAsks, scope }) => walkAsks[scope]?.held ?? null);
+
+/**
+ * The read of the walkthrough of the scope on screen: of the one its reader is in, or else of the one
+ * the server picks; what there is of it is `useShownWalk`. Read again when the turn that writes it brings a result or ends (`aiTurnQuery`). While
+ * another version or whitespace setting of the same scope is read, the one before stays: the page
+ * of a stop would empty under its reader. It says which versions its lines are of.
  */
 export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
-  const held = useUi(({ walkAsks, scope }) => walkAsks[scope]?.held ?? null);
+  const held = useHeld();
   const { asked, enabled } = useAskedView(held);
   return useQuery({
     ...asked,
@@ -103,10 +123,54 @@ export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
   });
 };
 
-/** The last walkthrough of the scope on screen, whichever its reader stays with; as far as read. */
-export const useLastWalkthrough = (): Walkthrough | null => {
-  const { asked, enabled } = useAskedView(null);
-  return walkOf(useQuery({ ...asked, enabled }).data);
+export interface ShownWalk {
+  readonly walk: Walkthrough | null;
+  /** `Walkthrough.id`: null when there is none, undefined while that is not read. */
+  readonly id: string | null | undefined;
+  /** Whether it is the one from before, while another version or whitespace setting is read. */
+  readonly isPlaceholder: boolean;
+}
+
+/** The walkthrough of the scope on screen: the very one that was read, as marks go by which it is. */
+export const useShownWalk = (): ShownWalk => {
+  const held = useHeld();
+  const { data, isPlaceholderData } = useWalkthrough();
+  const payload = data && asHeld(data, held);
+  return { walk: walkOf(payload), id: idOf(payload), isPlaceholder: isPlaceholderData };
+};
+
+/** The walkthrough its reader is in, once the server answers that there is none by that id. */
+export const useLostWalkthrough = (): string | null => {
+  const held = useHeld();
+  const { asked, enabled } = useAskedView(held);
+  const { data: isLost = false } = useQuery({
+    ...asked,
+    select: useCallback(
+      ({ walkthrough }: WalkthroughPayload) => held !== null && walkthrough?.id !== held,
+      [held],
+    ),
+    enabled,
+  });
+  return isLost ? held : null;
+};
+
+/** A walkthrough as far as it is read, and why it could not be. */
+export interface WalkRead {
+  readonly walk: Walkthrough | null;
+  readonly error: Error | null;
+  readonly readAgain: () => void;
+}
+
+/** The walkthrough `id` over the scope on screen, beside the one its reader is in. */
+export const useWalkthroughBeside = (id: string | null): WalkRead => {
+  const { asked, enabled } = useAskedView(id);
+  const { data, error, refetch } = useQuery({ ...asked, enabled: enabled && id !== null });
+  const walk = walkOf(data);
+  return {
+    walk: walk !== null && walk.id === id ? walk : null,
+    error,
+    readAgain: () => void refetch(),
+  };
 };
 
 /** What there is to walk through: nothing when its lines are of other versions than the view. */
@@ -117,7 +181,7 @@ export const walkOf = (payload: WalkthroughPayload | undefined): Walkthrough | n
   return isOfView ? walk : null;
 };
 
-/** The query of `scope` as it is on screen now, with the walkthrough of the conversation `of`. */
+/** The query of `scope` as it is on screen now, with the walkthrough `of`. */
 const askedNow = (scope: string, of: string | null): ReturnType<typeof walkthroughQuery> | null => {
   const { pr, hideWhitespace } = useUi.getState();
   const session = pr === null ? undefined : queryClient.getQueryData(sessionQuery(pr).queryKey);
@@ -131,30 +195,48 @@ const askedNow = (scope: string, of: string | null): ReturnType<typeof walkthrou
 const heldIn = (scope: string): string | null => useUi.getState().walkAsks[scope]?.held ?? null;
 
 const payloadNow = (scope = useUi.getState().scope): WalkthroughPayload | undefined => {
-  const asked = askedNow(scope, heldIn(scope));
-  return asked === null ? undefined : queryClient.getQueryData(asked.queryKey);
+  const held = heldIn(scope);
+  const asked = askedNow(scope, held);
+  const payload = asked === null ? undefined : queryClient.getQueryData(asked.queryKey);
+  return payload && asHeld(payload, held);
 };
 
-/** Stays with the walkthrough on screen, if there is one, whatever is written after it. */
-export const holdWalkthrough = (): void => {
+/** The query that read the walkthrough `id` of what is on screen: by its name, or as the server's pick. */
+const readOf = (id: string): ReturnType<typeof walkthroughQuery> | null => {
   const { scope } = useUi.getState();
-  const last = askedNow(scope, null);
-  const walk = walkthroughNow();
-  if (heldIn(scope) !== null || last === null || walk === null) return;
-  const { queryKey } = askedNow(scope, walk.conversation)!;
-  queryClient.setQueryData(queryKey, queryClient.getQueryData(last.queryKey));
-  patchWalkAsk(scope, { held: walk.conversation });
+  return (
+    [askedNow(scope, id), askedNow(scope, null)].find(
+      (asked) => asked !== null && walkOf(queryClient.getQueryData(asked.queryKey))?.id === id,
+    ) ?? null
+  );
+};
+
+/** The walkthrough `id` of what is on screen, whichever its reader is in; as far as read. */
+export const walkthroughById = (id: string): Walkthrough | null => {
+  const asked = readOf(id);
+  return asked === null ? null : walkOf(queryClient.getQueryData(asked.queryKey));
+};
+
+/** Has what was read of the walkthrough `id` be there under its own name, for who comes to be in it. */
+export const keepReadOf = (id: string): void => {
+  const read = readOf(id);
+  const own = askedNow(useUi.getState().scope, id);
+  if (read === null || own === null) return;
+  const { queryKey } = own;
+  if (hashKey(queryKey) === hashKey(read.queryKey)) return;
+  queryClient.setQueryData(queryKey, queryClient.getQueryData(read.queryKey));
+  // More may have come since, which is only read for the other name.
+  const state = queryClient.getQueryState(read.queryKey);
+  if (state?.isInvalidated === true || state?.fetchStatus !== "idle") {
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  }
 };
 
 /** `walkOf` for what is on screen, or over `scope`, with no placeholder: what was read by now. */
 export const walkthroughNow = (scope?: string): Walkthrough | null => walkOf(payloadNow(scope));
 
-/** Which conversation wrote it: null when there is none, undefined while that is not read. */
-export const conversationOf = (
-  payload: WalkthroughPayload | undefined,
-): string | null | undefined =>
-  payload === undefined ? undefined : (payload.walkthrough?.conversation ?? null);
+const idOf = (payload: WalkthroughPayload | undefined): string | null | undefined =>
+  payload === undefined ? undefined : (payload.walkthrough?.id ?? null);
 
-/** `conversationOf` for what is on screen, or over `scope`. */
-export const conversationNow = (scope?: string): string | null | undefined =>
-  conversationOf(payloadNow(scope));
+/** `ShownWalk.id` as read by now, for what is on screen, or over `scope`. */
+export const idNow = (scope?: string): string | null | undefined => idOf(payloadNow(scope));

@@ -4,6 +4,7 @@ import {
   AI_AGENTS,
   AI_MORE_DETAIL,
   AI_VENDORS,
+  earlierOf,
   type AiAnsweredBy,
   type AiAskedPlace,
   type AiConversation,
@@ -19,6 +20,7 @@ import {
 } from "@purr/api-types";
 import { vi } from "vitest";
 
+import { sameScope } from "../lib/scope.ts";
 import { makeSession } from "./fixtures.tsx";
 
 /** Makes this page one that purr opened. */
@@ -151,10 +153,19 @@ export interface FakeAiServer {
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 
+/** The subject of a start as purr keeps it: what goes on after a conversation names all before it. */
+const withLine = (all: readonly AiConversation[], subject: unknown): unknown => {
+  if (typeof subject !== "object" || subject === null || !("after" in subject)) return subject;
+  const before = all.find(({ id }) => id === subject.after);
+  return before === undefined ? subject : { ...subject, line: [...earlierOf(before), before.id] };
+};
+
 /** Puts it behind `fetch`. */
 export const fakeAiServer = (): FakeAiServer => {
   let followers: { of: AiTurn; to: ReadableStreamDefaultController<Uint8Array> }[] = [];
   const replaced: { path: string; response: () => Response | Promise<Response> }[] = [];
+  /** How many conversations: a deleted one's id is not given again. */
+  let begun = 0;
   const line = (record: AiTurnRecord): Uint8Array =>
     new TextEncoder().encode(`${JSON.stringify(record)}\n`);
 
@@ -217,6 +228,9 @@ export const fakeAiServer = (): FakeAiServer => {
     subject: unknown,
   ): Response => {
     const id = `t${String(conversation.turns.length + 1)}`;
+    const others = server.conversations.filter((one) => one !== conversation);
+    conversation.usedAt = Math.max(0, ...others.map(({ usedAt }) => usedAt)) + 1;
+    server.conversations = [...others, conversation];
     conversation.last = null;
     conversation.isNew = false;
     conversation.canGoOn = false;
@@ -235,11 +249,12 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
-      const id = `c${String(server.conversations.length + 1)}`;
+      begun = Math.max(begun, server.conversations.length) + 1;
+      const id = `c${String(begun)}`;
       const question = body.question ?? null;
       const started = makeConversation({
         id,
-        subject: body.subject,
+        subject: withLine(server.conversations, body.subject),
         question,
         ...(typeof body["feature"] === "string" ? { feature: body["feature"] } : {}),
         scope: typeof body["scope"] === "string" ? body["scope"] : null,
@@ -248,9 +263,13 @@ export const fakeAiServer = (): FakeAiServer => {
       return startTurn(started, body.question ?? null, body.subject);
     }
     if (route === "conversations" && method === "DELETE") {
-      const feature = new URLSearchParams(query).get("feature");
+      const named = new URLSearchParams(query);
+      const feature = named.get("feature");
+      const scope = named.get("scope");
       server.conversations = server.conversations.filter(
-        (one) => feature !== null && one.feature !== feature,
+        (one) =>
+          (feature !== null && one.feature !== feature) ||
+          (scope !== null && !sameScope(one.scope, scope)),
       );
       return json({ left: 0, unread: 0 });
     }
@@ -288,17 +307,23 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route.endsWith("/stream")) {
       const after = Number(new URLSearchParams(query).get("after"));
       const turn = conversation.turns.find(({ id }) => route.includes(`/${id}/`))!;
+      let follower: (typeof followers)[number] | undefined;
       return new Response(
         new ReadableStream<Uint8Array>({
           start: (controller) => {
             for (const record of turn.records) {
               if (record.seq > after) controller.enqueue(line(record));
             }
-            if (turn.state === "ended") controller.close();
-            else followers.push({ of: turn, to: controller });
+            if (turn.state === "ended") {
+              controller.close();
+              return;
+            }
+            follower = { of: turn, to: controller };
+            followers.push(follower);
           },
+          // Another one may follow the same turn by now.
           cancel: () => {
-            followers = followers.filter(({ of }) => of !== turn);
+            followers = followers.filter((one) => one !== follower);
           },
         }),
       );

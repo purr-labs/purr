@@ -143,10 +143,13 @@ export const seeded = (walk: Walkthrough, words = ""): DehydratedState => {
     base: walk.revs.left,
     head: walk.revs.right,
   });
-  client.setQueryData(
-    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload(walk),
-  );
+  // As the one the server picks, and by its name for a reader who is in it.
+  for (const of of [null, walk.id]) {
+    client.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", of),
+      walkPayload(walk),
+    );
+  }
   for (const [path, own] of Object.entries(ROWS)) {
     const rows = own.map((row) => ({ ...row, text: `${row.text} ${words}`.trimEnd() }));
     for (const context of [3, FULL_CONTEXT]) {

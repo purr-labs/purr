@@ -345,7 +345,7 @@ export const usePicture = (
   const isAsked = useUi(
     (state) =>
       picture !== null &&
-      (walkStateIn(state, view.scope, walk.conversation)?.tall.includes(picture.id) ?? false),
+      (walkStateIn(state, view.scope, walk.id)?.tall.includes(picture.id) ?? false),
   );
   const isShown = picture !== null && isWanted;
   const { fits } = space;

@@ -3,6 +3,7 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
+import { earlierOf, laterThan, walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
   AiConversationSummary,
@@ -46,7 +47,6 @@ import {
   isUnreadable,
   walkthroughFor,
 } from "./walkthrough/service.ts";
-import { earlierOf, laterThan, walkthroughIdOf } from "./walkthrough/succession.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,

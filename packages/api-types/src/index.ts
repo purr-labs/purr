@@ -4,6 +4,8 @@ import { z } from "zod";
 import type { ArtifactContext, Excerpt, MatchSpan, SearchQuerySpec } from "@purr/search-query";
 import type { UsageReport } from "@purr/usage-wire";
 
+export * from "./walkthroughLine.ts";
+
 /** User-selectable color-scheme mode (`system` defers to the OS). */
 export type ThemePref = "light" | "dark" | "system";
 

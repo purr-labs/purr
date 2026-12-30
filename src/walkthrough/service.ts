@@ -1,4 +1,5 @@
 /** The walkthrough of a view: `GET ai/walkthrough`, what was saved laid over the marks' diff. */
+import { walkthroughIdOf } from "@purr/api-types";
 import type {
   AiConversation,
   ChangedSinceReviewEntry,
@@ -27,7 +28,6 @@ import { layOut } from "./layout.ts";
 import { pushBetween, pushed, type Push, type Revs } from "./push.ts";
 import { restOf, type RestRow } from "./rest.ts";
 import { beforeIn, MADE_BY_ANOTHER, SAVED, savedIn, type SavedWalk } from "./saved.ts";
-import { walkthroughIdOf } from "./succession.ts";
 import { whereItWent } from "./whereItWent.ts";
 
 interface LaidOut {
