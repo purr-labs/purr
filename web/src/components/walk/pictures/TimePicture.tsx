@@ -21,8 +21,8 @@ export const TimePicture = ({
 }: { drawing: TimeDrawing } & MarksProps): ReactNode => (
   <RowsPicture
     layout={timeLayout(drawing)}
-    head={(from) =>
-      from === 0 ? (
+    head={(column) =>
+      column === 0 ? (
         <span className={timeClass}>
           time <MoveRight size={14} />
         </span>

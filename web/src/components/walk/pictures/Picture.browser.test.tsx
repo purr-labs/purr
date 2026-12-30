@@ -1,38 +1,90 @@
-// The pictures of a walkthrough in a real browser (headless Chrome over CDP), from the markup they
-// render: at every width no mark, name or label stands on another, every word is whole and inside
-// of its mark, only the picture scrolls sideways, and no state of a mark moves anything.
+// @vitest-environment node
+// The pictures of a walkthrough in a real browser (headless Chrome over CDP): at every width no
+// mark, name or label stands on another, every word is whole and inside of its mark, only the
+// picture scrolls sideways, no state of a mark moves anything, and the keyboard never goes to a
+// mark that is not in view.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import type { WalkPicture } from "@purr/api-types";
+import { join, resolve as resolvePath } from "node:path";
+import react from "@vitejs/plugin-react";
+import { build, type Rollup } from "vite";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { WalkMark, WalkPicture } from "@purr/api-types";
 import { ChromeClient } from "../../../../../.smoke/cdp.mjs";
 import type { MarkState } from "../../../lib/walkPicture.ts";
 import { generatePandaCss } from "../../../test/pandaCss.ts";
 import { walkPictures } from "../../../test/walkPictures.ts";
-import { Picture } from "./Picture.tsx";
 
-const stylesDir = join(dirname(__filename), "..", "..", "..", "styles");
+/** The web package; the suite runs from the repository root (`bun run test:web`). */
+const WEB = resolvePath("web");
+
 const sheet = (name: string, layer: string): string =>
-  `@layer ${layer} { ${readFileSync(join(stylesDir, name), "utf8")} }`;
+  `@layer ${layer} { ${readFileSync(join(WEB, "src/styles", name), "utf8")} }`;
 
-let css = "";
 let chrome: ChromeClient;
-let sessionId: string;
-let frameId: string;
-let profileDir: string;
+let server: Server | undefined;
+let sessionId = "";
+let profileDir = "";
+
+const evaluate = async <T,>(expression: string): Promise<T> => {
+  const { result, exceptionDetails } = await chrome.send<{
+    result: { value: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (exceptionDetails)
+    throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value;
+};
+
+/** The page's own script, from the entry beside this file. */
+const buildScript = async (): Promise<string> => {
+  const res = await build({
+    configFile: false,
+    root: WEB,
+    publicDir: false,
+    logLevel: "silent",
+    plugins: [react()],
+    resolve: {
+      alias: {
+        "styled-system": join(WEB, "styled-system"),
+        "@/ui": join(WEB, "src/ui/index.ts"),
+      },
+    },
+    define: { "process.env.NODE_ENV": '"development"' },
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: join(WEB, "src/components/walk/pictures/Picture.browserEntry.tsx"),
+        formats: ["iife"],
+        name: "purrPictureTest",
+        fileName: () => "entry.js",
+      },
+      rollupOptions: { output: { codeSplitting: false } },
+    },
+  });
+  const result = Array.isArray(res) ? res[0] : res;
+  if (!result || !("output" in result)) throw new Error("Expected a RollupOutput");
+  return result.output.find((item): item is Rollup.OutputChunk => item.type === "chunk")!.code;
+};
 
 beforeAll(async () => {
+  const [script, { css }] = await Promise.all([buildScript(), generatePandaCss()]);
   // As web/src/styles/panda.css layers them.
-  css = [
+  const styles = [
     "@layer reset, base, tokens, recipes, utilities;",
     sheet("reset.css", "reset"),
     sheet("tokens.css", "tokens"),
     sheet("families.css", "tokens"),
-    (await generatePandaCss()).css,
+    css,
+    // The app's frame is never this narrow, but the pane a picture is in is.
+    "html, body { min-width: 0; height: auto; margin: 0; overflow: visible; }",
+    "body { font-family: var(--font); }",
   ].join("\n");
+  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><style>${styles}</style></head><body></body></html>`;
+
   const scratchRoot = process.env.PURR_TEST_SCRATCH ?? tmpdir();
   mkdirSync(scratchRoot, { recursive: true });
   profileDir = mkdtempSync(join(scratchRoot, "purr-walk-pictures-"));
@@ -40,22 +92,27 @@ beforeAll(async () => {
   ({ sessionId } = await chrome.createTarget());
   await chrome.send("Page.enable", {}, sessionId);
   await chrome.send("Runtime.enable", {}, sessionId);
-  const { frameTree } = await chrome.send<{ frameTree: { frame: { id: string } } }>(
-    "Page.getFrameTree",
-    {},
-    sessionId,
-  );
-  frameId = frameTree.frame.id;
-}, 60_000);
+  server = createServer((_, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end(html);
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("The page has no port");
+  const url = `http://127.0.0.1:${String(address.port)}/`;
+  await chrome.send("Page.navigate", { url }, sessionId);
+  const start = Date.now();
+  while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
+    if (Date.now() - start > 15_000) throw new Error(`${url} did not load`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await evaluate(`${script}\n;globalThis.purrPictureTest = purrPictureTest; 0`);
+}, 240_000);
 
 afterAll(async () => {
   await chrome?.close();
+  server?.close();
   if (profileDir) rmSync(profileDir, { recursive: true, force: true });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
 });
 
 interface Look {
@@ -95,7 +152,7 @@ const look = (): Look => {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement!;
       if (boxOf(parent).width <= 1 || parent.closest("[data-flag]")) continue;
-      for (const match of node.nodeValue!.matchAll(/[^\s/]+/g)) {
+      for (const match of node.nodeValue!.matchAll(/[\u2e80-\uffef]|[^\s/\u2e80-\uffef]+/g)) {
         const range = document.createRange();
         range.setStart(node, match.index);
         range.setEnd(node, match.index + match[0].length);
@@ -132,6 +189,10 @@ const look = (): Look => {
     }
     if (box.top < boxOf(picture).top) flaws.push(`"${flag.textContent}" is cut above`);
   }
+  const cue = picture.nextElementSibling!;
+  const isMore = picture.scrollWidth > picture.clientWidth;
+  if ((getComputedStyle(cue).display !== "none") !== isMore)
+    flaws.push(isMore ? "nothing says that there is more" : "it says there is more");
   if (document.documentElement.scrollWidth > document.documentElement.clientWidth)
     flaws.push("the page scrolls sideways");
   if (picture.scrollHeight > picture.clientHeight) flaws.push("the picture is cut below");
@@ -142,27 +203,18 @@ const look = (): Look => {
   };
 };
 
-const lookAt = async (picture: WalkPicture, width: number, state: MarkState): Promise<Look> => {
-  // jsdom lays nothing out: a flow chooses its size by the room it is told it has.
-  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
-  render(<Picture picture={picture} stateOf={() => state} onOpen={vi.fn()} />);
-  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8" /><style>${css}</style>
-<style>html, body { margin: 0; overflow: auto; } body { font-family: var(--font); }</style></head><body>${
-    screen.getByRole("group").outerHTML
-  }</body></html>`;
-  cleanup();
+const show = async (picture: WalkPicture, width: number, state: MarkState): Promise<void> => {
   await chrome.send(
     "Emulation.setDeviceMetricsOverride",
     { width, height: 900, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
-  await chrome.send("Page.setDocumentContent", { frameId, html }, sessionId);
-  const { result, exceptionDetails } = await chrome.send<{
-    result: { value: Look };
-    exceptionDetails?: { exception?: { description?: string } };
-  }>("Runtime.evaluate", { returnByValue: true, expression: `(${look.toString()})()` }, sessionId);
-  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? "evaluate");
-  return result.value;
+  await evaluate(`purrPictureTest.show(${JSON.stringify(picture)}, ${JSON.stringify(state)})`);
+};
+
+const lookAt = async (picture: WalkPicture, width: number, state: MarkState): Promise<Look> => {
+  await show(picture, width, state);
+  return evaluate<Look>(`(${look.toString()})()`);
 };
 
 it.each(walkPictures)(
@@ -182,3 +234,130 @@ it.each(walkPictures)(
   },
   60_000,
 );
+
+it.each(["cases", "race", "path", "swapped", "parallel", "crowded", "bytes"])(
+  "shows all of %s at 700 px, to its last mark",
+  async (id) => {
+    const picture = walkPictures.find((one) => one.id === id)!;
+    const { scrolls, marks } = await lookAt(picture, 700, "here");
+    expect(scrolls).toBe(700);
+    for (const [left = 0, , width = 0] of marks) expect(left + width).toBeLessThanOrEqual(700);
+  },
+);
+
+it("says that there is more to the right until the reader is at its end", async () => {
+  await show(
+    walkPictures.find(({ id }) => id === "race")!,
+    380,
+    "none",
+  );
+  const cueAt = (left: string): Promise<string> =>
+    evaluate(`(async () => {
+      const picture = document.querySelector("[data-picture]");
+      picture.scrollLeft = ${left};
+      await purrPictureTest.frames(3);
+      return getComputedStyle(picture.nextElementSibling).display;
+    })()`);
+  expect(await cueAt("0")).toBe("flex");
+  expect(await cueAt("40")).toBe("flex");
+  expect(await cueAt("picture.scrollWidth")).toBe("none");
+  expect(await cueAt("40")).toBe("flex");
+});
+
+const at = (line: number): Pick<WalkMark, "at"> => ({
+  at: [{ path: "a.ts", side: "after", from: line, to: line }],
+});
+
+const wide: WalkPicture = {
+  id: "wide",
+  name: "Case by case",
+  drawing: {
+    kind: "table",
+    columns: ["File", "What", "Before", "After"],
+    rows: [
+      [
+        { text: "connectionPoolABC.ts" },
+        { text: "Socket", ...at(1) },
+        { text: "Rollback request", ...at(2) },
+        { text: "Commit", ...at(3) },
+      ],
+      [
+        { text: "retry.ts", ...at(4) },
+        { text: "Timer", ...at(5) },
+        { text: "Rollback request", ...at(6) },
+        { text: "Commit", ...at(7) },
+      ],
+    ],
+  },
+};
+
+const press = async (key: "Tab", isBack: boolean): Promise<void> => {
+  const event = { key, code: key, windowsVirtualKeyCode: 9, modifiers: isBack ? 8 : 0 };
+  await chrome.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event }, sessionId);
+  await chrome.send("Input.dispatchKeyEvent", { type: "keyUp", ...event }, sessionId);
+  await evaluate("purrPictureTest.frames(2)");
+};
+
+interface Focused {
+  name: string;
+  /** What of it, with its outline, is out of the picture or under what stays in place. */
+  hidden: number;
+  pageAt: number[];
+}
+
+it.each([wide, ...walkPictures.filter(({ id }) => ["race", "crowded", "full-table"].includes(id))])(
+  "brings each mark of $id into view as the keyboard goes there and back",
+  async (picture) => {
+    await show(picture, 380, "none");
+    const focused = (): Promise<Focused> =>
+      evaluate(`(() => {
+        const mark = document.activeElement;
+        const picture = document.querySelector("[data-picture]");
+        const { outlineWidth, outlineOffset } = getComputedStyle(mark);
+        const around = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+        const box = mark.getBoundingClientRect();
+        const room = picture.getBoundingClientRect();
+        const names = mark.closest("[data-stays]") ? null : picture.querySelector("[data-stays]");
+        const start = Math.max(room.left, names?.getBoundingClientRect().right ?? 0);
+        // A mark with no room for all of it shows its start.
+        const end = Math.min(box.right + around, box.left + room.right - start - around * 3);
+        return {
+          name: mark.getAttribute("aria-label") ?? mark.textContent,
+          hidden: Math.max(0, start - (box.left - around), end - room.right),
+          pageAt: [scrollX, document.documentElement.scrollWidth],
+        };
+      })()`);
+    const count = await evaluate<number>(
+      `document.querySelectorAll("[data-picture] button").length`,
+    );
+    await evaluate(`document.querySelector("main > button").focus()`);
+    for (const isBack of [false, true]) {
+      if (isBack) await press("Tab", false);
+      for (let step = 0; step < count; step += 1) {
+        await press("Tab", isBack);
+        const { name, hidden, pageAt } = await focused();
+        expect({ name, hidden: Math.round(hidden), pageAt }).toEqual({
+          name,
+          hidden: 0,
+          pageAt: [0, 380],
+        });
+      }
+    }
+  },
+  60_000,
+);
+
+it("keeps the dashes of what is outside to be seen where the reader is", async () => {
+  await show(
+    walkPictures.find(({ id }) => id === "path")!,
+    1100,
+    "here",
+  );
+  const [style, border, background] = await evaluate<string[]>(`(() => {
+    const mark = document.querySelector('button[aria-label*="outside the repository"]');
+    const { borderTopStyle, borderTopColor, backgroundColor } = getComputedStyle(mark);
+    return [borderTopStyle, borderTopColor, backgroundColor];
+  })()`);
+  expect(style).toBe("dashed");
+  expect(border).not.toBe(background);
+});

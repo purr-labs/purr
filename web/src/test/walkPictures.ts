@@ -243,6 +243,91 @@ const swapped: WalkPicture = {
   },
 };
 
+/** Two arrows with words leave one box beside each other, and two others end side by side. */
+const parallel: WalkPicture = {
+  id: "parallel",
+  name: "Where it goes",
+  drawing: {
+    kind: "flow",
+    lanes: ["Worker", "Trigger", "Remote client"],
+    boxes: [
+      { id: "started", text: "Job details", lane: 0, column: 0, when: "both", ...opens() },
+      { id: "killed", text: "Worker killed", lane: 0, column: 1, when: "both", ...opens() },
+      { id: "unnamed", text: "No name", lane: 1, column: 0, when: "both", ...opens() },
+      { id: "waiting", text: "Waiting job killed", lane: 1, column: 1, when: "both", ...opens() },
+      { id: "cancel", text: "Send cancellation", lane: 2, column: 2, when: "both", ...opens() },
+      { id: "remote", text: "REST or RPC", lane: 2, column: 3, when: "both", ...opens() },
+    ],
+    arrows: [
+      { from: "started", to: "killed", text: "Full name", at: [placeIn("a.ts")] },
+      { from: "started", to: "waiting", text: "Name and setting", at: [placeIn("a.ts")] },
+      { from: "unnamed", to: "waiting", text: "If still running", at: [placeIn("a.ts")] },
+      { from: "killed", to: "cancel", text: "Its path", at: [placeIn("a.ts")] },
+      { from: "waiting", to: "remote", text: "Its path", at: [placeIn("a.ts")] },
+      { from: "cancel", to: "remote", at: [placeIn("a.ts")] },
+    ],
+  },
+};
+
+/** An arrow with one letter, much narrower than what a state adds to it, and a path for a lane. */
+const short: WalkPicture = {
+  id: "short",
+  name: "What decides",
+  drawing: {
+    kind: "flow",
+    lanes: ["file/path/in/cache"],
+    boxes: ["asks", "waits", "stops"].map((text, column): WalkBox => ({
+      id: text,
+      text,
+      lane: 0,
+      column,
+      when: "both",
+      ...opens(),
+    })),
+    arrows: [
+      { from: "asks", to: "waits", text: "x", at: [placeIn("a.ts"), placeIn("b.ts")] },
+      { from: "waits", to: "stops" },
+    ],
+  },
+};
+
+/** Words that take their breaks between letters and after slashes. */
+const letters: WalkPicture = {
+  id: "letters",
+  name: "Where it goes",
+  drawing: {
+    kind: "flow",
+    lanes: ["file/path/in/cache", "送信"],
+    boxes: [
+      {
+        id: "0",
+        text: "このコードは有効期限が切れたときに要求の送信を停止します",
+        lane: 0,
+        column: 0,
+        when: "now",
+        tone: "good",
+        ...opens(),
+      },
+      ...Array.from({ length: 6 }, (_, index): WalkBox => ({
+        id: String(index + 1),
+        text: index % 2 === 0 ? "src/lib/walk/pictures/Mark.tsx" : "stops",
+        lane: index === 5 ? 1 : 0,
+        column: index + 1,
+        when: "both",
+        ...opens(),
+      })),
+    ],
+    arrows: [
+      { from: "0", to: "1", text: "送信", at: [placeIn("a.ts"), placeIn("b.ts")] },
+      { from: "1", to: "2", text: "「続き」、" },
+      { from: "2", to: "3" },
+      { from: "3", to: "4" },
+      { from: "4", to: "5", text: "a/b" },
+      { from: "5", to: "6" },
+    ],
+  },
+};
+
 const crowded: WalkPicture = {
   id: "crowded",
   name: "Where it goes",
@@ -391,6 +476,26 @@ const bytes: WalkPicture = {
   },
 };
 
+/** Sizes no picture can be true to: next to nothing beside all the rest. */
+const uneven: WalkPicture = {
+  id: "uneven",
+  name: "How it is laid out",
+  drawing: {
+    kind: "strips",
+    unit: "bytes",
+    strips: [
+      {
+        name: "Block",
+        when: "both",
+        cells: [
+          { text: "flag", size: 1, ...opens() },
+          ...Array.from({ length: 11 }, () => ({ text: "data", size: 1e12, ...opens() })),
+        ],
+      },
+    ],
+  },
+};
+
 const fullStrips: WalkPicture = {
   id: "full-strips",
   name: "How it is laid out",
@@ -410,14 +515,21 @@ const fullStrips: WalkPicture = {
   },
 };
 
-/** One of each kind as they usually are, and one of each with as much in it as it may have. */
+/**
+ * Of each kind as they usually are, then with what is hard to draw, and at last one of each with as
+ * much in it as it may have.
+ */
 export const walkPictures: readonly WalkPicture[] = [
   cases,
   race,
   path,
   swapped,
+  parallel,
   crowded,
   bytes,
+  short,
+  letters,
+  uneven,
   fullTable,
   fullTime,
   fullFlow,

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { WalkPicture, WalkPlace } from "@purr/api-types";
 import { walkPictures } from "../test/walkPictures.ts";
 import {
+  breaksIn,
+  cellContext,
   marksOf,
   placeNameOf,
   statesOf,
@@ -10,6 +12,7 @@ import {
   widthFor,
   wrapped,
   type StripDrawing,
+  type TableDrawing,
 } from "./walkPicture.ts";
 
 const place = (path: string, from: number, to: number): WalkPlace => ({
@@ -115,7 +118,39 @@ describe("statesOf", () => {
   });
 });
 
+describe("cellContext", () => {
+  it("tells cells with the same words apart by their row and column", () => {
+    const drawing: TableDrawing = {
+      kind: "table",
+      columns: ["Who", "Now"],
+      rows: ["reader", "", "writer", "writer"].map((text) => [{ text }, { text: "OK" }]),
+    };
+    expect(drawing.rows.map((_, y) => cellContext(drawing, y, 1))).toEqual([
+      "reader, Now",
+      "row 2, Now",
+      "writer, row 3, Now",
+      "writer, row 4, Now",
+    ]);
+    expect(cellContext(drawing, 0, 0)).toBe("Who");
+    expect(cellContext(drawing, 3, 0)).toBe("row 4, Who");
+  });
+});
+
 describe("placeNameOf", () => {
+  it("names a cell without words by its row and column", () => {
+    const at = [place("a.ts", 1, 9)];
+    const table: WalkPicture = {
+      id: "t",
+      name: "Case by case",
+      drawing: {
+        kind: "table",
+        columns: ["Who", "Now"],
+        rows: [[{ text: "reader" }, { text: "", at }]],
+      },
+    };
+    expect(placeNameOf(table, at)).toBe("reader, Now");
+  });
+
   it("names the mark of the lines, else the first of their file, else nothing", () => {
     expect(placeNameOf(picture, [place("a.ts", 18, 22)])).toBe("stops");
     expect(placeNameOf(picture, [place("a.ts", 200, 210)])).toBe("finds nothing");
@@ -137,6 +172,12 @@ describe("room for words", () => {
 
   it("wraps text that has no spaces where its letters allow it", () => {
     expect(wrapped("変更前の行を確認する", 30).lines).toBeGreaterThan(2);
+  });
+
+  it("breaks a word where it is measured to, and nowhere a letter would lose its sign", () => {
+    expect(breaksIn("src/lib/a.ts")).toEqual(["src/", "lib/", "a.ts"]);
+    expect(breaksIn("「続き」、次")).toEqual(["「続", "き」、", "次"]);
+    expect(breaksIn("one two")).toEqual(["one two"]);
   });
 
   it("finds the least width for a number of lines", () => {
@@ -172,30 +213,95 @@ describe("timeLayout", () => {
     expect(rowsOf("marks the job as taken")).toEqual([2, 1]);
   });
 
-  it("has an edge wherever something starts or ends", () => {
-    expect(layout.edges).toEqual([0, 2, 3.5, 4.6, 5.75, 6, 8]);
+  it("has a column between any two moments something starts or ends", () => {
+    expect(layout.columns.map((part) => part * 8)).toEqual([
+      2,
+      1.5,
+      expect.closeTo(1.1),
+      expect.closeTo(1.15),
+      0.25,
+      2,
+    ]);
+  });
+
+  it("says when each starts and ends, so that what overlaps can be heard", () => {
+    const contextsOf = (end: number) =>
+      timeLayout({
+        kind: "timeline",
+        lanes: ["First", "Second"],
+        spans: [
+          { text: "runs", lane: 0, start: 0, end, when: "both" },
+          { text: "starts", lane: 1, start: 2, end: 4, when: "both" },
+          { text: "ends", lane: 1, start: 4, end: 8, when: "now" },
+        ],
+      }).marks.map(({ context }) => context);
+    expect(contextsOf(4)).toEqual([
+      "First, time 1 to 3",
+      "Second, before and now, time 2 to 3",
+      "Second, now, time 3 to 4",
+    ]);
+    expect(contextsOf(2)[0]).toBe("First, time 1 to 2");
   });
 });
 
 describe("stripLayout", () => {
+  const strip = (sizes: number[], name = "Old", when: "before" | "now" = "before") => ({
+    name,
+    when,
+    cells: sizes.map((size) => ({ text: "x", size })),
+  });
+  const layoutOf = (unit: string, ...strips: StripDrawing["strips"]) =>
+    stripLayout({ kind: "strips", unit, strips });
+
   it("puts what starts at the same size at the same edge, though fractions add up a little off", () => {
-    const cell = (size: number) => ({ text: "x", size });
-    const drawing: StripDrawing = {
-      kind: "strips",
-      unit: "bytes",
-      strips: [
-        { name: "Old", when: "before", cells: [cell(0.1), cell(0.2), cell(1)] },
-        { name: "New", when: "now", cells: [cell(0.3), cell(1)] },
-      ],
-    };
-    const { edges, marks } = stripLayout(drawing);
-    expect(edges).toHaveLength(4);
+    const { columns, counts, marks } = layoutOf(
+      "bytes",
+      strip([0.1, 0.2, 1]),
+      strip([0.3, 1], "New", "now"),
+    );
+    expect(columns).toHaveLength(3);
+    expect(counts).toEqual(["0", "0.1", "0.3", "1.3"]);
     expect(marks.map(({ row, from, to }) => [row, from, to])).toEqual([
       [0, 0, 1],
       [0, 1, 2],
       [0, 2, 3],
       [1, 0, 2],
       [1, 2, 3],
+    ]);
+  });
+
+  it.each([
+    [[1, ...Array.from({ length: 11 }, () => 1e12)]],
+    [[1e12, 1e-9, 1e12]],
+    [[5e-324, 1e12]],
+  ])("gives each of %j a column of its own", (sizes) => {
+    const { columns, marks } = layoutOf("bytes", strip(sizes));
+    expect(marks.map(({ from, to }) => [from, to])).toEqual(
+      sizes.map((_, index) => [index, index + 1]),
+    );
+    for (const part of columns) expect(part).toBeGreaterThanOrEqual(0);
+    expect(columns).not.toContain(Number.NaN);
+  });
+
+  it("never says of a size that it is nothing", () => {
+    const { counts, marks } = layoutOf("seconds", strip([0.001, 0.003, 0.004]));
+    expect(counts).toEqual(["0", "0.001", "0.004", "0.008"]);
+    expect(marks.map(({ note }) => note)).toEqual([
+      "0.001 seconds",
+      "0.003 seconds",
+      "0.004 seconds",
+    ]);
+    expect(marks[0]!.context).toBe("Old, before, 0.001 seconds");
+    expect(layoutOf("seconds", strip([4e-9])).marks[0]!.note).toBe("4E-9 seconds");
+  });
+
+  it("counts nothing over the columns where the numbers would be the same", () => {
+    const { counts, marks } = layoutOf("bytes", strip([1e12, 1e-9, 1]));
+    expect(counts).toBeNull();
+    expect(marks.map(({ note }) => note)).toEqual([
+      "1,000,000,000,000 bytes",
+      "1E-9 bytes",
+      "1 byte",
     ]);
   });
 });

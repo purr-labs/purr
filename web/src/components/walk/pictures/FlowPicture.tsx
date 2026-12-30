@@ -1,49 +1,87 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
-import { FLOW_SIZES, flowLayout, type PlacedArrow, type Rect } from "../../../lib/walkFlow.ts";
+import { Words } from "@/ui";
+import {
+  FLOW_SCROLLED,
+  FLOW_SIZES,
+  flowLayout,
+  type FlowLayout,
+  type PlacedArrow,
+  type Rect,
+} from "../../../lib/walkFlow.ts";
 import { flowInOrder, type FlowDrawing } from "../../../lib/walkPicture.ts";
 import { Mark, type MarksProps } from "./Mark.tsx";
 
-const rootClass = css({ display: "flex", minWidth: "[min-content]" });
-
-const namesClass = css({
-  position: "sticky",
-  left: "0",
-  zIndex: "canvasCard",
-  flex: "none",
-  background: "bg",
+const rootRecipe = cva({
+  base: { display: "flex", minWidth: "[min-content]" },
+  variants: { isTurned: { true: { flexDirection: "column" }, false: {} } },
 });
 
-const nameClass = css({
-  position: "absolute",
-  insetInline: "0",
-  display: "flex",
-  alignItems: "center",
-  paddingInlineStart: "4.5",
-  paddingInlineEnd: "2",
-  borderTopLeftRadius: "card",
-  borderBottomLeftRadius: "card",
-  background: "bg.sunken",
-  fontSize: "caption",
-  lineHeight: "[16px]",
-  color: "text.muted",
+const namesRecipe = cva({
+  base: { flex: "none", background: "bg" },
+  variants: {
+    isTurned: {
+      true: { position: "relative" },
+      false: { position: "sticky", left: "0", zIndex: "canvasCard" },
+    },
+  },
+});
+
+const nameRecipe = cva({
+  base: {
+    position: "absolute",
+    display: "flex",
+    alignItems: "center",
+    background: "bg.sunken",
+    fontSize: "caption",
+    lineHeight: "[16px]",
+    color: "text.muted",
+  },
+  variants: {
+    isTurned: {
+      true: {
+        insetBlock: "0",
+        justifyContent: "center",
+        textAlign: "center",
+        borderTopLeftRadius: "card",
+        borderTopRightRadius: "card",
+      },
+      false: {
+        insetInline: "0",
+        paddingInlineStart: "4.5",
+        paddingInlineEnd: "2",
+        borderTopLeftRadius: "card",
+        borderBottomLeftRadius: "card",
+      },
+    },
+  },
 });
 
 const canvasClass = css({
   position: "relative",
-  flex: "1",
+  flex: "auto",
   listStyle: "none",
   padding: "0",
   // oxlint-disable-next-line @pandacss/no-margin-properties -- a list has margins of its own
   margin: "0",
 });
 
-const bandClass = css({
-  position: "absolute",
-  insetInline: "0",
-  borderTopRightRadius: "card",
-  borderBottomRightRadius: "card",
-  background: "bg.sunken",
+const bandRecipe = cva({
+  base: { position: "absolute", background: "bg.sunken" },
+  variants: {
+    isTurned: {
+      true: {
+        insetBlock: "0",
+        borderBottomLeftRadius: "card",
+        borderBottomRightRadius: "card",
+      },
+      false: {
+        insetInline: "0",
+        borderTopRightRadius: "card",
+        borderBottomRightRadius: "card",
+      },
+    },
+  },
 });
 
 const boxClass = css({ position: "absolute", zIndex: "local" });
@@ -93,19 +131,35 @@ const arrowRecipe = cva({
 
 const at = ({ x, y, width, height }: Rect) => ({ left: x, top: y, width, height });
 
+/** The place of a lane, along the side the lanes are beside each other on. */
+const laneAt = ({ isTurned }: FlowLayout, { start, size }: FlowLayout["lanes"][number]) =>
+  isTurned ? { left: start, width: size } : { top: start, height: size };
+
 /**
- * Which size to draw it in: the widest that fits, else the narrowest, which then scrolls. While
- * the pane is dragged this changes only when another size fits, never with each frame.
+ * The layout to draw: the first of all sizes that fits, else one that scrolls. While the pane is
+ * dragged this changes only when another one fits, never with each frame.
  */
-const useFit = (widths: readonly number[]) => {
+const useLayoutThatFits = (drawing: FlowDrawing) => {
   const ref = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState(widths.length - 1);
+  // Each is worked out when it is first asked for: most are never needed.
+  const layoutAt = useMemo(() => {
+    const layouts: FlowLayout[] = [];
+    return (size: number): FlowLayout => (layouts[size] ??= flowLayout(drawing, FLOW_SIZES[size]!));
+  }, [drawing]);
+  const [size, setSize] = useState(FLOW_SCROLLED);
+  const drawn = useRef(size);
   useLayoutEffect(() => {
     const scroller = ref.current?.parentElement;
     if (!scroller) return undefined;
     const fitTo = (room: number): void => {
-      const first = widths.findIndex((width) => width <= room);
-      setFit(first === -1 ? widths.length - 1 : first);
+      const first = FLOW_SIZES.findIndex((_, index) => {
+        const { width, names, isTurned } = layoutAt(index);
+        return width + (isTurned ? 0 : names) <= room;
+      });
+      const next = first === -1 ? FLOW_SCROLLED : first;
+      if (next === drawn.current) return;
+      drawn.current = next;
+      setSize(next);
     };
     fitTo(scroller.clientWidth);
     const observer = new ResizeObserver(([entry]) => {
@@ -113,8 +167,8 @@ const useFit = (widths: readonly number[]) => {
     });
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [widths]);
-  return { ref, fit };
+  }, [layoutAt]);
+  return { ref, layout: layoutAt(size) };
 };
 
 export const FlowPicture = ({
@@ -122,10 +176,8 @@ export const FlowPicture = ({
   ...marks
 }: { drawing: FlowDrawing } & MarksProps): ReactNode => {
   const gaps = useId();
-  const layouts = useMemo(() => FLOW_SIZES.map((size) => flowLayout(drawing, size)), [drawing]);
-  const widths = useMemo(() => layouts.map((it) => it.width + it.namesWidth), [layouts]);
-  const { ref, fit } = useFit(widths);
-  const layout = layouts[fit]!;
+  const { ref, layout } = useLayoutThatFits(drawing);
+  const { isTurned } = layout;
   const boxOf = new Map(layout.boxes.map((it) => [it.key, it]));
   const arrowOf = new Map(layout.arrows.map((it) => [it.key, it]));
   const textOf = new Map(drawing.boxes.map(({ id, text }) => [id, text]));
@@ -172,11 +224,23 @@ export const FlowPicture = ({
   };
 
   return (
-    <div ref={ref} className={rootClass}>
-      <div aria-hidden="true" className={namesClass} style={{ width: layout.namesWidth }}>
-        {layout.lanes.map(({ name, y, height }) => (
-          <div key={y} data-name="" className={nameClass} style={{ top: y, height }}>
-            {name}
+    <div ref={ref} className={rootRecipe({ isTurned })}>
+      <div
+        aria-hidden="true"
+        data-stays={isTurned ? undefined : ""}
+        className={namesRecipe({ isTurned })}
+        style={isTurned ? { height: layout.names } : { width: layout.names }}
+      >
+        {layout.lanes.map((lane) => (
+          <div
+            key={lane.start}
+            data-name=""
+            className={nameRecipe({ isTurned })}
+            style={laneAt(layout, lane)}
+          >
+            <span>
+              <Words>{lane.name}</Words>
+            </span>
           </div>
         ))}
       </div>
@@ -186,8 +250,12 @@ export const FlowPicture = ({
         style={{ minWidth: layout.width, height: layout.height }}
       >
         <li aria-hidden="true">
-          {layout.lanes.map(({ y, height }) => (
-            <div key={y} className={bandClass} style={{ top: y, height }} />
+          {layout.lanes.map((lane) => (
+            <div
+              key={lane.start}
+              className={bandRecipe({ isTurned })}
+              style={laneAt(layout, lane)}
+            />
           ))}
           {/* The lines have a gap where words stand, whatever is behind them. */}
           <svg className={drawingClass} width={layout.width} height={layout.height}>
@@ -225,8 +293,7 @@ export const FlowPicture = ({
                 mark={box}
                 shape="centered"
                 context={drawing.lanes[box.lane]}
-                when={box.when}
-                hasWhen
+                when={box.when === "both" ? undefined : box.when}
                 {...marks}
               />
             </li>,

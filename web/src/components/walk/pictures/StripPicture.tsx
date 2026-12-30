@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { css } from "styled-system/css";
-import { countOf, stripLayout, type StripDrawing } from "../../../lib/walkPicture.ts";
+import { stripLayout, type StripDrawing } from "../../../lib/walkPicture.ts";
 import type { MarksProps } from "./Mark.tsx";
 import { RowsPicture } from "./RowsPicture.tsx";
 
@@ -19,16 +19,21 @@ const countsClass = css({
 export const StripPicture = ({
   drawing,
   ...marks
-}: { drawing: StripDrawing } & MarksProps): ReactNode => (
-  <RowsPicture
-    layout={stripLayout(drawing)}
-    corner={drawing.unit}
-    head={(from, to, isLast) => (
-      <span className={countsClass}>
-        <span>{countOf(from)}</span>
-        {isLast && <span>{countOf(to)}</span>}
-      </span>
-    )}
-    {...marks}
-  />
-);
+}: { drawing: StripDrawing } & MarksProps): ReactNode => {
+  const { counts, ...layout } = stripLayout(drawing);
+  return (
+    <RowsPicture
+      layout={layout}
+      corner={counts && drawing.unit}
+      head={(column) =>
+        counts && (
+          <span className={countsClass}>
+            <span>{counts[column]}</span>
+            {column === counts.length - 2 && <span>{counts.at(-1)}</span>}
+          </span>
+        )
+      }
+      {...marks}
+    />
+  );
+};

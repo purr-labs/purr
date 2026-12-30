@@ -1,25 +1,66 @@
-import { memo, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, type FocusEvent, type ReactNode } from "react";
 import type { WalkPicture } from "@purr/api-types";
+import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
+import { revealInPicture } from "../../../lib/pictureScroll.ts";
 import { FlowPicture } from "./FlowPicture.tsx";
 import type { MarksProps } from "./Mark.tsx";
 import { StripPicture } from "./StripPicture.tsx";
 import { TablePicture } from "./TablePicture.tsx";
 import { TimePicture } from "./TimePicture.tsx";
 
+const frameClass = css({ position: "relative", background: "bg", color: "text" });
+
 const scrollerClass = css({
   // What does not fit scrolls in here, never the page. Its own stack, for the names that stay.
   overflowX: "auto",
   overflowY: "hidden",
   isolation: "isolate",
-  // The keyboard brings a mark into view beside the names, not under them.
-  // oxlint-disable-next-line @pandacss/prefer-token -- about the widest the names get
-  scrollPaddingInlineStart: "[140px]",
   // Room for what stands over the edge of a mark.
   paddingBlock: "3",
-  background: "bg",
-  color: "text",
 });
+
+/** Over the edge where the picture goes on: a cut that looked like its end would mislead. */
+const moreClass = css({
+  position: "absolute",
+  insetBlock: "0",
+  insetInlineEnd: "0",
+  display: "none",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  width: "[34px]",
+  background: "[linear-gradient(to right, transparent, {colors.bg} 75%)]",
+  color: "text",
+  pointerEvents: "none",
+  "[data-more] > &": { display: "flex" },
+});
+
+/** Marks the frame while there is more of the picture to the right. No state: this runs in a scroll. */
+const useMoreCue = (picture: WalkPicture) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const update = (): void => {
+    const scroller = ref.current;
+    scroller?.parentElement?.toggleAttribute(
+      "data-more",
+      scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1,
+    );
+  };
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!scroller) return undefined;
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => observer.disconnect();
+  }, [picture]);
+  return { ref, onScroll: update };
+};
+
+/** The browser leaves a mark that is partly in view where it is, under the names or cut off. */
+const revealFocused = ({ target }: FocusEvent): void => {
+  if (target.matches(":focus-visible")) revealInPicture(target);
+};
 
 /**
  * A picture of a walkthrough. What opens code is a button, everything else is only drawn. In the
@@ -29,17 +70,31 @@ const scrollerClass = css({
 export const Picture = memo(
   ({ picture, ...marks }: { picture: WalkPicture } & MarksProps): ReactNode => {
     const { drawing } = picture;
+    const { ref, onScroll } = useMoreCue(picture);
     return (
-      <div role="group" aria-label={picture.name} data-picture="" className={scrollerClass}>
-        {drawing.kind === "table" ? (
-          <TablePicture drawing={drawing} {...marks} />
-        ) : drawing.kind === "timeline" ? (
-          <TimePicture drawing={drawing} {...marks} />
-        ) : drawing.kind === "flow" ? (
-          <FlowPicture drawing={drawing} {...marks} />
-        ) : (
-          <StripPicture drawing={drawing} {...marks} />
-        )}
+      <div className={frameClass}>
+        <div
+          ref={ref}
+          role="group"
+          aria-label={picture.name}
+          data-picture=""
+          className={scrollerClass}
+          onScroll={onScroll}
+          onFocus={revealFocused}
+        >
+          {drawing.kind === "table" ? (
+            <TablePicture drawing={drawing} {...marks} />
+          ) : drawing.kind === "timeline" ? (
+            <TimePicture drawing={drawing} {...marks} />
+          ) : drawing.kind === "flow" ? (
+            <FlowPicture drawing={drawing} {...marks} />
+          ) : (
+            <StripPicture drawing={drawing} {...marks} />
+          )}
+        </div>
+        <div aria-hidden="true" className={moreClass}>
+          <ChevronRight size={18} strokeWidth={2.5} />
+        </div>
       </div>
     );
   },

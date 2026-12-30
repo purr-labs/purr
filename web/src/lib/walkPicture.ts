@@ -130,10 +130,27 @@ export const statesOf = (
   );
 };
 
-/** The words of a mark; an arrow without any is named by its two ends. */
+/**
+ * What a cell of a table is about, for who does not see its row and column: rows that start with
+ * the same words, or with none, are told apart by their number.
+ */
+export const cellContext = ({ columns, rows }: TableDrawing, y: number, x: number): string => {
+  const starts = rows.map(([first]) => first?.text.trim() ?? "");
+  const start = starts[y] ?? "";
+  const isOwn = start !== "" && starts.indexOf(start) === starts.lastIndexOf(start);
+  const row = `row ${String(y + 1)}`;
+  const names = [x > 0 && start !== "" ? start : null, isOwn ? null : row, columns[x]];
+  return names.filter(Boolean).join(", ");
+};
+
+/** The words of a mark; an arrow without any is named by its two ends, a cell by its place. */
 export const wordsOf = (picture: WalkPicture, mark: PictureMark): string => {
-  if (!("from" in mark)) return mark.text;
   const { drawing } = picture;
+  if (!("from" in mark)) {
+    if (mark.text !== "" || drawing.kind !== "table") return mark.text;
+    const y = drawing.rows.findIndex((row) => row.includes(mark));
+    return cellContext(drawing, y, drawing.rows[y]?.indexOf(mark) ?? 0);
+  }
   const nameOf = (id: string): string =>
     (drawing.kind === "flow" && drawing.boxes.find((box) => box.id === id)?.text) || id;
   return mark.text ?? `${nameOf(mark.from)} to ${nameOf(mark.to)}`;
@@ -178,11 +195,21 @@ const roomOf = (text: string, fontPx: number): number => {
   return room * fontPx;
 };
 
+/**
+ * Where a word may go on in a new line: after each name of a path, and between letters that take
+ * their own break, but not after an opening bracket, nor before what belongs to the letter ahead.
+ */
+const BREAK =
+  /(?<=[/\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60])(?<![（［｛「『【〈《〔])(?![\p{M}）］｝」』】〉》〕、。，．：；！？・ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ])/u;
+
+/** `text` cut wherever it may go on in a new line but for its spaces: as it is measured, and drawn. */
+export const breaksIn = (text: string): string[] => text.split(BREAK);
+
 /** What stays together when a text is wrapped: words, and the names in a path. */
 const piecesOf = (text: string): string[] =>
   text
     .split(/\s+/)
-    .flatMap((word) => word.split(/(?<=[/\u1100-\u11ff\u2e80-\ud7ff\uf900-\ufaff\uff00-\uff60])/u))
+    .flatMap(breaksIn)
     .filter((word) => word !== "");
 
 export interface TextRoom {
@@ -233,37 +260,25 @@ export interface RowMark extends KeyedMark<WalkMark> {
   /** The columns it goes from and to. */
   from: number;
   to: number;
-  /** What stands beside it on screen, for who cannot see that: its lane, or its strip and size. */
+  /** What its place says on screen, for who cannot see that: its lane or strip, and when it is so. */
   context: string;
-  when: WalkWhen;
+  /** What stands under its words: the size of a cell. */
+  note?: string;
 }
 
 /** Marks in rows over columns they share, so that what starts together stands together. */
 export interface RowsLayout {
-  /** Where a column starts, on the picture's own scale, and last where it ends. */
-  edges: number[];
+  /** How much of the whole each column is. */
+  columns: number[];
   rows: PictureRow[];
   marks: RowMark[];
 }
 
-/** Edges closer than this part of the whole are one: fractions add up a little off. */
-const SAME_EDGE = 1e-13;
-
-const edgesOf = (values: readonly number[]): number[] => {
-  const sorted = values.toSorted((one, other) => one - other);
-  const near = (sorted.at(-1) ?? 0) * SAME_EDGE;
-  return sorted.filter((value, index) => index === 0 || value - sorted[index - 1]! > near);
-};
-
-const edgeAt = (edges: readonly number[], value: number): number =>
-  edges.reduce(
-    (best, edge, index) => (Math.abs(edge - value) < Math.abs(edges[best]! - value) ? index : best),
-    0,
-  );
-
 export const timeLayout = (drawing: TimeDrawing): RowsLayout => {
   const { lanes, spans } = drawing;
-  const edges = edgesOf([0, 8, ...spans.flatMap(({ start, end }) => [start, end])]);
+  const edges = [...new Set([0, 8, ...spans.flatMap(({ start, end }) => [start, end])])].toSorted(
+    (one, other) => one - other,
+  );
   const firstRow: number[] = [];
   const rows: PictureRow[] = [];
   for (const [lane, name] of lanes.entries()) {
@@ -279,57 +294,97 @@ export const timeLayout = (drawing: TimeDrawing): RowsLayout => {
     }
   }
   return {
-    edges,
+    columns: edges.slice(1).map((edge, index) => (edge - edges[index]!) / 8),
     rows,
     marks: spansInOrder(drawing).map(({ key, mark }) => {
       const first = firstRow[mark.lane]!;
       const isDouble = rows[first + 1]?.lane === mark.lane;
+      const [from, to] = [edges.indexOf(mark.start), edges.indexOf(mark.end)];
+      const when = mark.when !== "both" ? mark.when : isDouble ? "before and now" : null;
+      // Everything that starts or ends has a number, so that what overlaps can be heard.
+      const time = `time ${String(from + 1)} to ${String(to + 1)}`;
       return {
         key,
         mark,
         row: first + (isDouble && mark.when === "now" ? 1 : 0),
         rows: isDouble && mark.when === "both" ? 2 : 1,
-        from: edgeAt(edges, mark.start),
-        to: edgeAt(edges, mark.end),
-        context: lanes[mark.lane]!,
-        when: mark.when,
+        from,
+        to,
+        context: [lanes[mark.lane], when, time].filter(Boolean).join(", "),
       };
     }),
   };
 };
 
-/** A size, with at most two digits after the point. */
-export const countOf = (size: number): string =>
-  size.toLocaleString("en-US", { maximumFractionDigits: 2 });
+/** A size as it is, to a millionth; a smaller one in digits of its own, for it is not nothing. */
+const countOf = (size: number): string =>
+  size > 0 && size < 1e-6
+    ? size.toLocaleString("en-US", { notation: "scientific", maximumSignificantDigits: 3 })
+    : size.toLocaleString("en-US", { maximumFractionDigits: 6 });
 
-export const stripLayout = ({ strips, unit }: StripDrawing): RowsLayout => {
+const sizeOf = (size: number, unit: string): string =>
+  `${countOf(size)} ${size === 1 ? unit.replace(/(?<=[^s])s$/, "") : unit}`;
+
+/** `sizes` as whole numbers of 10^-`places`: these add up exactly, as fractions do not. */
+const wholesOf = (sizes: readonly number[]): { wholes: bigint[]; places: number } => {
+  const parts = sizes.map((size) => {
+    const [digits = "", power = "0"] = size.toExponential().split("e");
+    const [whole = "", rest = ""] = digits.split(".");
+    return { digits: BigInt(whole + rest), places: rest.length - Number(power) };
+  });
+  const places = Math.max(0, ...parts.map((part) => part.places));
+  return { places, wholes: parts.map((part) => part.digits * 10n ** BigInt(places - part.places)) };
+};
+
+export interface StripsLayout extends RowsLayout {
+  /** Where each column starts, in the unit, and last where it ends. Null where numbers cannot tell
+   * two of these apart: the sizes in the cells do. */
+  counts: string[] | null;
+}
+
+export const stripLayout = ({ strips, unit }: StripDrawing): StripsLayout => {
+  const { wholes, places } = wholesOf(strips.flatMap(({ cells }) => cells.map(({ size }) => size)));
+  const rest = wholes.values();
   const placed = strips.map(({ cells }) => {
-    let end = 0;
+    let end = 0n;
     return cells.map((mark) => {
       const start = end;
-      end += mark.size;
+      end += rest.next().value ?? 0n;
       return { mark, start, end };
     });
   });
-  const edges = edgesOf([0, ...placed.flat().map(({ end }) => end)]);
+  const edges = [...new Set([0n, ...placed.flat().map(({ end }) => end)])].toSorted((one, other) =>
+    one < other ? -1 : 1,
+  );
+  const counts = edges.map((edge) => countOf(Number(`${String(edge)}e-${String(places)}`)));
+  const PARTS = 1_000_000n;
   return {
-    edges,
+    counts: new Set(counts).size === counts.length ? counts : null,
+    columns: edges
+      .slice(1)
+      .map(
+        (edge, index) => Number(((edge - edges[index]!) * PARTS) / edges.at(-1)!) / Number(PARTS),
+      ),
     rows: strips.map(({ name, when }, lane) => ({
       name,
       when: when === "both" ? null : when,
       lane,
     })),
     marks: placed.flatMap((cells, row) =>
-      cells.map(({ mark, start, end }, index) => ({
-        key: `cell:${String(row)}:${String(index)}`,
-        mark,
-        row,
-        rows: 1,
-        from: edgeAt(edges, start),
-        to: edgeAt(edges, end),
-        context: `${strips[row]!.name}, ${countOf(mark.size)} ${unit}`,
-        when: strips[row]!.when,
-      })),
+      cells.map(({ mark, start, end }, index) => {
+        const { name, when } = strips[row]!;
+        const note = sizeOf(mark.size, unit);
+        return {
+          key: `cell:${String(row)}:${String(index)}`,
+          mark,
+          row,
+          rows: 1,
+          from: edges.indexOf(start),
+          to: edges.indexOf(end),
+          context: [name, when === "both" ? null : when, note].filter(Boolean).join(", "),
+          note,
+        };
+      }),
     ),
   };
 };

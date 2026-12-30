@@ -2,6 +2,9 @@
 // along the streets between them, or across a place without a box, and turn at right angles, so
 // none passes through a box. The words of an arrow stand on its own line, on nothing else.
 //
+// Lanes are rows and the flow goes to the right, or, turned, lanes are columns and it goes down.
+// Both are one layout: only which of the two directions a lane is in differs.
+//
 // Lines are numbered in both directions: an odd number is the middle of a column (or lane), an even
 // one the street beside it. A route is found on these numbers first; then each street gets the room
 // its arrows and words need, and only then does anything have a place in pixels.
@@ -32,29 +35,41 @@ export interface PlacedArrow {
 }
 
 export interface FlowLayout {
-  /** The room the names of the lanes take, before everything else. */
-  namesWidth: number;
+  isTurned: boolean;
+  /** The room the names of the lanes take: a width before everything else, turned a height above. */
+  names: number;
+  /** Of everything but the names. */
   width: number;
   height: number;
-  lanes: { name: string; y: number; height: number }[];
+  /** From where to where each lane goes: down, or turned to the right. */
+  lanes: { name: string; start: number; size: number }[];
   boxes: PlacedBox[];
   arrows: PlacedArrow[];
 }
 
-/** How wide boxes, and the words of arrows, may get before they wrap. */
+/** How wide boxes, and the words of arrows, may get before they wrap, and which way it goes. */
 export interface FlowSize {
   box: number;
   label: number;
+  isTurned: boolean;
 }
 
-/** From the widest to the narrowest: the first that fits its room is the one to draw. */
-export const FLOW_SIZES: readonly FlowSize[] = [
+const WIDTHS = [
   { box: 176, label: 150 },
   { box: 148, label: 112 },
   { box: 124, label: 88 },
   { box: 104, label: 72 },
   { box: 92, label: 64 },
 ];
+const ACROSS = WIDTHS.map((width) => ({ ...width, isTurned: false }));
+
+/** The first that fits its room is the one to draw. */
+export const FLOW_SIZES: readonly FlowSize[] = [
+  ...ACROSS,
+  ...WIDTHS.map((width) => ({ ...width, isTurned: true })),
+];
+/** The one to draw, and to scroll, where none fits. */
+export const FLOW_SCROLLED = ACROSS.length - 1;
 
 /* The room things take, in pixels, as the styles of a mark have it. */
 const BOX_PAD_X = 10;
@@ -95,24 +110,27 @@ interface Point {
   y: number;
 }
 
-/** What a route costs, in about the pixels it is long. */
+/** What a route costs, in about the pixels it is long: a step the way of the flow, or beside it. */
 const COST = {
-  across: 80,
-  down: 35,
+  ahead: 80,
+  beside: 35,
   turn: 45,
-  outside: 15,
-  shared: 28,
+  shared: 90,
   crossed: 30,
   side: 25,
   back: 130,
 };
 
+const isAcrossOf = (turn: Turn): boolean => turn === RIGHT || turn === LEFT;
+
 /** How much an arrow would rather not leave a box, or reach one, in this direction. */
-const sideCost = (turn: Turn, from: Point, to: Point): number => {
-  if (to.x === from.x) return turn === (to.y > from.y ? DOWN : UP) ? 0 : COST.side * 2;
-  const ahead = to.x > from.x ? RIGHT : LEFT;
+const sideCost = (turn: Turn, from: Point, to: Point, isTurned: boolean): number => {
+  const across = to.x === from.x ? null : to.x > from.x ? RIGHT : LEFT;
+  const down = to.y === from.y ? null : to.y > from.y ? DOWN : UP;
+  const [ahead, beside] = isTurned ? [down, across] : [across, down];
+  if (ahead === null) return turn === beside ? 0 : COST.side * 2;
   if (turn === ahead) return 0;
-  return turn === DOWN || turn === UP ? COST.side : COST.back;
+  return isAcrossOf(turn) === isTurned ? COST.side : COST.back;
 };
 
 /** A step of a route, with those before it. */
@@ -132,9 +150,14 @@ class Streets {
   private readonly height: number;
   private readonly boxes: ReadonlySet<string>;
 
-  constructor(columns: number, lanes: number, boxes: readonly Point[]) {
-    this.width = columns * 2 + 1;
-    this.height = lanes * 2 + 1;
+  constructor(
+    across: number,
+    down: number,
+    boxes: readonly Point[],
+    private readonly isTurned: boolean,
+  ) {
+    this.width = across * 2 + 1;
+    this.height = down * 2 + 1;
     this.boxes = new Set(boxes.map(({ x, y }) => `${String(x)} ${String(y)}`));
   }
 
@@ -166,21 +189,18 @@ class Streets {
       if (next.x < 0 || next.y < 0 || next.x >= this.width || next.y >= this.height) return;
       const isEnd = next.x === to.x && next.y === to.y;
       if (this.isBox(next.x, next.y) && !isEnd) return;
-      const isOutside =
-        next.x === 0 || next.y === 0 || next.x === this.width - 1 || next.y === this.height - 1;
       open.push({
         at: next,
         turn,
         previous,
         cost:
           cost +
-          (dy === 0 ? COST.across : COST.down) +
-          (isOutside ? COST.outside : 0) +
-          (isEnd ? sideCost(turn, from, to) : 0) +
+          (isAcrossOf(turn) === this.isTurned ? COST.beside : COST.ahead) +
+          (isEnd ? sideCost(turn, from, to, this.isTurned) : 0) +
           this.count(Streets.step(at, turn)) * COST.shared,
       });
     };
-    for (const turn of TURNS) go(from, turn, sideCost(turn, from, to), null);
+    for (const turn of TURNS) go(from, turn, sideCost(turn, from, to, this.isTurned), null);
     while (open.length > 0) {
       const way = open.reduce((best, other) => (other.cost < best.cost ? other : best));
       open.splice(open.indexOf(way), 1);
@@ -257,28 +277,6 @@ const runsOf = (points: readonly Point[]): Run[] => {
   return runs;
 };
 
-/** A place along a run, finer than its lines: the offset of the run it meets there counts too. */
-const finely = (line: number, met: Run | null): number => line * 10_000 + (met?.offset ?? 0);
-const endsOf = (run: Run): { at: number; side: number }[] => [
-  {
-    at: finely(run.from, run.previous),
-    side: run.previous ? Math.sign(run.previous.from - run.line) : 0,
-  },
-  { at: finely(run.to, run.next), side: run.next ? Math.sign(run.next.to - run.line) : 0 },
-];
-
-/** How often two runs on one line cross when `first` is above, or left of, `second`. */
-const crossings = (first: Run, second: Run): number => {
-  const firstEnds = endsOf(first);
-  const secondEnds = endsOf(second);
-  const isIn = (at: number, [one, other]: { at: number }[]): boolean =>
-    at > Math.min(one!.at, other!.at) && at < Math.max(one!.at, other!.at);
-  return (
-    firstEnds.filter(({ at, side }) => side > 0 && isIn(at, secondEnds)).length +
-    secondEnds.filter(({ at, side }) => side < 0 && isIn(at, firstEnds)).length
-  );
-};
-
 /** Runs that would lie on each other. Two that end at opposite sides of one box do not. */
 const doMeet = (one: Run, other: Run, isBox: (at: number) => boolean): boolean => {
   const start = Math.max(Math.min(one.from, one.to), Math.min(other.from, other.to));
@@ -287,18 +285,7 @@ const doMeet = (one: Run, other: Run, isBox: (at: number) => boolean): boolean =
 };
 
 /** Puts the runs of one line beside each other, and returns the room they take together. */
-const spread = (runs: Run[], isBox: (at: number) => boolean): number => {
-  for (let pass = 0, isMoved = true; isMoved && pass < runs.length; pass += 1) {
-    isMoved = false;
-    for (let index = 1; index < runs.length; index += 1) {
-      const [one, other] = [runs[index - 1]!, runs[index]!];
-      if (crossings(other, one) < crossings(one, other)) {
-        runs[index - 1] = other;
-        runs[index] = one;
-        isMoved = true;
-      }
-    }
-  }
+const spread = (runs: readonly Run[], isBox: (at: number) => boolean): number => {
   const placed: { run: Run; at: number; group: number }[] = [];
   for (const run of runs) {
     const met = placed.filter((it) => doMeet(it.run, run, isBox));
@@ -330,32 +317,18 @@ interface LabelShape {
   room: { width: number; above: number };
 }
 
-/** The ways to write what stands on an arrow, the best first: in one line where the line is long. */
-const labelShapes = ({ text, at }: WalkArrow, most: number, isLong: boolean): LabelShape[] => {
+/** The room of what stands on an arrow: its words, in one line where there is room, or a dot. */
+const labelShape = ({ text, at }: WalkArrow, most: number, isLong: boolean): LabelShape | null => {
   if (text === undefined) {
-    return at ? [{ width: DOT, height: DOT, room: { width: HERE.width, above: 0 } }] : [];
+    return at ? { width: DOT, height: DOT, room: { width: HERE.width, above: 0 } } : null;
   }
-  const padX = CHIP_PAD_X + 1;
-  const padY = CHIP_PAD_Y + 1;
-  const inOne = widthFor(text, 1, SMALL_PX);
-  const widths = [isLong ? inOne : most, inOne, widthFor(text, 2, SMALL_PX), most];
-  const shapes = widths.map((width) => {
-    const room = wrapped(text, width, SMALL_PX);
-    const shape = {
-      width: Math.max(room.width + 2 * padX, at ? DOT : 0),
-      height: room.lines * SMALL_LINE + 2 * padY,
-    };
-    return {
-      ...shape,
-      room: {
-        width: at ? Math.max(shape.width, HERE.width) : shape.width,
-        above: at ? HERE.above : 0,
-      },
-    };
-  });
-  return shapes.filter(
-    (shape, index) => shapes.findIndex((other) => other.width === shape.width) === index,
-  );
+  const words = wrapped(text, isLong ? widthFor(text, 1, SMALL_PX) : most, SMALL_PX);
+  const width = Math.max(words.width + 2 * (CHIP_PAD_X + 1), at ? DOT : 0);
+  return {
+    width,
+    height: words.lines * SMALL_LINE + 2 * (CHIP_PAD_Y + 1),
+    room: at ? { width: Math.max(width, HERE.width), above: HERE.above } : { width, above: 0 },
+  };
 };
 
 const doTouch = (one: Rect, other: Rect): boolean =>
@@ -391,9 +364,9 @@ interface Drawn {
   key: string;
   arrow: WalkArrow;
   runs: Run[];
-  shapes: LabelShape[];
-  /** The run its words go on, if they can. */
-  home: Run | null;
+  shape: LabelShape | null;
+  /** Its longest run, where its words go if they can. */
+  home: Run;
 }
 
 /** The middle of each line, and the room of all, from how wide each is. */
@@ -430,120 +403,114 @@ const tipAt = (end: Point, before: Point): string => {
   return `M${String(end.x)} ${String(end.y)}L${String(back.x + dy * side)} ${String(back.y + dx * side)}L${String(back.x - dy * side)} ${String(back.y - dx * side)}Z`;
 };
 
-/** How often streets are widened for words that found no free place. */
+/** How often streets are widened for words that found no place, or only one on another line. */
 const ROUNDS = 24;
+const ROUNDS_FOR_SHARED = 4;
+const MORE = 10;
+/** How far apart the places are that are tried for words along a line. */
+const STEP = 6;
 
 export const flowLayout = (drawing: FlowDrawing, size: FlowSize): FlowLayout => {
   const { lanes } = drawing;
+  const { isTurned } = size;
   const inOrder = flowInOrder(drawing);
   const columns = [...new Set(drawing.boxes.map(({ column }) => column))].toSorted(
     (one, other) => one - other,
   );
-  const spotOf = (box: WalkBox): Point => ({
-    x: columns.indexOf(box.column) * 2 + 1,
-    y: box.lane * 2 + 1,
-  });
-  const spots = new Map(drawing.boxes.map((box) => [box.id, spotOf(box)]));
-  const streets = new Streets(columns.length, lanes.length, [...spots.values()]);
+  const spots = new Map(
+    drawing.boxes.map((box): [string, Point] => {
+      const [ahead, beside] = [columns.indexOf(box.column) * 2 + 1, box.lane * 2 + 1];
+      return [box.id, isTurned ? { x: beside, y: ahead } : { x: ahead, y: beside }];
+    }),
+  );
+  const [across, down] = isTurned ? [lanes.length, columns.length] : [columns.length, lanes.length];
+  const streets = new Streets(across, down, [...spots.values()], isTurned);
 
-  // The shortest arrows choose first: a long one has more ways to go.
-  const far = ({ from, to }: WalkArrow): number => {
-    const [one, other] = [spots.get(from)!, spots.get(to)!];
-    return Math.abs(one.x - other.x) * 2 + Math.abs(one.y - other.y);
-  };
   const drawn: Drawn[] = inOrder
     .flatMap(({ arrows }) => arrows)
-    .filter(({ arrow }) => spots.has(arrow.to))
-    .toSorted((one, other) => far(one.arrow) - far(other.arrow))
     .map(({ key, arrow }) => {
       const runs = runsOf(streets.route(spots.get(arrow.from)!, spots.get(arrow.to)!));
       const length = (run: Run): number =>
-        Math.abs(run.to - run.from) * (run.isAcross ? COST.across : COST.down);
+        Math.abs(run.to - run.from) * (run.isAcross === isTurned ? COST.beside : COST.ahead);
       const home = runs.toSorted((one, other) => length(other) - length(one))[0]!;
-      const shapes = labelShapes(
-        arrow,
-        size.label,
-        home.isAcross && Math.abs(home.to - home.from) > 2,
-      );
-      return { key, arrow, runs, shapes, home: shapes.length > 0 ? home : null };
+      const isLong = home.isAcross && Math.abs(home.to - home.from) > 2;
+      const shape = labelShape(arrow, size.label, isLong);
+      if (home.isAcross && shape) home.size = Math.max(TRACK, shape.height + shape.room.above + 6);
+      return { key, arrow, runs, shape, home };
     });
-  for (const { home, shapes } of drawn) {
-    if (home?.isAcross && shapes[0])
-      home.size = Math.max(TRACK, shapes[0].height + shapes[0].room.above + 6);
-  }
 
-  const widths = Array.from({ length: columns.length * 2 + 1 }, () => 0);
-  const heights = Array.from({ length: lanes.length * 2 + 1 }, () => 0);
+  const widths = Array.from({ length: across * 2 + 1 }, () => 0);
+  const heights = Array.from({ length: down * 2 + 1 }, () => 0);
   const runs = drawn.flatMap((it) => it.runs);
-  const spreadAll = (isAcross: boolean, sizes: number[]): void => {
-    for (const line of sizes.keys()) {
-      const its = runs.filter((run) => run.isAcross === isAcross && run.line === line);
-      sizes[line] = spread(its, (at) =>
-        isAcross ? streets.isBox(at, line) : streets.isBox(line, at),
-      );
-    }
-  };
-  // Which run goes first on one line depends on where those across it went, and the other way round.
-  for (let pass = 0; pass < 3; pass += 1) {
-    spreadAll(false, widths);
-    spreadAll(true, heights);
+  for (const line of widths.keys()) {
+    widths[line] = spread(
+      runs.filter((run) => !run.isAcross && run.line === line),
+      (at) => streets.isBox(line, at),
+    );
+  }
+  for (const line of heights.keys()) {
+    heights[line] = spread(
+      runs.filter((run) => run.isAcross && run.line === line),
+      (at) => streets.isBox(at, line),
+    );
   }
 
-  const columnWidths = columns.map((column, index) =>
-    Math.max(
-      widths[index * 2 + 1]! + 24,
-      // Words on an arrow from lane to lane are not wider than the boxes at its ends.
+  for (let line = 1; line < widths.length; line += 2) {
+    widths[line] = Math.max(
+      widths[line]! + 24,
+      isTurned ? nameWidth(lanes[(line - 1) / 2]!) : 0,
+      // Words on an arrow from box to box are not wider than the boxes at its ends.
       ...drawn
-        .filter(({ home }) => home && !home.isAcross && home.line === index * 2 + 1)
-        .map(({ shapes }) => shapes[0]!.room.width),
-      ...drawing.boxes.filter((box) => box.column === column).map((box) => boxWidth(box, size.box)),
-    ),
-  );
-  for (const [index, width] of columnWidths.entries()) widths[index * 2 + 1] = width;
-  for (const [index, name] of lanes.entries()) {
-    const row = index * 2 + 1;
-    heights[row] = Math.max(
-      heights[row]! + 14,
-      laneHeight(name),
+        .filter(({ home }) => !home.isAcross && home.line === line)
+        .map(({ shape }) => shape?.room.width ?? 0),
       ...drawing.boxes
-        .filter(({ lane }) => lane === index)
-        .map((box) => boxHeight(box, columnWidths[columns.indexOf(box.column)]!)),
+        .filter(({ id }) => spots.get(id)!.x === line)
+        .map((box) => boxWidth(box, size.box)),
+    );
+  }
+  for (let line = 1; line < heights.length; line += 2) {
+    heights[line] = Math.max(
+      heights[line]! + 14,
+      isTurned ? 0 : nameHeight(lanes[(line - 1) / 2]!, NAME_WIDTH),
+      ...drawing.boxes
+        .filter(({ id }) => spots.get(id)!.y === line)
+        .map((box) => boxHeight(box, widths[spots.get(box.id)!.x]!)),
     );
   }
   for (let line = 0; line < widths.length; line += 2) {
     const isOuter = line === 0 || line === widths.length - 1;
     const taken = widths[line]!;
-    widths[line] = isOuter && taken === 0 ? EDGE + 4 : Math.max(30, taken + 2 * STREET_PAD_X);
+    widths[line] = isOuter && taken === 0 ? LANE_PAD : Math.max(30, taken + 2 * STREET_PAD_X);
   }
   for (let line = 0; line < heights.length; line += 2) {
     const isOuter = line === 0 || line === heights.length - 1;
     const taken = heights[line]!;
     heights[line] = isOuter && taken === 0 ? 14 : Math.max(26, taken + 2 * STREET_PAD_Y);
   }
-  // Words on a line down a street, or between two boxes side by side, need the street that wide.
-  for (const { home, shapes } of drawn) {
-    if (!home || !shapes[0]) continue;
-    const need = shapes[0].room.width;
-    if (!home.isAcross && home.line % 2 === 0) {
-      widths[home.line] = Math.max(widths[home.line]!, need + 12);
-    } else if (home.isAcross && Math.abs(home.to - home.from) === 2) {
-      const street = (home.to + home.from) / 2;
-      if (street % 2 === 0) widths[street] = Math.max(widths[street]!, need + TIP + 20);
-    }
+  // Words on a line down a street, or between two boxes, need the street that wide, or high.
+  for (const { home, shape } of drawn) {
+    if (!shape) continue;
+    const { width, above } = shape.room;
+    if (!home.isAcross && home.line % 2 === 0)
+      widths[home.line] = Math.max(widths[home.line]!, width + 12);
+    const street = (home.to + home.from) / 2;
+    if (Math.abs(home.to - home.from) !== 2 || street % 2 !== 0) continue;
+    if (home.isAcross) widths[street] = Math.max(widths[street]!, width + TIP + 20);
+    else heights[street] = Math.max(heights[street]!, shape.height + above + TIP + 14);
   }
 
-  let best: { layout: FlowLayout; missing: number } | null = null;
+  let best: { layout: FlowLayout; flaws: number } | null = null;
   for (let round = 0; round < ROUNDS; round += 1) {
-    const { layout, missing } = place(drawing, columns, drawn, widths, heights);
-    if (best === null || missing.length < best.missing) best = { layout, missing: missing.length };
-    if (missing.length === 0) break;
+    const { layout, missing, shared } = place(drawing, spots, drawn, widths, heights, isTurned);
+    const flaws = missing.length * 100 + shared.length;
+    if (best === null || flaws < best.flaws) best = { layout, flaws };
+    if (flaws === 0 || (missing.length === 0 && round >= ROUNDS_FOR_SHARED)) break;
     // More room beside its lines and along them.
-    for (const run of missing.flatMap((it) => it.runs)) {
-      const [beside, streetsAlong] = run.isAcross ? [heights, widths] : [widths, heights];
-      const [more, moreAlong] = run.isAcross ? [6, 14] : [14, 6];
-      beside[run.line]! += more;
+    for (const run of [...missing, ...shared].flatMap((it) => it.runs)) {
+      const [beside, along] = run.isAcross ? [heights, widths] : [widths, heights];
+      beside[run.line]! += MORE;
       for (let line = Math.min(run.from, run.to); line <= Math.max(run.from, run.to); line += 1) {
-        if (line % 2 === 0) streetsAlong[line]! += moreAlong;
+        if (line % 2 === 0) along[line]! += MORE;
       }
     }
   }
@@ -553,16 +520,21 @@ export const flowLayout = (drawing: FlowDrawing, size: FlowSize): FlowLayout => 
 /** How wide the name of a lane gets before it wraps, and the room beside it. */
 const NAME_WIDTH = 84;
 const NAME_PAD = 16;
-const laneHeight = (name: string): number => wrapped(name, NAME_WIDTH).lines * WORDS_LINE + 8;
+/** How far a lane goes on beyond its boxes. */
+const LANE_PAD = 9;
+const nameWidth = (name: string): number => wrapped(name, 0).width + NAME_PAD - 2 * LANE_PAD;
+const nameHeight = (name: string, width: number): number =>
+  wrapped(name, width).lines * WORDS_LINE + 8;
 
 /** Puts everything where the sizes of the lines say, and the words where they are free. */
 const place = (
   drawing: FlowDrawing,
-  columns: readonly number[],
+  spots: ReadonlyMap<string, Point>,
   drawn: readonly Drawn[],
   widths: readonly number[],
   heights: readonly number[],
-): { layout: FlowLayout; missing: Drawn[] } => {
+  isTurned: boolean,
+): { layout: FlowLayout; missing: Drawn[]; shared: Drawn[] } => {
   const across = placeLines(widths);
   const down = placeLines(heights);
   const boxAt = (x: number, y: number): Rect => ({
@@ -571,11 +543,10 @@ const place = (
     width: widths[x]!,
     height: heights[y]!,
   });
-  const boxes: PlacedBox[] = drawing.boxes.map((box) => ({
-    key: `box:${box.id}`,
-    box,
-    ...boxAt(columns.indexOf(box.column) * 2 + 1, box.lane * 2 + 1),
-  }));
+  const boxes: PlacedBox[] = drawing.boxes.map((box) => {
+    const { x, y } = spots.get(box.id)!;
+    return { key: `box:${box.id}`, box, ...boxAt(x, y) };
+  });
 
   const along = (run: Run): number => (run.isAcross ? down : across).middle[run.line]! + run.offset;
   /** Where a run ends: at the run it turns into, or at the side of the box. */
@@ -606,99 +577,105 @@ const place = (
       covers: spans.map(({ run, from, to, at }): Rect => {
         const [start, length] = [Math.min(from, to), Math.abs(to - from)];
         return run.isAcross
-          ? { x: start, y: at - 2, width: length, height: 4 }
-          : { x: at - 2, y: start, width: 4, height: length };
+          ? { x: start, y: at - 3, width: length, height: 6 }
+          : { x: at - 3, y: start, width: 6, height: length };
       }),
     };
   });
 
-  const canvas = { x: EDGE, y: 0, width: across.total - 2 * EDGE, height: down.total };
   const blocked = boxes.map((box) => grown(box, 4, HERE.above + 1));
   const labels = new Map<string, Rect>();
   const rooms: Rect[] = [];
+  /** Those whose words found no place, and those with a place on the line of another. */
   const missing: Drawn[] = [];
+  const shared: Drawn[] = [];
 
-  const placesFor = ({ it, spans }: (typeof lines)[number]) =>
-    spans.flatMap(({ run, from, to, at }) => {
-      const isLast = run.next === null;
-      const isFirst = run.previous === null;
-      const forward = Math.sign(to - from) || 1;
-      const start = from + forward * (isFirst ? 4 : CORNER + 2);
-      const end = to - forward * (isLast ? TIP + 5 : CORNER + 2);
-      return it.shapes.flatMap((shape, rank) => {
-        const half = (run.isAcross ? shape.width : shape.height) / 2;
+  /** The places for its words along its lines, the best first. */
+  const placesFor = (
+    { it, spans }: (typeof lines)[number],
+    { width, height, room }: LabelShape,
+  ): { label: Rect; room: Rect; on: number }[] => {
+    const covers = lines.flatMap((other) => (other.it === it ? [] : other.covers));
+    return spans
+      .flatMap(({ run, from, to, at }) => {
+        const forward = Math.sign(to - from) || 1;
+        const start = from + forward * (run.previous ? CORNER + 2 : 4);
+        const end = to - forward * (run.next ? CORNER + 2 : TIP + 5);
+        const half = (run.isAcross ? width : height) / 2;
         const [low, high] = [Math.min(start, end) + half, Math.max(start, end) - half];
         if (low > high) return [];
         const middle = (low + high) / 2;
-        const steps = Math.floor((high - low) / 2 / 6);
+        const steps = Math.floor((high - low) / 2 / STEP);
         return Array.from({ length: steps * 2 + 1 }, (_, index) => {
-          const by = (index % 2 === 0 ? 1 : -1) * Math.ceil(index / 2) * 6;
-          const center = run.isAcross ? { x: middle + by, y: at } : { x: at, y: middle + by };
-          const label = {
-            x: center.x - shape.width / 2,
-            y: center.y - shape.height / 2,
-            width: shape.width,
-            height: shape.height,
-          };
-          const room = {
-            x: center.x - shape.room.width / 2,
-            y: label.y - shape.room.above,
-            width: shape.room.width,
-            height: shape.height + shape.room.above,
-          };
-          const covered = lines
-            .filter((other) => other.it !== it)
-            .flatMap(({ covers }) => covers)
-            .filter((cover) => doTouch(cover, grown(label, 1))).length;
+          const by = (index - steps) * STEP;
+          const [x, y] = run.isAcross ? [middle + by, at] : [at, middle + by];
+          const top = y - height / 2;
+          const label = { x: x - width / 2, y: top, width, height };
+          // On the line of another arrow they could be the words of either.
+          const on = covers.filter((cover) => doTouch(cover, label)).length;
           return {
             label,
-            room,
-            cost: covered * 60 + Math.abs(by) * 0.2 + rank * 8 + (run === it.home ? 0 : 20),
+            on,
+            room: {
+              x: x - room.width / 2,
+              y: top - room.above,
+              width: room.width,
+              height: height + room.above,
+            },
+            cost: on * 60 + Math.abs(by) * 0.2 + (run === it.home ? 0 : 20),
           };
-        }).filter(
-          ({ room }) =>
-            room.x >= canvas.x &&
-            room.y >= canvas.y &&
-            room.x + room.width <= canvas.x + canvas.width &&
-            room.y + room.height <= canvas.height &&
-            !blocked.some((box) => doTouch(box, room)),
-        );
-      });
-    });
+        });
+      })
+      .filter(
+        ({ room: { x, y, width: wide, height: high } }) =>
+          x >= EDGE &&
+          y >= 0 &&
+          x + wide <= across.total - EDGE &&
+          y + high <= down.total &&
+          !blocked.some((box) => doTouch(box, { x, y, width: wide, height: high })),
+      )
+      .toSorted((one, other) => one.cost - other.cost);
+  };
   // Those with the fewest places go first.
-  for (const { it, places } of lines
-    .filter(({ it: { shapes } }) => shapes.length > 0)
-    .map((line) => ({ it: line.it, places: placesFor(line) }))
-    .toSorted((one, other) => one.places.length - other.places.length)) {
-    const free = places
-      .filter(({ room }) => !rooms.some((other) => doTouch(other, grown(room, 3))))
-      .toSorted((one, other) => one.cost - other.cost)[0];
+  const toPlace = lines
+    .flatMap((line) => {
+      const { shape } = line.it;
+      return shape ? [{ ...line, shape, places: placesFor(line, shape) }] : [];
+    })
+    .toSorted((one, other) => one.places.length - other.places.length);
+  for (const { it, shape, spans, places } of toPlace) {
+    const free = places.find(({ room }) => !rooms.some((other) => doTouch(other, grown(room, 3))));
     if (free) {
       labels.set(it.key, free.label);
       rooms.push(free.room);
+      if (free.on > 0) shared.push(it);
     } else {
       missing.push(it);
       // Better on something else than nowhere, should no round find it a place of its own.
-      const { spans } = lines.find((line) => line.it === it)!;
-      const home = spans.find(({ run }) => run === it.home) ?? spans[0]!;
-      const middle = (home.from + home.to) / 2;
-      const { width, height } = it.shapes[0]!;
-      const [x, y] = home.run.isAcross ? [middle, home.at] : [home.at, middle];
+      const { run, from, to, at } = spans.find((span) => span.run === it.home)!;
+      const [x, y] = run.isAcross ? [(from + to) / 2, at] : [at, (from + to) / 2];
+      const { width, height } = shape;
       labels.set(it.key, { x: x - width / 2, y: y - height / 2, width, height });
     }
   }
 
+  const sizeOf = (lane: number): number =>
+    (isTurned ? widths : heights)[lane * 2 + 1]! + 2 * LANE_PAD;
   return {
     missing,
+    shared,
     layout: {
-      namesWidth:
-        Math.max(...drawing.lanes.map((name) => wrapped(name, NAME_WIDTH).width)) + NAME_PAD,
+      isTurned,
+      names: isTurned
+        ? Math.max(...drawing.lanes.map((name, lane) => nameHeight(name, sizeOf(lane) - NAME_PAD)))
+        : Math.max(...drawing.lanes.map((name) => wrapped(name, NAME_WIDTH).width)) + NAME_PAD,
       width: Math.ceil(across.total),
       height: Math.ceil(down.total),
-      lanes: drawing.lanes.map((name, index) => {
-        const { y, height } = boxAt(0, index * 2 + 1);
-        return { name, y: y - 9, height: height + 18 };
-      }),
+      lanes: drawing.lanes.map((name, lane) => ({
+        name,
+        size: sizeOf(lane),
+        start: (isTurned ? across : down).middle[lane * 2 + 1]! - sizeOf(lane) / 2,
+      })),
       boxes,
       arrows: lines.map(({ it, points }) => {
         const [end, before] = [points.at(-1)!, points.at(-2)!];

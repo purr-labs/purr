@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { css, cx } from "styled-system/css";
-import { widthFor, type TableDrawing } from "../../../lib/walkPicture.ts";
+import { Words } from "@/ui";
+import { cellContext, widthFor, type TableDrawing } from "../../../lib/walkPicture.ts";
 import { Mark, type MarksProps } from "./Mark.tsx";
 
 const tableClass = css({
@@ -48,8 +49,7 @@ export const TablePicture = ({
   const widths = drawing.columns.map((column, x) =>
     columnWidth([column, ...drawing.rows.map((row) => row[x]?.text ?? "")]),
   );
-  const classFor = (x: number, own: string): string =>
-    cx(own, x === 0 && widths[0]! <= MOST_THAT_STAYS && staysClass);
+  const stays = (x: number): boolean => x === 0 && widths[0]! <= MOST_THAT_STAYS;
   return (
     <table className={tableClass}>
       <thead>
@@ -59,10 +59,11 @@ export const TablePicture = ({
               // oxlint-disable-next-line react/no-array-index-key -- a cell is known by where it is
               key={x}
               scope="col"
-              className={classFor(x, headClass)}
+              data-stays={stays(x) || undefined}
+              className={cx(headClass, stays(x) && staysClass)}
               style={{ minWidth: widths[x] }}
             >
-              {column}
+              <Words>{column}</Words>
             </th>
           ))}
         </tr>
@@ -78,9 +79,16 @@ export const TablePicture = ({
                 <Cell
                   key={x}
                   scope={x === 0 ? "row" : undefined}
-                  className={classFor(x, cellClass)}
+                  data-stays={stays(x) || undefined}
+                  className={cx(cellClass, stays(x) && staysClass)}
                 >
-                  <Mark mark={mark} shape="cell" {...marks} />
+                  <Mark
+                    mark={mark}
+                    shape="cell"
+                    // The table says it of what is only to be read.
+                    context={mark.at ? cellContext(drawing, y, x) : undefined}
+                    {...marks}
+                  />
                 </Cell>
               );
             })}

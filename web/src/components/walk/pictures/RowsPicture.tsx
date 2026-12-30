@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { css, cva } from "styled-system/css";
-import { widthFor, type RowsLayout } from "../../../lib/walkPicture.ts";
+import { Words } from "@/ui";
+import {
+  SMALL_PX,
+  widthFor,
+  wrapped,
+  type RowMark,
+  type RowsLayout,
+} from "../../../lib/walkPicture.ts";
 import { Mark, type MarksProps } from "./Mark.tsx";
 
 const gridClass = css({
@@ -55,6 +62,9 @@ const nameRecipe = cva({
     paddingInlineStart: "4.5",
     paddingInlineEnd: "4",
     background: "bg.sunken",
+    // The ring of a mark beside it is not cut off.
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- the band behind it goes on
+    marginInlineEnd: "1",
     fontSize: "caption",
     lineHeight: "[16px]",
     color: "text.muted",
@@ -79,7 +89,10 @@ const nameRecipe = cva({
   },
 });
 
-const whenClass = css({ fontSize: "small", color: "text", fontWeight: "medium" });
+const whenRecipe = cva({
+  base: { fontSize: "small" },
+  variants: { when: { before: { color: "red" }, now: { color: "green" } } },
+});
 
 const itemRecipe = cva({
   base: { display: "flex", paddingInline: "1", zIndex: "local" },
@@ -98,8 +111,16 @@ const LEAST = 84;
  * A share of the width that grows with what the column stands for. In hundreds: shares that add up
  * to less than 1 would leave room over.
  */
-const shareOf = (length: number, total: number): string =>
-  `minmax(min-content, ${Math.max(2, (length / total) * 100).toFixed(2)}fr)`;
+const shareOf = (part: number): string =>
+  `minmax(min-content, ${Math.max(2, part * 100).toFixed(2)}fr)`;
+
+/** The room the words and the note of a mark need, with its padding and the gap to the next one. */
+const leastWidth = ({ mark, note = "" }: RowMark): number =>
+  Math.max(
+    LEAST,
+    widthFor(mark.text, LINES) + (mark.tone ? 17 : 0) + 20,
+    wrapped(note, 0, SMALL_PX).width + 22,
+  ) + 4;
 
 /**
  * Marks in rows over columns they share. The browser gives each column the room its words need, so
@@ -114,22 +135,17 @@ export const RowsPicture = ({
   layout: RowsLayout;
   /** What stands over the names, and over each column. */
   corner?: ReactNode;
-  head: (from: number, to: number, isLast: boolean) => ReactNode;
+  head: (column: number) => ReactNode;
 } & MarksProps): ReactNode => {
-  const { edges, rows } = layout;
-  const total = edges.at(-1)! - edges[0]!;
+  const { columns, rows } = layout;
   const isFirstOf = (row: number): boolean => rows[row - 1]?.lane !== rows[row]!.lane;
   const isLastOf = (row: number): boolean => rows[row + 1]?.lane !== rows[row]!.lane;
   return (
     <ul
       role="list"
       className={gridClass}
-      style={{
-        gridTemplateColumns: `auto ${edges
-          .slice(1)
-          .map((edge, index) => shareOf(edge - edges[index]!, total))
-          .join(" ")}`,
-      }}
+      // The last two pixels are for the ring of the last mark.
+      style={{ gridTemplateColumns: `auto ${columns.map(shareOf).join(" ")} 2px` }}
     >
       {rows.map(({ lane }, row) =>
         isFirstOf(row) ? (
@@ -144,26 +160,28 @@ export const RowsPicture = ({
           />
         ) : null,
       )}
-      {corner !== undefined && (
-        <li aria-hidden="true" className={cornerClass}>
+      {corner && (
+        <li aria-hidden="true" data-stays="" className={cornerClass}>
           {corner}
         </li>
       )}
-      {edges.slice(1).map((edge, index) => (
+      {columns.map((_, column) => (
         <li
-          key={`column:${String(edge)}`}
+          // oxlint-disable-next-line react/no-array-index-key -- a column is known by where it is
+          key={`column:${String(column)}`}
           aria-hidden="true"
-          style={{ gridColumn: index + 2, gridRow: 1 }}
+          style={{ gridColumn: column + 2, gridRow: 1 }}
         >
-          {head(edges[index]!, edge, index === edges.length - 2)}
+          {head(column)}
         </li>
       ))}
-      {edges.slice(1, -1).map((edge, index) => (
+      {columns.slice(1).map((_, column) => (
         <li
-          key={`edge:${String(edge)}`}
+          // oxlint-disable-next-line react/no-array-index-key -- as above
+          key={`edge:${String(column)}`}
           aria-hidden="true"
           className={edgeClass}
-          style={{ gridColumn: index + 3, gridRow: `1 / ${String(rows.length + 2)}` }}
+          style={{ gridColumn: column + 3, gridRow: `1 / ${String(rows.length + 2)}` }}
         />
       ))}
       {rows.map(({ name, when, lane }, row) => (
@@ -171,24 +189,30 @@ export const RowsPicture = ({
           key={`name:${String(lane)}:${when ?? ""}`}
           aria-hidden="true"
           data-name=""
+          data-stays=""
           className={nameRecipe({ isFirst: isFirstOf(row), isLast: isLastOf(row) })}
           style={{ gridColumn: 1, gridRow: row + 2 }}
         >
-          <span>{name}</span>
-          {when && <span className={whenClass}>{when}</span>}
+          <span>
+            <Words>{name}</Words>
+          </span>
+          {when && <span className={whenRecipe({ when })}>{when}</span>}
         </li>
       ))}
-      {layout.marks.map(({ key, mark, row, rows: span, from, to, context, when }) => (
+      {layout.marks.map((it) => (
         <li
-          key={key}
-          className={itemRecipe({ isFirst: isFirstOf(row), isLast: isLastOf(row + span - 1) })}
+          key={it.key}
+          className={itemRecipe({
+            isFirst: isFirstOf(it.row),
+            isLast: isLastOf(it.row + it.rows - 1),
+          })}
           style={{
-            gridColumn: `${String(from + 2)} / ${String(to + 2)}`,
-            gridRow: `${String(row + 2)} / span ${String(span)}`,
-            minWidth: Math.max(LEAST, widthFor(mark.text, LINES) + (mark.tone ? 17 : 0) + 20) + 4,
+            gridColumn: `${String(it.from + 2)} / ${String(it.to + 2)}`,
+            gridRow: `${String(it.row + 2)} / span ${String(it.rows)}`,
+            minWidth: leastWidth(it),
           }}
         >
-          <Mark mark={mark} shape="box" context={context} when={when} {...marks} />
+          <Mark mark={it.mark} shape="box" context={it.context} note={it.note} {...marks} />
         </li>
       ))}
     </ul>

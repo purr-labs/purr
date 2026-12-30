@@ -14,6 +14,20 @@ const touch = (one: Rect, other: Rect): boolean =>
   one.y < other.y + other.height &&
   other.y < one.y + one.height;
 
+/** Where a line is drawn, a little wider than it is. */
+const partsOf = (line: string): Rect[] => {
+  const points = pointsOf(line);
+  return points.slice(1).map(([x, y], index) => {
+    const [fromX, fromY] = points[index]!;
+    return {
+      x: Math.min(x, fromX) - 1,
+      y: Math.min(y, fromY) - 1,
+      width: Math.abs(x - fromX) + 2,
+      height: Math.abs(y - fromY) + 2,
+    };
+  });
+};
+
 /** What is wrong with a layout, in words. */
 const flawsOf = (layout: FlowLayout): string[] => {
   const { boxes, arrows, width, height } = layout;
@@ -123,8 +137,46 @@ describe("flowLayout", () => {
 
   it("gets narrower with each size, for a pane that has less room", () => {
     for (const { drawing } of flows) {
-      const widths = FLOW_SIZES.map((size) => flowLayout(drawing, size).width);
-      expect(widths).toEqual(widths.toSorted((one, other) => other - one));
+      for (const isTurned of [false, true]) {
+        const widths = FLOW_SIZES.filter((size) => size.isTurned === isTurned).map(
+          (size) => flowLayout(drawing, size).width,
+        );
+        expect(widths).toEqual(widths.toSorted((one, other) => other - one));
+      }
+    }
+  });
+
+  it.each(flows.filter(({ id }) => !id.startsWith("full")))(
+    "puts no words of $id on the line of another arrow",
+    ({ drawing }) => {
+      for (const size of FLOW_SIZES) {
+        const { arrows } = flowLayout(drawing, size);
+        const on = arrows.flatMap(({ key, label }) =>
+          arrows.flatMap((other) =>
+            label && other.key !== key && partsOf(other.line).some((part) => touch(part, label))
+              ? [`${key} on ${other.key}`]
+              : [],
+          ),
+        );
+        expect({ size, on }).toEqual({ size, on: [] });
+      }
+    },
+  );
+
+  it.each(flows)("keeps the lanes and the order of $id when it is turned", ({ drawing }) => {
+    for (const size of FLOW_SIZES) {
+      const { isTurned, lanes, boxes } = flowLayout(drawing, size);
+      expect(isTurned).toBe(size.isTurned);
+      for (const { box, x, y, width, height } of boxes) {
+        const { start, size: room } = lanes[box.lane]!;
+        const [from, to] = isTurned ? [x, x + width] : [y, y + height];
+        expect(from).toBeGreaterThanOrEqual(start);
+        expect(to).toBeLessThanOrEqual(start + room);
+      }
+      const along = boxes
+        .toSorted((one, other) => one.box.column - other.box.column)
+        .map(({ x, y }) => (isTurned ? y : x));
+      expect(along).toEqual(along.toSorted((one, other) => one - other));
     }
   });
 
