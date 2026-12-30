@@ -9,6 +9,7 @@ import {
   setRangeReviewed,
   setReviewed,
   toggleCurrentHunkReviewed,
+  toggleHunkMark,
   toggleReviewed,
   undoLastReview,
 } from "../actions.ts";
@@ -130,12 +131,12 @@ const HUNK: DiffHunk = {
 };
 
 let withdrawTable = (): void => {};
-const showTable = (coverage: Partial<Coverage> = {}): void => {
+const showTable = (coverage: Partial<Coverage> = {}, hunks = [HUNK]): void => {
   withdrawTable = publishReviewModel(undefined, {
     path: PATH,
     scope: "head",
     revs: { left: "base-sha", right: "head-sha" },
-    hunks: [HUNK],
+    hunks,
     coverage: {
       state: "ready",
       coverage: { coveredNew: new Set(), coveredOld: new Set(), ...coverage },
@@ -633,12 +634,25 @@ describe("SameEditOffer", () => {
   });
 
   it("stays through an unmark of other lines of its file", async () => {
-    showTable({ coveredNew: new Set([3]), coveredOld: new Set([3]) });
-    act(() => void setReviewed(PATH, true));
+    const other: DiffHunk = {
+      header: "",
+      oldStart: 20,
+      newStart: 20,
+      lines: [{ type: "add", oldNumber: null, newNumber: 20, text: "more();" }],
+    };
+    showTable({ coveredNew: new Set([20]) }, [HUNK, other]);
+    await act(() => toggleHunkMark(PATH, HUNK));
     await offered();
-    await act(toggleCurrentHunkReviewed);
-    expect(sent("/marks/batch")[0]!.body.changes[0].on).toBe(false);
-    await waitFor(() => expect(requestsOf()).toEqual([PATH, PATH]));
+    await act(() => toggleHunkMark(PATH, other));
+    expect(sent("/marks/batch").map(({ body }) => body.changes[0])).toMatchObject([
+      { on: true, start: 3 },
+      { on: false, start: 20 },
+    ]);
+    await waitFor(() => expect(sent("/same-edits")).toHaveLength(2));
+    const lines = sent("/same-edits").map(({ url }) =>
+      new URL(url, "http://purr.test").searchParams.get("lines"),
+    );
+    expect(lines).toEqual(["RIGHT:3-3,LEFT:3-3", "RIGHT:3-3,LEFT:3-3"]);
     await waitFor(() => expect(button("Mark all reviewed")).toHaveProperty("disabled", false));
   });
 
@@ -806,19 +820,21 @@ describe("SameEditOffer", () => {
 
   it("steps aside when it would lie over the line it went to, and comes back for the next", async () => {
     const boxOf = (top: number, bottom: number): DOMRect => new DOMRect(0, top, 500, bottom - top);
-    let rowTop = 740;
+    const tops: Record<string, number> = { "RIGHT:5": 740, "LEFT:4": 100, "RIGHT:4": 740 };
     const rows = render(
       <table>
         <tbody>
-          <tr data-line-key="RIGHT:5" data-testid="row" />
-          <tr data-line-key="RIGHT:4" data-testid="row" />
+          {["LEFT:4", "RIGHT:5", "RIGHT:4", "LEFT:7", "RIGHT:8"].map((key) => (
+            <tr key={key} data-line-key={key} data-testid="row" />
+          ))}
         </tbody>
       </table>,
     );
     act(toggleReviewed);
     const offer = await offered();
     for (const row of rows.getAllByTestId("row")) {
-      row.getBoundingClientRect = () => boxOf(rowTop, rowTop + 20);
+      const top = (): number => tops[row.dataset["lineKey"]!] ?? 0;
+      row.getBoundingClientRect = () => boxOf(top(), top() + 20);
     }
     offer.getBoundingClientRect = () => boxOf(696, 760);
     const goTo = async (name: RegExp): Promise<void> => {
@@ -833,8 +849,16 @@ describe("SameEditOffer", () => {
     await goTo(/getAccount\(4\)/);
     expect(offer.className).not.toBe(below);
     expect(button("Mark all reviewed")).toBeTruthy();
-    rowTop = 400;
+    tops["RIGHT:4"] = 400;
     await goTo(/getAccount\(3\)/);
+    expect(offer.className).toBe(below);
+    // The line that is removed there counts too.
+    Object.assign(tops, { "LEFT:4": 740, "RIGHT:5": 760 });
+    await goTo(/getAccount\(4\)/);
+    expect(offer.className).not.toBe(below);
+    // Of a place that does more, the view may draw only the line it goes to.
+    Object.assign(tops, { "LEFT:7": 740, "RIGHT:8": 760 });
+    await goTo(/getAccount\(7, true\)/);
     expect(offer.className).toBe(below);
   });
 });

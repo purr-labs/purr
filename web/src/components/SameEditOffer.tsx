@@ -193,17 +193,24 @@ const PlaceList = ({
   </div>
 );
 
-/** Whether `panel` lies over the row a jump to `place` goes to, as the active pane shows it. */
-const isOver = (panel: HTMLElement, { path, at: { side, line } }: SameEditPlace): boolean => {
+/**
+ * Whether `panel` lies over a row of `place`, as the active pane shows it: the one a jump goes to,
+ * or the first that is removed there, unless the view draws only part of the place.
+ */
+const isOver = (
+  panel: HTMLElement,
+  { path, before, at }: SameEditPlace,
+  isWhole: boolean,
+): boolean => {
   const { panels, dir } = useUi.getState();
   const pane = document.querySelector(`[data-panel-id="${panels.active}"]`) ?? document;
   const { top, bottom } = panel.getBoundingClientRect();
-  const row = queryLineElement(
-    pane,
-    `${side}:${String(line)}`,
-    dir === null ? null : path,
-  )?.getBoundingClientRect();
-  return row !== undefined && row.bottom > top && row.top < bottom;
+  const keys = [`${at.side}:${String(at.line)}`];
+  if (isWhole && before) keys.push(`LEFT:${String(before.start)}`);
+  return keys.some((key) => {
+    const row = queryLineElement(pane, key, dir === null ? null : path)?.getBoundingClientRect();
+    return row !== undefined && row.bottom > top && row.top < bottom;
+  });
 };
 
 const OfferPanel = ({
@@ -231,7 +238,9 @@ const OfferPanel = ({
     setEdge("bottom");
     await goToSameEdit(offer.source.scope, place);
     // The last lines of a file cannot be scrolled up from under the panel: it goes, not they.
-    if (panel.current !== null && isOver(panel.current, place)) setEdge("top");
+    if (panel.current !== null && isOver(panel.current, place, same.includes(place))) {
+      setEdge("top");
+    }
   };
 
   const at = offerRecipe({ edge });

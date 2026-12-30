@@ -166,6 +166,30 @@ void test("a line the view hides says nothing of what was marked", async (t) => 
   await at.setMode("shown");
 });
 
+void test("lines that hidden whitespace puts in two hunks are not one edit", async (t) => {
+  const eight = (line: (index: number) => string): string =>
+    Array.from({ length: 8 }, (_, index) => `${line(index)}\n`).join("");
+  const others = (word: string) =>
+    Object.fromEntries(["b.ts", "c.ts"].map((path) => [path, `${word}(user);\n`]));
+  const at = await scenario(t, [
+    {
+      "a.ts": `${eight((index) => `log(${String(index)});`)}deny(user);\n${eight(() => "teardown();")}`,
+      ...others("deny"),
+    },
+    {
+      "a.ts": `${eight(() => "setup();")}grant(user);\n${eight((index) => ` log(${String(index)});`)}`,
+      ...others("grant"),
+    },
+  ]);
+  await at.setMode("hidden");
+  // The hunk that adds: the one that removes `deny` is another, further down.
+  const marked = await at.lines("head", "a.ts", "RIGHT", 1, 9, true, "hidden");
+  assert.equal(marked.status, 200);
+  const { swaps, same, near } = await sameEdits(at, "path=a.ts&ws=hide&lines=RIGHT:1-9");
+  assert.deepEqual({ swaps, same, near }, { swaps: [], same: [], near: [] });
+  await at.setMode("shown");
+});
+
 void test("a place drawn in part is gone to at a line that is drawn", async (t) => {
   const at = await scenario(t, [
     {

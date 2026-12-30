@@ -24,7 +24,6 @@ import {
   linesOf,
   placeOf,
   swapList,
-  type Edit,
   type EditLine,
   type SideLine,
 } from "./sameEdit.ts";
@@ -86,15 +85,19 @@ export const sameEditsFor = async (
     mode === "shown"
       ? null
       : new Map((await filesOf(mode)).map((file) => [fileKeyOf(file), file] as const));
+  // What is marked is read as it is drawn: hidden whitespace can part two lines that stand for
+  // each other in the whole diff, and nobody has seen or marked them as one edit then.
+  const source = inView === null ? marked : inView.get(fileKeyOf(marked));
+  if (source === undefined) return none;
   /**
-   * Says which lines of an edit in `file` the view draws. The others, where all that changes is
-   * whitespace it hides, nobody has seen or marked there: they count for nothing.
+   * Says which lines of `file` the view draws. The others, where all that changes is whitespace it
+   * hides, count for nothing.
    */
-  const drawnIn = (file: DiffFileInput): ((edit: Edit) => EditLine[]) => {
-    if (inView === null) return (edit) => linesOf(edit, () => true);
+  const drawnIn = (file: DiffFileInput): IsLine => {
+    if (inView === null) return () => true;
     const drawn = inView.get(fileKeyOf(file));
     const { add, del } = drawn ? changedLinesOf(drawn) : {};
-    return (edit) => linesOf(edit, isAmong(del, add));
+    return isAmong(del, add);
   };
 
   const covered = await projectMarks(session, scope, mode);
@@ -103,21 +106,26 @@ export const sameEditsFor = async (
   const isAsked: IsLine = ({ side, line }) =>
     lines === null ||
     lines.some((range) => range.side === side && range.start <= line && line <= range.end);
-  /** Whether the mark is on `line`, or on the one that stands for it. */
-  const isMarked = (line: EditLine): boolean =>
-    isAsked(line) || (line.twin !== null && isAsked(line.twin));
 
   // Only what is marked says what the edit is: the lines beside it may do something else.
-  const seen = editsOf(marked).map((edit) => ({ edit, drawn: drawnIn(marked)(edit) }));
+  const seen = editsOf(source).map((edit) => ({ edit, lines: linesOf(edit) }));
   // A mark that was taken back since, or a part of it, offers nothing.
   const isTakenBack = (line: EditLine): boolean => isAsked(line) && !reviewedIn(path)(line);
-  if (seen.some(({ drawn }) => drawn.some(isTakenBack))) return none;
+  if (seen.some((one) => one.lines.some(isTakenBack))) return none;
+  // The mark is on a line, or on the one that stands for it.
+  const own = seen.map((one) => ({
+    ...one,
+    lines: one.lines.filter((line) => isAsked(line) || (line.twin !== null && isAsked(line.twin))),
+  }));
+  const numbersOn = (on: Side): Set<number> =>
+    new Set(own.flatMap((one) => one.lines.flatMap(({ side, line }) => (side === on ? line : []))));
+  const isMarked = isAmong(numbersOn("LEFT"), numbersOn("RIGHT"));
   const swaps = commonSwaps(
-    seen.map(({ edit, drawn }) => {
-      const pairs = drawn.filter((line) => line.twin !== null && isMarked(line));
+    own.map((one) => {
+      const pairs = one.lines.filter(({ twin }) => twin !== null);
       const textsOn = (on: Side): string[] =>
         pairs.filter(({ side }) => side === on).map(({ text }) => text);
-      return { ...edit, removed: textsOn("LEFT"), added: textsOn("RIGHT") };
+      return { ...one.edit, removed: textsOn("LEFT"), added: textsOn("RIGHT") };
     }),
   );
   if (swaps === null) return none;
@@ -129,11 +137,11 @@ export const sameEditsFor = async (
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     signal?.throwIfAborted();
-    const drawnOf = drawnIn(file);
+    const isDrawn = drawnIn(file);
     for (const edit of editsOf(file)) {
       // Most edits have none of the names: that is told without cutting them into words.
       if (!edit.removed.some((line) => names.some((name) => line.includes(name)))) continue;
-      const drawn = drawnOf(edit);
+      const drawn = linesOf(edit).filter(isDrawn);
       const goal = drawn.find(({ side }) => side === "RIGHT") ?? drawn[0];
       if (goal === undefined) continue;
       const isReviewed = reviewedIn(edit.path);

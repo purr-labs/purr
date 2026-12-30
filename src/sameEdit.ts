@@ -195,18 +195,14 @@ export interface EditLine extends SideLine {
   twin: SideLine | null;
 }
 
-/** The lines of `edit` that `isIn` accepts, those it removes first; a twin that is not among them is none. */
-export const linesOf = (
-  { before, after, removed, added }: Edit,
-  isIn: (line: SideLine) => boolean,
-): EditLine[] => {
+/** The lines of `edit`, those it removes first. */
+export const linesOf = ({ before, after, removed, added }: Edit): EditLine[] => {
   const [old, now] = [before?.start ?? 0, after?.start ?? 0];
   const isEven = removed.length === added.length;
   const rows = (side: Side, texts: readonly string[], start: number, other: number): EditLine[] =>
-    texts.flatMap((text, at) => {
-      const line: SideLine = { side, line: start + at };
+    texts.map((text, at) => {
       const twin: SideLine = { side: side === "LEFT" ? "RIGHT" : "LEFT", line: other + at };
-      return isIn(line) ? [{ ...line, text, twin: isEven && isIn(twin) ? twin : null }] : [];
+      return { side, line: start + at, text, twin: isEven ? twin : null };
     });
   return [...rows("LEFT", removed, old, now), ...rows("RIGHT", added, now, old)];
 };
