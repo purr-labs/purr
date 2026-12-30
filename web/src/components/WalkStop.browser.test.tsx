@@ -6,6 +6,7 @@
 import { dehydrate, QueryClient } from "@tanstack/react-query";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
+  BlobPayload,
   ChangedSinceReviewEntry,
   DiffLine,
   WalkFile,
@@ -16,7 +17,7 @@ import type {
 
 import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
-import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, marksKey, notesKey, prBlobQuery, reviewKey, sessionKey } from "../queries.ts";
 import { aiConversationsKey, aiWalkthroughKey } from "../queries/keys.ts";
 import { HUNK_HEAD_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import type { UiState } from "../store.ts";
@@ -44,7 +45,9 @@ import {
 const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
 /** As long as names of files get. */
 const LONG = "src/components/conversation/PullRequestConversationThreadComposer.browser.test.tsx";
-const FILES = [FIRST, SECOND, LONG];
+/** A file of the first stop alone where it is in one, and so shown rendered. */
+const DOC = "docs/guide.md";
+const FILES = [FIRST, SECOND, LONG, DOC];
 const REVS = { left: "base-sha", right: "head-sha" };
 
 /** A stretch of a file: what git would show of it, and the stop its changes are in. */
@@ -116,6 +119,36 @@ const openIn = (path: string): ChangedSinceReviewEntry => ({
   headMode: "100755",
 });
 
+/** The lines of `DOC`: a list, with the changes of `RUNS`. */
+const docRows: DiffLine[] = fileRows(RUNS.map(([run]) => run)).map((row) => ({
+  ...row,
+  text: `- ${row.text}`,
+}));
+const docWalk = (revs: typeof REVS): Walkthrough => {
+  const linesOf = (type: "add" | "del"): [number, number][] =>
+    docRows.flatMap((row) => {
+      const line = type === "add" ? row.newNumber : row.oldNumber;
+      return row.type === type && line !== null ? [[line, line]] : [];
+    });
+  const file = walkFile(DOC, linesOf("add"), linesOf("del"));
+  return makeWalkthrough([walkPart("p", [walkStop("one", [file])])], { revs });
+};
+const docBlob = (rev: string, gone: "add" | "del"): BlobPayload => {
+  const lines = docRows.flatMap(({ type, text }) => (type === gone ? [] : [text]));
+  return {
+    owner: "octo",
+    repo: "purr",
+    rev,
+    oid: `blob-${rev}`,
+    path: DOC,
+    content: lines.join("\n"),
+    lines,
+    totalLines: lines.length,
+    binary: false,
+    size: lines.join("\n").length,
+  };
+};
+
 interface Known {
   /** What is open since the last review. */
   open?: ChangedSinceReviewEntry[];
@@ -178,10 +211,17 @@ const seeded = (
   for (const path of FILES) {
     for (const context of [3, 12, FULL_CONTEXT]) {
       client.setQueryData(diffKey(fixtureRef, "snap-1", "head", path, context, false), {
-        ...diffOf(path, hunksAt(rows, context)),
+        ...diffOf(path, hunksAt(path === DOC ? docRows : rows, context)),
         revs,
       });
     }
+  }
+  for (const [rev, gone] of [
+    [revs.left, "add"],
+    [revs.right, "del"],
+  ] as const) {
+    const { queryKey } = prBlobQuery(fixtureRef, "snap-1", DOC, rev);
+    client.setQueryData(queryKey, docBlob(rev, gone));
   }
   return dehydrate(client);
 };
@@ -605,6 +645,26 @@ describe("the page of a walkthrough", () => {
         await call("learn", seeded(told, { revs: pushed }));
         expect(await call("topInWindow", { path, key })).toBeNull();
         await call("learn", seeded({ ...told, revs: pushed }, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBe(before);
+      }
+    }, 120_000);
+
+    it("keeps the line that is read in a rendered file where it is while a push is followed", async () => {
+      const pushed = { left: "base-sha", right: "pushed-sha" };
+      const told = docWalk(REVS);
+      const panels = {
+        active: "main",
+        panels: [{ id: "main", path: DOC, dir: "", stop: atStop("one") }],
+      };
+      for (const width of [1360, 860]) {
+        await widen(width);
+        await mount("mountWalk", told, { ...UI, markdownDiffMode: "rendered", path: DOC, panels });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        await call("learn", seeded(told, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBeNull();
+        await call("learn", seeded(docWalk(pushed), { revs: pushed }));
         expect(await call("topInWindow", { path, key })).toBe(before);
       }
     }, 120_000);

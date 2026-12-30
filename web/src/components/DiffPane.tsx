@@ -9008,6 +9008,7 @@ const DiffFileContent = ({
   isPlaceholderData,
   targetAnchor,
   loading,
+  hadRows = false,
   session,
   noteGroups,
   marksPayload,
@@ -9039,6 +9040,8 @@ const DiffFileContent = ({
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
+  /** Rows of the file were shown here before, also ones that are gone since. */
+  hadRows?: boolean;
   session?: SessionWithRanges;
   noteGroups: Map<string, NotePayload[]>;
   marksPayload?: MarksPayload;
@@ -9112,6 +9115,7 @@ const DiffFileContent = ({
                 path={path}
                 targetAnchor={targetAnchor ?? null}
                 loading={loading ?? DEFAULT_DIFF_LOADING}
+                hadRows={hadRows}
                 noteGroups={noteGroups}
                 marksPayload={marksPayload}
                 splitRatio={splitRatio}
@@ -9199,6 +9203,7 @@ const DiffFileContent = ({
               path={path}
               targetAnchor={targetAnchor ?? null}
               loading={loading ?? DEFAULT_DIFF_LOADING}
+              hadRows={hadRows}
               noteGroups={noteGroups}
               marksPayload={marksPayload}
               splitRatio={splitRatio}
@@ -9745,7 +9750,13 @@ const hiddenMarkdownFile = (
 };
 
 /** `children` where rows were, until others take their place: nothing marks the file meanwhile. */
-const ReplacedRows = ({ path, children }: { path: string; children: ReactNode }): ReactNode => {
+export const ReplacedRows = ({
+  path,
+  children,
+}: {
+  path: string;
+  children: ReactNode;
+}): ReactNode => {
   const panelId = useContext(PanelIdContext);
   useLayoutEffect(() => awaitRows(panelId, path), [panelId, path]);
   return children;
@@ -10260,6 +10271,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                   path={path}
                   targetAnchor={targetAnchor ?? null}
                   loading={loading ?? DEFAULT_DIFF_LOADING}
+                  hadRows={shownRows.current}
                   noteGroups={noteGroups}
                   marksPayload={marksPayload}
                   splitRatio={splitRatio}
@@ -10352,6 +10364,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         isPlaceholderData={diff.isPlaceholderData}
         targetAnchor={targetAnchor}
         loading={loading}
+        hadRows={shownRows.current}
         session={session}
         noteGroups={noteGroups}
         marksPayload={marksPayload}

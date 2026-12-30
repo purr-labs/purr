@@ -4,10 +4,12 @@ import type {
   ChangedSymbol,
   CodeMove,
   DiffHunk,
+  DiffResponse,
   MarkChange,
   MarksPayload,
   MovedSinceReview,
   OutlineSymbol,
+  SessionPayload,
   WalkFile,
   Walkthrough,
   WalkthroughPayload,
@@ -45,6 +47,7 @@ import {
   notesKey,
   prBlobQuery,
   reviewKey,
+  sessionKey,
   SNIPPET_CONTEXT,
 } from "../queries.ts";
 import {
@@ -732,6 +735,27 @@ const holdNext = (part: string): ((answer?: Response) => void) => {
 
 const DOC = "src/widget.md";
 
+const blobKeyOf = (rev: string, snapshot = "snap-1") =>
+  prBlobQuery(fixtureRef, snapshot, DOC, rev).queryKey;
+
+/** The text of `DOC` at `rev`, without the lines that are only on the other side. */
+const seedBlob = (rev: string, gone: "add" | "del", snapshot?: string): void => {
+  const lines = fileRows(RUNS, "shown").flatMap(({ type, text }) => (type === gone ? [] : [text]));
+  const blob: BlobPayload = {
+    owner: "octo",
+    repo: "purr",
+    rev,
+    oid: `blob-${rev}`,
+    path: DOC,
+    content: lines.join("\n"),
+    lines,
+    totalLines: lines.length,
+    binary: false,
+    size: lines.join("\n").length,
+  };
+  queryClient.setQueryData(blobKeyOf(rev, snapshot), blob);
+};
+
 /** One more file, of the first stop alone and so shown rendered, with the lines of `RUNS`. */
 const seedDoc = (): void => {
   const more = makeFile(DOC, { additions: 14, deletions: 4 });
@@ -751,27 +775,8 @@ const seedDoc = (): void => {
       diffOf(DOC, hunksAt(rows, 3), ws === "hidden" ? { whitespace: "hidden" } : {}),
     );
   }
-  for (const [rev, gone] of [
-    [REVS.left, "add"],
-    [REVS.right, "del"],
-  ] as const) {
-    const lines = fileRows(RUNS, "shown").flatMap(({ type, text }) =>
-      type === gone ? [] : [text],
-    );
-    const blob: BlobPayload = {
-      owner: "octo",
-      repo: "purr",
-      rev,
-      oid: `blob-${rev}`,
-      path: DOC,
-      content: lines.join("\n"),
-      lines,
-      totalLines: lines.length,
-      binary: false,
-      size: lines.join("\n").length,
-    };
-    queryClient.setQueryData(prBlobQuery(fixtureRef, "snap-1", DOC, rev).queryKey, blob);
-  }
+  seedBlob(REVS.left, "add");
+  seedBlob(REVS.right, "del");
 };
 
 describe("nothing is marked but what is shown now", () => {
@@ -890,7 +895,7 @@ describe("nothing is marked but what is shown now", () => {
         path: DOC,
         panels: stopPanel("one", DOC),
       });
-      const rendered = (): Element | null => section(DOC).querySelector(".md-diff-table");
+      const rendered = (): Element | null => section(DOC).querySelector("[data-md-rendered]");
       await waitFor(() => expect(rendered()).not.toBeNull());
       const refuse = holdNext("/diff?");
       act(() => useUi.setState({ hideWhitespace: false }));
@@ -1079,6 +1084,53 @@ describe("nothing is marked but what is shown now", () => {
     await waitFor(() => expect(rowsOf()).toContain("+11"));
     expect(sectionTick(SHARED).disabled).toBe(false);
   });
+
+  it.each([
+    ["r", "is read", byR],
+    ["the tick", "is read", byDocTick],
+    ["r", "could not be read", byR],
+    ["the tick", "could not be read", byDocTick],
+  ])(
+    "marks nothing by %s after a push while the text of a rendered file %s",
+    async (_, how, mark) => {
+      seedDoc();
+      show("one", { markdownDiffMode: "rendered", path: DOC, panels: stopPanel("one", DOC) });
+      const rendered = (): Element | null => section(DOC).querySelector("[data-md-rendered]");
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      const revs = { left: REVS.left, right: "head-2" };
+      const old = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const pushed = makeSession({ ...old, snapshotId: "snap-2", head: revs.right });
+      const answer = holdNext(`rev=${revs.right}`);
+      act(() => {
+        const { walkthrough } = queryClient.getQueryData<WalkthroughPayload>(walkKey("shown"))!;
+        queryClient.setQueryData(
+          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown"),
+          walkPayload({ ...walkthrough!, revs }),
+        );
+        const newMarks = { ...NO_MARKS, head: revs.right };
+        queryClient.setQueryData(marksKey(fixtureRef, "snap-2", "head", "shown"), newMarks);
+        seedBlob(REVS.left, "add", "snap-2");
+        const diff = queryClient.getQueryData<DiffResponse>(diffKeyFor(DOC, "shown"))!;
+        const key = diffKey(fixtureRef, "snap-2", "head", DOC, 3, false);
+        queryClient.setQueryData(key, { ...diff, revs });
+        seedSession(queryClient, fixtureRef, pushed);
+      });
+      await settled();
+      if (how === "could not be read") {
+        answer(Response.json({ error: "git failed" }, { status: 400 }));
+        await within(section(DOC)).findByRole("button", { name: "Retry" });
+      }
+      expect(rendered()).toBeNull();
+      expect(sectionTick(DOC).disabled).toBe(true);
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => seedBlob(revs.right, "del", "snap-2"));
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      expect(sectionTick(DOC).disabled).toBe(false);
+    },
+  );
 
   it("marks a file that is folded away, whose rows nobody waits for", async () => {
     show("one");
