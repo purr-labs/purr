@@ -130,7 +130,7 @@ import {
   StopPage,
   StopTail,
 } from "./walk/WalkPane.tsx";
-import { InPicture, useIsPictured } from "./walk/StopPicture.tsx";
+import { InPicture, useIsPictured, useIsSpokenOf } from "./walk/StopPicture.tsx";
 import { useLinesSeen } from "./walk/useLinesSeen.ts";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
@@ -216,17 +216,52 @@ const stopPathClass = css({
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
-// Where the page is narrow, the tick that says more has a line of its own under the name of the
-// file. What sticks below the head goes by the same height.
-const twoLinesClass = css({
-  "@media (max-width: 1200px)": { "--file-section-head-h": "[62px]" },
+// Where the page is narrow, what a stop says beside the name of a file has a line of its own under
+// it, and so has the tick that says more. What sticks below the head goes by the same height.
+const linesRecipe = cva({
+  base: {},
+  variants: {
+    lines: {
+      1: {},
+      2: { "@media (max-width: 1200px)": { "--file-section-head-h": "[62px]" } },
+      3: { "@media (max-width: 1200px)": { "--file-section-head-h": "[87px]" } },
+    },
+  },
 });
-const twoLineHeadClass = css({
-  "@media (max-width: 1200px)": {
-    flexWrap: "wrap",
-    alignContent: "space-between",
-    // After all of the others, in a row by itself.
-    "& > label": { flexBasis: "full", paddingInlineStart: "8" },
+const headRecipe = cva({
+  base: {
+    "& > [data-said]": { display: "contents" },
+  },
+  variants: {
+    isWithWords: {
+      true: {
+        "@media (max-width: 1200px)": {
+          flexWrap: "wrap",
+          alignContent: "space-between",
+          "& > [data-said]": {
+            order: "1",
+            flexBasis: "full",
+            minWidth: "[0]",
+            display: "flex",
+            gap: "4",
+            paddingInlineStart: "8",
+          },
+          "& > [data-said] > [data-in-picture]": { flex: "1", maxWidth: "[none]" },
+        },
+      },
+      false: {},
+    },
+    isWithOpen: {
+      true: {
+        "@media (max-width: 1200px)": {
+          flexWrap: "wrap",
+          alignContent: "space-between",
+          // After all of the others, in a row by itself.
+          "& > label": { order: "2", flexBasis: "full", paddingInlineStart: "8" },
+        },
+      },
+      false: {},
+    },
   },
 });
 
@@ -311,6 +346,7 @@ const SectionHeader = memo(function SectionHeader({
   collapsed,
   hasRows,
   isWithOpen,
+  isWithWords,
   onToggle,
   panelId,
 }: {
@@ -320,6 +356,8 @@ const SectionHeader = memo(function SectionHeader({
   hasRows: boolean;
   /** Its tick closes what is still open in it as well. */
   isWithOpen: boolean;
+  /** The picture over the page says something of it. */
+  isWithWords: boolean;
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
@@ -327,7 +365,7 @@ const SectionHeader = memo(function SectionHeader({
   const part = at === null ? null : stopFile(at, file.path);
   return (
     <header
-      className={`file-section-head${isWithOpen ? ` ${twoLineHeadClass}` : ""}`}
+      className={`file-section-head ${headRecipe({ isWithOpen, isWithWords })}`}
       {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}
     >
       <button
@@ -353,7 +391,7 @@ const SectionHeader = memo(function SectionHeader({
       >
         <span
           data-section-path-title=""
-          className={`file-section-path${file.survivesToHead === false ? " reverted" : ""} ${at === null ? "" : inStopPathClass}`}
+          className={`file-section-path${file.survivesToHead === false ? " reverted" : ""}`}
           // A plain click just falls through to the section's own mousedown
           // (below) — that already activates this section in place. ctrl/⌘ or
           // middle-click instead opens the file as its own single-file split,
@@ -392,8 +430,12 @@ const SectionHeader = memo(function SectionHeader({
           )}
         </span>
       </Tooltip>
-      {at !== null && <InPicture at={at} path={file.path} panelId={panelId ?? "main"} />}
-      {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
+      {at !== null && (
+        <span data-said="">
+          <InPicture at={at} path={file.path} panelId={panelId ?? "main"} />
+          {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
+        </span>
+      )}
       <ChurnWidget
         additions={part === null ? file.additions : linesIn(part.lines.after)}
         deletions={part === null ? file.deletions : linesIn(part.lines.before)}
@@ -443,9 +485,6 @@ const SectionHeader = memo(function SectionHeader({
  * problem, so it re-renders only when the observed width crosses a bucket.
  */
 const WIDTH_RERENDER_BUCKET_PX = 120;
-/** What a stop says beside the name leaves enough of it to know the file by. */
-const inStopPathClass = css({ minWidth: "[88px]" });
-
 const PLACEHOLDER_PROP = { [PLACEHOLDER_ATTRIBUTE]: "" } as const;
 
 const FolderDiffInner = ({
@@ -1369,12 +1408,14 @@ const FileSection = memo(function FileSection({
     [register],
   );
   const at = useContext(WalkStopContext);
+  const isWithWords = useIsSpokenOf(at, panelId ?? "main");
+  const lines = isWithOpen && isWithWords ? 3 : isWithOpen || isWithWords ? 2 : 1;
   const look = useLook(at, path);
   const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
   const style = useMemo(() => ({ height }), [height]);
   return (
     <section
-      className={`file-section ${isActive ? "active" : ""}${isWithOpen ? ` ${twoLinesClass}` : ""}`}
+      className={`file-section ${isActive ? "active" : ""} ${linesRecipe({ lines })}`}
       data-section-path={path}
       ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
@@ -1385,6 +1426,7 @@ const FileSection = memo(function FileSection({
           collapsed={collapsed}
           hasRows={mounted && !gated && !collapsed}
           isWithOpen={isWithOpen}
+          isWithWords={isWithWords}
           onToggle={onToggle}
           panelId={panelId}
         />

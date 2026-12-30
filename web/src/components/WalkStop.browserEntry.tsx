@@ -290,6 +290,13 @@ export const scrollTo = async (place: Place, top: number): Promise<void> => {
   }
 };
 
+/** Scrolls to that row as a reader does, and waits until the page is at rest. */
+export const scrollAsReader = async (place: Place): Promise<void> => {
+  pane().dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true }));
+  await scrollTo(place, 80);
+  await frames(30);
+};
+
 /** The first line a reader sees, and where it is. */
 export const first = async (): Promise<(Place & { top: number }) | null> => {
   const [anchor] = captureContextAnchors(pane(), null).anchors;
@@ -520,6 +527,34 @@ export const isRowSeen = (place: Place): boolean => {
   const row = rowOf(place);
   return row !== null && isReached(row.lastElementChild!);
 };
+
+/** How many rows of code can be seen whole, with nothing over any part of them. */
+export const wholeRows = (): number =>
+  [...pane().querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]")].filter(
+    (row) => {
+      const { left, width, top, bottom } = row.getBoundingClientRect();
+      return [top + 1, bottom - 1].every((y) => {
+        const hit = document.elementFromPoint(left + width / 2, y);
+        return hit !== null && row.contains(hit);
+      });
+    },
+  ).length;
+
+/** What the head of the file at `path` says of it in the picture, and whether all of it is read. */
+export const saidOf = (path: string): { text: string; isReadable: boolean } | null => {
+  const words = pane().querySelector<HTMLElement>(
+    `[data-section-path="${path}"] [data-in-picture]`,
+  );
+  if (words === null) return null;
+  const isReadable = words.scrollWidth <= words.clientWidth && isReached(words);
+  return { text: words.textContent, isReadable };
+};
+
+/** The words on the button that shows the picture; null without one. */
+export const toggleWords = (): string | null =>
+  [...document.querySelectorAll<HTMLElement>("[data-walk-header] button")].find((one) =>
+    /^(Show|Hide) picture$|^Picture ready$/.test(one.textContent),
+  )?.textContent ?? null;
 
 export interface MarkAt {
   /** All of it, with its flag or the ring of the keyboard, is inside what the picture is seen by. */
