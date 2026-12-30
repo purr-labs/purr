@@ -354,6 +354,15 @@ const aiConversationQuery = (
 export const useAiConversation = (owner: AiOwner, id: string): UseQueryResult<AiConversation> =>
   useQuery(aiConversationQuery(owner, id));
 
+/** Reads the walkthroughs of `ref` again. A first read under way would go on, with what was before. */
+const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
+  const walkthroughs: QueryFilters = {
+    predicate: ({ queryKey }) => isAiWalkthroughKeyOf(ref, queryKey),
+  };
+  await client.cancelQueries(walkthroughs);
+  await client.invalidateQueries(walkthroughs);
+};
+
 /** Reads a conversation again, which there are, and the walkthrough, which its end completes. */
 const refreshConversation = async (
   client: QueryClient,
@@ -363,9 +372,7 @@ const refreshConversation = async (
   await Promise.all([
     client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
     client.invalidateQueries({ queryKey: aiConversationKey(ref, incarnation, id), exact: true }),
-    client.invalidateQueries({
-      predicate: ({ queryKey }) => isAiWalkthroughKeyOf(ref, queryKey),
-    }),
+    rereadWalkthroughs(client, ref),
   ]);
 };
 
@@ -410,11 +417,7 @@ async function* recordsAfter(
   try {
     for await (const record of apiNdjson<AiTurnRecord>(path, signal)) {
       yield record;
-      if (record.kind === "result") {
-        void client.invalidateQueries({
-          predicate: ({ queryKey }) => isAiWalkthroughKeyOf(owner.ref, queryKey),
-        });
-      }
+      if (record.kind === "result") void rereadWalkthroughs(client, owner.ref);
       if (record.kind === "end") void refreshConversation(client, owner, conversation);
     }
   } catch (error) {

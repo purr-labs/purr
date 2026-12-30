@@ -16,18 +16,28 @@ import { css } from "styled-system/css";
 import { openStop } from "../actions.ts";
 import { Button } from "../ui/index.ts";
 import { foldAt, foldsKey, isOfRevs, partIn, type StopView } from "../lib/walkPart.ts";
+import { modeOf } from "../lib/whitespaceMode.ts";
+import type { DocumentStop } from "../shownStop.ts";
 import { stopById, stopNumber } from "../lib/walkPath.ts";
 import { effectiveContext, openFold, useUi } from "../store.ts";
 
-/** The stop the document around is of; null where files are shown whole. */
-export const WalkStopContext = createContext<StopView | null>(null);
+/** The stop the rows or the document around are of; null where files are shown whole. */
+export const WalkStopContext = createContext<DocumentStop | null>(null);
 
 const NOTHING_OPENED: readonly string[] = [];
 
+interface StopPart<F> {
+  /** The stop the rows are cut for; null where they are of a whole file. */
+  at: DocumentStop | null;
+  /** The rows; null while whose their lines are is not known. */
+  part: F | null;
+}
+
 /**
- * `file` as the stop around shows it: null while its lines are not known for these rows, between a
- * push and the walkthrough laid out over it. To be asked last, once threads and symbols have put
- * their rows into the whole file.
+ * `file` as the stop around shows it. The rows and the walkthrough come one after the other, after
+ * a push or a change of the whitespace setting, and only two of the same versions and setting say
+ * whose a line is. Until they are, the rows stay what they were, if it is a matter of the setting
+ * alone. To be asked last, once threads and symbols have put their rows into the whole file.
  */
 export const useStopPart = <F extends Partial<Pick<DiffFile, "hunks">>>(
   file: F,
@@ -42,23 +52,25 @@ export const useStopPart = <F extends Partial<Pick<DiffFile, "hunks">>>(
     path: string;
     revs: { left: string; right: string } | null;
     symbols: readonly OutlineSymbol[] | undefined;
-    /** The rows are those before a change of the context, which they do not have yet. */
+    /** The rows are those before a change of the context or the whitespace setting. */
     isPlaceholder: boolean;
     /** The rows are of another view than the document's, quoted in it. */
     isOtherScope: boolean;
     panelId: string | undefined;
   },
-): F | null => {
+): StopPart<F> => {
   const around = useContext(WalkStopContext);
   const at = isOtherScope ? null : around;
   const opened = useUi((state) =>
     at === null ? NOTHING_OPENED : (state.openedFolds[foldsKey(at, path)] ?? NOTHING_OPENED),
   );
-  const wanted = useUi(effectiveContext);
-  const shownContext = useRef(wanted);
-  if (!isPlaceholder) shownContext.current = wanted;
-  const context = shownContext.current;
-  const isKnown = at === null || (revs !== null && isOfRevs(at, revs));
+  const wantedContext = useUi(effectiveContext);
+  const wantedWs = useUi(modeOf);
+  const rowsFor = useRef({ context: wantedContext, ws: wantedWs });
+  if (!isPlaceholder) rowsFor.current = { context: wantedContext, ws: wantedWs };
+  const { context, ws } = rowsFor.current;
+  const isOfRows = at === null || (revs !== null && isOfRevs(at, revs));
+  const isKnown = isOfRows && (at === null || at.ws === ws);
   const part = useMemo(() => {
     if (at === null || !isKnown || file.hunks === undefined) return file;
     const expanded = symbols?.map(({ startLine, endLine }) => ({ start: startLine, end: endLine }));
@@ -76,13 +88,23 @@ export const useStopPart = <F extends Partial<Pick<DiffFile, "hunks">>>(
     return restorePin?.panelId === pane && restorePin.path === path ? restorePin.key : null;
   });
   useLayoutEffect(() => {
-    if (at === null || awaited === null || part.hunks === undefined) return;
+    if (at === null || !isKnown || awaited === null || part.hunks === undefined) return;
     const [side, line] = awaited.split(":");
     const key = foldAt(part.hunks, side === "LEFT" ? "LEFT" : "RIGHT", Number(line));
     if (key !== null) openFold(foldsKey(at, path), key);
-  }, [at, awaited, part, path]);
+  }, [at, isKnown, awaited, part, path]);
 
-  return isKnown ? part : null;
+  const before = useRef<{ path: string; revs: typeof revs; shown: StopPart<F> } | null>(null);
+  if (isKnown) before.current = { path, revs, shown: { at, part } };
+  const kept = before.current;
+  const isKept =
+    isOfRows &&
+    kept !== null &&
+    kept.path === path &&
+    kept.revs?.left === revs?.left &&
+    kept.revs?.right === revs?.right &&
+    kept.shown.at?.stop.id === at?.stop.id;
+  return isKept ? kept.shown : { at, part: null };
 };
 
 const linkClass = css({
@@ -196,7 +218,7 @@ export const FoldRow = ({
   const more = stops.length - named.length;
   const count = `${String(lines)} changed ${lines === 1 ? "line" : "lines"}`;
   return (
-    <tr className="elsewhere-fold">
+    <tr className="elsewhere-fold" data-elsewhere-fold="">
       <td colSpan={columns}>
         <span className={foldClass}>
           <span>

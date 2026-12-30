@@ -178,6 +178,24 @@ describe("what a stop shows of a file", () => {
     expect(shown(cut)).toEqual(["1 2 3 +4 5 6 7 8 9 10 11 12 ~12 ~13 14 15 16", "(1)"]);
   });
 
+  it("has something to open in every fold, also beside a symbol the reader expanded", () => {
+    const hunk = hunkOf(1, [" 3", "+1", " 6", "+1", " 3"]);
+    const cut = cutFor([[4, 4]], [[11, 11]], { expanded: [{ start: 9, end: 10 }] });
+    let opened: string[] = [];
+    let rows = shown(partOf([hunk], cut));
+    expect(rows).toEqual(["1 2 3 +4 5 6 7 8 9 10", "(1)"]);
+    for (;;) {
+      const [key] = keysOf(partOf([hunk], { ...cut, opened }));
+      if (key === undefined) break;
+      expect(key).not.toBe("");
+      opened = [...opened, key];
+      const after = shown(partOf([hunk], { ...cut, opened }));
+      expect(after).not.toEqual(rows);
+      rows = after;
+    }
+    expect(rows).toEqual(["1 2 3 +4 5 6 7 8 9 10 ~11 12 13 14"]);
+  });
+
   it("is one-sided only when the whole file is", () => {
     const file = {
       path: "a.ts",

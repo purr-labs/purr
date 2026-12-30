@@ -56,7 +56,7 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { stopNow } from "./queries/walkthrough.ts";
+import { isOnStop, shownStop } from "./shownStop.ts";
 import { isDoneIn, isShared } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
@@ -129,7 +129,7 @@ const inputs = (): NavInputs | null => {
     hideWhitespace: state.hideWhitespace,
     view: state.view,
     markdownDiffMode: state.markdownDiffMode,
-    stop: stopNow(),
+    stop: shownStop(),
   };
 };
 
@@ -149,7 +149,7 @@ const toNavFile = (
 
 /** The view's files in navigation order, with each one's facts. */
 const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
-  const files = navOrderFiles();
+  const files = navOrderFiles(i.stop);
   // Files a pending line write in this view touches: their rows decide
   // (spec §2.2). A pending file check is already in `reviewed`, composed on
   // read with the session.
@@ -584,7 +584,10 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
   for (;;) {
     const scope = await readyScope(i);
     if (!isCurrent(tx)) return "cancelled";
-    if (scope !== "ready") {
+    // Files and lines are of one answer, the one there is once the scope is ready.
+    i.stop = shownStop();
+    if (i.stop !== null) i.hideWhitespace = i.stop.ws === "hidden";
+    if (scope !== "ready" || (i.stop === null && isOnStop())) {
       toast(FAILED_TOAST);
       return "failed";
     }
@@ -795,7 +798,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     hideWhitespace: now.hideWhitespace,
     view: now.view,
     markdownDiffMode: now.markdownDiffMode,
-    stop: stopNow(),
+    stop: shownStop(),
   };
   const file = filesInScope(getSessionNow()!, place.scope).find((f) => f.path === place.path);
   if (!file || (await readyFile(i, file)) === "failed") {

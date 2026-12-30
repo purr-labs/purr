@@ -1882,12 +1882,6 @@ export const isAiViewKeyOf = (ref: PrLocated, key: readonly unknown[]): boolean 
   (key[4] === "places" || key[4] === "walkthrough");
 export const isAiWalkthroughKeyOf = (ref: PrLocated, key: readonly unknown[]): boolean =>
   isAiViewKeyOf(ref, key) && key[4] === "walkthrough";
-/** Whether `key` is a walkthrough of what `scope` of `ref` shows, at any snapshot and `ws`. */
-export const isAiWalkthroughKeyIn = (
-  ref: PrLocated,
-  scope: string,
-  key: readonly unknown[],
-): boolean => isAiWalkthroughKeyOf(ref, key) && key[6] === scope;
 /** The walkthrough of what `scope` shows; which lines it shows depends on `ws`. */
 export const aiWalkthroughKey = (
   ref: PrLocated,
@@ -1896,6 +1890,12 @@ export const aiWalkthroughKey = (
   scope: string,
   ws: "shown" | "hidden",
 ) => accountKey([...aiPrefix(ref, incarnation), "walkthrough", snapshotId, scope, ws] as const);
+/** Whether two walkthroughs are what one reader has of one scope, at any snapshot and `ws`. */
+export const isSameAiWalkthrough = (
+  a: readonly unknown[],
+  b: ReturnType<typeof aiWalkthroughKey>,
+): boolean =>
+  a.length === b.length && b.every((part, at) => at === 5 || at === 7 || a[at] === part);
 export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "start"] as const);
 export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: string) =>

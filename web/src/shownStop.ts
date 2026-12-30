@@ -1,0 +1,125 @@
+// The stop of a walkthrough as it is shown now, one coherent thing: the answer it is of, the
+// versions and the whitespace setting that answer was laid out for, and the files the filter
+// shows. Whatever writes, finds, moves or selects by a stop's lines asks here, and does nothing on
+// null: between a push, or a change of setting, and the walkthrough laid out over it, the lines of
+// a stop are not known for the rows there are.
+import type { FileView, MarkChange, Walkthrough } from "@purr/api-types";
+import { useMemo, useRef } from "react";
+
+import { filesInScope } from "./lib/files.ts";
+import { sameMarksRevs } from "./lib/pendingReview.ts";
+import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
+import { stopFiles } from "./lib/sectionOrder.ts";
+import { isOfRevs, type ShownStop } from "./lib/walkPart.ts";
+import { ownerOf, stopById } from "./lib/walkPath.ts";
+import { modeOf } from "./lib/whitespaceMode.ts";
+import { cachedSession, useConsumerSession } from "./queries.ts";
+import { useWalkthrough, walkOf, walkthroughNow } from "./queries/walkthrough.ts";
+import { queryClient } from "./queryClient.ts";
+import { useUi } from "./store.ts";
+
+/** Whether the lines of `walk` are those of the versions `session` has of `scope`. */
+const isOfSession = (
+  { revs }: Walkthrough,
+  session: SessionWithRanges | undefined,
+  scope: string,
+): boolean => {
+  if (session === undefined) return false;
+  const { base, head } = scopeRevs(session, scope);
+  return base !== null && sameMarksRevs({ base: revs.left, head: revs.right }, { base, head });
+};
+
+/** The walkthrough of what is on screen, for the versions and the setting there are now. */
+const walkNow = (): Walkthrough | null => {
+  const { pr, scope } = useUi.getState();
+  const walk = pr === null ? null : walkthroughNow();
+  return pr !== null && walk !== null && isOfSession(walk, cachedSession(queryClient, pr), scope)
+    ? walk
+    : null;
+};
+
+/** The id of the stop a panel (the active one, unless named) is on, shown or still loading. */
+export const stopOfPanel = (panelId?: string): string | undefined => {
+  const { panels } = useUi.getState();
+  return panels.panels.find(({ id }) => id === (panelId ?? panels.active))?.stop;
+};
+
+export const isOnStop = (panelId?: string): boolean => stopOfPanel(panelId) !== undefined;
+
+/** The stop a panel (the active one, unless named) shows; null when it shows none now. */
+export const shownStop = (panelId?: string): ShownStop | null => {
+  const id = stopOfPanel(panelId);
+  const walk = id === undefined ? null : walkNow();
+  const stop = walk === null || id === undefined ? null : stopById(walk, id);
+  return walk === null || stop === null ? null : { walk, stop, ws: modeOf(useUi.getState()) };
+};
+
+/** Whether `at`, which something was drawn or begun for, is still what there is to act on. */
+export const isStopStillShown = (at: ShownStop): boolean =>
+  at.ws === modeOf(useUi.getState()) && at.walk === walkNow();
+
+/** The files of `at` that the filter shows, in its order; none while there is no stop to show. */
+export const filesOfStop = (at: ShownStop | null): FileView[] => {
+  const { pr, scope, filter } = useUi.getState();
+  const session = pr === null ? undefined : cachedSession(queryClient, pr);
+  if (at === null || session === undefined) return [];
+  return stopFiles(
+    filesInScope(session, scope),
+    filter,
+    at.stop.files.map(({ path }) => path),
+  );
+};
+
+/**
+ * Whether `changes`, of the versions `revs`, are for lines a reader of `at` is shown: in files the
+ * filter shows, and none of another stop. True without a stop, where files are shown whole.
+ */
+export const isOfShownStop = (
+  at: ShownStop | null,
+  changes: readonly MarkChange[],
+  revs: { left: string; right: string },
+): boolean => {
+  if (at === null) return true;
+  if (!isStopStillShown(at) || !isOfRevs(at, revs)) return false;
+  const shown = new Set(filesOfStop(at).map(({ path }) => path));
+  return changes.every(({ path, side, start, end }) => {
+    if (!shown.has(path)) return false;
+    const owner = ownerOf(at.walk, path);
+    for (let line = start; line <= end; line++) {
+      const stop = owner(side, line);
+      if (stop !== null && stop.id !== at.stop.id) return false;
+    }
+    return true;
+  });
+};
+
+/** The stop a document is of, and whether its lines can be marked: only while it is shown now. */
+export interface DocumentStop extends ShownStop {
+  readonly isCurrent: boolean;
+}
+
+/**
+ * The stop `id` for the document that shows it, with the read it comes from. While another version
+ * or setting is read, it is the one before, which goes with the rows from before.
+ */
+export const useDocumentStop = (
+  id: string,
+): { at: DocumentStop | null; read: ReturnType<typeof useWalkthrough> } => {
+  const read = useWalkthrough();
+  const { data, isPlaceholderData } = read;
+  const scope = useUi((state) => state.scope);
+  const session = useConsumerSession();
+  const wanted = useUi(modeOf);
+  const readFor = useRef(wanted);
+  if (!isPlaceholderData) readFor.current = wanted;
+  const ws = readFor.current;
+  const walk = walkOf(data);
+  const stop = walk === null ? null : stopById(walk, id);
+  const isCurrent =
+    !isPlaceholderData && walk !== null && isOfSession(walk, session ?? undefined, scope);
+  const at = useMemo(
+    () => (walk === null || stop === null ? null : { walk, stop, ws, isCurrent }),
+    [walk, stop, ws, isCurrent],
+  );
+  return { at, read };
+};

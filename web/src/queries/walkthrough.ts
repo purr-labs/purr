@@ -11,13 +11,11 @@ import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/reac
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
-import type { StopView } from "../lib/walkPart.ts";
-import { stopById } from "../lib/walkPath.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useCanBeAsked, type AiOwner } from "./ai.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { aiWalkthroughKey, isAiWalkthroughKeyIn } from "./keys.ts";
+import { aiWalkthroughKey, isSameAiWalkthrough } from "./keys.ts";
 import { sessionQuery, useRoutedPr, useSessionIncarnation, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
@@ -73,12 +71,13 @@ export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
   const ws = useUi((state) => (state.hideWhitespace ? "hidden" : "shown"));
   const canBeAny = useCanBeAsked();
   const isKnown = pr !== null && snapshotId !== undefined && incarnation !== undefined;
+  const asked = isKnown
+    ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws })
+    : NO_WALKTHROUGH;
   return useQuery({
-    ...(isKnown
-      ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws })
-      : NO_WALKTHROUGH),
+    ...asked,
     placeholderData: (previous, query) =>
-      isKnown && query !== undefined && isAiWalkthroughKeyIn(pr, scope, query.queryKey)
+      query !== undefined && isSameAiWalkthrough(query.queryKey, asked.queryKey)
         ? previous
         : undefined,
     enabled: isKnown && canBeAny,
@@ -93,7 +92,7 @@ export const walkOf = (payload: WalkthroughPayload | undefined): Walkthrough | n
   return isOfView ? walk : null;
 };
 
-/** `walkOf` for a click or a key press: what was read of it by now. */
+/** `walkOf` for what is on screen, with no placeholder: what was read of it by now. */
 export const walkthroughNow = (): Walkthrough | null => {
   const { pr, scope, hideWhitespace } = useUi.getState();
   const session = pr === null ? undefined : queryClient.getQueryData(sessionQuery(pr).queryKey);
@@ -103,12 +102,4 @@ export const walkthroughNow = (): Walkthrough | null => {
     { snapshotId: session.snapshotId, scope, ws: hideWhitespace ? "hidden" : "shown" },
   );
   return walkOf(queryClient.getQueryData(queryKey));
-};
-
-/** The stop a panel (the active one, unless named) shows, as read by now; null when it shows none. */
-export const stopNow = (panelId = useUi.getState().panels.active): StopView | null => {
-  const id = useUi.getState().panels.panels.find((panel) => panel.id === panelId)?.stop;
-  const walk = id === undefined ? null : walkthroughNow();
-  const stop = walk === null || id === undefined ? null : stopById(walk, id);
-  return walk === null || stop === null ? null : { walk, stop };
 };

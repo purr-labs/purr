@@ -55,8 +55,8 @@ import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
-import { foldsKey, partIn, shapeIn, stopFile, type StopView } from "../lib/walkPart.ts";
-import { filesProgress, stopById } from "../lib/walkPath.ts";
+import { foldsKey, partIn, shapeIn, stopFile } from "../lib/walkPart.ts";
+import { filesProgress } from "../lib/walkPath.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import {
@@ -73,7 +73,7 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
-import { useWalkthrough, walkOf } from "../queries/walkthrough.ts";
+import { useDocumentStop, type DocumentStop } from "../shownStop.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -176,7 +176,7 @@ const StopReviewed = ({
   file,
   part,
 }: {
-  at: StopView;
+  at: DocumentStop;
   file: FileView;
   part: WalkFile;
 }): ReactNode => {
@@ -191,6 +191,7 @@ const StopReviewed = ({
       <input
         type="checkbox"
         checked={isDone}
+        disabled={!at.isCurrent}
         ref={(input) => {
           if (input) input.indeterminate = isSome;
         }}
@@ -840,6 +841,15 @@ const FolderDiffSections = memo(function FolderDiffSections({
     setNear(seedNear(files, loadedLargeDiffs));
   }
 
+  // Which files are collapsed is about the stop they were collapsed in: the next one can have other
+  // lines of the same file.
+  const stop = useContext(WalkStopContext)?.stop.id;
+  const [collapsedIn, setCollapsedIn] = useState(stop);
+  if (collapsedIn !== stop) {
+    setCollapsedIn(stop);
+    setCollapsed(new Set());
+  }
+
   // The observer must be (re)created once real sections exist: a first render
   // with ZERO files (a stash-restored scope whose session hasn't loaded)
   // renders no wrapper, so `wrap.current` is null and the observer would bind
@@ -1062,11 +1072,9 @@ const StopDocument = ({
   stop: id,
   ...props
 }: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
-  const { data, isPending, isFetching, isError, error, refetch } = useWalkthrough();
+  const { at, read } = useDocumentStop(id);
+  const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
-  const walk = walkOf(data);
-  const stop = walk === null ? null : stopById(walk, id);
-  const at = useMemo(() => (walk === null || stop === null ? null : { walk, stop }), [walk, stop]);
   if (at === null && isPending && (isFetching || provider.isPending)) {
     return (
       <EmptyState>

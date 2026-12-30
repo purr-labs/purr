@@ -4172,7 +4172,7 @@ const PlacementsProvider = <F extends PlacementFile>({
     expandThreads,
   );
   // Last: the threads and symbols above put their rows into the whole file.
-  const part = useStopPart(shown, {
+  const { at, part } = useStopPart(shown, {
     path: filePath,
     revs,
     symbols: symbolMeta.splicedSymbols,
@@ -4231,11 +4231,13 @@ const PlacementsProvider = <F extends PlacementFile>({
                     </PlaceBlock>
                   </>
                 )}
-                {typeof children !== "function"
-                  ? children
-                  : part === null
-                    ? loading
-                    : children(part)}
+                <WalkStopContext.Provider value={at}>
+                  {typeof children !== "function"
+                    ? children
+                    : part === null
+                      ? loading
+                      : children(part)}
+                </WalkStopContext.Provider>
               </SymbolMetaContext.Provider>
             </DependencyItemsContext.Provider>
           </AnnotationsContext.Provider>
@@ -6580,6 +6582,7 @@ const UnifiedRow = memo(function UnifiedRow({
         data-right-key={rightKey ?? undefined}
         data-slice-focus={sliceFocused ? "true" : undefined}
         data-fold-symbol-id={fold?.symbolId}
+        data-elsewhere={line.elsewhere}
         tabIndex={fold ? -1 : undefined}
         data-reviewed={isCovered ? "true" : undefined}
         data-pin={focused || flashed || hasFindCurrent(marksKey) || undefined}
@@ -6827,7 +6830,7 @@ export const RowChunk = ({
 }): ReactNode => {
   const recycler = useContext(ChunkRecyclerContext);
   const isTarget = targetAnchor ? keyInRanges(targetAnchor, ranges) : false;
-  // Of a hunk without rows the head is all there is, which is never unmounted.
+  // Of a hunk without rows the head is all there is: nothing to mount as it comes into sight.
   const hasRows = ranges.leftMin <= ranges.leftMax || ranges.rightMin <= ranges.rightMax;
   // jsdom has no IntersectionObserver; everything mounts (tests see all rows). A display change
   // slices a file into new chunks: the ones the reader's rows are now in start out mounted, or
@@ -6836,6 +6839,7 @@ export const RowChunk = ({
     () =>
       initiallyMounted ||
       isTarget ||
+      !hasRows ||
       typeof IntersectionObserver === "undefined" ||
       recycler.holdsPlace(path, ranges),
   );
@@ -6936,7 +6940,7 @@ export const RowChunk = ({
   if ((mustMount || isTarget) && !mounted) setMounted(true);
   useEffect(() => {
     const element = ref.current;
-    if (!element || typeof IntersectionObserver === "undefined") return undefined;
+    if (!hasRows || !element || typeof IntersectionObserver === "undefined") return undefined;
     const io = new IntersectionObserver(
       (entries) => {
         const entry = entries.at(-1);
@@ -6964,7 +6968,7 @@ export const RowChunk = ({
       observerRef.current = null;
       recycler.cancel(element);
     };
-  }, [recycler]);
+  }, [recycler, hasRows]);
   // The place keeper watches the chunk (placeholder or rows) for as long as
   // it is in the document: it corrects the scroll when the chunk changes
   // height above the reader, and records its latest height for recycling.
@@ -6990,7 +6994,7 @@ export const RowChunk = ({
   return (
     <tbody
       ref={ref}
-      className={mounted || mustMount || !hasRows ? undefined : "row-chunk-placeholder"}
+      className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
       data-left-range={
         Number.isFinite(ranges.leftMin) && ranges.leftMin <= ranges.leftMax
           ? `${ranges.leftMin}-${ranges.leftMax}`
@@ -7011,7 +7015,7 @@ export const RowChunk = ({
       )}
     >
       {head}
-      {mounted || mustMount || !hasRows ? (
+      {mounted || mustMount ? (
         render()
       ) : (
         <tr
@@ -7271,6 +7275,7 @@ const SplitCell = ({
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
         }${inDraftRange ? " draft-range" : ""}`}
         data-side={side}
+        data-elsewhere={line.elsewhere}
         data-reviewed={isCovered ? "true" : undefined}
         {...moveFrame}
         title={provenance}
@@ -10581,6 +10586,7 @@ export const DiffTableWithMarks = ({
   // Every review write and the pane's hover strip read the rows and their
   // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
   const panelId = useContext(PanelIdContext);
+  const stop = useContext(WalkStopContext);
   const symbolMeta = useContext(SymbolMetaContext);
   const splicedSymbolIds = useMemo(
     () =>
@@ -10602,6 +10608,7 @@ export const DiffTableWithMarks = ({
         path: tablePath,
         scope,
         revs: revs ?? undefined,
+        stop,
         hunks: shown.hunks,
         coverage: effective,
         titlesNew,
@@ -10619,6 +10626,7 @@ export const DiffTableWithMarks = ({
       tablePath,
       scope,
       revs,
+      stop,
       shown.hunks,
       effective,
       titlesNew,

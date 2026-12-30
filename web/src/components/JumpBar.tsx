@@ -623,7 +623,12 @@ export const JumpBar = (): ReactNode => {
           </Menu.Root>
           {path && <CopyFileMenu file={file} path={path} />}
           {path && (
-            <ChangedSymbolsMenu path={path} file={file} fallbackAnchorRef={fileTriggerRef} />
+            <ChangedSymbolsMenu
+              path={path}
+              file={file}
+              fallbackAnchorRef={fileTriggerRef}
+              {...(stop === null ? {} : { stop })}
+            />
           )}
           {dir === null && file?.status === "renamed" && (
             <span className={jbChipClass}>

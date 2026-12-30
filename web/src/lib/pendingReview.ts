@@ -714,7 +714,7 @@ export const lineWritesIn = (
  * server answers a root commit's base as the empty tree where the write
  * named it `<head>^`.
  */
-const sameMarksRevs = (
+export const sameMarksRevs = (
   payload: { base: string; head: string },
   pin: { base: string; head: string },
 ): boolean =>

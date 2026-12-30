@@ -16,6 +16,7 @@ import {
 import { isGestureActive, onGestureIdle } from "./gesture.ts";
 import { readerAnchor } from "./readerAnchors.ts";
 import { subscribeReviewModels } from "./reviewModels.ts";
+import { isAiWalkthroughKeyOf } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 
 import type { PrTab } from "./prRef.ts";
@@ -110,7 +111,13 @@ export const appFindEnv = (panelId: string): FindEnv => ({
         return;
       }
       if (!pr || keyPr(key) !== prKey(pr)) return;
-      if (area === "session" || area === "range" || isArea(key, "diff")) onChange();
+      if (
+        area === "session" ||
+        area === "range" ||
+        isArea(key, "diff") ||
+        isAiWalkthroughKeyOf(pr, key)
+      )
+        onChange();
     });
     const offSurfaces = subscribeFindSurfaces(onChange);
     const offModels = subscribeReviewModels(onChange);

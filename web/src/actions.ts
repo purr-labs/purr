@@ -288,6 +288,7 @@ import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
   countsForReview,
+  isReviewLine,
   reviewWrite,
   type Coverage,
   type WriteBounds,
@@ -302,9 +303,15 @@ import { FULL_CONTEXT } from "./lib/diff.ts";
 import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
-import { stopFiles } from "./lib/sectionOrder.ts";
-import { isDoneIn, isShared, stopMarks, type StopView } from "./lib/walkPart.ts";
-import { stopNow } from "./queries/walkthrough.ts";
+import {
+  isDoneIn,
+  isSameStop,
+  isShared,
+  stopFile,
+  stopMarks,
+  type ShownStop,
+} from "./lib/walkPart.ts";
+import { filesOfStop, isOnStop, isStopStillShown, shownStop } from "./shownStop.ts";
 import {
   activatePanel,
   activePanelDir,
@@ -903,12 +910,9 @@ const currentVisible = (): FileView[] => {
   );
 };
 
-/** The files of the stop the active panel shows, in its order; null when it shows no stop. */
-const shownStopFiles = (): FileView[] | null => {
-  const { panels, filter } = useUi.getState();
-  if (activePanelStop(panels) === null) return null;
-  return stopFiles(scopeFiles(), filter, stopNow()?.stop.files.map(({ path }) => path) ?? []);
-};
+/** The files of the stop the active panel shows, in its order; null when it is on no stop. */
+const shownStopFiles = (at = shownStop()): FileView[] | null =>
+  isOnStop() ? filesOfStop(at) : null;
 
 const orderedVisible = (): FileView[] => {
   const ofStop = shownStopFiles();
@@ -937,10 +941,10 @@ const orderedVisible = (): FileView[] => {
  * filter, the same list j/k walk, but every file in it, so collapsed tree
  * directories and hidden reviewed files are included (reviewed files have
  * nothing to land on anyway, unless a queued write unmarks one), limited to
- * the open folder's root, or the files of the open stop.
+ * the open folder's root, or the files of the open stop `at`.
  */
-export const navOrderFiles = (): FileView[] => {
-  const ofStop = shownStopFiles();
+export const navOrderFiles = (at = shownStop()): FileView[] => {
+  const ofStop = shownStopFiles(at);
   if (ofStop !== null) return ofStop;
   const state = useUi.getState();
   const { treeView, fileSort, fileSortDirection, groupByDirectory, dir } = state;
@@ -2391,7 +2395,7 @@ const setReviewedFor = (
 const advancePast = (path: string, before: readonly string[]): void => {
   const { dir, pr, scope } = useUi.getState();
   const remainingAll = orderedVisible();
-  const at = stopNow();
+  const at = shownStop();
   const remaining = dir === null || at !== null ? remainingAll : filesUnderDir(remainingAll, dir);
   const marks = at === null || pr === null ? undefined : composedMarks(pr, scope);
   const isDone = (file: FileView): boolean =>
@@ -2908,13 +2912,14 @@ export const setReviewed = (
 /**
  * Marks (or unmarks) the lines of `path` that are of the stop `at`, in one write that one undo
  * takes back. A file no other stop has lines of is checked as a file: its name and its mode are
- * reviewed with it.
+ * reviewed with it. Nothing is written for a stop that is not shown any more.
  */
 export const setStopFileReviewed = async (
-  at: StopView,
+  at: ShownStop,
   path: string,
   reviewed: boolean,
 ): Promise<void> => {
+  if (!isStopStillShown(at) || stopFile(at, path) === null) return;
   if (!isShared(at, path)) {
     await setReviewed(path, reviewed, { advance: true });
     return;
@@ -2925,6 +2930,7 @@ export const setStopFileReviewed = async (
   const written = batchSetMarks(stopMarks(at, path, reviewed), {
     expectedBase: at.walk.revs.left,
     expectedHead: at.walk.revs.right,
+    mode: at.ws,
   });
   if (reviewed) advancePast(path, before);
   try {
@@ -2942,22 +2948,30 @@ export const setStopFileReviewed = async (
  */
 export const resetFileReview = (path: string): Promise<void> => setReviewed(path, false);
 
-const toggleStopFileReviewed = (file: FileView): void => {
-  const at = stopNow();
-  const { pr, scope } = useUi.getState();
+/** Toggles the current file of the stop, or goes to the first one while the filter hides that. */
+const toggleStopFileReviewed = (): void => {
+  const at = shownStop();
+  const { pr, scope, path } = useUi.getState();
   if (at === null || pr === null) return;
-  void setStopFileReviewed(at, file.path, !isDoneIn(at, file, composedMarks(pr, scope)));
+  const files = filesOfStop(at);
+  const file = files.find((one) => one.path === path);
+  if (file === undefined) {
+    const [first] = files;
+    if (first !== undefined) selectFile(first.path);
+  } else if (countsForReview(file)) {
+    void setStopFileReviewed(at, file.path, !isDoneIn(at, file, composedMarks(pr, scope)));
+  }
 };
 
 export const toggleReviewed = (): void => {
+  if (isOnStop()) {
+    toggleStopFileReviewed();
+    return;
+  }
   const { path } = useUi.getState();
   if (!path) return;
   const file = fileEntry(path);
   if (!file || !countsForReview(file)) return;
-  if (activePanelStop(useUi.getState().panels) !== null) {
-    toggleStopFileReviewed(file);
-    return;
-  }
   void setReviewed(path, !file.reviewed, { advance: true });
 };
 
@@ -5118,6 +5132,17 @@ export const batchSetMarks = async (
 const displayedModel = (panelId: string | undefined, path: string): ReviewModel | undefined =>
   reviewModel(panelId ?? useUi.getState().panels.active, path) ?? reviewModel(undefined, path);
 
+/** `displayedModel` to write by: none while the rows are not those of the stop shown now. */
+const writableModel = (panelId: string | undefined, path: string): ReviewModel | undefined => {
+  const model = displayedModel(panelId, path);
+  if (model === undefined) return undefined;
+  if (!model.stop) {
+    return isOnStop(panelId) && model.scope === useUi.getState().scope ? undefined : model;
+  }
+  const at = shownStop(panelId);
+  return at !== null && isSameStop(model.stop, at) ? model : undefined;
+};
+
 /** What `model`'s rows show as reviewed: its coverage, or nothing while that is unknown. */
 const shownCoverage = (model: ReviewModel): Coverage =>
   model.coverage.state === "ready" ? model.coverage.coverage : NO_COVERAGE;
@@ -5131,7 +5156,7 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
     }),
   );
 
-/** Sends `changes`, pinned to `model`'s revisions and scope. */
+/** Sends `changes`, pinned to `model`'s revisions, scope and whitespace setting. */
 const writeOn = async (
   model: ReviewModel,
   changes: MarkChange[],
@@ -5141,6 +5166,7 @@ const writeOn = async (
   await batchSetMarks(changes, {
     ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
     ...(model.scope ? { scope: model.scope } : {}),
+    ...(model.stop ? { mode: model.stop.ws } : {}),
     ...(accepted ? { accepted } : {}),
   });
 };
@@ -5159,7 +5185,7 @@ const writeToggle = async (
           path,
           lines: changes,
           revs,
-          mode: modeOf(useUi.getState()),
+          mode: model.stop?.ws ?? modeOf(useUi.getState()),
         })
       : undefined;
   await writeOn(model, changes, noteMarked);
@@ -5179,7 +5205,7 @@ export const toggleLineMark = async (
 ): Promise<void> => {
   flushActiveDrafts();
   if (!useUi.getState().pr) return;
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
 
   const { lineSelection } = useUi.getState();
   let start = line;
@@ -5234,7 +5260,7 @@ export const setRangeReviewed = async (
   panelId?: string,
   pinned?: { left: string; right: string },
 ): Promise<void> => {
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
   if (!model) return;
   if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
   const span = model.lineSpan
@@ -5251,7 +5277,7 @@ export const toggleHunkMark = async (
 ): Promise<void> => {
   flushActiveDrafts();
   if (!useUi.getState().pr) return;
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
   if (!model) return;
   await writeToggle(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }));
 };
@@ -5406,7 +5432,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     return;
   }
 
-  const model = displayedModel(undefined, path);
+  const model = writableModel(undefined, path);
   if (!model || model.hunks.length === 0) return;
 
   let targetHunk: DiffHunk | undefined;
@@ -5421,7 +5447,11 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
       ),
     );
   }
-  targetHunk ??= model.hunks.find(({ elsewhere }) => elsewhere === undefined);
+  // In a stop, the first with something of it: another stop's lines have hunks here too.
+  targetHunk ??= model.hunks.find(
+    ({ lines, elsewhere }) =>
+      elsewhere === undefined && (!model.stop || lines.some((line) => isReviewLine(line))),
+  );
   if (targetHunk) {
     await toggleHunkMark(path, targetHunk);
   }

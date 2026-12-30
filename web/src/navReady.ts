@@ -15,9 +15,10 @@ import { reviewModel } from "./lib/reviewModels.ts";
 import { effectiveCoverage, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
 import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
-import { foldsKey, isOfRevs, isShared, partIn, type StopView } from "./lib/walkPart.ts";
+import { foldsKey, isOfRevs, isShared, partIn, type ShownStop } from "./lib/walkPart.ts";
 import { prBlobQuery } from "./queries/blob.ts";
 import { diffQuery, marksQuery, rangeViewQuery, sessionQuery } from "./queries.ts";
+import { shownStop } from "./shownStop.ts";
 import { useUi } from "./store.ts";
 
 import type { PrTab } from "./lib/prRef.ts";
@@ -29,7 +30,7 @@ export interface NavInputs {
   view: "unified" | "split";
   markdownDiffMode?: "rendered" | "raw";
   /** The stop of a walkthrough the panel shows: only its lines are to review. */
-  stop?: StopView | null;
+  stop?: ShownStop | null;
 }
 
 /** What changes when the data under a navigation changes (never the composed session: it is new per read). */
@@ -41,6 +42,8 @@ export interface Generations {
   /** The PR's pending review writes (a new list whenever one is added or settles). */
   pending: unknown;
   markdownDiffMode: "rendered" | "raw";
+  /** The walkthrough the lines of the panel's stop are from. */
+  walk: unknown;
 }
 
 const rangeDefOf = (i: NavInputs) => {
@@ -64,6 +67,7 @@ export const generations = (i: NavInputs): Generations => ({
   marksGen: 0,
   pending: pendingFor(i.pr),
   markdownDiffMode: useUi.getState().markdownDiffMode,
+  walk: shownStop()?.walk,
 });
 
 export const sameGenerations = (a: Generations, b: Generations): boolean =>
@@ -72,7 +76,8 @@ export const sameGenerations = (a: Generations, b: Generations): boolean =>
   a.writeGen === b.writeGen &&
   a.marksGen === b.marksGen &&
   a.pending === b.pending &&
-  a.markdownDiffMode === b.markdownDiffMode;
+  a.markdownDiffMode === b.markdownDiffMode &&
+  a.walk === b.walk;
 
 /** Why a scope could not be made ready: the server refused it, or it is just unavailable now. */
 export type ScopeReadiness = "ready" | { failed: "refused" | "unavailable"; status?: number };

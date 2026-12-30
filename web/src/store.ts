@@ -121,6 +121,7 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
+  activePanelStop,
   cleanPanelMemory,
   closePanel,
   copyPanelScrollMemory,
@@ -2606,18 +2607,29 @@ export const effectiveContext = (state: UiState): number => state.contextOverrid
 
 /* ------------------------------------------------------------ panels */
 
+/**
+ * The selected lines, for as long as the active panel shows the file they are of and the stop: the
+ * same lines are others' in another stop, or a part of what they span is folded away there.
+ */
+const selectionIn = (state: UiState, panels: PanelLayout): LineSelection | null =>
+  activePanelPath(panels) === state.path &&
+  activePanelStop(panels) === activePanelStop(state.panels)
+    ? state.lineSelection
+    : null;
+
 /** Points the active panel at `path` in single-file view, resetting line focus and the composer. */
 export const setActivePanelPath = (path: string | null): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
+    const panels = setActivePath(state.panels, path);
     return {
-      panels: setActivePath(state.panels, path),
+      panels,
       path,
       dir: null,
       focusLine: isSamePath ? state.focusLine : null,
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSamePath ? state.lineSelection : null,
+      lineSelection: selectionIn(state, panels),
       noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
@@ -2637,14 +2649,15 @@ export const setActivePanelLocation = (
 ): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
+    const panels = setActiveLocation(state.panels, path, dir, stop);
     return {
-      panels: setActiveLocation(state.panels, path, dir, stop),
+      panels,
       path,
       dir,
       focusLine: isSamePath ? state.focusLine : null,
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSamePath ? state.lineSelection : null,
+      lineSelection: selectionIn(state, panels),
       noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
@@ -2909,7 +2922,7 @@ export const closePanelById = (id: string): void => {
       focusLine: nextFocusLine,
       composer: isSameActive || isSamePath ? state.composer : null,
       fileComposerPath: isSameActive || isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSameActive || isSamePath ? state.lineSelection : null,
+      lineSelection: isSameActive ? state.lineSelection : selectionIn(state, panels),
       noteForm: isSameActive || isSamePath ? state.noteForm : null,
     };
   });

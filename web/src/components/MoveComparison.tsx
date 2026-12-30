@@ -51,7 +51,11 @@ import {
 import { inSelection } from "../lib/lineSelection.ts";
 import { getMoveGroup, isGroupMove, layoutMoveLines } from "../lib/movedCode.ts";
 import { splitLineForMove } from "../lib/movePartial.ts";
-import { deriveMoveCoverage, markBothSidesReviewed } from "../lib/moveReview.ts";
+import {
+  createBothSidesMarkChanges,
+  deriveMoveCoverage,
+  markBothSidesReviewed,
+} from "../lib/moveReview.ts";
 import { toggleOn } from "../lib/reviewProgress.ts";
 import { parseScope } from "../lib/scope.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
@@ -73,6 +77,8 @@ import { css, cva, cx, sva } from "styled-system/css";
 import { Button, IconButton, Spacer } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
 import { formatSymbolMoveBadge } from "./MoveMarkers.tsx";
+import { WalkStopContext } from "./WalkStop.tsx";
+import { isOfShownStop } from "../shownStop.ts";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
 
@@ -664,48 +670,53 @@ const MoveComparisonGutterCell = ({
     >
       {line !== null && (
         <>
-          <span className="line-actions">
-            <button
-              type="button"
-              disabled={isPartial}
-              className={`comment-button mark-button${isCovered ? " covered reviewed" : ""}`}
-              aria-label={
-                isPartial
-                  ? PARTIAL_LINE_MARK_REASON
-                  : isCovered
-                    ? "Unmark line reviewed"
-                    : "Mark line reviewed"
-              }
-              title={
-                isPartial
-                  ? PARTIAL_LINE_MARK_REASON
-                  : isCovered
-                    ? "Unmark line reviewed"
-                    : "Mark line reviewed"
-              }
-              onClick={(e) => {
-                if (isPartial || consumeGutterClickSuppression()) return;
-                e.stopPropagation();
-                onToggleLine(e.shiftKey);
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                gutterProps?.onPointerDown(e);
-              }}
-              onMouseDown={(e) => {
-                e.stopPropagation();
-                gutterProps?.onMouseDown(e);
-              }}
-            >
-              <Check size={11} strokeWidth={2.6} aria-hidden="true" />
-            </button>
-          </span>
+          {(isPartial || isDraggable) && (
+            <span className="line-actions">
+              <button
+                type="button"
+                disabled={isPartial}
+                className={`comment-button mark-button${isCovered ? " covered reviewed" : ""}`}
+                aria-label={
+                  isPartial
+                    ? PARTIAL_LINE_MARK_REASON
+                    : isCovered
+                      ? "Unmark line reviewed"
+                      : "Mark line reviewed"
+                }
+                title={
+                  isPartial
+                    ? PARTIAL_LINE_MARK_REASON
+                    : isCovered
+                      ? "Unmark line reviewed"
+                      : "Mark line reviewed"
+                }
+                onClick={(e) => {
+                  if (isPartial || consumeGutterClickSuppression()) return;
+                  e.stopPropagation();
+                  onToggleLine(e.shiftKey);
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  gutterProps?.onPointerDown(e);
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  gutterProps?.onMouseDown(e);
+                }}
+              >
+                <Check size={11} strokeWidth={2.6} aria-hidden="true" />
+              </button>
+            </span>
+          )}
           {line}
         </>
       )}
     </td>
   );
 };
+
+/** Why a comparison opened from a stop does not mark what it shows. */
+const NOT_OF_STOP = "Part of it is not in this stop. Open the file on its own to mark it";
 
 export type ComparisonSource =
   | { kind: "move"; move: CodeMove; expectedBase: string; expectedHead: string }
@@ -900,6 +911,41 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     [effectiveMove, session, marks, scope, allMoves],
   );
 
+  // Opened from a stop of a walkthrough, it marks what is the stop's: no control reaches further.
+  const at = useContext(WalkStopContext);
+  const comparedRevs = useMemo(
+    () => ({ left: effectiveBase, right: effectiveHead }),
+    [effectiveBase, effectiveHead],
+  );
+  const isMarkable = (side: Side): boolean => {
+    const { path, range } =
+      side === "LEFT"
+        ? { path: coverage.source.canonicalPath, range: effectiveMove.source }
+        : { path: coverage.target.canonicalPath, range: effectiveMove.target };
+    // A line moved only in part has no control of its own.
+    const start = range.startLine + (range.startColumn === undefined ? 0 : 1);
+    const end = range.endLine - (range.endColumn === undefined ? 0 : 1);
+    return isOfShownStop(at, [{ path, side, start, end, on: true }], comparedRevs);
+  };
+  const isSourceMarkable = isMarkable("LEFT");
+  const isTargetMarkable = isMarkable("RIGHT");
+  const isAllMarkable = isOfShownStop(
+    at,
+    createBothSidesMarkChanges(coverage, effectiveMove, true, allMoves),
+    comparedRevs,
+  );
+  const markLines = useCallback(
+    async (lines: MarkChange): Promise<void> => {
+      if (!isOfShownStop(at, [lines], comparedRevs)) return;
+      await actions.batchSetMarks([lines], {
+        expectedBase: comparedRevs.left,
+        expectedHead: comparedRevs.right,
+        ...(at === null ? {} : { mode: at.ws }),
+      });
+    },
+    [at, comparedRevs],
+  );
+
   const targetCoveredLines = useMemo(() => {
     if (!isSinceReview || !witnessData) return coverage.target.coveredLines;
     const fileCov = marks?.coverage?.[witnessData.target.path];
@@ -1082,6 +1128,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
         expectedBase: effectiveBase,
         expectedHead: effectiveHead,
         allMoves,
+        at,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1120,10 +1167,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       let coveredInRange = 0;
       for (let l = start; l <= end; l++) if (covered.has(l)) coveredInRange++;
       const on = toggleOn(coveredInRange, end - start + 1);
-      await actions.batchSetMarks([{ path, side, start, end, on }], {
-        expectedBase: effectiveBase,
-        expectedHead: effectiveHead,
-      });
+      await markLines({ path, side, start, end, on });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setMutationError(`Mark failed: ${msg}`);
@@ -1141,13 +1185,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     effectiveMove.target.endLine - (effectiveMove.target.endColumn !== undefined ? 1 : 0);
 
   const canDragSourceLine = useCallback(
-    (l: number): boolean => l >= minSourceLine && l <= maxSourceLine,
-    [minSourceLine, maxSourceLine],
+    (l: number): boolean => isSourceMarkable && l >= minSourceLine && l <= maxSourceLine,
+    [isSourceMarkable, minSourceLine, maxSourceLine],
   );
 
   const canDragTargetLine = useCallback(
-    (l: number): boolean => l >= minTargetLine && l <= maxTargetLine,
-    [minTargetLine, maxTargetLine],
+    (l: number): boolean => isTargetMarkable && l >= minTargetLine && l <= maxTargetLine,
+    [isTargetMarkable, minTargetLine, maxTargetLine],
   );
 
   const handleGutterDragCommit = useCallback(
@@ -1162,24 +1206,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       if (end < start) return;
 
       try {
-        await actions.batchSetMarks([{ path, side, start, end, on: intent }], {
-          expectedBase: effectiveBase,
-          expectedHead: effectiveHead,
-        });
+        await markLines({ path, side, start, end, on: intent });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setMutationError(`Mark failed: ${msg}`);
       }
     },
-    [
-      effectiveMove,
-      minSourceLine,
-      maxSourceLine,
-      minTargetLine,
-      maxTargetLine,
-      effectiveBase,
-      effectiveHead,
-    ],
+    [effectiveMove, minSourceLine, maxSourceLine, minTargetLine, maxTargetLine, markLines],
   );
 
   const changedSinceEntries = session?.summary.changedSinceReview ?? [];
@@ -1276,7 +1309,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     if (!matchingGroup && analysisComplete) {
       return <span>Removal reviewed</span>;
     }
-    if (matchingGroup && matchingGroup.viewPath === null) {
+    // A removal is of lines of an older version, which are in no stop.
+    if (matchingGroup && (matchingGroup.viewPath === null || at !== null)) {
       return (
         <>
           <span>Review the removal in Since my review</span>
@@ -1305,7 +1339,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       );
     }
     return null;
-  }, [matchingGroup, analysisComplete, handleClose]);
+  }, [matchingGroup, analysisComplete, handleClose, at]);
 
   const isChangedEmpty = !witnessData || witnessData.changed.length === 0;
   const isTargetFullyCovered = useMemo(() => {
@@ -1318,20 +1352,32 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     });
   }, [witnessData, isChangedEmpty, targetCoveredLines]);
 
-  const isMarkNewPlaceDisabled = isChangedEmpty || isTargetFullyCovered;
+  const newPlaceChanges = (witnessData?.changed ?? []).map(([start, end]): MarkChange => ({
+    path: witnessData?.target.path ?? "",
+    side: "RIGHT",
+    start,
+    end,
+    on: true,
+  }));
+  const newPlaceRevs = {
+    left: witnessData?.allChanges.base ?? "",
+    right: witnessData?.allChanges.head ?? "",
+  };
+  const isNewPlaceMarkable = isOfShownStop(at, newPlaceChanges, newPlaceRevs);
+  const isMarkNewPlaceDisabled = isChangedEmpty || isTargetFullyCovered || !isNewPlaceMarkable;
+  const newPlaceReason = isChangedEmpty
+    ? "Nothing to review here in All changes"
+    : isNewPlaceMarkable
+      ? undefined
+      : NOT_OF_STOP;
   const handleMarkNewPlaceReviewed = async () => {
     if (!witnessData || isChangedEmpty || !pr) return;
+    if (!isOfShownStop(at, newPlaceChanges, newPlaceRevs)) return;
     setMutationError(null);
-    const changes: MarkChange[] = witnessData.changed.map(([start, end]) => ({
-      path: witnessData.target.path,
-      side: "RIGHT",
-      start,
-      end,
-      on: true,
-    }));
     try {
-      const res = await actions.batchSetMarks(changes, {
+      const res = await actions.batchSetMarks(newPlaceChanges, {
         scope: "head",
+        ...(at === null ? {} : { mode: at.ws }),
         expectedBase: witnessData.allChanges.base,
         expectedHead: witnessData.allChanges.head,
       });
@@ -1481,12 +1527,15 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 (!isSinceReview ? (
                   (() => {
                     const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
-                    const isMarkBothDisabled = coverage.totalLines === 0 || isRevisionsUnavailable;
+                    const isMarkBothDisabled =
+                      coverage.totalLines === 0 || isRevisionsUnavailable || !isAllMarkable;
                     const markBothReason = isRevisionsUnavailable
                       ? "Review marks are not ready yet"
                       : coverage.totalLines === 0
                         ? "Only partial lines moved — review them in the file diff"
-                        : undefined;
+                        : isAllMarkable
+                          ? undefined
+                          : NOT_OF_STOP;
                     const group = getMoveGroup(effectiveMove);
                     const groupLabel =
                       group?.groupRole === "target"
@@ -1519,7 +1568,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 ) : (
                   <label
                     className={markBothRecipe({ disabled: isMarkNewPlaceDisabled })}
-                    title={isChangedEmpty ? "Nothing to review here in All changes" : undefined}
+                    title={newPlaceReason}
                     onMouseDown={(e) => e.stopPropagation()}
                   >
                     <input
@@ -1531,11 +1580,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                         if (isMarkNewPlaceDisabled) return;
                         void handleMarkNewPlaceReviewed();
                       }}
-                      aria-label={
-                        isChangedEmpty
-                          ? "Nothing to review here in All changes"
-                          : "Mark new place reviewed"
-                      }
+                      aria-label={newPlaceReason ?? "Mark new place reviewed"}
                     />
                     <span>Mark new place reviewed</span>
                   </label>

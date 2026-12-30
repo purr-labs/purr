@@ -6,7 +6,7 @@ import type { BlobPayload, DiffFile, DiffHunk, DiffResponse, FileView } from "@p
 
 import { cachedDiff, cachedSession, diffQuery, reviewKey } from "../queries.ts";
 import type { ReviewPayload } from "@purr/api-types";
-import { stopNow } from "../queries/walkthrough.ts";
+import { shownStop } from "../shownStop.ts";
 import { queryClient } from "../queryClient.ts";
 import { effectiveContext, useUi, type UiState } from "../store.ts";
 import { collapsedSections } from "./collapsedSections.ts";
@@ -22,7 +22,7 @@ import {
   type RegisteredFindSurface,
 } from "./findSurfaces.ts";
 import { sectionOrder } from "./sectionOrder.ts";
-import { foldsKey, isOfRevs, partIn } from "./walkPart.ts";
+import { foldsKey, isOfRevs, isSameStop, partIn } from "./walkPart.ts";
 
 export { COMMIT_MAIN_PANEL_ID };
 
@@ -97,7 +97,8 @@ export const readFindSources = (panelId: string): FindSources => {
   const pr = state.pr;
   if (!pr) return { view, files: [] };
   const { path, dir, stop } = panelPlace(state, panelId);
-  const at = stop === undefined ? null : stopNow(panelId);
+  // Of a stop that is not shown now, no row is known to be on the page.
+  const at = stop === undefined ? null : shownStop(panelId);
   const session = cachedSession(queryClient, pr);
   const snapshotId = session?.snapshotId ?? "unbound";
   let shown: { path: string; fileView: FileView | null }[] = [];
@@ -132,18 +133,19 @@ export const readFindSources = (panelId: string): FindSources => {
     if (fileView !== null && isGated(fileView, state.loadedLargeDiffs)) return none(p, "gated");
     const def = diffQuery(pr, snapshotId, state.scope, p, context, state.hideWhitespace);
     const cached = cachedDiff(def);
-    if (!cached) return none(p, "missing");
+    if (!cached || (at !== null && !isOfRevs(at, cached.response.revs))) return none(p, "missing");
     const model =
       reviewModel(panelId, p) ?? (panelId === "main" ? reviewModel(undefined, p) : undefined);
     const accepted =
       model?.source !== undefined &&
       model.source.response === cached.response &&
-      model.source.file === cached.file;
+      model.source.file === cached.file &&
+      (at === null ? !model.stop : Boolean(model.stop && isSameStop(model.stop, at)));
     // A section that is not mounted shows its stop's part as the mounted ones do.
     const inStop = (hunks: readonly DiffHunk[]): readonly DiffHunk[] =>
-      at !== null && isOfRevs(at, cached.response.revs)
-        ? partIn(at, p, hunks, { opened: state.openedFolds[foldsKey(at, p)] ?? [], context })
-        : hunks;
+      at === null
+        ? hunks
+        : partIn(at, p, hunks, { opened: state.openedFolds[foldsKey(at, p)] ?? [], context });
     return {
       path: p,
       eligibility: "loaded",

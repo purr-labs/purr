@@ -7,6 +7,7 @@
 import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
 
 import type { DraftPlacements } from "./drafts.ts";
+import type { ShownStop } from "./walkPart.ts";
 import type { Coverage, effectiveCoverage, WriteBounds } from "./reviewProgress.ts";
 
 export interface RenderedFindModel {
@@ -41,6 +42,8 @@ export interface ReviewModel {
   scope?: string;
   /** The revisions the rows come from; writes pin them. */
   revs: { left: string; right: string } | undefined;
+  /** The stop of a walkthrough the rows are a part for; none for a whole file. */
+  stop?: ShownStop | null;
   /** The rows as displayed, spliced context included. */
   hunks: readonly DiffHunk[];
   /** The rows' coverage, or `mismatch` while the marks are for other revisions. */

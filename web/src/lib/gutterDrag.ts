@@ -1,6 +1,7 @@
 import type { MouseEventHandler, PointerEventHandler } from "react";
 import type { Side } from "@purr/api-types";
 import { setRangeReviewed } from "../actions.ts";
+import { stopOfPanel } from "../shownStop.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
 import { revsAt } from "./rowRevs.ts";
@@ -30,6 +31,8 @@ let gutterDragPath: string | null = null;
 let gutterDragSide: Side | null = null;
 let gutterDragPinned: { left: string; right: string } | undefined;
 let gutterDragPanelId: string | undefined = undefined;
+/** The stop of a walkthrough the panel was on when the drag started. */
+let gutterDragStop: string | undefined = undefined;
 let gutterDragIsolateSide = false;
 let customCommitHandler: GutterDragCommitHandler | null = null;
 let activeCanDragLine: ((line: number) => boolean) | null = null;
@@ -85,6 +88,7 @@ export const endGutterDrag = (): boolean => {
   gutterDragPath = null;
   gutterDragSide = null;
   gutterDragPanelId = undefined;
+  gutterDragStop = undefined;
   gutterDragPinned = undefined;
   gutterDragIsolateSide = false;
   customCommitHandler = null;
@@ -108,7 +112,13 @@ export const handleGutterDragEnd = (): void => {
   const onCommit = customCommitHandler;
   const panelId = gutterDragPanelId;
   const pinned = gutterDragPinned;
+  const isSameDocument = gutterDragStop === stopOfPanel(panelId);
   const hadMoved = endGutterDrag();
+  if (!isSameDocument) {
+    // The lines were dragged over in another stop, where others of them are to be marked.
+    clearLineSelection();
+    return;
+  }
   if (hadMoved) {
     const { lineSelection } = useUi.getState();
     if (lineSelection) {
@@ -227,6 +237,7 @@ export function startGutterDrag(
   gutterDragPath = options?.path ?? null;
   gutterDragSide = options?.side ?? null;
   gutterDragPanelId = options?.panelId;
+  gutterDragStop = stopOfPanel(options?.panelId);
   gutterDragPinned = options?.pinned;
   gutterDragIsolateSide = options?.isolateSide ?? false;
   customCommitHandler = options?.onCommit ?? null;

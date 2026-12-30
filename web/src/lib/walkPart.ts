@@ -2,6 +2,7 @@
 // close to them, and one row for each run of the others, which opens them. Which line is whose is
 // found by its number, so the cut follows any context, whitespace or expansion.
 import type {
+  ChangedSymbol,
   DiffHunk,
   DiffLine,
   DiffShapeFile,
@@ -12,6 +13,7 @@ import type {
   Walkthrough,
   WalkFile,
   WalkStop,
+  WhitespaceMode,
 } from "@purr/api-types";
 
 import { stretches } from "./reviewProgress.ts";
@@ -41,6 +43,11 @@ export interface StopCut {
 export interface StopView {
   readonly walk: Walkthrough;
   readonly stop: WalkStop;
+}
+
+/** A stop with the whitespace setting its lines are of: other lines are changes in the other one. */
+export interface ShownStop extends StopView {
+  readonly ws: WhitespaceMode;
 }
 
 /** The side and number a changed line has; null for a row that is no change. */
@@ -174,6 +181,14 @@ const judge = (
       kept.push(!isOnlyOfFolded || isAsked[index]!);
     }
   });
+  // Context that a row the reader asked for keeps apart from its folded change stays with that row:
+  // a fold of it alone would have nothing to say or to open.
+  for (let from = 0; from < kept.length;) {
+    let to = from + 1;
+    while (to < kept.length && kept[to] === kept[from]) to++;
+    if (!changed.slice(from, to).includes(true)) kept.fill(true, from, to);
+    from = to;
+  }
   return { rows, kept, isWhole: false };
 };
 
@@ -268,6 +283,10 @@ export const foldAt = (hunks: readonly DiffHunk[], side: Side, line: number): st
     ),
   )?.elsewhere?.key ?? null;
 
+/** Whether both are one stop, with the same lines: of one answer, for one whitespace setting. */
+export const isSameStop = (a: ShownStop, b: ShownStop): boolean =>
+  a.walk === b.walk && a.stop.id === b.stop.id && a.ws === b.ws;
+
 /** Whether the lines of `at` are numbered as in a diff between `revs`. */
 export const isOfRevs = ({ walk }: StopView, revs: { left: string; right: string }): boolean =>
   walk.revs.left === revs.left && walk.revs.right === revs.right;
@@ -353,6 +372,39 @@ export const shapeIn = (at: StopView, path: string, shape: DiffShapeFile): DiffS
     }
   }
   return { ...shape, regions };
+};
+
+/** The parts of `ranges` that are in one of `own`. */
+const within = (
+  ranges: readonly (readonly [number, number])[],
+  own: readonly LineRange[],
+): [number, number][] =>
+  ranges.flatMap(([start, end]) =>
+    own.flatMap((range): [number, number][] => {
+      const [from, to] = [Math.max(start, range.start), Math.min(end, range.end)];
+      return from > to ? [] : [[from, to]];
+    }),
+  );
+
+const sizeOf = (ranges: readonly (readonly [number, number])[]): number =>
+  ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
+
+/** Of the symbols that changed in `path`, those with a line of the stop, each with its own only. */
+export const symbolsIn = (
+  at: StopView,
+  path: string,
+  changed: readonly ChangedSymbol[],
+): readonly ChangedSymbol[] => {
+  const lines = stopFile(at, path)?.lines;
+  if (lines === undefined || !isShared(at, path)) return changed;
+  return changed.flatMap((symbol) => {
+    const changedOld = within(symbol.changedOld, lines.before);
+    const changedNew = within(symbol.changedNew, lines.after);
+    const [additions, deletions] = [sizeOf(changedNew), sizeOf(changedOld)];
+    return additions + deletions === 0
+      ? []
+      : [{ ...symbol, additions, deletions, changedOld, changedNew }];
+  });
 };
 
 /**
