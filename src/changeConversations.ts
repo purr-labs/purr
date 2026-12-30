@@ -332,6 +332,10 @@ export const createChangeConversations = (
             if (before.feature !== WALKTHROUGH || !sameScope(before.scope, view)) {
               throw new BadRequest("This is no walkthrough of what is on screen");
             }
+            // What it is still saying is not in what is read here, and nothing would tell later.
+            if (before.turns.at(-1)?.state !== "ended") {
+              throw new AiRefusedError("ai-turn-running", ONE_RUNS);
+            }
             // Another window may have gone on with it already, or be asking it something.
             const isStillLast = (): void => {
               mustBeLast(owner, of);

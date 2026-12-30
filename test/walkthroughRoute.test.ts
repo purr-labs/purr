@@ -1773,6 +1773,80 @@ void test("one walkthrough of a view is written at a time, whichever way it is a
   await ok(await page.send("POST", further, goOn));
 });
 
+void test("what is new is not told after a walkthrough that is gone on with meanwhile", async (t) => {
+  const copied = { begins: Promise.withResolvers<void>(), ends: Promise.withResolvers<void>() };
+  const reached = Promise.withResolvers<void>();
+  /** Waits right before and right after what was saved is copied. */
+  const paused: Feature = {
+    ...realFeature,
+    read: (raw) => {
+      const real = realFeature.read(raw);
+      const begin: typeof real.begin = (context, question) => {
+        const carried: typeof context.carried = async (of) => {
+          reached.resolve();
+          await copied.begins.promise;
+          const its = await context.carried(of);
+          await copied.ends.promise;
+          return its;
+        };
+        return real.begin({ ...context, carried }, question);
+      };
+      return { ...real, begin };
+    },
+  };
+  const going = { begins: Promise.withResolvers<void>(), ends: Promise.withResolvers<void>() };
+  const s = await changeFor(
+    t,
+    paused,
+    pushBase,
+    [pushHead],
+    async function* ({ call, prompt, signal }) {
+      await call("add_part", { part: 1, title: "Numbers", problem: "They were digits." });
+      await call("add_stop", stopOf(prompt, "Eight is a word", 1, "keep.ts", "move.ts"));
+      yield says("so far");
+      await aborted(signal);
+    },
+    async function* ({ call, prompt }) {
+      going.begins.resolve();
+      await going.ends.promise;
+      await call("add_stop", stopOf(prompt, "It is dropped", 1, "drop.ts"));
+      yield says("done");
+    },
+  );
+  const first = await s.page();
+  const started = await first.start(ALL);
+  const isSaved = async () => (await walkOf(s.pr(), first)).parts.length > 0;
+  for (let nth = 0; !(await isSaved().catch(() => false)); nth += 1) {
+    assert.ok(nth < 200, "timed out waiting for the first stop");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const turns = `/${started.conversation}/turns`;
+  await ok(await first.send("POST", `${turns}/${started.turn}/stop`, {}));
+  await recordsOf(await first.stream(started));
+  await s.push(freshPush);
+
+  const page = await s.page();
+  const asking = page.send("POST", page.at, page.asking(NEW(started.conversation)));
+  await reached.promise;
+  const goOn = { start: randomUUID(), goOn: started.turn };
+  const further = await ok<AiStarted>(await page.send("POST", `${turns}${page.at}`, goOn));
+  await going.begins.promise;
+  copied.begins.resolve();
+  // Copied or refused by now: only then it ends.
+  await Promise.race([asking, new Promise((resolve) => setTimeout(resolve, 300))]);
+  going.ends.resolve();
+  await recordsOf(await page.stream(further));
+  copied.ends.resolve();
+  await refusedAs(await asking, 409, "ai-turn-running");
+  assert.equal(s.ai.prompts.length, 2, "nobody was asked about what is new");
+  const { parts, conversation } = await walkOf(s.pr(), page);
+  assert.equal(conversation, started.conversation);
+  assert.deepEqual(
+    parts[0]?.stops.map(({ title }) => title),
+    ["Eight is a word", "It is dropped"],
+  );
+});
+
 void test("the list says which walkthroughs have something to go to", async (t) => {
   // oxlint-disable-next-line require-yield -- it fails before it says anything
   const fails: Script = async function* () {
