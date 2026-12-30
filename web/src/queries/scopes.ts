@@ -71,5 +71,8 @@ export const keepScope = (
 ): void => {
   rememberScope(variant, scope);
   if (scope.kind === "all") return;
-  void client.prefetchQuery({ ...savedScopeQuery(scope.scope), initialData: scope });
+  // Of the type of the query, which can answer null: with the scope's own, whether TypeScript takes
+  // this hangs on the order in which it reads the files.
+  const initialData = (): ScopePayload | null => scope;
+  void client.prefetchQuery({ ...savedScopeQuery(scope.scope), initialData });
 };
