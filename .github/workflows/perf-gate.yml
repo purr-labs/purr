@@ -4,7 +4,8 @@
 # events run this file, and check out the script, from the default branch.
 #
 # Every run works everything out again from GitHub's current state, so any run
-# makes up for one that was lost or failed; one an hour runs in any case. By hand:
+# makes up for one that was lost or failed; the schedule tries again about hourly.
+# By hand:
 #
 #   gh workflow run perf-gate.yml
 name: Perf gate

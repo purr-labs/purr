@@ -165,4 +165,6 @@ jobs:
             [ "$result" = success ] || exit 1
           done
           [ "$SERVER" = passed ] || exit 1
-          jq -e '[range(1; 11) as $n | .["shard-\($n)"] == "passed"] | all' <<< "$SHARDS"
+          for n in {1..10}; do
+            [[ "${SHARDS//[[:space:]]/}" == *"\"shard-$n\":\"passed\""* ]] || exit 1
+          done

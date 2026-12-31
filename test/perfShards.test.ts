@@ -168,33 +168,37 @@ void test("a crashed Chrome fails every waiting command, and is measured once mo
   assert.equal(tries, 1);
 });
 
-void test("the verdict needs every shard's own word, not only a matrix that counts as passed", () => {
-  const workflow = read(".github/workflows/perf.yml");
-  const outputs = [
-    ...workflow.matchAll(/^      (shard-\d+): \$\{\{ steps\.passed\.outputs\.(.+) \}\}$/gm),
-  ];
-  // The verdict's is the last script in the file.
-  const script = workflow.slice(workflow.lastIndexOf("run: |") + "run: |".length);
-  const names: string[] = SHARDS.map((_: unknown, i: number) => `shard-${i + 1}`);
-  assert.deepEqual(
-    outputs.map(([, name, from]) => [name, from]),
-    names.map((name) => [name, name]),
-  );
-  const passes = (
-    shards: string[],
-    { results = "success success success", server = "passed" } = {},
-  ) =>
-    spawnSync("bash", ["-e", "-c", script], {
-      env: {
-        ...process.env,
-        RESULTS: results,
-        SERVER: server,
-        SHARDS: JSON.stringify(Object.fromEntries(shards.map((name) => [name, "passed"]))),
-      },
-    }).status === 0;
-  assert.ok(passes(names));
-  for (const missing of names)
-    assert.ok(!passes(names.filter((name) => name !== missing)), missing);
-  assert.ok(!passes(names, { server: "" }));
-  assert.ok(!passes(names, { results: "success failure success" }));
-});
+void test(
+  "the verdict needs every shard's own word, not only a matrix that counts as passed",
+  { skip: process.platform === "win32" },
+  () => {
+    const workflow = read(".github/workflows/perf.yml");
+    const outputs = [
+      ...workflow.matchAll(/^      (shard-\d+): \$\{\{ steps\.passed\.outputs\.(.+) \}\}$/gm),
+    ];
+    // The verdict's is the last script in the file.
+    const script = workflow.slice(workflow.lastIndexOf("run: |") + "run: |".length);
+    const names: string[] = SHARDS.map((_: unknown, i: number) => `shard-${i + 1}`);
+    assert.deepEqual(
+      outputs.map(([, name, from]) => [name, from]),
+      names.map((name) => [name, name]),
+    );
+    const passes = (
+      shards: string[],
+      { results = "success success success", server = "passed" } = {},
+    ) =>
+      spawnSync("bash", ["-e", "-c", script], {
+        env: {
+          ...process.env,
+          RESULTS: results,
+          SERVER: server,
+          SHARDS: JSON.stringify(Object.fromEntries(shards.map((name) => [name, "passed"]))),
+        },
+      }).status === 0;
+    assert.ok(passes(names));
+    for (const missing of names)
+      assert.ok(!passes(names.filter((name) => name !== missing)), missing);
+    assert.ok(!passes(names, { server: "" }));
+    assert.ok(!passes(names, { results: "success failure success" }));
+  },
+);

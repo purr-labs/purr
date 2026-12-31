@@ -39,6 +39,8 @@ const MAIN = "main";
 const COMPARE_FILES_MAX = 300;
 /** GitHub Actions, among the apps that write check runs. */
 const ACTIONS_APP_ID = 15368;
+/** A workflow run is one attempt and at most 50 re-runs. */
+const ATTEMPTS_MAX = 51;
 /** Pull requests asked about in one query. */
 const QUERY_PULLS = 20;
 
@@ -163,7 +165,7 @@ export interface Evidence {
   labelled: boolean;
   /** Whether all of this could be read from GitHub. */
   read: boolean;
-  /** Whether what it would add to main can move a measurement. */
+  /** Whether its own diff, or what it would add to main, can move a measurement. */
   measured: boolean;
 }
 
@@ -180,7 +182,7 @@ export const statusFor = (evidence: Evidence): Status => {
     return { state: "failure", description: "Over the performance budgets" };
   }
   if (!read) {
-    return { state: "pending", description: "Could not be read from GitHub; tried again hourly" };
+    return { state: "pending", description: "Could not be read from GitHub; will be tried again" };
   }
   if (!measured) {
     return { state: "success", description: "Changes nothing a perf scenario measures" };
@@ -202,8 +204,10 @@ interface Facts {
   own: Evidence["own"];
   /** The status it has now. */
   status: Status | null;
-  /** Paths its own diff changes, at most 100; null when it has a newer head commit by now. */
-  paths: string[] | null;
+  /** Paths its own diff changes, at most 100. */
+  paths: string[];
+  /** Whether it is still open with this head commit, a moment after it was listed. */
+  current: boolean;
 }
 
 const nodesOf = (connection: unknown): Record<string, unknown>[] => {
@@ -234,7 +238,7 @@ const suites = (before: string | null): string => `
     pageInfo { hasPreviousPage startCursor }
     nodes {
       workflowRun { file { path } }
-      checkRuns(last: 20, filterBy: { checkType: ALL, checkName: "${VERDICT_JOB}", conclusions: [SUCCESS, FAILURE] }) {
+      checkRuns(first: ${ATTEMPTS_MAX}, filterBy: { checkType: ALL, checkName: "${VERDICT_JOB}", conclusions: [SUCCESS, FAILURE] }) {
         nodes { conclusion completedAt }
       }
     }
@@ -288,7 +292,7 @@ const readFacts = async (gh: Gh, repo: string, pulls: readonly Pull[]): Promise<
     pulls
       .map(
         ({ number, sha }) => `
-  pull${number}: pullRequest(number: ${number}) { headRefOid files(first: 100) { nodes { path } } }
+  pull${number}: pullRequest(number: ${number}) { state headRefOid files(first: 100) { nodes { path } } }
   commit${number}: object(oid: "${sha}") { ... on Commit { status { context(name: "${STATUS}") { state description } } ${suites(null)} } }`,
       )
       .join(""),
@@ -301,8 +305,8 @@ const readFacts = async (gh: Gh, repo: string, pulls: readonly Pull[]): Promise<
       return {
         own: await newestVerdict(gh, repo, sha, commit),
         status: statusOf(commit),
-        paths:
-          pull.headRefOid === sha ? nodesOf(pull.files).map((file) => String(file.path)) : null,
+        paths: nodesOf(pull.files).map((file) => String(file.path)),
+        current: pull.state === "OPEN" && pull.headRefOid === sha,
       };
     }),
   );
@@ -355,6 +359,17 @@ const contains = async (gh: Gh, repo: string, sha: string, part: string): Promis
   return isRecord(compare) && compare.status === "ahead";
 };
 
+/** The status alone, for when the query fails: an unchanged one is not to be written again. */
+const readStatus = async (gh: Gh, repo: string, sha: string): Promise<Status | null> => {
+  const combined = await getJson(gh, `repos/${repo}/commits/${sha}/status?per_page=100`);
+  const found = (isRecord(combined) && Array.isArray(combined.statuses) ? combined.statuses : [])
+    .filter(isRecord)
+    .find((status) => status.context === STATUS);
+  return found === undefined
+    ? null
+    : statusOf({ status: { context: { ...found, state: String(found.state).toUpperCase() } } });
+};
+
 const post = (gh: Gh, repo: string, sha: string, status: Status): Promise<string> =>
   gh([
     "api",
@@ -385,12 +400,15 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
   const wanted = new Map<string, { status: Status; now: Status | null }>();
   for (const pull of open) {
     const known = facts.get(pull.number);
+    // Pushed to or closed since it was listed: its event brings another update.
+    if (known?.current === false) continue;
     const layers = above(pull, open);
     const own = known?.own ?? null;
     let coveredBy: number | null = null;
     if (own !== "success") {
       for (const layer of layers) {
-        if (facts.get(layer.number)?.own !== "success") continue;
+        const passed = facts.get(layer.number);
+        if (passed?.own !== "success" || !passed.current) continue;
         try {
           if (!(await contains(gh, repo, layer.sha, pull.sha))) continue;
         } catch (error) {
@@ -403,11 +421,12 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
     }
     let read = known !== undefined;
     let measured = true;
-    // Asked only when it decides, and when its own diff does not already tell.
+    // Asked only when it decides. A layer that changes something measured is
+    // measured without asking, even if it only undoes what is below it.
     if (
       own === null &&
       coveredBy === null &&
-      known?.paths?.every((path) => path === "package.json" || !isMeasured(path))
+      known?.paths.every((path) => path === "package.json" || !isMeasured(path))
     ) {
       try {
         measured = await changesMeasured(gh, repo, pull.sha);
@@ -426,19 +445,27 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
     });
     // A status is the commit's: of two pull requests with one head, the one that passed counts.
     if (wanted.get(pull.sha)?.status.state !== "success") {
-      wanted.set(pull.sha, { status, now: known?.status ?? null });
+      let now = known?.status ?? null;
+      if (known === undefined) {
+        try {
+          now = await readStatus(gh, repo, pull.sha);
+        } catch (error) {
+          failed(`reading the status of #${pull.number}`, error);
+        }
+      }
+      wanted.set(pull.sha, { status, now });
     }
   }
 
   // Passes to take back go first: until then the pull request could be merged.
+  const takesBack = ({ status, now }: { status: Status; now: Status | null }): boolean =>
+    now?.state === "success" && status.state !== "success";
   const writes = [...wanted]
     .filter(
       ([, { status, now }]) =>
         now?.state !== status.state || now.description !== status.description,
     )
-    .toSorted(
-      ([, a], [, b]) => Number(a.status.state === "success") - Number(b.status.state === "success"),
-    );
+    .toSorted(([, a], [, b]) => Number(takesBack(b)) - Number(takesBack(a)));
   for (const [sha, { status }] of writes) {
     console.log(`${sha.slice(0, 9)} ${status.state}: ${status.description}`);
     try {

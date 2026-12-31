@@ -24,6 +24,11 @@ interface FakePull {
   labels: string[];
 }
 
+interface Attempt {
+  conclusion: string;
+  completedAt: string;
+}
+
 /** A changed file of the diff against main. */
 type File = string | { filename: string; patch?: string; previous_filename?: string };
 
@@ -34,9 +39,17 @@ type File = string | { filename: string; patch?: string; previous_filename?: str
 const github = (stack: string[], history: Record<string, string[]> = {}) => {
   const pulls = new Map<number, FakePull>();
   let members: number[] = [];
-  const runs = new Map<string, { conclusion: string; completedAt: string; path: string }[]>();
+  const runs = new Map<
+    string,
+    { conclusion: string; completedAt: string; path: string; older?: Attempt[] }[]
+  >();
   const files = new Map<string, File[]>();
   const statuses = new Map<string, { context: string; state: string; description: string }>();
+  const ownFiles = new Map<number, string[]>();
+  const concealed = new Set<number>();
+  let reversed = false;
+  let commits: string[] = [];
+  let afterListing: (() => void) | null = null;
   let clock = 0;
   let posts: string[] = [];
   let requests = 0;
@@ -70,10 +83,13 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     const start = Math.max(0, end - Number(/checkSuites\(last: (\d+)/.exec(text)![1]));
     return {
       pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
-      nodes: all.slice(start, end).map(({ path, conclusion, completedAt }) => ({
+      nodes: all.slice(start, end).map(({ path, conclusion, completedAt, older = [] }) => ({
         workflowRun: { file: { path } },
+        // Newest first, as GitHub lists the attempts of one run.
         checkRuns: {
-          nodes: ["SUCCESS", "FAILURE"].includes(conclusion) ? [{ conclusion, completedAt }] : [],
+          nodes: [{ conclusion, completedAt }, ...older]
+            .filter((run) => ["SUCCESS", "FAILURE"].includes(run.conclusion))
+            .slice(0, Number(/checkRuns\(first: (\d+)/.exec(text)![1])),
         },
       })),
     };
@@ -94,15 +110,27 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     }
     for (const [, alias, number] of text.matchAll(/(pull\d+): pullRequest\(number: (\d+)\)/g)) {
       const { head } = pulls.get(Number(number))!;
-      const nodes = filesOf(head)
-        .slice(0, 100)
-        .map((file) => ({ path: file.filename }));
-      repository[alias!] = { headRefOid: sha(head), files: { nodes } };
+      const own = ownFiles.get(Number(number)) ?? filesOf(head).map((file) => file.filename);
+      const nodes = own.slice(0, 100).map((path) => ({ path }));
+      repository[alias!] = {
+        state: concealed.has(Number(number)) ? "CLOSED" : "OPEN",
+        headRefOid: sha(head),
+        files: { nodes },
+      };
     }
     return { data: { repository } };
   };
   const answer = (route: string): unknown => {
-    if (route.startsWith("pulls?")) return [...pulls.values()].map(rest);
+    if (route.startsWith("pulls?")) {
+      const listed = [...pulls.values()].map(rest);
+      afterListing?.();
+      return reversed ? listed.toReversed() : listed;
+    }
+    const single = /^commits\/([0-9a-f]{40})\/status/.exec(route);
+    if (single) {
+      const status = statuses.get(nameOf(single[1]!));
+      return { statuses: status ? [status] : [] };
+    }
     const compare = /^compare\/(.+)\.\.\.([0-9a-f]{40})$/.exec(route);
     if (compare) {
       const head = nameOf(compare[2]!);
@@ -134,6 +162,14 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
         },
       );
       posts.push(field("state"));
+      commits.push(
+        nameOf(
+          args
+            .find((a) => a.includes("/statuses/"))!
+            .split("/")
+            .at(-1)!,
+        ),
+      );
       return "{}";
     }
     const body = answer(args.at(-1)!.replace(`repos/${REPO}/`, ""));
@@ -155,13 +191,31 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
           path,
         },
       ]),
+    /** Another attempt of the commit's last run. */
+    rerun: (head: string, conclusion: string) => {
+      const last = runs.get(head)!.at(-1)!;
+      last.older = [
+        { conclusion: last.conclusion, completedAt: last.completedAt },
+        ...(last.older ?? []),
+      ];
+      last.conclusion = conclusion.toUpperCase();
+      last.completedAt = new Date(Date.UTC(2026, 11, 31) + 1000 * clock++).toISOString();
+    },
+    /** What happens right after the pull requests were listed, before anything else is read. */
+    afterListing: (happens: () => void) => (afterListing = happens),
+    /** Closes it for whoever asks about it by its number. */
+    conceal: (number: number) => concealed.add(number),
+    reverseListing: () => (reversed = true),
+    /** What a layer changes itself, where that differs from what it would add to main. */
+    ownChanges: (number: number, ...paths: string[]) => ownFiles.set(number, paths),
     /** The verdicts in the other order. */
     reverseVerdicts: (head: string) => runs.set(head, runs.get(head)!.toReversed()),
     breakCalls: (naming: string | null) => (broken = naming),
     /** The states written, and the calls made, since the last time this was asked. */
     traffic: () => {
-      const since = { posts, requests };
+      const since = { posts, commits, requests };
       posts = [];
+      commits = [];
       requests = 0;
       return since;
     },
@@ -363,6 +417,47 @@ void test("a verdict before many runs that decided nothing still counts", async 
   assert.deepEqual(await hub.states(), { 1: "failure" });
 });
 
+void test("the newest of many attempts of one run counts", async () => {
+  for (const [last, state] of [
+    ["failure", "failure"],
+    ["success", "success"],
+  ] as const) {
+    const hub = github(["a"]);
+    hub.verdict("a", "failure");
+    for (let i = 0; i < 49; i++) hub.rerun("a", last === "failure" ? "success" : "failure");
+    hub.rerun("a", last);
+    assert.deepEqual(await hub.states(), { 1: state });
+  }
+});
+
+void test("a top pushed to or closed while the update reads covers nothing", async () => {
+  for (const happens of ["push", "close"] as const) {
+    const hub = threeLayers();
+    hub.verdict("c", "success");
+    hub.afterListing(() => (happens === "push" ? hub.push(3, "c2") : hub.conceal(3)));
+    await hub.states();
+    assert.deepEqual(["a", "b", "c"].map(hub.stateOf), ["pending", "pending", undefined]);
+  }
+});
+
+void test("a layer that changes measured code is measured, even if it only undoes the one below", async () => {
+  const hub = threeLayers();
+  hub.changes("b", "docs/guide.md");
+  hub.ownChanges(2, "web/src/App.tsx");
+  assert.equal((await hub.states())[2], "pending");
+  hub.ownChanges(2, "docs/guide.md");
+  assert.equal((await hub.states())[2], "success");
+});
+
+void test("a pull request that stays unreadable is not written to again and again", async () => {
+  const hub = github(["a"]);
+  hub.breakCalls("pullRequest(number: 1)");
+  await hub.failingUpdate(/reading #1/);
+  assert.deepEqual(hub.traffic().posts, ["pending"]);
+  await hub.failingUpdate(/reading #1/);
+  assert.deepEqual(hub.traffic().posts, []);
+});
+
 void test("what fails for one pull request does not hold up another's update", async () => {
   for (const call of [`compare/main...${sha("docs")}`, "pullRequest(number: 4)"]) {
     const hub = threeLayers();
@@ -409,8 +504,11 @@ void test("passes are taken back before new ones are given", async () => {
   hub.traffic();
   hub.close(3);
   hub.verdict("d", "success");
+  hub.open(5, "e");
+  hub.reverseListing();
   await hub.states();
-  assert.deepEqual(hub.traffic().posts, ["pending", "pending", "success"]);
+  // #5's first status and #4's pass wait for the two taken back.
+  assert.deepEqual(hub.traffic().commits.slice(0, 2).toSorted(), ["a", "b"]);
 });
 
 void test("an update of many pull requests takes few of the 1,000 calls an hour", async () => {
