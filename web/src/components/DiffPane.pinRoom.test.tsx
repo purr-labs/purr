@@ -667,6 +667,21 @@ describe("the line being read, and the room above it", () => {
     expect(topOf("RIGHT:19")).toBe(20);
   });
 
+  it("a file that was left at its very top opens at its very top", async () => {
+    show("unified", { files: both, cached: false });
+    gate.open();
+    await settle();
+    scrollTo(100);
+    scrollTo(0);
+    open("src/b.ts");
+    await settle();
+    open("src/a.ts");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+    expect(root().scrollTop).toBe(0);
+    fireEvent.scroll(root());
+    expect(root().scrollTop).toBe(0);
+  });
+
   it("is where it was in a file that had room and has none now", () => {
     show("unified", { files: both });
     read();

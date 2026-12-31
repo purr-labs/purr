@@ -10991,7 +10991,8 @@ const DiffViewport = ({
    */
   const resumePlace = (): void => {
     const place = rooms.capacity > 0 ? rememberedPlace(scrollSlot) : undefined;
-    if (place) reader.resume(place);
+    // Left at its very top, it is there again, with the room that is first in it.
+    if (place && container.current?.scrollTop) reader.resume(place);
   };
 
   const [scrollKey, setScrollKey] = useState(contentKey);
