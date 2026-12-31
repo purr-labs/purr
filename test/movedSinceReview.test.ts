@@ -178,6 +178,41 @@ void test("1. Exact same-file move of a fully reviewed PR-added function (server
   assert.equal(comparison.targetLines.length, 5);
 });
 
+void test("1b. The changed lines of a target are those All changes shows with whitespace hidden", async (t) => {
+  isolateMoveCache(t);
+  const repo = initRepo(t, "repo-1b-");
+  const moveService = new MoveService();
+  t.after(() => moveService.terminate());
+  const filler =
+    Array.from({ length: 25 }, (_, i) => `export const val_${i + 1} = ${i + 1};`).join("\n") + "\n";
+  const func = `export function calculateMetrics(): number {
+  const a = 1;
+  const b = 2;
+  return a + b;
+}
+`;
+  // In the base the function is at the end, indented. The PR moves it up, and then back.
+  const { oid: baseOid } = commitFiles(
+    repo,
+    { "a.ts": `${filler}\n${func.replaceAll(/^/gm, "    ").trimEnd()}\n` },
+    "base",
+  );
+  const { oid: c1Oid } = commitFiles(repo, { "a.ts": `${func}\n${filler}` }, "c1");
+  const { oid: c2Oid } = commitFiles(repo, { "a.ts": `${filler}\n${func}` }, "c2");
+  const mark = makeMark("a.ts", c1Oid, "absent", blobAt(repo, c1Oid, "a.ts"), [1, 5]);
+  const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
+  await movedSinceReview(session, moveService);
+  await moveService.historicalIdle();
+
+  const read = async (mode: "shown" | "hidden") => {
+    const [move] = (await movedSinceReview(session, moveService, mode)).moves;
+    return { changed: move?.changed, anchorLine: move?.anchorLine };
+  };
+  assert.deepEqual(await read("shown"), { changed: [[27, 31]], anchorLine: 27 });
+  assert.deepEqual(await read("hidden"), { changed: [], anchorLine: null });
+  assert.deepEqual(await read("shown"), { changed: [[27, 31]], anchorLine: 27 });
+});
+
 void test("1a. An All changes diff git failed to give is read again, not kept", async (t) => {
   isolateMoveCache(t);
   const repo = initRepo(t, "repo-1a-");

@@ -42,7 +42,7 @@ import {
   invalidateMarks,
   mergeBoxKey,
   mergeOperationsKey,
-  movedSinceReviewQuery,
+  rereadMovedSinceReview,
   movesQuery,
   openRangeScopes,
   prKey,
@@ -267,14 +267,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
   if (isHeadScope) {
     const targetPr = pr;
     s.pendingMoveActions.set(`since:${prId}:${snapshotId}`, () => {
-      if (
-        queryClient.getQueryData(movedSinceReviewQuery(targetPr, snapshotId).queryKey) !== undefined
-      ) {
-        void queryClient.invalidateQueries({
-          queryKey: movedSinceReviewQuery(targetPr, snapshotId).queryKey,
-          exact: true,
-        });
-      }
+      rereadMovedSinceReview(targetPr, snapshotId);
     });
   }
 
@@ -880,12 +873,7 @@ export const handleEventsOpen = (reconnect = true): void => {
       exact: true,
     });
     void rereadWalkthroughs(queryClient, pr);
-    if (queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined) {
-      void queryClient.invalidateQueries({
-        queryKey: movedSinceReviewQuery(pr, snapshotId).queryKey,
-        exact: true,
-      });
-    }
+    rereadMovedSinceReview(pr, snapshotId);
   }
 };
 

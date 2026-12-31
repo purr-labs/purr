@@ -1017,8 +1017,12 @@ export const moveComparisonPrefix = (ref: PrLocated | string, snapshotId?: strin
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare"] as const);
 
-export const movedSinceReviewKey = (ref: PrLocated | string, snapshotId: string) =>
-  ["pr", typeof ref === "string" ? ref : prKey(ref), "moves-since-review", snapshotId] as const;
+export const movedSinceReviewKey = (
+  ref: PrLocated | string,
+  snapshotId: string,
+  ws: WhitespaceMode = "shown",
+) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "moves-since-review", snapshotId, ws] as const;
 export const movedSinceReviewPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? ([

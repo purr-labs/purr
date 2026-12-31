@@ -5641,8 +5641,8 @@ export interface MovedSinceReview {
   /** New place, in head. */
   target: { path: string; startLine: number; endLine: number };
   /**
-   * The target's lines All changes shows as changed (RIGHT), as intervals, and the All-changes
-   * revisions they were read at. Empty when All changes shows none of them.
+   * The target's lines All changes shows as changed (RIGHT) in the whitespace setting asked for,
+   * as intervals, and the All-changes revisions they were read at. Empty when All changes shows none of them.
    */
   changed: [number, number][];
   allChanges: { base: string; head: string };

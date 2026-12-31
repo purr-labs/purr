@@ -1715,6 +1715,17 @@ describe("what is still open since the last review", () => {
       );
     });
 
+    it("can be opened as it is now, under its new name, when its lines are back", async () => {
+      const back = { side: "RIGHT" as const, start: 7, end: 7 };
+      const { groups, ...rest } = RENAMED;
+      await show([{ ...rest, groups: [{ ...groups[0]!, rows: [back] }] }]);
+      fireEvent.click(within(page()).getByRole("button", { name: "Open the file as it is now" }));
+      await walkSettled();
+      expect(useUi.getState().panels.panels).toContainEqual(
+        expect.objectContaining({ kind: "blob", path: "src/b.ts" }),
+      );
+    });
+
     it("does not let the end say that everything is reviewed when the file is gone", async () => {
       const gone = entry(
         [

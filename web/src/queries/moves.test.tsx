@@ -15,6 +15,7 @@ import {
 import { sessionQuery } from "./session.ts";
 import {
   invalidateMovedSinceReview,
+  rereadMovedSinceReview,
   moveComparisonQuery,
   movedSinceReviewComparisonQuery,
   movedSinceReviewQuery,
@@ -138,6 +139,28 @@ describe("moves family query definitions and scope comparison", () => {
     expect(def.meta.route).toBe("GET moves/since-review");
     expect(def.meta.snapshotId).toBe("snap-1");
     expect(def.queryKey).toEqual(movedSinceReviewKey(fixtureRef, "snap-1"));
+  });
+
+  it("reads moves since the review in the reader's whitespace setting, each kept by itself", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        urls.push(input);
+        return new Response(JSON.stringify({ moves: [] }), { status: 200 });
+      }),
+    );
+    const shown = movedSinceReviewQuery(fixtureRef, "snap-1");
+    const hidden = movedSinceReviewQuery(fixtureRef, "snap-1", "hidden");
+    await queryClient.fetchQuery(shown);
+    await queryClient.fetchQuery(hidden);
+    expect(urls.map((url) => new URL(url, "http://x").searchParams.get("ws"))).toEqual([
+      null,
+      "hide",
+    ]);
+    rereadMovedSinceReview(fixtureRef, "snap-1");
+    for (const { queryKey } of [shown, hidden])
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
   });
 
   it("movedSinceReviewComparisonQuery defines an on-demand query with required snapshotId", () => {

@@ -1,4 +1,6 @@
 import { fileFilter } from "./lib/files.ts";
+import { removedInView } from "./lib/stillOpen.ts";
+import { moveDiffFile } from "./test/moveFixtures.tsx";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -19,6 +21,7 @@ import type {
   ReviewPayload,
   SessionPayload,
   DiffHunk,
+  DiffLine,
   MarkBatchResponse,
   MarksPayload,
   SearchResult,
@@ -41,6 +44,7 @@ import {
   bulkSetReviewed,
   batchSetMarks,
   markChangedSinceReviewed,
+  markOldPlaceReviewed,
   markRenameReviewed,
   bumpReviewWriteGenForTests,
   openChangedSince,
@@ -10520,7 +10524,10 @@ describe("marks actions", () => {
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
 
-      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+        left: "aaaa11",
+        right: "head-sha",
+      });
 
       const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
       const body = call?.[1]?.body;
@@ -10563,16 +10570,21 @@ describe("marks actions", () => {
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
 
+      // A push was read while the lines were still on screen.
+      seedSession(queryClient, fixtureRef, { ...session, head: "newer-head" });
       queryClient.setQueryData(
         diffKey(fixtureRef, "unbound", SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
         {
           files: [],
           whitespaceOnly: false,
-          revs: { left: "replayed-base-T", right: "head-sha" },
+          revs: { left: "newer-base", right: "newer-head" },
         },
       );
 
-      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+        left: "replayed-base-T",
+        right: "head-sha",
+      });
 
       const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
       const body = call?.[1]?.body;
@@ -10589,11 +10601,75 @@ describe("marks actions", () => {
       });
     });
 
+    it("marks of an old place only the lines that moved, at the head they were compared with", async () => {
+      const spy = fakeFetchSpy({});
+      vi.stubGlobal("fetch", spy);
+      const gone = [2, 3, 4, 20, 21];
+      // Another base than the one reviewed: the view numbers the lines ten further.
+      const group = {
+        since: SINCE,
+        path: "src/widget.ts",
+        viewPath: "src/widget.ts",
+        rows: [
+          { side: "LEFT" as const, start: 2, end: 4 },
+          { side: "LEFT" as const, start: 20, end: 21 },
+        ],
+        viewRows: [
+          { side: "LEFT" as const, start: 12, end: 14 },
+          { side: "LEFT" as const, start: 30, end: 31 },
+        ],
+      };
+      const lines: DiffLine[] = [
+        ...gone.map((line) => ({
+          type: "del" as const,
+          oldNumber: line + 10,
+          newNumber: null,
+          text: "x",
+        })),
+        { type: "add", oldNumber: null, newNumber: 12, text: "beside them" },
+      ];
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
+        {
+          files: [
+            {
+              ...moveDiffFile,
+              path: "src/widget.ts",
+              oldPath: "src/widget.ts",
+              hunks: [{ header: "@@", oldStart: 12, newStart: 12, lines }],
+            },
+          ],
+          whitespaceOnly: false,
+          revs: { left: "replayed-base-T", right: "newer-head" },
+        },
+      );
+
+      const rows = removedInView(group, { startLine: 20, endLine: 24 });
+      expect(rows).not.toBeNull();
+      await markOldPlaceReviewed(group, rows!, "compared-head");
+
+      const body = spy.mock.calls.find(([url]) => url.includes("/marks/batch"))?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toMatchObject({
+        scope: SINCE,
+        expectedBase: "replayed-base-T",
+        expectedHead: "compared-head",
+        changes: [{ path: "src/widget.ts", side: "LEFT", start: 30, end: 31, on: true }],
+        linesMode: "shown",
+      });
+      // One of its lines is not in the view: which of the others is which cannot be told.
+      expect(
+        removedInView({ ...group, viewRows: [group.viewRows[1]!] }, { startLine: 20, endLine: 24 }),
+      ).toBeNull();
+    });
+
     it("a failed Mark reviewed toasts and leaves no marks standing for a scope nothing had loaded", async () => {
       vi.stubGlobal("fetch", fakeFetchSpy({}));
 
       await expect(
-        markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk),
+        markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+          left: "aaaa11",
+          right: "head-sha",
+        }),
       ).resolves.toBeUndefined();
 
       expect(useUi.getState().toast?.message).toBe("Mark failed: request failed");

@@ -229,8 +229,12 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
       });
     },
 
-    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> =>
-      movedSinceReview(session, moveService),
+    "GET moves/since-review": ({ session }, url): Promise<MovedSinceReviewPayload> =>
+      movedSinceReview(
+        session,
+        moveService,
+        isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
+      ),
 
     "GET moves/since-review/compare": async ({ session }, url): Promise<MoveComparisonResponse> => {
       const id = url.searchParams.get("id");

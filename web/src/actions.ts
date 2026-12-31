@@ -3150,15 +3150,49 @@ export const markOpenLines = async (group: SinceGroup, hunk?: DiffHunk): Promise
     hunk === undefined ? (file?.hunks ?? []) : [hunk],
     group.viewRows,
   );
+  await writeOpenLines(group.since, changes, diff.revs);
+};
+
+/**
+ * Marks `rows`, lines of `group` that are gone from their old place, reviewed: those alone, for they
+ * are what a comparison with the new place at `head` shows.
+ */
+export const markOldPlaceReviewed = async (
+  group: SinceGroup,
+  rows: SinceGroup["viewRows"],
+  head: string,
+): Promise<void> => {
+  const { pr } = useUi.getState();
+  const session = pr === null ? undefined : getSessionFor(pr);
+  const { since, viewPath } = group;
+  if (pr === null || session === undefined || viewPath === null) return;
+  const query = diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath);
+  let diff: DiffResponse;
+  try {
+    diff = await queryClient.fetchQuery({ ...query, staleTime: Infinity });
+  } catch (error) {
+    failureToast("Mark failed", error);
+    return;
+  }
+  const file = fileOfGroup(diff, group);
+  const changes = openChanges(file?.path ?? file?.oldPath ?? viewPath, file?.hunks ?? [], rows);
+  await writeOpenLines(since, changes, { left: diff.revs.left, right: head });
+};
+
+const writeOpenLines = async (
+  scope: string,
+  changes: MarkChange[],
+  revs: DiffResponse["revs"],
+): Promise<void> => {
   if (changes.length === 0) {
     toast("Couldn't find these lines any more");
     return;
   }
   try {
     await batchSetMarks(changes, {
-      scope: group.since,
-      expectedBase: diff.revs.left,
-      expectedHead: diff.revs.right,
+      scope,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
       // The lines of a group are shown whole, whatever the setting is (`diffSnippetQuery`).
       linesMode: "shown",
       accepted: ({ transactionId }, showUndo) => {
@@ -5620,36 +5654,25 @@ export const goToSameEdit = async (
 };
 
 /**
- * Marks changed-since-review snippet hunks reviewed (spec §5.8), in one write: the hunk
- * toggle of the since view, written from wherever the panel is. `since` is the
- * group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
+ * Marks the changed lines of a changed-since-review snippet reviewed (spec §5.8), in one write
+ * from wherever the panel is: `lines` are those it shows, drawn from the diff at `revs`. `since` is
+ * the group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
  */
 export const markChangedSinceReviewed = async (
   since: string,
   path: string,
-  hunks: DiffHunk | readonly DiffHunk[],
-  diff?: Pick<DiffResponse, "revs"> | null,
+  lines: readonly DiffLine[],
+  revs: DiffResponse["revs"],
 ): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
-  const parsed = parseScope(since);
-  if (parsed?.kind !== "since") return;
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
-  if (!session) return;
-  const changes = [hunks]
-    .flat()
-    .flatMap(({ lines }) => reviewWrite(path, lines, { intent: true }).changes);
+  const { changes } = reviewWrite(path, lines, { intent: true });
   if (changes.length === 0) return;
-  const snapshotId = session.snapshotId ?? "unbound";
-  const diffData =
-    diff ?? queryClient.getQueryData(diffSnippetQuery(pr, snapshotId, since, path).queryKey);
-  const expectedBase = diffData ? diffData.revs.left : parsed.oid;
-  const expectedHead = diffData ? diffData.revs.right : session.head;
   try {
     const res = await batchSetMarks(changes, {
       scope: since,
-      expectedBase,
-      expectedHead,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
       // The snippet has them whole, whatever the setting is (`diffSnippetQuery`).
       linesMode: "shown",
     });

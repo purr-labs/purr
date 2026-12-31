@@ -246,6 +246,28 @@ export const openChanges = (
   return changes;
 };
 
+/** The lines of `rows` on the old side, each by its number. */
+const removedLines = (rows: Rows): number[] =>
+  rows.flatMap(({ side, start, end }) =>
+    side === "LEFT" ? Array.from({ length: end - start + 1 }, (_, i) => start + i) : [],
+  );
+
+/**
+ * The lines of `group` that were removed from `startLine` to `endLine` of the reviewed file, as its
+ * view numbers them. Null where the view has none of them, or not all that the group lists: then
+ * nothing says which is which.
+ */
+export const removedInView = (
+  { rows, viewRows }: Pick<SinceGroup, "rows" | "viewRows">,
+  { startLine, endLine }: { startLine: number; endLine: number },
+): Rows | null => {
+  const reviewed = removedLines(rows);
+  const inView = removedLines(viewRows);
+  if (reviewed.length !== inView.length) return null;
+  const its = inView.filter((_, i) => reviewed[i]! >= startLine && reviewed[i]! <= endLine);
+  return its.length === 0 ? null : its.map((line) => ({ side: "LEFT", start: line, end: line }));
+};
+
 /** What the next mark in a file with something open covers, and nothing beyond it. */
 export type OpenNext =
   /** All of it, by a check of the file. `withFile`: also what another stop has of the file. */
