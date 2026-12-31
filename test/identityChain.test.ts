@@ -1,9 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { renameSync } from "node:fs";
+import { join } from "node:path";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
-import { ancestorsAmong, firstParentDeltas, setGitLauncherForTests } from "../src/git.ts";
+import {
+  ancestorsAmong,
+  firstParentDeltas,
+  GitError,
+  RepoMissingError,
+  setGitLauncherForTests,
+} from "../src/git.ts";
 import { buildIncarnations, sessionIncarnations } from "../src/incarnations.ts";
 import type { ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -388,5 +396,43 @@ void test("11. ancestorsAmong answers as git merge-base --is-ancestor does", asy
   assert.deepEqual(expected(root, [A, top])[top], [A]);
 
   assert.deepEqual(await ancestorsAmong([], root), new Map());
-  await assert.rejects(ancestorsAmong([A, "f".repeat(40)], root));
+
+  // What git traces is no failure, whatever the answer.
+  const traced = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = "1";
+  try {
+    assert.deepEqual(await answered(root, [A, B, X, U, both]), expected(root, [A, B, X, U, both]));
+  } finally {
+    if (traced === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = traced;
+  }
+});
+
+void test("12. ancestorsAmong throws when git cannot tell, and the history is built again", async (t) => {
+  const root = initRepo(t, "purr-ic-12-");
+  const O = commitTree(root, { o: "o\n" }, "O");
+  const A = commitTree(root, { x: "x\n" }, "A adds x");
+  const between = commitTree(root, { y: "y\n" }, "between");
+  const B = commitTree(root, { z: "z\n" }, "B");
+  git(root, "checkout", "-q", "--detach", O);
+  const base = commitTree(root, { base: "base\n" }, "the base went another way");
+  git(root, "checkout", "-q", "--detach", O);
+  const P = commitTree(root, { mine: "mine\n" }, "P");
+  git(root, "merge", "-q", "--no-edit", A);
+  const M1 = git(root, "rev-parse", "HEAD");
+  git(root, "merge", "-q", "--no-edit", B);
+  const M2 = git(root, "rev-parse", "HEAD");
+
+  await assert.rejects(ancestorsAmong([A, "f".repeat(40)], root), GitError);
+  await assert.rejects(ancestorsAmong([A, B], join(root, "gone")), RepoMissingError);
+
+  // Both ends are there and a commit between them is not: git says so, names both as tips, and
+  // still exits 0.
+  const object = join(root, ".git", "objects", between.slice(0, 2), between.slice(2));
+  const session = sessionFor(root, [base, P, M1, M2], emptyState());
+  renameSync(object, `${object}.away`);
+  await assert.rejects(ancestorsAmong([A, B], root), GitError);
+  await assert.rejects(sessionIncarnations(session), GitError);
+  renameSync(`${object}.away`, object);
+  assert.equal((await sessionIncarnations(session)).at(B, "x"), `ext:${A}:x`);
 });
