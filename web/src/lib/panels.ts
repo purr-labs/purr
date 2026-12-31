@@ -592,8 +592,26 @@ export const SECTION_HEAD_ATTRIBUTE = "data-section-head";
 const heightOf = (el: Element | null | undefined): number =>
   el?.getBoundingClientRect().height ?? 0;
 
+/**
+ * The index of the first of `elements` that ends below `y`, or their count. For elements that follow
+ * each other down the page and aren't sticky themselves: a binary search, as each is a layout read.
+ */
+export const firstEndingBelow = (elements: ArrayLike<Element>, y: number): number => {
+  let low = 0;
+  let high = elements.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (elements[middle]!.getBoundingClientRect().bottom > y) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+};
+
 /** The section's own head and the Rendered/Raw toolbar over the rows of `scopeEl`, in px. */
-const fileHeadsHeight = (scopeEl: ParentNode, containerRect: DOMRect): number => {
+export const fileHeadsHeight = (
+  scopeEl: ParentNode,
+  containerRect: Pick<DOMRect, "top">,
+): number => {
   const first = scopeEl.firstElementChild;
   const head = first?.hasAttribute(SECTION_HEAD_ATTRIBUTE) ? heightOf(first) : 0;
   const toolbar = scopeEl.querySelector<HTMLElement>("[data-rendered-raw-toolbar]");
@@ -699,20 +717,7 @@ export const captureContextAnchors = (
     // linear walk stopped at the first VISIBLE section, which meant a rect read
     // for every section above the viewport — i.e. almost all of them once you
     // are deep in a folder document, on every scroll event.
-    let low = 0;
-    let high = sections.length - 1;
-    let firstVisible = sections.length;
-    while (low <= high) {
-      const mid = (low + high) >> 1;
-      const candidate = sections[mid];
-      if (!candidate) break;
-      if (candidate.getBoundingClientRect().bottom > containerRect.top) {
-        firstVisible = mid;
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
+    const firstVisible = firstEndingBelow(sections, containerRect.top);
     const section = sections[firstVisible];
     if (section) {
       const sRect = section.getBoundingClientRect();

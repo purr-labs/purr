@@ -6763,6 +6763,8 @@ export const RowChunk = ({
   columns,
   estimate,
   ranges,
+  rowCount,
+  roomPx,
   id,
   layout,
   initiallyMounted,
@@ -6775,6 +6777,9 @@ export const RowChunk = ({
   /** The placeholder's height before the chunk has ever rendered (see `chunkEstimate`). */
   estimate: number;
   ranges: PlacedChunkRanges;
+  /** Its code rows and the room above them, which `pinGeometry.ts` can't count in a placeholder. */
+  rowCount?: number;
+  roomPx?: number;
   /** This chunk's identity in the height registry: its scope, file and line span (`lib/blockHeights.ts`). */
   id: string;
   /** The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`); the width is the pane's own. */
@@ -6955,6 +6960,8 @@ export const RowChunk = ({
       ref={ref}
       className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
       {...chunkAttributes(ranges)}
+      data-chunk-rows={rowCount}
+      data-chunk-room={roomPx || undefined}
     >
       {head}
       {mounted || mustMount ? (
@@ -7121,6 +7128,8 @@ const UnifiedRows = memo(function UnifiedRows({
                 room?.heights[chunk.hunkIndex],
               )}
               ranges={chunk.ranges}
+              rowCount={chunk.rows.length}
+              roomPx={chunk.head ? room?.heights[chunk.hunkIndex] : undefined}
               id={chunkId(heightScope, path, chunk.key)}
               layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
@@ -7693,6 +7702,8 @@ const SplitRows = memo(function SplitRows({
                 room?.heights[chunk.hunkIndex],
               )}
               ranges={chunk.ranges}
+              rowCount={chunk.rows.length}
+              roomPx={chunk.head ? room?.heights[chunk.hunkIndex] : undefined}
               id={chunkId(heightScope, path, chunk.key)}
               layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
