@@ -1,21 +1,26 @@
-import { prApiPath } from "@purr/api-types";
+import { DEFINITIONS_BLOCK_LINES, prApiPath } from "@purr/api-types";
 import { useCallback, useMemo } from "react";
 import {
+  hashKey,
   useQuery,
   useQueryClient,
   type DefaultError,
+  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { DefinitionPayload, PrLocated } from "@purr/api-types";
+import type { DefinitionPayload, DefinitionsPayload, PrLocated } from "@purr/api-types";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { holdAnswer } from "./hold.ts";
+import { fetchHeld, holdAnswer } from "./hold.ts";
 import {
   definitionDisabledKey,
   definitionKey,
+  definitionsKey,
   repoDefinitionKey,
+  repoDefinitionsKey,
   repoParentParam,
   type DefinitionParams,
+  type DefinitionsParams,
 } from "./keys.ts";
 import { scopedRepoApi } from "./repoRead.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
@@ -28,37 +33,52 @@ export type DefinitionQueryKey =
   | ReturnType<typeof repoDefinitionKey>
   | ReturnType<typeof definitionDisabledKey>;
 
-const definitionSearchParams = (p: DefinitionParams): URLSearchParams =>
-  new URLSearchParams({
+/** The side of a file both routes read, and `at`, where in it. */
+const fileParams = (
+  p: Pick<DefinitionParams, "commit" | "side" | "path">,
+  at: Record<string, number>,
+): URLSearchParams => {
+  const params = new URLSearchParams({
     rev: p.commit,
     side: p.side ?? "RIGHT",
     path: p.path,
-    line: String(p.line),
-    column: String(p.column),
   });
-
-const fetchDefinition = (
-  ref: PrLocated,
-  snapshotId: string,
-  p: DefinitionParams,
-  signal?: AbortSignal,
-): Promise<DefinitionPayload> => {
-  const params = definitionSearchParams(p);
-  if (p.scope && p.scope !== "head") {
-    params.set("scope", p.scope);
-  }
-  return snapshotApi<DefinitionPayload>(
-    ref,
-    `${prApiPath(ref)}/definition?${params.toString()}`,
-    snapshotId,
-    { signal },
-  );
+  for (const [name, value] of Object.entries(at)) params.set(name, String(value));
+  return params;
 };
+
+const prParams = (p: DefinitionParams | DefinitionsParams, at: Record<string, number>): string => {
+  const params = fileParams(p, at);
+  if (p.scope && p.scope !== "head") params.set("scope", p.scope);
+  return params.toString();
+};
+
+const repoParams = (
+  p: DefinitionParams | DefinitionsParams,
+  at: Record<string, number>,
+): string => {
+  const params = fileParams(p, at);
+  if (p.diffOid) params.set("diffOid", p.diffOid);
+  const parent = repoParentParam(p.parent);
+  if (parent) params.set("parent", parent);
+  return params.toString();
+};
+
+const positionOf = ({ line, column }: DefinitionParams): Record<string, number> => ({
+  line,
+  column,
+});
+
+const linesOf = ({ from }: DefinitionsParams): Record<string, number> => ({
+  from,
+  to: from + DEFINITIONS_BLOCK_LINES - 1,
+});
 
 export const definitionQuery = (
   ref: PrLocated,
   snapshotId: string,
   p: DefinitionParams,
+  initialData?: () => DefinitionPayload | undefined,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
@@ -66,10 +86,17 @@ export const definitionQuery = (
     route: "GET definition",
     snapshotId,
     queryKey: definitionKey(ref, snapshotId, p),
+    ...(initialData ? { initialData } : {}),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
-    queryFn: ({ signal }) => fetchDefinition(ref, snapshotId, p, signal),
+    queryFn: ({ signal }) =>
+      snapshotApi<DefinitionPayload>(
+        ref,
+        `${prApiPath(ref)}/definition?${prParams(p, positionOf(p))}`,
+        snapshotId,
+        { signal },
+      ),
   });
 
 /**
@@ -81,23 +108,68 @@ export const repoDefinitionQuery = (
   scope: ReadScope,
   repoPath: string,
   p: DefinitionParams,
+  initialData?: () => DefinitionPayload | undefined,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
     account: "local",
     queryKey: repoDefinitionKey(scope, repoPath, p),
+    ...(initialData ? { initialData } : {}),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
-    queryFn: ({ signal }) => {
-      const params = definitionSearchParams(p);
-      if (p.diffOid) params.set("diffOid", p.diffOid);
-      const parent = repoParentParam(p.parent);
-      if (parent) params.set("parent", parent);
-      return scopedRepoApi<DefinitionPayload>(scope, repoPath, `/definition?${params.toString()}`, {
-        signal,
-      });
-    },
+    queryFn: ({ signal }) =>
+      scopedRepoApi<DefinitionPayload>(
+        scope,
+        repoPath,
+        `/definition?${repoParams(p, positionOf(p))}`,
+        { signal },
+      ),
+  });
+
+/** The definitions of the functions used in a block of a file's lines; a click's query starts from them. */
+export const definitionsQuery = (
+  ref: PrLocated,
+  snapshotId: string,
+  p: DefinitionsParams,
+): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof definitionsKey>> =>
+  defineQuery<DefinitionsPayload, ReturnType<typeof definitionsKey>>({
+    class: "snapshot",
+    account: "local",
+    route: "GET definitions",
+    snapshotId,
+    queryKey: definitionsKey(ref, snapshotId, p),
+    retry: false,
+    // Stale only once invalidated.
+    refetchOnMount: true,
+    queryFn: ({ signal }) =>
+      snapshotApi<DefinitionsPayload>(
+        ref,
+        `${prApiPath(ref)}/definitions?${prParams(p, linesOf(p))}`,
+        snapshotId,
+        { signal },
+      ),
+  });
+
+/** `definitionsQuery` outside a PR session. */
+export const repoDefinitionsQuery = (
+  scope: ReadScope,
+  repoPath: string,
+  p: DefinitionsParams,
+): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof repoDefinitionsKey>> =>
+  defineQuery<DefinitionsPayload, ReturnType<typeof repoDefinitionsKey>>({
+    class: "snapshot",
+    account: "local",
+    queryKey: repoDefinitionsKey(scope, repoPath, p),
+    retry: false,
+    refetchOnMount: true,
+    queryFn: ({ signal }) =>
+      scopedRepoApi<DefinitionsPayload>(
+        scope,
+        repoPath,
+        `/definitions?${repoParams(p, linesOf(p))}`,
+        { signal },
+      ),
   });
 
 export const definitionDisabledQuery = (): QueryDef<
@@ -116,10 +188,14 @@ export const definitionDisabledQuery = (): QueryDef<
 
 type DefinitionQueryDef = QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey>;
 
-/** Which query answers a lookup where the caller is: the PR's route, or a repository's. */
+type DefinitionRoute =
+  | { kind: "pr"; pr: PrLocated; snapshotId: string }
+  | { kind: "repo"; scope: ReadScope; repoPath: string };
+
+/** Who answers for a file where the caller is: the PR's route, or a repository's. */
 const useDefinitionRoute = (
   overrideSnapshotId?: string,
-): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
+): ((fileRepoPath: string | undefined) => DefinitionRoute | null) => {
   const scope = useCodeReadScope();
   const pr = useRoutedPr();
   const activeCommit = useUi((state) => state.activeCommit);
@@ -129,20 +205,96 @@ const useDefinitionRoute = (
   const snapshotId = overrideSnapshotId ?? snapshotIdFromHook;
 
   return useCallback(
-    (p) => {
-      if (p.path.length === 0 || p.line < 1 || p.column < 0) return null;
+    (fileRepoPath) => {
       // The PR route answers for the PR's own repository while a PR is shown; a
       // commit tab, or a file of another repository, asks the repository route.
-      const prRoute =
+      if (
         activeCommit === null &&
         pr !== null &&
         snapshotId !== undefined &&
-        (!p.repoPath || isPrRepo(pr, p.repoPath));
-      if (prRoute) return definitionQuery(pr, snapshotId, p);
-      const repoPath = p.repoPath || activeCommit?.repoPath || "";
-      return repoPath ? repoDefinitionQuery(scope, repoPath, p) : null;
+        (!fileRepoPath || isPrRepo(pr, fileRepoPath))
+      ) {
+        return { kind: "pr", pr, snapshotId };
+      }
+      const repoPath = fileRepoPath || activeCommit?.repoPath || "";
+      return repoPath ? { kind: "repo", scope, repoPath } : null;
     },
     [activeCommit, pr, snapshotId, scope],
+  );
+};
+
+/** The first line of the block `line` is in. */
+export const blockStartOf = (line: number): number => line - ((line - 1) % DEFINITIONS_BLOCK_LINES);
+
+const blockQueryFor = (route: DefinitionRoute, p: DefinitionsParams) =>
+  route.kind === "pr"
+    ? definitionsQuery(route.pr, route.snapshotId, p)
+    : repoDefinitionsQuery(route.scope, route.repoPath, p);
+
+/** What a block already fetched says of a position in it. */
+const answerInBlock = (
+  client: QueryClient,
+  route: DefinitionRoute,
+  { line, column, ...file }: DefinitionParams,
+): DefinitionPayload | undefined => {
+  const { queryKey } = blockQueryFor(route, { ...file, from: blockStartOf(line) });
+  const state = client.getQueryState<DefinitionsPayload>(queryKey);
+  if (!state?.data || state.isInvalidated) return undefined;
+  return state.data.answers.find(({ at }) => at.some(([l, c]) => l === line && c === column))
+    ?.definition;
+};
+
+/** Which query answers a lookup where the caller is, starting from its block's answer if there is one. */
+const useDefinitionQueryFor = (
+  overrideSnapshotId?: string,
+): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
+  const queryClient = useQueryClient();
+  const routeOf = useDefinitionRoute(overrideSnapshotId);
+  return useCallback(
+    (p) => {
+      if (p.path.length === 0 || p.line < 1 || p.column < 0) return null;
+      const route = routeOf(p.repoPath);
+      if (route === null) return null;
+      const known = () => answerInBlock(queryClient, route, p);
+      return route.kind === "pr"
+        ? definitionQuery(route.pr, route.snapshotId, p, known)
+        : repoDefinitionQuery(route.scope, route.repoPath, p, known);
+    },
+    [queryClient, routeOf],
+  );
+};
+
+export interface DefinitionsBlock {
+  /** Names the block: the same lines of the same file, wherever they are shown. */
+  id: string;
+  /** Whether its answers are in the cache. One refused is not, but `fetch` asks for it no more. */
+  done: () => boolean;
+  /** Settles with the request, or once `signal` aborts: it is then cancelled unless wanted elsewhere. */
+  fetch: (signal: AbortSignal) => Promise<void>;
+}
+
+/** Fetches the definitions of a block of lines, which `useDefinition` starts from, before any is shown. */
+export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlock | null) => {
+  const queryClient = useQueryClient();
+  const routeOf = useDefinitionRoute();
+  return useCallback(
+    (p) => {
+      const route = routeOf(p.repoPath);
+      if (route === null) return null;
+      const { queryKey } = blockQueryFor(route, p);
+      return {
+        id: hashKey(queryKey),
+        done: () => {
+          const state = queryClient.getQueryState(queryKey);
+          return state?.data !== undefined && !state.isInvalidated;
+        },
+        fetch: (signal) =>
+          route.kind === "pr"
+            ? fetchHeld(queryClient, definitionsQuery(route.pr, route.snapshotId, p), signal)
+            : fetchHeld(queryClient, repoDefinitionsQuery(route.scope, route.repoPath, p), signal),
+      };
+    },
+    [queryClient, routeOf],
   );
 };
 
@@ -150,7 +302,7 @@ export const useDefinition = (
   p: DefinitionParams | null,
   options?: { snapshotId?: string },
 ): UseQueryResult<DefinitionPayload> => {
-  const queryFor = useDefinitionRoute(options?.snapshotId);
+  const queryFor = useDefinitionQueryFor(options?.snapshotId);
   const def = useMemo(() => (p && queryFor(p)) ?? definitionDisabledQuery(), [p, queryFor]);
   return useQuery(def);
 };
@@ -164,7 +316,7 @@ export const usePreloadDefinition = (): ((
   onAnswer: (answer: DefinitionPayload) => void,
 ) => (() => void) | null) => {
   const queryClient = useQueryClient();
-  const queryFor = useDefinitionRoute();
+  const queryFor = useDefinitionQueryFor();
   return useCallback(
     (p, onAnswer) => {
       const def = queryFor(p);

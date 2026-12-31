@@ -128,6 +128,7 @@ import {
   recentPrsKey,
   repoBlobKey,
   repoDefinitionKey,
+  repoDefinitionsKey,
   repoParentParam,
   repoSearchKey,
   repoCommitDetailKey,
@@ -143,6 +144,7 @@ import {
   searchKey,
   searchPrefix,
   definitionKey,
+  definitionsKey,
   definitionPrefix,
   sessionKey,
   sessionPrefix,
@@ -712,6 +714,20 @@ describe("Contract 1 hierarchical query key shapes", () => {
         column: 2,
       }),
     ).toEqual(["pr", "L42", "definition", "snap-1", "head", "c1", "RIGHT", "src/a.ts", 5, 2]);
+    expect(
+      definitionsKey(pr, "snap-1", { commit: "c1", scope: "head", path: "src/a.ts", from: 101 }),
+    ).toEqual([
+      "pr",
+      "L42",
+      "definition",
+      "snap-1",
+      "head",
+      "block",
+      "c1",
+      "RIGHT",
+      "src/a.ts",
+      101,
+    ]);
     expect(definitionPrefix(pr)).toEqual(["pr", "L42", "definition"]);
     expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "L42", "definition", "snap-1"]);
     expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
@@ -818,6 +834,29 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "src/a.ts",
       5,
       2,
+      "oid1",
+      "p2",
+    ]);
+    expect(
+      repoDefinitionsKey(GLOBAL_READ_SCOPE, "owner/repo", {
+        commit: "p2",
+        scope: "head",
+        side: "LEFT",
+        path: "src/a.ts",
+        from: 101,
+        diffOid: "oid1",
+        parent: "p2",
+      }),
+    ).toEqual([
+      "repo",
+      "github.com",
+      "owner/repo",
+      "definition",
+      "block",
+      "p2",
+      "LEFT",
+      "src/a.ts",
+      101,
       "oid1",
       "p2",
     ]);
@@ -1606,6 +1645,18 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
+      name: "definitionsKey",
+      key: definitionsKey(pr, "snap-1", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        from: 101,
+      }),
+      expectedArea: "definition",
+      expectedPr: "L42",
+      expectedScope: "head",
+    },
+    {
       name: "definitionKey",
       key: definitionKey(pr, "snap-1", {
         commit: "c1",
@@ -1628,6 +1679,18 @@ describe("matchers table test across all keys.ts exports", () => {
     {
       name: "definitionDisabledKey",
       key: definitionDisabledKey(),
+      expectedArea: "definition",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
+      name: "repoDefinitionsKey",
+      key: repoDefinitionsKey(GLOBAL_READ_SCOPE, "o/r", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        from: 101,
+      }),
       expectedArea: "definition",
       expectedPr: null,
       expectedScope: null,
@@ -2344,6 +2407,12 @@ describe("every accessor output starts with its hierarchy root", () => {
     repoNextCommitKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
     repoCommitDetailKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
     repoCommitDiffKey(GLOBAL_READ_SCOPE, "o/r", "o1", "a", false),
+    repoDefinitionsKey(GLOBAL_READ_SCOPE, "o/r", {
+      commit: "c1",
+      scope: "head",
+      path: "a",
+      from: 1,
+    }),
     repoDefinitionKey(GLOBAL_READ_SCOPE, "o/r", {
       commit: "c1",
       scope: "head",
@@ -2767,6 +2836,16 @@ describe("every decoder round-trips every accessor output", () => {
       expected: { family: "search", prKey: "L42", scope: "head", snapshotId: "snap-1" },
     },
     {
+      name: "definitionsKey",
+      key: definitionsKey(pr, "snap-1", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        from: 101,
+      }),
+      expected: { family: "definition", prKey: "L42", scope: "head", snapshotId: "snap-1" },
+    },
+    {
       name: "definitionKey",
       key: definitionKey(pr, "snap-1", {
         commit: "c1",
@@ -2838,6 +2917,16 @@ describe("every decoder round-trips every accessor output", () => {
       name: "repoCommitDetailKey",
       key: repoCommitDetailKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
       expected: { family: "commitDetail", prKey: null, scope: null, snapshotId: null },
+    },
+    {
+      name: "repoDefinitionsKey",
+      key: repoDefinitionsKey(GLOBAL_READ_SCOPE, "o/r", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        from: 101,
+      }),
+      expected: { family: "definition", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoDefinitionKey",

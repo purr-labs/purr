@@ -6,6 +6,7 @@ import {
   nodeEndLine,
   unwrapSyntaxExpression,
 } from "./identifiers.ts";
+import { identifiersIn } from "@purr/symbols";
 import type { OutlineQueryMatch, OutlineSyntaxNode } from "./extract.ts";
 import {
   grammarForLanguage,
@@ -24,6 +25,7 @@ import {
   type ScopeGrammarTable,
   type ScopePositionNamespace,
   type ScopeRange,
+  type ScopeReference,
   type ScopeResolveResult,
   type ScopeSyntaxNode,
 } from "./scopeTables.ts";
@@ -1418,14 +1420,20 @@ const findDeepestTokenAt = (
   if (!isPointWithinNode(root, row, column)) return null;
   let cur: OutlineSyntaxNode = root;
   while (true) {
-    let next: OutlineSyntaxNode | null = null;
-    for (const child of cur.namedChildren) {
-      if (child && isPointWithinNode(child, row, column)) {
-        next = child;
-        break;
-      }
+    // Children come in order and never overlap, so only the first that ends
+    // past the point can hold it. Found by halves: a file can have thousands
+    // of statements at its top level, and a block of lines asks for each name.
+    const children = cur.namedChildren;
+    let low = 0;
+    let high = children.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const end = children[mid]?.endPosition;
+      if (end && (end.row > row || (end.row === row && end.column > column))) high = mid;
+      else low = mid + 1;
     }
-    if (!next) break;
+    const next = children[low];
+    if (!next || !isPointWithinNode(next, row, column)) break;
     cur = next;
   }
   return cur;
@@ -3194,4 +3202,38 @@ export const resolveAt = (
   }
 
   return unresolvedResult(identifier, chain, position);
+};
+
+/**
+ * How many identifiers `referencesIn` resolves. Lines of code hold a few each;
+ * packed ones could hold tens of thousands, and a job under way holds its worker.
+ */
+export const MAX_REFERENCES_RESOLVED = 1000;
+
+/**
+ * `resolveAt` for the identifiers of lines `from` to `to` (1-based, inclusive)
+ * of `text`, at the column a click on it asks for: the first
+ * `MAX_REFERENCES_RESOLVED` of them. One nothing binds is left out.
+ */
+export const referencesIn = (
+  scopeTree: ScopeTree,
+  text: string,
+  { from, to }: { readonly from: number; readonly to: number },
+  options?: ResolveAtOptions,
+): ScopeReference[] => {
+  const references: ScopeReference[] = [];
+  let left = MAX_REFERENCES_RESOLVED;
+  const lines = text.split(/\r?\n/, to);
+  for (let line = from; line <= lines.length; line++) {
+    const lineText = lines[line - 1]!;
+    if (lineText.length > MAX_HIGHLIGHT_LINE) continue;
+    for (const ident of identifiersIn(lineText)) {
+      if (left-- === 0) return references;
+      const resolved = resolveAt(scopeTree, { line, column: ident.start }, options);
+      if (resolved.binding.kind !== "unresolved") {
+        references.push({ line, column: ident.start, resolved });
+      }
+    }
+  }
+  return references;
 };

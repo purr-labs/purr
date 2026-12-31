@@ -5,10 +5,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { prApiPath, type DefinitionPayload, type DiffFile, type SymbolKind } from "@purr/api-types";
+import {
+  prApiPath,
+  type DefinitionPayload,
+  type DefinitionsPayload,
+  type DiffFile,
+  type SymbolKind,
+} from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { matchSpans, parseSearchQuery } from "@purr/search-query";
-import { findUsesQuery, identifierAt } from "@purr/symbols";
+import { findUsesQuery, identifierAt, identifiersIn } from "@purr/symbols";
 import {
   MAX_DEFINITION_CANDIDATES,
   MAX_DEFINITION_FILES,
@@ -116,6 +122,32 @@ const makeOutline = (
     ...(exports !== undefined ? { exports } : {}),
   };
 };
+
+void test("identifiersIn finds what identifierAt does at every column", () => {
+  for (const line of [
+    "  const x1 = obj.#secret + 12px * $el_1 / 0x1f;",
+    "@Input() a@b; @@count = @name.empty? || save!",
+    "𝒳y = naïve(3_000, 7) + z",
+    "",
+    "42",
+  ]) {
+    const byColumn = new Map(
+      Array.from({ length: line.length }, (_, i) => identifierAt(line, i)).flatMap((ident) =>
+        ident ? [[ident.start, ident] as const] : [],
+      ),
+    );
+    assert.deepEqual([...identifiersIn(line)], [...byColumn.values()], line);
+  }
+});
+
+void test("identifiersIn reads a long number once", (t) => {
+  const line = `${"7".repeat(1900)};`;
+  const reads = t.mock.method(RegExp.prototype, "test");
+  assert.deepEqual([...identifiersIn(line)], []);
+  const count = reads.mock.callCount();
+  reads.mock.restore();
+  assert.ok(count < line.length * 4, `${count} characters tested`);
+});
 
 void test("identifierAt extracts identifiers at UTF-16 column and rejects punctuation or numeric literals", () => {
   const line = "  await this.clock.sleep(backoffDelay(attempt, 10_000, $el_1));";
@@ -696,6 +728,7 @@ const git = (dir: string, ...args: string[]): string =>
 
 void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w, rev/side/scope", async (t) => {
   assert.deepEqual(routeScopeParams("GET definition"), ["query.scope"]);
+  assert.deepEqual(routeScopeParams("GET definitions"), ["query.scope"]);
 
   const root = tmpDir(t, "purr-definition-route-");
   const stateDir = join(root, "state");
@@ -901,6 +934,19 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
     ],
     complete: true,
   } satisfies DefinitionPayload);
+
+  // The same answer comes with its block of lines; `report`, a match by name, does not.
+  const block = await fetch(
+    `${prUrl}/definitions?rev=${headOid}&side=RIGHT&path=src%2Freview%2Fscheduler.ts&from=4&to=5`,
+  );
+  assert.equal(block.status, 200, await block.clone().text());
+  assert.deepEqual(await block.json(), {
+    answers: [{ at: [[4, 16]], definition: payload1 }],
+  } satisfies DefinitionsPayload);
+  for (const lines of ["from=0&to=4", "from=4", "from=5&to=4", "from=1&to=101", "from=1.5&to=9"]) {
+    const refused = await fetch(`${prUrl}/definitions?rev=head&path=a.ts&${lines}`);
+    assert.equal(refused.status, 400, lines);
+  }
 
   // 2. Lookup `report` at line 5, col 6 of src/review/scheduler.ts at headOid:
   // finds both src/telemetry/reporter.ts (in diff) and src/review/job.ts

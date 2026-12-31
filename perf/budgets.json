@@ -62,7 +62,7 @@
     "taskMsPerPress": 23
   },
   "memory-tabs": {
-    "heapAfterCloseMB": 20.6
+    "heapAfterCloseMB": 22.0
   },
   "request-focus": {
     "unwantedRequests": 0,

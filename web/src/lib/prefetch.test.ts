@@ -127,6 +127,74 @@ describe("createPrefetchQueue", () => {
     expect(runBatch).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
+
+  it("a pane that moves on keeps its batch under way, starts no other, and leaves others' alone", async () => {
+    const { queue, batches, item, finishNext } = setup(1);
+    queue.want("left", [item("a"), item("b")]);
+    queue.want("right", [item("c")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.dropWaiting("left");
+    await finishNext();
+    expect(batches).toEqual([["a"], ["c"]]);
+    await finishNext();
+    expect(batches).toEqual([["a"], ["c"]]);
+    queue.want("left", [item("a"), item("b")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches).toEqual([["a"], ["c"], ["b"]]);
+    vi.useRealTimers();
+  });
+
+  it("a batch that fails is not tried again for a pane that has moved on", async () => {
+    vi.useFakeTimers();
+    const attempts: { id: string; fail: () => void }[] = [];
+    const queue = createPrefetchQueue({
+      batchSize: 1,
+      idleMs: 150,
+      runBatch: ([item]) =>
+        new Promise((_, reject) =>
+          attempts.push({ id: item!.id, fail: () => reject(new Error("500")) }),
+        ),
+    });
+    const item = (id: string) => ({ id, done: () => false });
+    queue.want("left", [item("a")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.dropWaiting("left");
+    queue.want("right", [item("b")]);
+    await vi.advanceTimersByTimeAsync(150);
+    attempts[0]!.fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts.map(({ id }) => id)).toEqual(["a", "b"]);
+    vi.useRealTimers();
+  });
+
+  it("aborts a batch once no pane wants any of it, then goes on to what is wanted", async () => {
+    vi.useFakeTimers();
+    const started: { ids: string[]; signal: AbortSignal }[] = [];
+    const queue = createPrefetchQueue({
+      batchSize: 1,
+      idleMs: 150,
+      runBatch: (items, signal) => {
+        started.push({ ids: items.map((item) => item.id), signal });
+        return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      },
+    });
+    const item = (id: string) => ({ id, done: () => false });
+    queue.want("left", [item("a")]);
+    queue.want("right", [item("a")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.want("left", [item("b")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.map(({ ids, signal }) => [ids, signal.aborted])).toEqual([[["a"], false]]);
+    queue.release("right");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.map(({ ids, signal }) => [ids, signal.aborted])).toEqual([
+      [["a"], true],
+      [["b"], false],
+    ]);
+    queue.stop();
+    expect(started[1]?.signal.aborted).toBe(true);
+    vi.useRealTimers();
+  });
 });
 
 describe("prefetchable", () => {

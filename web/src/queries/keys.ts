@@ -69,6 +69,11 @@ export interface DefinitionParams {
   parent?: string;
 }
 
+/** A block of `DEFINITIONS_BLOCK_LINES` lines from line `from`, read as `DefinitionParams` are. */
+export interface DefinitionsParams extends Omit<DefinitionParams, "line" | "column"> {
+  from: number;
+}
+
 export interface RabbitHoleQueryParams {
   commit: string;
   scope: string;
@@ -1578,6 +1583,21 @@ export const definitionKey = (ref: PrLocated | string, snapshotId: string, p: De
     p.column,
   ] as const;
 
+/** The key of a block of lines' definitions: `definitionKey` with "block" and its first line. */
+export const definitionsKey = (ref: PrLocated | string, snapshotId: string, p: DefinitionsParams) =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "definition",
+    snapshotId,
+    canonicalScope(p.scope),
+    "block",
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.from,
+  ] as const;
+
 /** The parent a repository route is asked with: "" for the first parent. */
 export const repoParentParam = (parent: string | undefined): string =>
   parent && parent !== "first" ? parent : "";
@@ -1611,6 +1631,19 @@ export const repoDefinitionKey = (scope: ReadScope, repoPath: string, p: Definit
     p.path,
     p.line,
     p.column,
+    p.diffOid ?? "",
+    repoParentParam(p.parent),
+  ] as const;
+
+export const repoDefinitionsKey = (scope: ReadScope, repoPath: string, p: DefinitionsParams) =>
+  [
+    ...scopedRepoPrefix(scope, repoPath),
+    "definition",
+    "block",
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.from,
     p.diffOid ?? "",
     repoParentParam(p.parent),
   ] as const;

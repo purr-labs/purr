@@ -9,7 +9,13 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
+import type {
+  DefinitionPayload,
+  DefinitionsPayload,
+  DiffResponse,
+  HighlightPayload,
+} from "@purr/api-types";
+import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 
 import {
@@ -18,6 +24,7 @@ import {
   highlightKey,
   marksQueryOptions,
   notesKey,
+  repoDefinitionKey,
   repoHighlightKey,
   reviewKey,
   sessionKey,
@@ -1979,7 +1986,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       lines: ["// b", '<span class="hl-fn">backoffDelay</span>'],
     };
     let asked: { url: string; signal: AbortSignal | null | undefined }[];
-    let answer: (url: string) => Promise<Response>;
+    let answer: (url: string, init?: RequestInit) => Promise<Response>;
     const definitions = () => asked.filter((r) => definitionUrl.test(r.url));
     const columns = () =>
       definitions().map((r) => new URL(r.url, "http://localhost").searchParams.get("column"));
@@ -2131,6 +2138,255 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       fireEvent.keyDown(document, { key: "Meta", metaKey: true });
       await rest(0);
       expect(columns()).toEqual(["0"]);
+    });
+  });
+
+  describe("the definitions of the lines in view are fetched before any click", () => {
+    const blockUrl = /^\/api\/hosts\/github\.com\/repos\/octo\/lib\/definitions\?/;
+    const ROW = 20;
+    let asked: string[];
+    let scrollTop: number;
+    let answer: (url: string, init?: RequestInit) => Promise<Response>;
+    const blocks = () =>
+      asked
+        .filter((url) => blockUrl.test(url))
+        .map((url) => {
+          const params = new URL(url, "http://localhost").searchParams;
+          return `${params.get("side")} ${params.get("from")}-${params.get("to")}`;
+        });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      resetGestureTrackingForTests();
+      resetUi({
+        pr: null,
+        tabs: [],
+        activeCommit: { repoPath: "octo/lib", oid: "c0ffee", path: "src/a.ts", tab: "t1" },
+        booted: true,
+      });
+      asked = [];
+      scrollTop = 0;
+      answer = () =>
+        Promise.resolve(
+          jsonResponse({
+            answers: [{ at: [[2, 0]], definition: backoffCandidate("modified", "src/b.ts") }],
+          } satisfies DefinitionsPayload),
+        );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request, init?: RequestInit) => {
+          asked.push(urlOf(url));
+          return answer(urlOf(url), init);
+        }),
+      );
+      // Rows of 20px in a pane 200px high, laid out as the scroller has them.
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element,
+      ) {
+        const box = (top: number, height: number) => new DOMRect(0, top, 800, height);
+        const rows = [...document.querySelectorAll("tr")];
+        if (this instanceof HTMLTableRowElement) {
+          return box(rows.indexOf(this) * ROW - scrollTop, ROW);
+        }
+        if (this instanceof HTMLTableElement || this instanceof HTMLTableSectionElement) {
+          return box(-scrollTop, rows.length * ROW);
+        }
+        return this.matches("div[data-panel-id]") ? box(0, 200) : box(0, 0);
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      resetGestureTrackingForTests();
+    });
+
+    const settle = (ms = 400) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const show = (count = 400): void => {
+      renderSurface({
+        table: { "data-repo": "octo/lib", "data-commit": "c0ffee", "data-path": "src/a.ts" },
+        rows: Array.from({ length: count }, (_, i) => ({
+          line: i + 1,
+          side: "RIGHT" as const,
+          html: i === 1 ? "backoffDelay()" : "x",
+        })),
+        panelId: "main",
+      });
+    };
+    const scrollTo = (line: number): void => {
+      scrollTop = (line - 1) * ROW;
+      fireEvent.scroll(document.querySelector("div[data-panel-id]")!);
+    };
+
+    it("asks for the block in view once, and a ⌘-click there shows its answer without asking", async () => {
+      show();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      const before = asked.filter((url) => !blockUrl.test(url)).length;
+      expect(before).toBe(0);
+      fireEvent.click(screen.getByText("backoffDelay()"), { metaKey: true });
+      expect(document.querySelector("[data-definition-peek]")?.textContent).toContain("src/b.ts:2");
+      expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
+    });
+
+    it("asks nothing while scrolling, then for where the reader stopped", async () => {
+      show();
+      await settle();
+      for (let line = 20; line <= 200; line += 20) {
+        scrollTo(line);
+        await settle(50);
+      }
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      scrollTo(296);
+      await settle();
+      // Lines 296 to 305 are in two blocks; the ones passed over are asked for by nobody.
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300", "RIGHT 301-400"]);
+      scrollTo(1);
+      await settle();
+      expect(blocks()).toHaveLength(3);
+    });
+
+    it("starts no block of the view a scroll has left, though one under way finishes", async () => {
+      const slow = Promise.withResolvers<Response>();
+      const signals: (AbortSignal | null | undefined)[] = [];
+      answer = (_url, init) => {
+        signals.push(init?.signal);
+        return slow.promise.then((response) => response.clone());
+      };
+      show();
+      scrollTo(96);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      scrollTo(250);
+      await settle(50);
+      expect(signals[0]?.aborted).toBe(false);
+      slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      // The queue is idle again 150ms after the scroll, before the pane is looked at.
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300"]);
+    });
+
+    it("does not watch for rows during a scroll, and does again after it", async () => {
+      const calls: string[] = [];
+      const native = MutationObserver;
+      vi.stubGlobal(
+        "MutationObserver",
+        class extends native {
+          override observe(target: Node, options?: MutationObserverInit): void {
+            if (target instanceof Element && target.matches("[data-panel-id]")) calls.push("watch");
+            super.observe(target, options);
+          }
+          override disconnect(): void {
+            calls.push("stop");
+            super.disconnect();
+          }
+        },
+      );
+      show();
+      await settle();
+      expect(calls).toEqual(["watch"]);
+      for (let line = 20; line <= 100; line += 20) {
+        scrollTo(line);
+        await settle(50);
+      }
+      expect(calls).toEqual(["watch", "stop"]);
+      await settle();
+      expect(calls).toEqual(["watch", "stop", "watch"]);
+    });
+
+    it("has one request under way at a time", async () => {
+      const slow = Promise.withResolvers<Response>();
+      answer = () => slow.promise;
+      show();
+      scrollTo(96);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 101-200"]);
+    });
+
+    it("cancels a block that left the view, and asks for it again when it comes back", async () => {
+      const signals: (AbortSignal | null | undefined)[] = [];
+      answer = (_url, init) => {
+        signals.push(init?.signal);
+        return new Promise(() => {});
+      };
+      show();
+      await settle();
+      scrollTo(250);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300"]);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+      scrollTo(1);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300", "RIGHT 1-100"]);
+      unmountAll();
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
+    });
+
+    it("asks again for a block that failed, but not for one refused", async () => {
+      for (const [status, times] of [
+        [500, 2],
+        [400, 1],
+      ] as const) {
+        queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey.includes("block") });
+        asked = [];
+        answer = () => Promise.resolve(new Response('{"error":"no"}', { status }));
+        show();
+        await settle();
+        scrollTo(2);
+        await settle();
+        expect(blocks()).toHaveLength(times);
+        unmountAll();
+      }
+    });
+
+    it("still knows a block's answers once a click's own copy is gone", async () => {
+      show();
+      await settle();
+      const click = () => fireEvent.click(screen.getByText("backoffDelay()"), { metaKey: true });
+      click();
+      queryClient.removeQueries({
+        predicate: ({ queryKey }) => queryKey.includes("definition") && !queryKey.includes("block"),
+      });
+      unmountAll();
+      show();
+      click();
+      expect(document.querySelector("[data-definition-peek]")?.textContent).toContain("src/b.ts:2");
+      expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
+    });
+
+    it("asks for rows that come into the document later", async () => {
+      show(0);
+      await settle();
+      expect(blocks()).toEqual([]);
+      const body = document.querySelector("tbody")!;
+      const row = document.createElement("tr");
+      row.setAttribute("data-right-key", "RIGHT:7");
+      row.innerHTML = '<td data-code-cell data-side="RIGHT">run()</td>';
+      body.append(row);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+    });
+
+    it("leaves an answer a click already has alone", async () => {
+      const key = repoDefinitionKey(GLOBAL_READ_SCOPE, "octo/lib", {
+        commit: "c0ffee",
+        scope: "head",
+        side: "RIGHT",
+        path: "src/a.ts",
+        line: 2,
+        column: 0,
+        diffOid: "c0ffee",
+      });
+      const clicked = backoffCandidate("none", "src/clicked.ts");
+      queryClient.setQueryData(key, clicked);
+      show();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      expect(queryClient.getQueryData(key)).toBe(clicked);
     });
   });
 

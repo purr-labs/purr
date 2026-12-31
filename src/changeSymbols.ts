@@ -3,10 +3,12 @@
 
 import { changedSymbols, extractChangeBlocks } from "@purr/symbols";
 import {
+  DEFINITIONS_BLOCK_LINES,
   MAX_HIGHLIGHT_BULK_SIDES,
   MAX_HIGHLIGHT_SNIPPETS,
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
   type DefinitionPayload,
+  type DefinitionsPayload,
   type DiffResponse,
   type FileSymbolsPayload,
   type HighlightBulkPayload,
@@ -25,8 +27,10 @@ import type { DisposerScope } from "./cache.ts";
 import type { NeutralHandlers, RequestScopes, RouteChange } from "./changeRoutes.ts";
 import {
   findDefinitions,
+  findDefinitionsInLines,
   type DefinitionLookupDeps,
   type DefinitionRequest,
+  type DefinitionsRequest,
 } from "./definition.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { publishFormattingUpdated } from "./events.ts";
@@ -125,6 +129,9 @@ export interface ChangeSymbolsDeps {
   /** The scope the value-flow cache lives in. */
   readonly scope: DisposerScope;
 }
+
+/** How many definitions' files a block of lines has highlighted ahead of a peek. */
+const MAX_WARMED_FILES = 20;
 
 export const createChangeSymbols = ({
   moves: moveService,
@@ -306,6 +313,24 @@ export const createChangeSymbols = ({
       throw new BadRequest("column must be a non-negative integer");
     }
     return { path, line, column };
+  };
+
+  /** The validated `path` and lines a definitions request names. */
+  const definitionLinesOf = (url: URL): { path: string; from: number; to: number } => {
+    const path = requireRepoPath(url.searchParams.get("path"));
+    const lineOf = (name: string): number => {
+      const line = requirePositiveInteger(Number(url.searchParams.get(name) ?? ""), name);
+      if (line > MAX_LINE_NUMBER) {
+        throw new BadRequest(`${name} must be ${MAX_LINE_NUMBER} or less`);
+      }
+      return line;
+    };
+    const from = lineOf("from");
+    const to = lineOf("to");
+    if (to < from || to - from >= DEFINITIONS_BLOCK_LINES) {
+      throw new BadRequest(`from and to must name 1 to ${DEFINITIONS_BLOCK_LINES} lines`);
+    }
+    return { path, from, to };
   };
 
   const rabbitHoleFlowCache = createRabbitHoleFlowCache(scope);
@@ -595,52 +620,100 @@ export const createChangeSymbols = ({
   };
 
   /**
-   * One definition lookup in `dir`, shared by the PR and repo routes: they
-   * differ only in which revs `change` knows and which diff `scopeDiffFiles`
-   * ranks candidates against (none: every candidate is `prStatus: "none"`).
+   * Where definitions are looked up. The PR and repo routes differ only in
+   * which revs `change` knows and which diff `scopeDiffFiles` ranks candidates
+   * against (none: every candidate is `prStatus: "none"`).
    */
-  const runDefinitionLookup = (
-    dir: string,
-    change: SessionOnHost | undefined,
-    request: DefinitionRequest,
-    scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"],
-  ): Promise<DefinitionPayload> =>
-    findDefinitions(request, {
-      fileText: async (commit, filePath) => {
-        const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.tooLarge || blob.binary) return null;
-        return blob.content;
-      },
-      filesExist: filesExistIn(dir, change),
-      ...(explicitOutlineFor
-        ? { outlineFor: explicitOutlineFor }
-        : { outlineFor: outlineForIn(dir, change), outlinesFor: outlinesForIn(dir, change) }),
-      resolveFor: (commit, filePath, l, c, query) =>
-        highlightSides.resolve(
-          dir,
-          { rev: commit, path: filePath },
-          l,
-          c,
-          knownHighlightRevs(change),
-          query,
-        ),
-      grepFiles: (commit, name, sig) =>
-        diffSearch.grepFilesWithWord(name, {
-          rev: commit,
-          dir,
-          ...(sig ? { signal: sig } : {}),
-        }),
-      ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
-    });
+  interface DefinitionSource {
+    readonly dir: string;
+    readonly change?: SessionOnHost;
+    readonly commit: string;
+    readonly isLeft: boolean;
+    readonly scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"];
+  }
 
-  const definitionRoute = async (
+  const definitionDeps = (
+    { dir, change, scopeDiffFiles }: DefinitionSource,
+    priority: HighlightPriority,
+  ): DefinitionLookupDeps => ({
+    fileText: async (commit, filePath) => {
+      const blob = await git.fileBlobAt(commit, filePath, dir);
+      if (!blob || blob.tooLarge || blob.binary) return null;
+      return blob.content;
+    },
+    filesExist: filesExistIn(dir, change),
+    ...(explicitOutlineFor
+      ? { outlineFor: explicitOutlineFor }
+      : { outlineFor: outlineForIn(dir, change), outlinesFor: outlinesForIn(dir, change) }),
+    resolveFor: (commit, filePath, l, c, query) =>
+      highlightSides.resolve(
+        dir,
+        { rev: commit, path: filePath },
+        l,
+        c,
+        knownHighlightRevs(change),
+        query,
+        priority,
+      ),
+    grepFiles: (commit, name, sig) =>
+      diffSearch.grepFilesWithWord(name, {
+        rev: commit,
+        dir,
+        ...(sig ? { signal: sig } : {}),
+      }),
+    ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
+  });
+
+  const runDefinitionLookup = (
+    source: DefinitionSource,
+    position: Pick<DefinitionRequest, "path" | "line" | "column">,
+    signal?: AbortSignal,
+  ): Promise<DefinitionPayload> =>
+    findDefinitions(
+      {
+        commit: source.commit,
+        ...position,
+        isLeft: source.isLeft,
+        ...(signal ? { signal } : {}),
+      },
+      definitionDeps(source, "foreground"),
+    );
+
+  const runDefinitionsLookup = async (
+    source: DefinitionSource,
+    lines: Pick<DefinitionsRequest, "path" | "from" | "to">,
+    signal?: AbortSignal,
+  ): Promise<DefinitionsPayload> => {
+    const { dir, change, commit, isLeft } = source;
+    const payload = await findDefinitionsInLines(
+      { commit, ...lines, isLeft, ...(signal ? { signal } : {}) },
+      definitionDeps(source, "background"),
+    );
+    // A peek shows its definition's file in colour: have it ready too.
+    const files = new Set(
+      payload.answers.flatMap(({ definition }) => definition.candidates.map(({ path }) => path)),
+    );
+    files.delete(lines.path);
+    if (files.size > 0) {
+      void highlightSides
+        .highlight(
+          dir,
+          [...files].slice(0, MAX_WARMED_FILES).map((path) => ({ rev: commit, path })),
+          "background",
+          knownHighlightRevs(change),
+        )
+        .catch(() => undefined);
+    }
+    return payload;
+  };
+
+  /** The side of the PR a definition request reads: its `rev`, `side` and `scope`. */
+  const definitionSourceOf = async (
     change: SessionOnHost,
     url: URL,
     scopes: RequestScopes,
-    signal?: AbortSignal,
-  ): Promise<DefinitionPayload> => {
+  ): Promise<DefinitionSource> => {
     const { session, host } = change;
-    const position = definitionPositionOf(url);
     const rawRev = url.searchParams.get("rev");
     const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
     const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
@@ -683,21 +756,22 @@ export const createChangeSymbols = ({
       }
     }
 
-    return runDefinitionLookup(
-      session.dir,
-      isHistoricOutsidePr ? undefined : change,
-      { commit: resolvedRev, ...position, isLeft, ...(signal ? { signal } : {}) },
-      isHistoricOutsidePr
-        ? undefined
-        : async () => {
-            const load = await marks.scopeDiffLoad(
-              session,
-              { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
-              "shown",
-            );
-            return load.files;
-          },
-    );
+    if (isHistoricOutsidePr) return { dir: session.dir, commit: resolvedRev, isLeft };
+    return {
+      dir: session.dir,
+      change,
+      commit: resolvedRev,
+      isLeft,
+      scopeDiffFiles: async () => {
+        const load = await marks.scopeDiffLoad(
+          session,
+          { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
+          "shown",
+        );
+        if (marks.scopeDiffFailed(load)) throw new Error("git diff failed");
+        return load.files;
+      },
+    };
   };
 
   /** Seeds the highlight cache with the blob oids a search answered with. */
@@ -837,46 +911,54 @@ export const createChangeSymbols = ({
   };
 
   /**
-   * GET /api/hosts/:host/repos/:owner/:repo/definition: a definition lookup at any
-   * revision of the clone, outside a PR. `diffOid` (with `parent`, as the
-   * commit routes take it) ranks candidates against that commit's diff.
+   * The revision of the clone a repository's definition request reads, outside
+   * a PR. `diffOid` (with `parent`, as the commit routes take it) ranks
+   * candidates against that commit's diff.
    */
+  const repoDefinitionSourceOf = async (dir: string, url: URL): Promise<DefinitionSource> => {
+    const rev = requireString(url.searchParams.get("rev"), "rev");
+    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
+    // A commit, not any object: the lookup greps and reads files there.
+    const commit = await resolveCommit(dir, rev);
+    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
+    const isLeft = side === "LEFT" || (side === undefined && rev.endsWith("^"));
+    const diffOid = url.searchParams.get("diffOid");
+    if (!diffOid) return { dir, commit, isLeft };
+    const diffCommit = await resolveCommit(dir, diffOid);
+    if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
+    // Validated now: a bad parent is the request's 400, not a lookup failure.
+    const { parent } = await review.commitParentFor(
+      dir,
+      diffCommit,
+      url.searchParams.get("parent"),
+    );
+    return {
+      dir,
+      commit,
+      isLeft,
+      scopeDiffFiles: async () =>
+        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files,
+    };
+  };
+
+  /** GET /api/hosts/:host/repos/:owner/:repo/definition */
   const repoDefinitionRoute = async (
     dir: string,
     url: URL,
     signal: AbortSignal,
   ): Promise<DefinitionPayload> => {
     const position = definitionPositionOf(url);
-    const rev = requireString(url.searchParams.get("rev"), "rev");
-    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
-    // A commit, not any object: the lookup greps and reads files there.
-    const commit = await resolveCommit(dir, rev);
-    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
-    const diffOid = url.searchParams.get("diffOid");
-    let scopeDiffFiles: DefinitionLookupDeps["scopeDiffFiles"];
-    if (diffOid) {
-      const diffCommit = await resolveCommit(dir, diffOid);
-      if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
-      // Validated now: a bad parent is the request's 400, not a lookup failure.
-      const { parent } = await review.commitParentFor(
-        dir,
-        diffCommit,
-        url.searchParams.get("parent"),
-      );
-      scopeDiffFiles = async () =>
-        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files;
-    }
-    return runDefinitionLookup(
-      dir,
-      undefined,
-      {
-        commit,
-        ...position,
-        isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
-        signal,
-      },
-      scopeDiffFiles,
-    );
+    return runDefinitionLookup(await repoDefinitionSourceOf(dir, url), position, signal);
+  };
+
+  /** GET /api/hosts/:host/repos/:owner/:repo/definitions */
+  const repoDefinitionsRoute = async (
+    dir: string,
+    url: URL,
+    signal: AbortSignal,
+  ): Promise<DefinitionsPayload> => {
+    const lines = definitionLinesOf(url);
+    return runDefinitionsLookup(await repoDefinitionSourceOf(dir, url), lines, signal);
   };
 
   const repoRabbitHoleRoute = async (
@@ -974,8 +1056,18 @@ export const createChangeSymbols = ({
     },
 
     // Definition candidates for the identifier at (commit, path, line, column) (§4).
-    "GET definition": (entry, url, _body, scopes, opts): Promise<DefinitionPayload> =>
-      definitionRoute(entry, url, scopes, opts?.signal),
+    "GET definition": async (entry, url, _body, scopes, opts): Promise<DefinitionPayload> => {
+      const position = definitionPositionOf(url);
+      const source = await definitionSourceOf(entry, url, scopes);
+      return runDefinitionLookup(source, position, opts?.signal);
+    },
+
+    // The same for the functions used in a block of lines, before any is asked for.
+    "GET definitions": async (entry, url, _body, scopes, opts): Promise<DefinitionsPayload> => {
+      const lines = definitionLinesOf(url);
+      const source = await definitionSourceOf(entry, url, scopes);
+      return runDefinitionsLookup(source, lines, opts?.signal);
+    },
 
     // Down the Rabbit Hole value-flow trace at (commit, path, line, column).
     "GET rabbit-hole": (entry, url, _body, scopes, opts): Promise<RabbitHolePayload> =>
@@ -991,6 +1083,7 @@ export const createChangeSymbols = ({
     highlightSnippetsRoute,
     buildFileSymbolsPayload,
     repoDefinitionRoute,
+    repoDefinitionsRoute,
     repoRabbitHoleRoute,
   };
   return { handlers, repoRead, rememberSessionShapes };

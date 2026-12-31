@@ -1354,6 +1354,11 @@ const changeRouteRequests = (
     check: (body) => assert.ok(body),
   },
   {
+    route: "GET definitions",
+    tail: "/definitions?path=a.ts&from=1&to=100",
+    check: (body) => assert.ok(body),
+  },
+  {
     route: "GET rabbit-hole",
     tail: "/rabbit-hole?path=a.ts&line=1&column=14",
     check: (body) => assert.ok(body),

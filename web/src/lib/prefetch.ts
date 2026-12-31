@@ -33,6 +33,11 @@ export const prefetchable = (
 export interface PrefetchQueue<T extends PrefetchItem> {
   /** `owner`'s wanted items (replacing what it wanted before). */
   want: (owner: string, items: readonly T[]) => void;
+  /**
+   * `owner` is moving on: what it wants is not started until it says again, but
+   * a batch under way may finish.
+   */
+  dropWaiting: (owner: string) => void;
   /** `owner` wants nothing any more (its pane unmounted). */
   release: (owner: string) => void;
   /** A pane scrolled: nothing new starts until scrolling has paused. */
@@ -47,8 +52,11 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
   setTimer = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => setTimeout(fn, ms),
   clearTimer = (handle: ReturnType<typeof setTimeout>): void => clearTimeout(handle),
 }: {
-  /** Fetches a batch of items (in as few requests as it can). */
-  runBatch: (items: T[]) => Promise<unknown>;
+  /**
+   * Fetches a batch of items (in as few requests as it can). `signal` aborts
+   * once nobody wants any of them; the next batch starts when this settles.
+   */
+  runBatch: (items: T[], signal: AbortSignal) => Promise<unknown>;
   batchSize?: number;
   idleMs?: number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -56,7 +64,12 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
 }): PrefetchQueue<T> => {
   const wantedBy = new Map<string, readonly T[]>();
   let wanted: T[] = [];
-  let running = false;
+  // `keptBy`: owners that moved on, which let the batch finish but start no other.
+  let running: {
+    batch: readonly T[];
+    controller: AbortController;
+    keptBy: Set<string>;
+  } | null = null;
   // Started since the last `want`: a batch that failed (or cached nothing) is
   // not retried in a loop, only when its items are wanted again.
   let tried = new Set<string>();
@@ -73,18 +86,22 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
         wanted.push(item);
       }
     }
+    if (running && running.keptBy.size === 0 && !running.batch.some((item) => seen.has(item.id))) {
+      running.controller.abort();
+    }
   };
 
   const pump = (): void => {
     if (!idle || running) return;
     const batch = wanted.filter((item) => !tried.has(item.id) && !item.done()).slice(0, batchSize);
     if (batch.length === 0) return;
-    running = true;
+    const controller = new AbortController();
+    running = { batch, controller, keptBy: new Set() };
     for (const item of batch) tried.add(item.id);
-    void runBatch(batch)
+    void runBatch(batch, controller.signal)
       .catch(() => {})
       .finally(() => {
-        running = false;
+        running = null;
         pump();
       });
   };
@@ -104,20 +121,31 @@ export const createPrefetchQueue = <T extends PrefetchItem>({
       // A pane that joins (it is mounting, which is busy) waits for idle too.
       const joining = !wantedBy.has(owner);
       wantedBy.set(owner, items);
+      running?.keptBy.delete(owner);
       recompute();
       tried = new Set();
       if (joining || (!idle && timer === null)) arm();
       pump();
     },
+    dropWaiting(owner) {
+      const items = wantedBy.get(owner);
+      if (!items) return;
+      const underWay = new Set(running?.batch.map((item) => item.id));
+      if (items.some((item) => underWay.has(item.id))) running?.keptBy.add(owner);
+      wantedBy.set(owner, []);
+      recompute();
+    },
     release(owner) {
       wantedBy.delete(owner);
+      running?.keptBy.delete(owner);
       recompute();
     },
     noteScroll: arm,
     stop() {
       if (timer !== null) clearTimer(timer);
       wantedBy.clear();
-      wanted = [];
+      running?.keptBy.clear();
+      recompute();
     },
   };
 };

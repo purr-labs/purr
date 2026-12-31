@@ -300,6 +300,12 @@
     "local": true
   },
   {
+    "key": "GET definitions",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "GET rabbit-hole",
     "needs": [],
     "github": true,

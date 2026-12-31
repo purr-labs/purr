@@ -513,6 +513,7 @@ export const CHANGE_ROUTES = {
   "POST highlight/snippets": {},
   "GET symbols": {},
   "GET definition": {},
+  "GET definitions": { quiet: true },
   "GET rabbit-hole": {},
   "GET history": {},
   "GET blob": {},
