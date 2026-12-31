@@ -37,6 +37,7 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
 } from "../symbols/flow.ts";
+import { referencesIn } from "../symbols/references.ts";
 import { flowTreeFor } from "../symbols/flowTrees/index.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
@@ -44,7 +45,6 @@ import {
   localsQueryForGrammar,
   proveModuleBinding,
   proveModuleExport,
-  referencesIn,
   resolveAstTokenOnly,
   resolveAt,
   SCOPE_GRAMMAR_TABLES,
@@ -1317,8 +1317,26 @@ export const createEngine = ({
       if (!unit) return null;
       try {
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
+        const resolveOpts = unit.long !== null ? { hasBlankedLines: true } : undefined;
+        if (query?.referencesIn !== undefined) {
+          const { rootNode } = unit.tree;
+          return {
+            identifier: "",
+            chain: [],
+            position: "value",
+            binding: { kind: "unresolved" },
+            references: referencesIn(
+              flowTreeFor(grammarId, rootNode),
+              text,
+              query.referencesIn,
+              (cursor) =>
+                scopeTree
+                  ? resolveAt(scopeTree, cursor, resolveOpts)
+                  : resolveAstTokenOnly(rootNode, cursor),
+            ),
+          };
+        }
         if (scopeTree) {
-          const resolveOpts = unit.long !== null ? { hasBlankedLines: true } : undefined;
           if (query?.exportedName !== undefined) {
             const exportResolution = proveModuleExport(
               scopeTree,
@@ -1352,22 +1370,9 @@ export const createEngine = ({
               moduleBinding,
             };
           }
-          if (query?.referencesIn !== undefined) {
-            return {
-              identifier: "",
-              chain: [],
-              position: "value",
-              binding: { kind: "unresolved" },
-              references: referencesIn(scopeTree, text, query.referencesIn, resolveOpts),
-            };
-          }
           return resolveAt(scopeTree, { line, column }, resolveOpts);
         }
-        if (
-          query?.exportedName !== undefined ||
-          query?.moduleBindingName !== undefined ||
-          query?.referencesIn !== undefined
-        ) {
+        if (query?.exportedName !== undefined || query?.moduleBindingName !== undefined) {
           return null;
         }
         return resolveAstTokenOnly(unit.tree.rootNode, { line, column });

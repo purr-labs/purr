@@ -1783,21 +1783,22 @@ interface CallParts {
   readonly argNodes: OutlineSyntaxNode[];
 }
 
+/** What stands where `callNode` says what it calls. */
+const calleeNodeOf = (callNode: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  callNode.childForFieldName("function") ??
+  callNode.childForFieldName("constructor") ??
+  callNode.childForFieldName("method") ??
+  callNode.childForFieldName("name") ??
+  callNode.childForFieldName("type") ??
+  callNode.namedChildren[0] ??
+  null;
+
 const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
-  let calleeNode =
-    callNode.childForFieldName("function") ??
-    callNode.childForFieldName("constructor") ??
-    callNode.childForFieldName("method") ??
-    callNode.childForFieldName("name") ??
-    callNode.childForFieldName("type") ??
-    null;
+  const calleeNode = calleeNodeOf(callNode);
 
   // Java `method_invocation` has `object` + `name` directly on `callNode`
   const directObject =
     callNode.childForFieldName("object") ?? callNode.childForFieldName("receiver");
-  if (!calleeNode) {
-    calleeNode = callNode.namedChildren[0] ?? null;
-  }
   if (!calleeNode) return null;
 
   let calleeIdentNode: OutlineSyntaxNode = calleeNode;
@@ -1848,6 +1849,70 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
     argsContainer,
     argNodes,
   };
+};
+
+/** Expressions Go and Swift give a type of their own: `Gen[int](1)`, `Box<Int>(1)`. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const TYPED_CALL_NODE_TYPES: ReadonlySet<string> = new Set([
+  "constructor_expression",
+  "type_conversion_expression",
+]);
+
+/** Dotted names that `MEMBER_NODE_TYPES`, which are expressions, leave out. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const DOTTED_NAME_NODE_TYPES: ReadonlySet<string> = new Set([
+  "qualified_name",
+  "qualified_type",
+  "scoped_type_identifier",
+]);
+
+/** A name followed by its type arguments. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const GENERIC_NAME_NODE_TYPES: ReadonlySet<string> = new Set([
+  "generic_function",
+  "generic_name",
+  "generic_type",
+  "template_function",
+  "template_method",
+  "template_type",
+  "user_type",
+]);
+
+const isTypeArguments = (node: OutlineSyntaxNode | null): boolean =>
+  node !== null && /^(?:type_arguments|type_argument_list|template_argument_list)$/.test(node.type);
+
+/** The last name of `callee`, without what qualifies it, its type arguments and its brackets. */
+const lastNameIn = (callee: OutlineSyntaxNode): OutlineSyntaxNode => {
+  let name = callee;
+  while (true) {
+    name = unwrapSyntaxExpression(name) ?? name;
+    let inner: OutlineSyntaxNode | null | undefined = null;
+    if (MEMBER_NODE_TYPES.has(name.type) || DOTTED_NAME_NODE_TYPES.has(name.type)) {
+      inner = getMemberParts(name).propNode;
+    } else if (GENERIC_NAME_NODE_TYPES.has(name.type)) {
+      inner = name.namedChildren.findLast((child) => !isTypeArguments(child));
+    }
+    if (!inner) return name;
+    name = inner;
+  }
+};
+
+/**
+ * The name of what `node` calls, constructs or, for a JSX tag, renders; null
+ * when it does none of these. A lowercase tag is an element of the page.
+ */
+export const calleeNameOf = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  if (CALL_NODE_TYPES.has(node.type)) {
+    const callee = calleeNodeOf(node);
+    return callee ? lastNameIn(callee) : null;
+  }
+  if (TYPED_CALL_NODE_TYPES.has(node.type)) {
+    const type = node.namedChildren[0];
+    return type && GENERIC_NAME_NODE_TYPES.has(type.type) ? lastNameIn(type) : null;
+  }
+  if (node.type !== "jsx_opening_element" && node.type !== "jsx_self_closing_element") return null;
+  const tag = node.childForFieldName("name");
+  return tag && !/^[a-z][^.]*$/.test(tag.text) ? tag : null;
 };
 
 /** Whether the files of a folder share their names, as Go's `package p` says. */

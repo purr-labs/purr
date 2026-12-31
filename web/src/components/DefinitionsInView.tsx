@@ -8,7 +8,12 @@ import { cellLocationOf } from "../lib/cellLocation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { createPrefetchQueue } from "../lib/prefetch.ts";
 import { useUi } from "../store.ts";
-import { blockStartOf, useDefinitionsBlock, type DefinitionsBlock } from "../queries/definition.ts";
+import {
+  blockStartOf,
+  useAwaitedCode,
+  useDefinitionsBlock,
+  type DefinitionsBlock,
+} from "../queries/definition.ts";
 
 /** How long rows may keep arriving before the pane is looked at. */
 const LOOK_DELAY_MS = 100;
@@ -68,6 +73,7 @@ export const DefinitionsInView = ({
 }): ReactNode => {
   const owner = useId();
   const blockFor = useDefinitionsBlock();
+  const awaitedCode = useAwaitedCode();
   const scope = useUi((state) => state.scope);
   // The pane's element can mount after this, or be swapped.
   const [pane, setPane] = useState<HTMLElement | null>(null);
@@ -77,6 +83,9 @@ export const DefinitionsInView = ({
     if (!pane) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopWaiting: (() => void) | undefined;
+    let isWaitingForCode = false;
+    /** When each file in view, at its revision, was first seen there. */
+    let shownSince = new Map<string, number>();
     // Rows come by themselves too: a diff that loads, a file opened in the
     // pane, a chunk mounted. Rows a resize alone reveals wait for the next
     // scroll: the reader's place needs the pane's one resize observer to itself.
@@ -96,20 +105,35 @@ export const DefinitionsInView = ({
         lookSoon();
       });
     };
+    /** Starts nothing more until the code a reader waits for is there: `look` asks again. */
+    const waitForCode = (): void => {
+      isWaitingForCode = true;
+      queue.dropWaiting(owner);
+    };
     const look = (): void => {
       timer = undefined;
       if (isGestureActive()) {
         waitForStill();
         return;
       }
+      if (awaitedCode.isLoading()) {
+        waitForCode();
+        return;
+      }
+      isWaitingForCode = false;
       const blocks = new Map<string, DefinitionsBlock>();
+      const shown = new Map<string, number>();
       for (const cell of cellsInView(pane)) {
         const at = cellLocationOf(cell);
         if (!at) continue;
         const { line, surface: _surface, ...file } = at;
-        const block = blockFor({ ...file, scope, from: blockStartOf(line) });
+        const revision = `${file.commit}\0${file.path}`;
+        const since = shown.get(revision) ?? shownSince.get(revision) ?? performance.now();
+        shown.set(revision, since);
+        const block = blockFor({ ...file, scope, from: blockStartOf(line) }, since);
         if (block) blocks.set(block.id, block);
       }
+      shownSince = shown;
       queue.want(owner, [...blocks.values()]);
     };
     const lookSoon = (): void => {
@@ -122,15 +146,19 @@ export const DefinitionsInView = ({
     };
     pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
     watch();
+    const unwatchCode = awaitedCode.watch(waitForCode, () => {
+      if (isWaitingForCode) lookSoon();
+    });
     lookSoon();
     return () => {
+      unwatchCode();
       clearTimeout(timer);
       stopWaiting?.();
       rows.disconnect();
       pane.removeEventListener("scroll", onScroll, true);
       queue.release(owner);
     };
-  }, [pane, blockFor, scope, owner]);
+  }, [pane, blockFor, awaitedCode, scope, owner]);
 
   return null;
 };

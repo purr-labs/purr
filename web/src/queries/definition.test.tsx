@@ -81,7 +81,7 @@ describe("a read that waited offline is not answered by another server, the only
 
   it("the definitions of a block of lines", async () => {
     const { result } = renderHook(() => useDefinitionsBlock(), { wrapper });
-    const block = result.current({ ...file, from: 1 });
+    const block = result.current({ ...file, from: 1 }, 0);
     const { signal } = new AbortController();
     expect(await askedOnceMoved(() => void block?.fetch(signal))).toEqual([]);
   });

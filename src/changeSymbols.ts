@@ -124,6 +124,12 @@ export interface ChangeSymbolsDeps {
   readonly highlight: HighlightService;
   /** Highlights and parses files at a revision, over `highlight`: one, for the blobs it remembers. */
   readonly highlightSides: ReturnType<typeof createHighlightSides>;
+  /**
+   * The same over workers of its own, for what nobody has asked for yet: a job
+   * under way cannot be put aside, and a large file's would hold up the diff a
+   * reader opens meanwhile. What it parses is found on disk by `highlight`.
+   */
+  readonly aheadSides: ReturnType<typeof createHighlightSides>;
   /** Test hook: the outlines a definition or value-flow lookup reads, in place of the clone's. */
   readonly outlineFor?: DefinitionLookupDeps["outlineFor"];
   /** The scope the value-flow cache lives in. */
@@ -137,6 +143,7 @@ export const createChangeSymbols = ({
   moves: moveService,
   highlight: highlightService,
   highlightSides,
+  aheadSides,
   outlineFor: explicitOutlineFor,
   scope,
 }: ChangeSymbolsDeps) => {
@@ -263,9 +270,13 @@ export const createChangeSymbols = ({
   // `change` (when a PR's) names the revs its session already knows; without one, the
   // repo resolves any rev.
   const outlineForIn =
-    (dir: string, change: SessionOnHost | undefined): DefinitionLookupDeps["outlineFor"] =>
+    (
+      dir: string,
+      change: SessionOnHost | undefined,
+      sides = highlightSides,
+    ): DefinitionLookupDeps["outlineFor"] =>
     async (commit, path, priority = "background") => {
-      const [outline] = await highlightSides.outline(
+      const [outline] = await sides.outline(
         dir,
         [{ rev: commit, path }],
         priority,
@@ -278,9 +289,10 @@ export const createChangeSymbols = ({
     (
       dir: string,
       change: SessionOnHost | undefined,
+      sides = highlightSides,
     ): NonNullable<DefinitionLookupDeps["outlinesFor"]> =>
     (commit, paths, priority) =>
-      highlightSides.outlineEach(
+      sides.outlineEach(
         dir,
         paths.map((path) => ({ rev: commit, path })),
         priority,
@@ -291,9 +303,10 @@ export const createChangeSymbols = ({
     (
       dir: string,
       change: SessionOnHost | undefined,
+      sides = highlightSides,
     ): NonNullable<DefinitionLookupDeps["filesExist"]> =>
     (commit, paths) =>
-      highlightSides.present(
+      sides.present(
         dir,
         paths.map((path) => ({ rev: commit, path })),
         knownHighlightRevs(change),
@@ -316,7 +329,9 @@ export const createChangeSymbols = ({
   };
 
   /** The validated `path` and lines a definitions request names. */
-  const definitionLinesOf = (url: URL): { path: string; from: number; to: number } => {
+  const definitionLinesOf = (
+    url: URL,
+  ): Pick<DefinitionsRequest, "path" | "from" | "to" | "shownFor"> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const lineOf = (name: string): number => {
       const line = requirePositiveInteger(Number(url.searchParams.get(name) ?? ""), name);
@@ -330,7 +345,11 @@ export const createChangeSymbols = ({
     if (to < from || to - from >= DEFINITIONS_BLOCK_LINES) {
       throw new BadRequest(`from and to must name 1 to ${DEFINITIONS_BLOCK_LINES} lines`);
     }
-    return { path, from, to };
+    const shownFor = Number(url.searchParams.get("shownFor") ?? 0);
+    if (!Number.isInteger(shownFor) || shownFor < 0) {
+      throw new BadRequest("shownFor must be a whole number of milliseconds");
+    }
+    return { path, from, to, shownFor };
   };
 
   const rabbitHoleFlowCache = createRabbitHoleFlowCache(scope);
@@ -634,26 +653,29 @@ export const createChangeSymbols = ({
 
   const definitionDeps = (
     { dir, change, scopeDiffFiles }: DefinitionSource,
-    priority: HighlightPriority,
+    sides = highlightSides,
   ): DefinitionLookupDeps => ({
     fileText: async (commit, filePath) => {
       const blob = await git.fileBlobAt(commit, filePath, dir);
       if (!blob || blob.tooLarge || blob.binary) return null;
       return blob.content;
     },
-    filesExist: filesExistIn(dir, change),
+    filesExist: filesExistIn(dir, change, sides),
     ...(explicitOutlineFor
       ? { outlineFor: explicitOutlineFor }
-      : { outlineFor: outlineForIn(dir, change), outlinesFor: outlinesForIn(dir, change) }),
-    resolveFor: (commit, filePath, l, c, query) =>
-      highlightSides.resolve(
+      : {
+          outlineFor: outlineForIn(dir, change, sides),
+          outlinesFor: outlinesForIn(dir, change, sides),
+        }),
+    resolveFor: (commit, filePath, l, c, query, beforeLargeParse) =>
+      sides.resolve(
         dir,
         { rev: commit, path: filePath },
         l,
         c,
         knownHighlightRevs(change),
         query,
-        priority,
+        beforeLargeParse,
       ),
     grepFiles: (commit, name, sig) =>
       diffSearch.grepFilesWithWord(name, {
@@ -676,18 +698,18 @@ export const createChangeSymbols = ({
         isLeft: source.isLeft,
         ...(signal ? { signal } : {}),
       },
-      definitionDeps(source, "foreground"),
+      definitionDeps(source),
     );
 
   const runDefinitionsLookup = async (
     source: DefinitionSource,
-    lines: Pick<DefinitionsRequest, "path" | "from" | "to">,
+    lines: Pick<DefinitionsRequest, "path" | "from" | "to" | "shownFor">,
     signal?: AbortSignal,
   ): Promise<DefinitionsPayload> => {
     const { dir, change, commit, isLeft } = source;
     const payload = await findDefinitionsInLines(
       { commit, ...lines, isLeft, ...(signal ? { signal } : {}) },
-      definitionDeps(source, "background"),
+      definitionDeps(source, aheadSides),
     );
     // A peek shows its definition's file in colour: have it ready too.
     const files = new Set(
@@ -695,7 +717,7 @@ export const createChangeSymbols = ({
     );
     files.delete(lines.path);
     if (files.size > 0) {
-      void highlightSides
+      void aheadSides
         .highlight(
           dir,
           [...files].slice(0, MAX_WARMED_FILES).map((path) => ({ rev: commit, path })),

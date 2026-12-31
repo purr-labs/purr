@@ -290,12 +290,17 @@ const entries: PolicyEntry[] = [
   {
     name: "definitionsQuery",
     route: "GET definitions",
-    def: definitionsQuery(fixtureRef, "snap-1", {
-      commit: "head",
-      scope: "head",
-      path: "src/file.ts",
-      from: 1,
-    }),
+    def: definitionsQuery(
+      fixtureRef,
+      "snap-1",
+      {
+        commit: "head",
+        scope: "head",
+        path: "src/file.ts",
+        from: 1,
+      },
+      0,
+    ),
   },
   {
     name: "definitionDisabledQuery",
@@ -320,13 +325,18 @@ const entries: PolicyEntry[] = [
   {
     name: "repoDefinitionsQuery",
     scoped: (scope) =>
-      repoDefinitionsQuery(scope, "octo/purr", {
-        commit: "oid",
-        scope: "head",
-        path: "src/file.ts",
-        from: 1,
-        diffOid: "oid",
-      }),
+      repoDefinitionsQuery(
+        scope,
+        "octo/purr",
+        {
+          commit: "oid",
+          scope: "head",
+          path: "src/file.ts",
+          from: 1,
+          diffOid: "oid",
+        },
+        0,
+      ),
   },
   {
     name: "rabbitHoleQuery",

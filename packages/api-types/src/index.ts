@@ -4935,7 +4935,7 @@ export interface DefinitionPayload {
 /** How many lines one `GET definitions` answers for. */
 export const DEFINITIONS_BLOCK_LINES = 100;
 
-/** The functions used in a block of lines whose definitions the code proves (`GET definitions`). */
+/** The definitions of the functions used in a block of lines (`GET definitions`). */
 export interface DefinitionsPayload {
   answers: {
     /** The `[line, column]` of each use, as `GET definition` is asked for it. */

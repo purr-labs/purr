@@ -70,11 +70,13 @@ export interface ScopeResolveQuery {
   readonly referencesIn?: { readonly from: number; readonly to: number };
 }
 
-/** An identifier the file's scopes bind, at the position a click on it asks for. */
+/** An identifier the file's scopes bind, or that is called, at the position a click on it asks for. */
 export interface ScopeReference {
   readonly line: number;
   readonly column: number;
   readonly resolved: ScopeResolveResult;
+  /** It names what is called, constructed or rendered. */
+  readonly called?: true;
 }
 
 export interface ScopeResolveResult {

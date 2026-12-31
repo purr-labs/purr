@@ -11,6 +11,8 @@
 //    `proveModuleBinding` (module and import bindings)
 // 6. Fallback -> name-based candidates (`bareName`), labelled `match: "name"`.
 
+import { setImmediate, setTimeout } from "node:timers/promises";
+
 import type {
   DefinitionCandidate,
   DefinitionMatchKind,
@@ -22,16 +24,13 @@ import type {
 import { escapeRegexLiteral, identifierAt } from "@purr/symbols";
 
 import { MAX_HIGHLIGHT_LINE } from "./highlight/policy.ts";
-import {
-  OutlineUnavailableError,
-  TooLargeAheadError,
-  type HighlightPriority,
-} from "./highlightService.ts";
+import { OutlineUnavailableError, type HighlightPriority } from "./highlightService.ts";
 import type { ServerBlobOutline, ServerOutlineSymbol } from "./symbols/extract.ts";
 import type {
   ProvenModuleBinding,
   ScopePositionNamespace,
   ScopeRange,
+  ScopeReference,
   ScopeResolveQuery,
   ScopeResolveResult,
 } from "./symbols/scopes.ts";
@@ -81,6 +80,7 @@ export interface DefinitionLookupDeps {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
+    beforeLargeParse?: () => Promise<void>,
   ) => Promise<ScopeResolveResult | null>;
   /** Whole-tree word prefilter (`git grep -l -w <name>` at `commit`). */
   grepFiles?: (commit: string, name: string, signal?: AbortSignal) => Promise<readonly string[]>;
@@ -1528,52 +1528,123 @@ export interface DefinitionsRequest {
   /** 1-based first and last line. */
   from: number;
   to: number;
+  /** How long, in milliseconds, the file had been in front of the reader when they were asked for. */
+  shownFor?: number;
   isLeft?: boolean;
   signal?: AbortSignal;
 }
 
-/** What `reading` finds, or null when it came upon a file too large to read ahead of a click. */
-const unlessTooLarge = <T>(reading: Promise<T>): Promise<T | null> =>
-  reading.catch((error: unknown) => {
-    if (error instanceof TooLargeAheadError) return null;
-    throw error;
-  });
+/**
+ * How long a large file is in front of the reader before it is parsed ahead of
+ * a click. That takes some 0.4 s a megabyte and cannot be stopped: begun for a
+ * reader who steps on through commits, it would take the machine's time from
+ * their next step, for nothing.
+ */
+const LARGE_FILE_WAIT_MS = 1000;
+
+/** How many names a block of lines searches the repository for: each search reads the whole tree. */
+export const MAX_NAMES_SEARCHED = 40;
+
+/**
+ * The repository searches of one block: one per name, however many lookups ask,
+ * and none past `MAX_NAMES_SEARCHED`. A lookup that needed one that failed or
+ * was not made may lack a definition a click would find.
+ */
+const searchesOfBlock = ({ grepFiles }: DefinitionLookupDeps) => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: one block's searches by name, dropped with the request
+  const found = new Map<string, Promise<readonly string[]>>();
+  const mayAsk = (name: string): boolean => found.has(name) || found.size < MAX_NAMES_SEARCHED;
+  const search: NonNullable<typeof grepFiles> = async (commit, name, signal) => {
+    if (!mayAsk(name)) throw new Error(`no search left for ${name}`);
+    const files = found.get(name) ?? grepFiles!(commit, name, signal);
+    found.set(name, files);
+    return files;
+  };
+  return {
+    mayAsk,
+    /** What one lookup searches with, and whether it got every answer it asked for. */
+    forLookup: () => {
+      let answered = true;
+      return {
+        deps: grepFiles && {
+          grepFiles: ((...asked) =>
+            search(...asked).catch((error: unknown) => {
+              answered = false;
+              throw error;
+            })) satisfies typeof grepFiles,
+        },
+        allAnswered: () => answered,
+      };
+    },
+  };
+};
 
 /**
  * `findDefinitions` for the functions used in a block of lines, ahead of any
- * click and in the background. Only what the file and its imports prove is
- * answered: a match by name searches the whole tree, which is left to the
- * click, as is anything that could not be read right now or that needs a file
- * too large to read ahead.
+ * click and in the background: those the file and its imports prove, then the
+ * calls that only their name can find, up to `MAX_NAMES_SEARCHED` names. What
+ * could not be read right now is left out, for the click to ask again.
  */
 export const findDefinitionsInLines = async (
-  { from, to, ...at }: DefinitionsRequest,
+  { from, to, shownFor = 0, ...at }: DefinitionsRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionsPayload> => {
-  const block = await unlessTooLarge(
-    deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } }),
-  );
-  // Uses that resolve alike have one answer: past the resolver, a proven lookup
-  // reads nothing of the position it is for.
+  at.signal?.throwIfAborted();
+  const untilStayed = (): Promise<void> =>
+    setTimeout(
+      Math.max(0, LARGE_FILE_WAIT_MS - shownFor),
+      undefined,
+      at.signal && { signal: at.signal },
+    );
+  const lines = { referencesIn: { from, to } };
+  const block = await deps.resolveFor(at.commit, at.path, from, 0, lines, untilStayed);
+  // Uses that resolve alike have one answer where the code proves it: past the
+  // resolver, such a lookup reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
 
   const diff = diffReadOnce(deps);
-  const answers: DefinitionsPayload["answers"] = [];
-  for (const uses of alike.values()) {
+  const lookUpUse = async (
+    { line, column, resolved }: ScopeReference,
+    searches?: Pick<DefinitionLookupDeps, "grepFiles">,
+  ) => {
+    // With all it reads in memory, one lookup would follow another with no turn
+    // for the requests a reader waits for.
+    await setImmediate();
     at.signal?.throwIfAborted();
-    const [first] = uses;
-    if (!first) continue;
-    const { line, column, resolved } = first;
-    const definition = await unlessTooLarge(
-      lookUp({ ...at, line, column }, diff.deps, "background", resolved),
-    );
+    return lookUp({ ...at, line, column }, { ...diff.deps, ...searches }, "background", resolved);
+  };
+  const answers: DefinitionsPayload["answers"] = [];
+  const unproven: ScopeReference[] = [];
+  for (const uses of alike.values()) {
+    const definition = await lookUpUse(uses[0]!);
     if (diff.failed()) return { answers: [] };
-    if (!definition || "byName" in definition || definition.transient) continue;
-    if (!definition.candidates.some((candidate) => CALLABLE_KINDS.has(candidate.kind))) continue;
+    const calls = uses.filter((use) => use.called);
+    if ("byName" in definition) {
+      unproven.push(...calls);
+      continue;
+    }
+    if (definition.transient) continue;
+    const callable = definition.candidates.some(({ kind }) => CALLABLE_KINDS.has(kind));
+    if (!callable && calls.length === 0) continue;
     answers.push({ at: uses.map((use) => [use.line, use.column]), definition });
   }
+
+  // What a name finds in its own file depends on the line it is used on.
+  const named = new Map<string, DefinitionsPayload["answers"][number]>();
+  const searches = searchesOfBlock(deps);
+  for (const use of unproven) {
+    if (!searches.mayAsk(use.resolved.identifier)) continue;
+    const search = searches.forLookup();
+    const found = await lookUpUse(use, search.deps);
+    const definition = "byName" in found ? await found.byName() : found;
+    if (definition.transient || !search.allAnswered()) continue;
+    const key = JSON.stringify(definition);
+    const answer = named.get(key) ?? { at: [], definition };
+    answer.at.push([use.line, use.column]);
+    named.set(key, answer);
+  }
   at.signal?.throwIfAborted();
-  return { answers };
+  return { answers: diff.failed() ? [] : [...answers, ...named.values()] };
 };
 
 /**
@@ -1600,11 +1671,22 @@ const lookUp = async (
 
   const sameFileOutline = await deps.outlineFor(req.commit, req.path, priority);
 
+  /** Something this lookup needed could not be read right now: its answer is not to be kept. */
+  let crossTransient = false;
+  const nothingFound = (): DefinitionPayload => ({
+    name: "",
+    candidates: [],
+    complete: !crossTransient,
+    ...(crossTransient ? { transient: true } : {}),
+  });
   const fileTextMemo = new Map<string, Promise<string | null>>();
   const getFileText = (filePath: string): Promise<string | null> => {
     const existing = fileTextMemo.get(filePath);
     if (existing) return existing;
-    const p = deps.fileText(req.commit, filePath).catch(() => null);
+    const p = deps.fileText(req.commit, filePath).catch(() => {
+      crossTransient = true;
+      return null;
+    });
     fileTextMemo.set(filePath, p);
     return p;
   };
@@ -1615,7 +1697,11 @@ const lookUp = async (
     column: number,
     query?: ScopeResolveQuery,
   ): Promise<ScopeResolveResult | null> =>
-    deps.resolveFor(req.commit, filePath, line, column, query);
+    deps.resolveFor(req.commit, filePath, line, column, query).catch((error: unknown) => {
+      if (!(error instanceof OutlineUnavailableError)) throw error;
+      crossTransient = true;
+      return null;
+    });
 
   let resolved = known ?? (await runResolveOnFile(req.path, req.line, req.column));
 
@@ -1626,11 +1712,11 @@ const lookUp = async (
   if (!resolved || !resolved.identifier) {
     const sourceText = await getFileText(req.path);
     if (sourceText === null) {
-      return { name: "", candidates: [], complete: true };
+      return nothingFound();
     }
     const rawLines = sourceText.split(/\r?\n/);
     if (req.line > rawLines.length) {
-      return { name: "", candidates: [], complete: true };
+      return nothingFound();
     }
     const rawLine = rawLines[req.line - 1] ?? "";
     if (resolved === null || rawLine.length > MAX_HIGHLIGHT_LINE) {
@@ -1647,14 +1733,13 @@ const lookUp = async (
   }
 
   if (!resolved || !resolved.identifier) {
-    return { name: "", candidates: [], complete: true };
+    return nothingFound();
   }
 
   const { identifier: name, chain, position, binding } = resolved;
   const diffFiles = deps.scopeDiffFiles ? await deps.scopeDiffFiles() : ([] as readonly DiffFile[]);
   const sameFileDiff = findDiffFileForPath(diffFiles, req.path, isLeft);
 
-  let crossTransient = false;
   const outlineByPath = new Map<string, ServerBlobOutline | null>();
   let crossOutlineCount = 0;
 

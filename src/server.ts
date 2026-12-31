@@ -778,6 +778,10 @@ export const startServerWith = async ({
   const highlightSides = createHighlightSides(highlightService, undefined, {
     scope: serverScope,
   });
+  // One worker of its own for definitions looked up ahead of a click (see `aheadSides`),
+  // even beside a service the caller made: started by the first block of lines asked for.
+  const aheadService = new HighlightService({ scope: serverScope, poolSize: 1 });
+  const aheadSides = createHighlightSides(aheadService, undefined, { scope: serverScope });
   // Move detection's symbol pre-pass reads outlines through the same
   // highlight service, at background priority, with bounded concurrency.
   const outlinesForMoves = createOutlinesForMoves({
@@ -818,6 +822,7 @@ export const startServerWith = async ({
     moves: moveService,
     highlight: highlightService,
     highlightSides,
+    aheadSides,
     artifacts,
     insightFor: dependencyInsightFor,
     outlineFor: explicitOutlineFor,
@@ -1450,6 +1455,7 @@ export const startServerWith = async ({
     if (!launchFailed) storage?.dispose();
     if (!launchFailed || explicitMoveService === undefined) void moveService.terminate();
     if (!launchFailed || explicitHighlightService === undefined) void highlightService.stop();
+    void aheadService.stop();
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

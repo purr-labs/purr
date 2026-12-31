@@ -935,15 +935,31 @@ void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w
     complete: true,
   } satisfies DefinitionPayload);
 
-  // The same answer comes with its block of lines; `report`, a match by name, does not.
+  // The same answers come with their block of lines, `report` by its name.
+  const byName = await fetch(
+    `${prUrl}/definition?rev=${headOid}&side=RIGHT&path=src%2Freview%2Fscheduler.ts&line=5&column=6`,
+  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the route's payload, as the client reads it
+  const reportPayload = (await byName.json()) as DefinitionPayload;
+  assert.equal(reportPayload.candidates.length, 2);
   const block = await fetch(
     `${prUrl}/definitions?rev=${headOid}&side=RIGHT&path=src%2Freview%2Fscheduler.ts&from=4&to=5`,
   );
   assert.equal(block.status, 200, await block.clone().text());
   assert.deepEqual(await block.json(), {
-    answers: [{ at: [[4, 16]], definition: payload1 }],
+    answers: [
+      { at: [[4, 16]], definition: payload1 },
+      { at: [[5, 6]], definition: reportPayload },
+    ],
   } satisfies DefinitionsPayload);
-  for (const lines of ["from=0&to=4", "from=4", "from=5&to=4", "from=1&to=101", "from=1.5&to=9"]) {
+  for (const lines of [
+    "from=0&to=4",
+    "from=4",
+    "from=5&to=4",
+    "from=1&to=101",
+    "from=1.5&to=9",
+    "from=1&to=9&shownFor=-1",
+  ]) {
     const refused = await fetch(`${prUrl}/definitions?rev=head&path=a.ts&${lines}`);
     assert.equal(refused.status, 400, lines);
   }
@@ -1249,6 +1265,16 @@ void test("GET .../definition resolves same-file and cross-file candidates throu
 
   const opened = await fetch(`${prUrl}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
+
+  // What nobody has asked for yet is read by workers of the server's own, whoever
+  // made the service it was given: that one stays free for what a reader opens.
+  const ahead = await fetch(
+    `${prUrl}/definitions?rev=${headOid}&side=RIGHT&path=src%2Fapp.ts&from=1&to=6`,
+  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the route's payload, as the client reads it
+  const { answers } = (await ahead.json()) as DefinitionsPayload;
+  assert.ok(answers.some(({ definition }) => definition.name === "helper"));
+  assert.equal(resolveCalls.length, 0);
 
   // 1. `helper()` usage on line 5 of src/app.ts is a proven same-file `module` binding.
   const res = await fetch(
