@@ -1154,3 +1154,52 @@ void test("openers over several lines and else chains, as the pinned rows get th
   }
   assert.deepEqual(answer, pinnedAnswer("openerBlocks.json"));
 });
+
+// The two sides of a diff whose hunks start inside blocks (web/src/test/nestedDiff.ts). The old
+// side has one block less around the inner ones: a bare `{ }` isn't pinned.
+const nested = (line7: string, line14: string, line21: string): string => `export function sync(
+  items, opts) {
+  const seen = new Set();
+  for (const item of items) {
+    if (!item.ready) continue;
+    count(item);
+    ${line7}
+      item.parts.forEach((part) => {
+        try {
+          send(part);
+          log(part);
+          seen.add(part.id);
+          count(part);
+          ${line14}
+          done(part);
+        } catch (error) {
+          if (opts.retry) {
+            while (tries(part) > 0) {
+              retry(part);
+              wait(part);
+              ${line21}
+              tell(part);
+              stop(part);
+            }
+          }
+        }
+      });
+    }
+  }
+  return seen;
+}
+`;
+
+void test("the two sides of a diff that starts inside blocks", async () => {
+  const answer: Record<string, unknown> = {};
+  for (const [side, text] of Object.entries({
+    LEFT: nested("{", "flush();", "back();"),
+    RIGHT: nested("if (item.parts.length > 0) {", "flush(part);", "back(part);"),
+  })) {
+    answer[side] = {
+      lines: await engine.highlightLines(text, "typescript"),
+      blocks: await blocksOf("typescript", text),
+    };
+  }
+  assert.deepEqual(answer, pinnedAnswer("nestedBlocks.json"));
+});

@@ -163,7 +163,9 @@ const recording = () => {
   const calls: string[] = [];
   const keeper: PlaceKeeper = {
     register: (element, options) =>
-      calls.push(`register ${element.id} ${options.kind} ${options.layout ?? "-"}`),
+      calls.push(
+        `register ${element.id} ${options.kind} ${typeof options.layout === "string" ? options.layout : "-"}`,
+      ),
     unregister: (element) => calls.push(`unregister ${element.id}`),
     owns: () => false,
     scrollPaneBy: () => {},

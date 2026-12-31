@@ -24,6 +24,7 @@ const base: LayoutPrefs = {
   mermaidDiffMode: "rendered",
   imageZoom: "fit",
   blameGutterOpen: false,
+  pinRoom: 0,
   splitRatio: 50,
   width: 800,
 };
@@ -31,6 +32,15 @@ const base: LayoutPrefs = {
 describe("layoutKey", () => {
   it("produces the same key for the same prefs", () => {
     expect(layoutKey(base)).toBe(layoutKey({ ...base }));
+  });
+
+  it("keeps heights with and without room above the hunks apart", () => {
+    const heights = createBlockHeights();
+    heights.set("a", layoutKey(base), 100);
+    expect(heights.get("a", layoutKey({ ...base, pinRoom: 5 }))).toBeUndefined();
+    heights.set("a", layoutKey({ ...base, pinRoom: 5 }), 200);
+    expect(heights.get("a", layoutKey({ ...base, pinRoom: 2 }))).toBeUndefined();
+    expect(heights.get("a", layoutKey(base))).toBe(100);
   });
 
   it("invalidates when the view changes", () => {

@@ -1930,6 +1930,12 @@ table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] 
   cursor: pointer;
 }
 
+/* The rows above a hunk (PinRoom.tsx) lead nowhere yet. */
+table.diff-table tr[data-pin-room] > td[data-pin-line],
+[data-pin-room] button {
+  cursor: default;
+}
+
 [data-pin-row] button:focus-visible {
   outline-offset: -3px;
 }

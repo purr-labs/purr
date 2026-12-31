@@ -42,7 +42,7 @@ const keeperCalls = vi.hoisted(() => ({
   rebase: 0,
   scrolls: [] as string[],
   revealed: [] as Element[],
-  registered: new Map<Element, { kind: string; id?: string; layout?: string }>(),
+  registered: new Map<Element, { kind: string; id?: string; layout?: string | (() => string) }>(),
 }));
 
 // The real keeper, with its pane scrolls counted and its registrations recorded.

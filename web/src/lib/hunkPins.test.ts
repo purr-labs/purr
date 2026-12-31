@@ -547,6 +547,18 @@ describe("against the rule read off every block", () => {
   });
 });
 
+describe("how many openers are above the first row", () => {
+  it.each([null, "LEFT", "RIGHT"] as const)("is known without the paths: %s", (side) => {
+    const cases = Object.values(CASES);
+    for (let seed = 1; seed <= 300; seed++) cases.push(randomCase(seed));
+    for (const of of cases) {
+      const pins = pinsOf(of, side);
+      const { hiddenCount } = pins;
+      expect(hiddenCount).toBe(pins.hidden.length);
+    }
+  });
+});
+
 /** How far down from the hunk's first row the pinned rows cover it. */
 const coveredTo = (offset: number, { rows, push }: PinChoice): number =>
   offset + rows.length * 20 - push;

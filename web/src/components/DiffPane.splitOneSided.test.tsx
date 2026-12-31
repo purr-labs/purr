@@ -334,6 +334,7 @@ describe("DiffPane split view one-sided files", () => {
       mermaidDiffMode: "rendered" as const,
       imageZoom: "fit" as const,
       blameGutterOpen: false,
+      pinRoom: 0 as const,
       splitRatio: 0,
     };
     const oneColumnKey = withWidth(prefsKey({ ...basePrefs, view: "one-column" }), 800);

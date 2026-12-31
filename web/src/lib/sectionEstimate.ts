@@ -97,18 +97,22 @@ export const shapeBodyHeight = (
 
 const diffHeights = new WeakMap<DiffFile, Map<string, number>>();
 
-/** A section body's estimated height from its cached diff's own rows (kept per diff object). */
+/**
+ * A section body's estimated height from its cached diff's own rows (kept per diff object), and
+ * the `roomRows` pinned opening lines above its hunks.
+ */
 export const diffBodyHeight = (
   file: DiffFile,
   view: "unified" | "split",
   chars: WrapChars | null,
+  roomRows = 0,
 ): number => {
   const effective = effectiveView(view, file);
-  const key = `${effective}|${chars ? `${chars.unified},${chars.left},${chars.right}` : "-"}`;
+  const key = `${effective}|${roomRows}|${chars ? `${chars.unified},${chars.left},${chars.right}` : "-"}`;
   let perFile = diffHeights.get(file);
   const cached = perFile?.get(key);
   if (cached !== undefined) return cached;
-  let lines = 0;
+  let lines = roomRows;
   for (const hunk of file.hunks) {
     lines += 1;
     if (effective === "split") {

@@ -25,6 +25,7 @@ import {
   setAutoGroupByTitle,
   setRabbitHolePlacement,
   setShowCiAnnotations,
+  setPinOpeningLines,
   setShowCurrentBlock,
   setShowDependencyInsights,
   setShowDiscoveryHints,
@@ -262,6 +263,7 @@ export const SettingsModal = (): ReactNode => {
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const pinOpeningLines = useUi((state) => state.pinOpeningLines);
   const showCurrentBlock = useUi((state) => state.showCurrentBlock);
   const rabbitHolePlacement = useUi((state) => state.rabbitHolePlacement);
   const showKeybar = useUi((state) => state.showKeybar);
@@ -428,6 +430,26 @@ export const SettingsModal = (): ReactNode => {
           <Text as="div" size="caption" tone="muted">
             Show health, security and end-of-life facts for the dependencies a PR changes, directly
             in the diff.
+          </Text>
+          <Flex>
+            <button
+              type="button"
+              className={checkClasses.toggle}
+              aria-pressed={pinOpeningLines}
+              onClick={() => setPinOpeningLines(!pinOpeningLines)}
+            >
+              <span
+                className={checkClasses.box}
+                data-checked={pinOpeningLines ? "" : undefined}
+                aria-hidden="true"
+              >
+                {pinOpeningLines && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+              </span>
+              Pin opening lines
+            </button>
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            Keep the start of the current block in view while you scroll.
           </Text>
           <Flex>
             <button

@@ -150,6 +150,8 @@ export interface ReaderPlaceOptions {
   scrollSlot: string;
   hasContent: boolean;
   documentKey: string;
+  /** Told the pane's clientHeight, after layout, from its one ResizeObserver. */
+  onHeight?: (px: number) => void;
   /** Fired on every user scroll gesture: wheel, touch, pointer, and the pane scroll keys. */
   onGesture?: () => void;
   /** Fired when a Back/Forward restore finishes. */
@@ -215,6 +217,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
   const onGestureRef = useRef(options.onGesture);
   onGestureRef.current = options.onGesture;
+  const onHeightRef = useRef(options.onHeight);
+  onHeightRef.current = options.onHeight;
   const onRestoredRef = useRef(options.onRestored);
   onRestoredRef.current = options.onRestored;
 
@@ -799,6 +803,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const nextViewport = node.clientHeight;
       const viewport = viewportRef.current;
       viewportRef.current = nextViewport;
+      if (nextViewport !== viewport) onHeightRef.current?.(nextViewport);
       // Before the content, which is then aligned on what this height shows.
       if (viewport !== null && nextViewport !== viewport) {
         // Content shorter than the pane reads as the pane's own height.

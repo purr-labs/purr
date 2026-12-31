@@ -41,6 +41,8 @@ export interface DisplayPrefs {
   readonly mermaidDiffMode: RenderedDiffViewMode;
   /** Zoom mode for image diffs (resizes rendered image blocks). */
   readonly imageZoom: ImageZoomMode;
+  /** Pinned opening lines (the rows above a hunk that starts inside blocks). */
+  readonly pinOpeningLines: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ const SETTLING: {
   svgDiffMode: () => "relayout",
   mermaidDiffMode: () => "relayout",
   imageZoom: () => "relayout",
+  pinOpeningLines: () => "relayout",
 };
 
 const NAMES = [
@@ -82,6 +85,7 @@ const NAMES = [
   "svgDiffMode",
   "mermaidDiffMode",
   "imageZoom",
+  "pinOpeningLines",
 ] as const satisfies readonly (keyof DisplayPrefs)[];
 type Unlisted = Exclude<keyof DisplayPrefs, (typeof NAMES)[number]>;
 
@@ -102,6 +106,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   svgDiffMode: state.svgDiffMode,
   mermaidDiffMode: state.mermaidDiffMode,
   imageZoom: state.imageZoom,
+  pinOpeningLines: state.pinOpeningLines,
 });
 
 /** The current preferences: a new object only when one of them changes. */

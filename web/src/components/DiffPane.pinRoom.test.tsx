@@ -1,0 +1,679 @@
+import type { DiffFile, DiffHunk, Side } from "@purr/api-types";
+import { QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
+import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
+import { pointedAt } from "../lib/scopeLine.ts";
+import { readGlobal, resetUiState } from "../lib/uiState.ts";
+import { blocksKey, diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import {
+  openExclusiveModal,
+  setPinOpeningLines,
+  setShowCurrentBlock,
+  useUi,
+  type UiState,
+} from "../store.ts";
+import {
+  diffAt,
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { NESTED, nestedFile, nestedHunk } from "../test/nestedDiff.ts";
+import { DiffPane } from "./DiffPane.tsx";
+import { SettingsModal } from "./SettingsModal.tsx";
+
+const REVS = { left: "base-sha", right: "head-sha" };
+const BLOBS: Record<Side, string> = { LEFT: "old-blob", RIGHT: "new-blob" };
+
+let requested: string[];
+/** Blocks are answered once this is opened. */
+let gate: { opened: Promise<void>; open: () => void };
+
+const highlightAnswer = (side: Side) => ({
+  blob: BLOBS[side],
+  language: "typescript",
+  lines: NESTED[side].lines,
+});
+const blocksAnswer = (side: Side) => ({
+  blob: BLOBS[side],
+  language: "typescript",
+  blocks: NESTED[side].blocks,
+});
+const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+
+const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+/** What an earlier look at the file leaves in the cache. */
+const cacheSides = (path: string): void => {
+  for (const side of ["LEFT", "RIGHT"] as const) {
+    const rev = side === "LEFT" ? REVS.left : REVS.right;
+    queryClient.setQueryData(
+      highlightKey(fixtureRef, BLOBS[side], rev, path),
+      highlightAnswer(side),
+    );
+    queryClient.setQueryData(blocksKey(fixtureRef, BLOBS[side], rev, path), blocksAnswer(side));
+  }
+};
+
+const show = (
+  view: UiState["view"],
+  {
+    files = [nestedFile("src/a.ts")],
+    dir = null,
+    ui = {},
+    cached = true,
+    missing,
+  }: {
+    files?: DiffFile[];
+    dir?: string | null;
+    ui?: Partial<UiState>;
+    cached?: boolean;
+    /** What the cache lacks nevertheless. */
+    missing?: QueryKey;
+  } = {},
+) => {
+  const path = files[0]!.displayPath!;
+  resetUi({
+    pr: fixtureRef,
+    scope: "head",
+    path,
+    dir,
+    view,
+    hideWhitespace: false,
+    booted: true,
+    panels: { active: "main", panels: [{ id: "main", path, dir }] },
+    ...ui,
+  });
+  queryClient.setQueryData(
+    sessionKey(fixtureRef),
+    makeSession({
+      headFiles: files.map((file) => makeFile(file.displayPath!, { additions: 3, deletions: 3 })),
+    }),
+  );
+  queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  for (const file of files) {
+    for (const [context, hidden] of [
+      [3, false],
+      [12, false],
+      [3, true],
+    ] as const) {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", file.displayPath!, context, hidden),
+        diffAt(queryClient, "head", { files: [file], revs: REVS, whitespaceOnly: false }),
+      );
+    }
+    if (cached) cacheSides(file.displayPath!);
+  }
+  if (missing) queryClient.removeQueries({ queryKey: missing, exact: true });
+  return render(<DiffPane panelId="main" />, { wrapper });
+};
+
+const root = (): HTMLElement => document.querySelector<HTMLElement>("[data-diff-root]")!;
+const chunks = (path = "src/a.ts"): HTMLTableSectionElement[] => [
+  ...document.querySelector<HTMLTableElement>(`table[data-path="${path}"]`)!.tBodies,
+];
+/** Each of a chunk's static rows: the lines it has, with their sides in split view. */
+const roomOf = (chunk: HTMLTableSectionElement): string[] =>
+  [...chunk.querySelectorAll("tr[data-pin-row]")].map((row) =>
+    [...row.querySelectorAll<HTMLElement>('[data-pin-cell="code"][data-pin-line]')]
+      .map(({ dataset }) => `${dataset.pinSide}:${dataset.pinLine}`)
+      .join(" "),
+  );
+const rooms = (path?: string): string[][] => chunks(path).map(roomOf);
+const roomCount = (): number => document.querySelectorAll("tr[data-pin-row]").length;
+const blockRequests = (): string[] => requested.filter((url) => url.includes("/blocks?"));
+/** All that was asked for is in. */
+const settle = async (): Promise<void> => {
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  await act(async () => {});
+};
+
+const R = (...lines: number[]): string[] => lines.map((line) => `RIGHT:${line}`);
+const UNIFIED_ROOMS = [R(1, 4), R(1, 4, 7, 8, 9), R(1, 8, 16, 17, 18)];
+
+beforeEach(() => {
+  requested = [];
+  let open = (): void => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  gate = { opened, open };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requested.push(url);
+      const rev = new URL(url, "http://localhost").searchParams.get("rev") ?? "";
+      const side = rev === REVS.left ? "LEFT" : "RIGHT";
+      // Its answer is the test's to put in the cache.
+      if (url.includes("/diff?")) return new Promise<Response>(() => undefined);
+      if (url.includes("/highlight?")) return json(highlightAnswer(side));
+      if (url.includes("/blocks?")) {
+        await gate.opened;
+        return json(blocksAnswer(side));
+      }
+      return json({});
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  resetGestureTrackingForTests();
+  resetUiState();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the room above a hunk", () => {
+  it("has the openers of a hunk three blocks deep between its header and its first row", () => {
+    show("unified", { files: [nestedFile("src/a.ts", { hunks: [nestedHunk(8, 14)] })] });
+    const [chunk] = chunks();
+    expect(roomOf(chunk!)).toEqual(R(1, 4, 7));
+    const [head, first, , , code] = chunk!.rows;
+    expect(head!.hasAttribute("data-hunk-head")).toBe(true);
+    expect(first!.textContent).toContain("export function sync( items, opts) {");
+    expect(code!.dataset.rightKey).toBe("RIGHT:8");
+  });
+
+  it("is there from the first paint, for each hunk", () => {
+    show("unified");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+    const tinted = [...document.querySelectorAll('[data-pin-tint="add"][data-pin-cell="code"]')];
+    // Its own row is in the first hunk.
+    expect(tinted.map((cell) => cell.getAttribute("data-pin-line"))).toEqual(["7"]);
+    expect(document.querySelectorAll("[data-pin-omitted]:not(:empty)")).toHaveLength(1);
+  });
+
+  it("has each side's own in split view", () => {
+    show("split");
+    expect(rooms()[1]).toEqual([
+      "LEFT:1 RIGHT:1",
+      "LEFT:4 RIGHT:4",
+      "LEFT:8 RIGHT:7",
+      "LEFT:9 RIGHT:8",
+      "RIGHT:9",
+    ]);
+    // As many cells as the diff's own rows.
+    const [row] = chunks()[1]!.querySelectorAll("tr[data-pin-row]");
+    expect(row!.children).toHaveLength(chunks()[1]!.rows[6]!.children.length);
+  });
+
+  it("is in split view's one column too", () => {
+    const [hunk] = [nestedHunk(8, 13)];
+    const lines = hunk.lines.map((line) => ({ ...line, type: "add" as const, oldNumber: null }));
+    const added = nestedFile("src/a.ts", {
+      status: "added",
+      oldPath: null,
+      oldBlob: null,
+      hunks: [{ ...hunk, oldStart: 0, lines }],
+    });
+    show("split", { files: [added] });
+    expect(rooms()).toEqual([R(1, 4, 7)]);
+    const [, row] = chunks()[0]!.rows;
+    expect(row!.children).toHaveLength(chunks()[0]!.rows[4]!.children.length);
+  });
+
+  it("changes nothing when the blocks come after the rows, until the layout changes", async () => {
+    show("unified", { cached: false });
+    await waitFor(() => expect(blockRequests()).toHaveLength(2));
+    const rows = [...document.querySelectorAll("tr")];
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => changes.push(...records));
+    observer.observe(root(), {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+    gate.open();
+    await settle();
+    expect(
+      queryClient.getQueryData(blocksKey(fixtureRef, "new-blob", "head-sha", "src/a.ts")),
+    ).toBeTruthy();
+    expect([...document.querySelectorAll("tr")]).toEqual(rows);
+    changes.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(changes).toEqual([]);
+
+    // Rows rendered again for another reason.
+    act(() => useUi.setState({ wrap: false }));
+    act(() => useUi.setState({ commentsMode: "collapsed" }));
+    expect(roomCount()).toBe(0);
+    act(() => useUi.setState({ view: "split" }));
+    expect(roomCount()).toBeGreaterThan(0);
+    act(() => useUi.setState({ view: "unified" }));
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("is kept from one file to the next and back", async () => {
+    const files = [nestedFile("src/a.ts"), nestedFile("src/b.ts")];
+    show("unified", { files, cached: false });
+    gate.open();
+    await settle();
+    const go = (path: string): void =>
+      act(() =>
+        useUi.setState({
+          path,
+          panels: { active: "main", panels: [{ id: "main", path, dir: null }] },
+        }),
+      );
+    go("src/b.ts");
+    await settle();
+    go("src/a.ts");
+    await settle();
+    expect(roomCount()).toBe(0);
+    act(() => useUi.setState({ view: "split" }));
+    go("src/b.ts");
+    expect(rooms("src/b.ts")[0]).toHaveLength(2);
+  });
+
+  it("goes and comes back with the setting", () => {
+    show("unified");
+    const code = document.querySelectorAll("tr:not([data-pin-row])").length;
+    act(() => setPinOpeningLines(false));
+    expect(roomCount()).toBe(0);
+    expect(document.querySelectorAll("tr")).toHaveLength(code);
+    act(() => setPinOpeningLines(true));
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("is decided again by the setting, for blocks that came late", async () => {
+    show("unified", { cached: false });
+    gate.open();
+    await settle();
+    expect(roomCount()).toBe(0);
+    act(() => setPinOpeningLines(false));
+    act(() => setPinOpeningLines(true));
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it.each([{ context: 12 }, { hideWhitespace: true }])(
+    "is decided again by %o, for blocks that came late",
+    async (change) => {
+      show("unified", { cached: false });
+      gate.open();
+      await settle();
+      expect(roomCount()).toBe(0);
+      act(() => useUi.setState(change));
+      expect(rooms()).toEqual(UNIFIED_ROOMS);
+    },
+  );
+
+  it("is decided by a new context once its rows are in, not by those shown until then", async () => {
+    show("unified", { cached: false });
+    gate.open();
+    await settle();
+    act(() => useUi.setState({ context: 25 }));
+    expect(roomCount()).toBe(0);
+    act(() => {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/a.ts", 25, false),
+        diffAt(queryClient, "head", {
+          files: [nestedFile("src/a.ts", { hunks: [nestedHunk(8, 23)] })],
+          revs: REVS,
+          whitespaceOnly: false,
+        }),
+      );
+    });
+    await waitFor(() => expect(rooms()).toEqual([R(1, 4, 7)]));
+  });
+
+  it.each([
+    ["one side's blocks", blocksKey(fixtureRef, "old-blob", "base-sha", "src/a.ts")],
+    ["the highlighting", highlightKey(fixtureRef, "new-blob", "head-sha", "src/a.ts")],
+  ])("has none without %s", (_what, missing) => {
+    show("unified");
+    expect(roomCount()).toBeGreaterThan(0);
+    cleanup();
+    show("unified", { missing });
+    expect(roomCount()).toBe(0);
+  });
+
+  it("stays as it is while the rows of a new context are fetched", async () => {
+    show("unified");
+    const before = [...document.querySelectorAll("tr[data-pin-row]")];
+    const html = before.map((row) => row.innerHTML);
+    act(() => useUi.setState({ context: 25 }));
+    expect(requested.some((url) => url.includes("/diff"))).toBe(true);
+    expect([...document.querySelectorAll("tr[data-pin-row]")]).toEqual(before);
+    expect(before.map((row) => row.innerHTML)).toEqual(html);
+    // Its rows are in.
+    act(() => {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/a.ts", 25, false),
+        diffAt(queryClient, "head", {
+          files: [nestedFile("src/a.ts", { hunks: [nestedHunk(8, 23)] })],
+          revs: REVS,
+          whitespaceOnly: false,
+        }),
+      );
+    });
+    await waitFor(() => expect(rooms()).toEqual([R(1, 4, 7)]));
+  });
+
+  it("asks for blocks with either setting on, and for none with both off", async () => {
+    const off = { pinOpeningLines: false, showCurrentBlock: false };
+    show("unified", { cached: false, ui: off });
+    await settle();
+    expect(requested.some((url) => url.includes("/highlight?"))).toBe(true);
+    expect(blockRequests()).toEqual([]);
+    act(() => setPinOpeningLines(true));
+    await waitFor(() => expect(blockRequests()).toHaveLength(2));
+    cleanup();
+    queryClient.clear();
+    requested = [];
+    show("unified", { cached: false, ui: { ...off, showCurrentBlock: true } });
+    await waitFor(() => expect(blockRequests()).toHaveLength(2));
+    gate.open();
+    await settle();
+    act(() => setShowCurrentBlock(false));
+    act(() => useUi.setState({ view: "split" }));
+    expect(roomCount()).toBe(0);
+  });
+
+  it("offers nothing to press yet", () => {
+    show("split");
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("tr[data-pin-row] button")];
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
+    expect(css).toMatch(/\[data-pin-room\] button \{\s*cursor: default;/);
+  });
+});
+
+/** Reports what the test says to the observers of an element. */
+class FakeIntersectionObserver {
+  static all = new Set<FakeIntersectionObserver>();
+  readonly seen = new Set<Element>();
+  constructor(private readonly callback: (entries: unknown[]) => void) {
+    FakeIntersectionObserver.all.add(this);
+  }
+  observe(element: Element): void {
+    this.seen.add(element);
+  }
+  unobserve(element: Element): void {
+    this.seen.delete(element);
+  }
+  disconnect(): void {
+    FakeIntersectionObserver.all.delete(this);
+  }
+  static report(target: Element, isIntersecting: boolean, height = 0): void {
+    for (const observer of FakeIntersectionObserver.all)
+      if (observer.seen.has(target))
+        observer.callback([{ target, isIntersecting, boundingClientRect: { height } }]);
+  }
+}
+
+class FakeResizeObserver {
+  static all = new Set<FakeResizeObserver>();
+  readonly seen = new Set<Element>();
+  constructor(private readonly callback: (entries: unknown[]) => void) {
+    FakeResizeObserver.all.add(this);
+  }
+  observe(element: Element): void {
+    this.seen.add(element);
+  }
+  unobserve(element: Element): void {
+    this.seen.delete(element);
+  }
+  disconnect(): void {
+    FakeResizeObserver.all.delete(this);
+  }
+  static report(target: Element, height: number): void {
+    for (const observer of FakeResizeObserver.all)
+      if (observer.seen.has(target))
+        observer.callback([
+          { target, contentRect: { width: 800, height }, borderBoxSize: [{ blockSize: height }] },
+        ]);
+  }
+}
+
+describe("the room and the chunks that come and go", () => {
+  beforeEach(() => {
+    FakeIntersectionObserver.all.clear();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+  });
+
+  const placeholder = (chunk: Element): HTMLElement =>
+    chunk.querySelector<HTMLElement>("[data-place-placeholder]")!;
+
+  /** Hunks of plain lines, for those after them to be out of the reader's view. */
+  const plainHunks = (count: number): DiffHunk[] =>
+    Array.from({ length: count }, (_, at) => {
+      const start = at * 60 + 1000;
+      return {
+        header: "",
+        oldStart: start,
+        newStart: start,
+        lines: Array.from({ length: 50 }, (_line, i) => ({
+          type: "context" as const,
+          oldNumber: start + i,
+          newNumber: start + i,
+          text: "",
+        })),
+      };
+    });
+
+  it("goes and comes back with its chunk, whose placeholder has its height once", async () => {
+    show("unified", {
+      files: [nestedFile("src/a.ts", { hunks: [...plainHunks(1), nestedHunk(12, 16)] })],
+    });
+    const chunk = chunks()[1]!;
+    // The header, five opening lines, and six rows.
+    expect(chunk.rows).toHaveLength(1 + 5 + 6);
+    chunk.rows[0]!.getBoundingClientRect = () => new DOMRect(0, 0, 800, 28);
+    act(() => FakeIntersectionObserver.report(chunk, false, 248));
+    await waitFor(() => expect(placeholder(chunk)).not.toBeNull());
+    expect(roomOf(chunk)).toEqual([]);
+    expect(Number.parseFloat(placeholder(chunk).style.height)).toBe(248 - 28);
+    await act(async () => FakeIntersectionObserver.report(chunk, true));
+    await waitFor(() => expect(roomOf(chunk)).toEqual(UNIFIED_ROOMS[1]));
+  });
+
+  it("is in the estimate of a chunk that was never drawn", () => {
+    const height = (pinOpeningLines: boolean): number => {
+      show("unified", {
+        files: [nestedFile("src/a.ts", { hunks: [...plainHunks(4), nestedHunk(12, 16)] })],
+        ui: { pinOpeningLines },
+      });
+      const px = Number.parseFloat(placeholder(chunks().at(-1)!).style.height);
+      cleanup();
+      return px;
+    };
+    expect(height(true) - height(false)).toBe(100);
+  });
+});
+
+describe("the room in a short pane", () => {
+  beforeEach(() => {
+    FakeResizeObserver.all.clear();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  });
+  const resize = (px: number): void => {
+    Object.defineProperty(root(), "clientHeight", { configurable: true, value: px });
+    act(() => FakeResizeObserver.report(root(), px));
+  };
+
+  it("has two rows under 400 px, and five again above", () => {
+    show("unified");
+    resize(399);
+    expect(rooms()).toEqual([R(1, 4), R(1, 9), R(1, 18)]);
+    resize(400);
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+    // A tab put behind another.
+    resize(0);
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("waits for the end of a drag, and takes the height it ends at", () => {
+    show("unified");
+    setGestureActiveForTesting(true);
+    resize(300);
+    resize(200);
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+    act(() => setGestureActiveForTesting(false));
+    expect(rooms()[1]).toEqual(R(1, 9));
+    setGestureActiveForTesting(true);
+    resize(500);
+    resize(300);
+    act(() => setGestureActiveForTesting(false));
+    expect(rooms()[1]).toEqual(R(1, 9));
+  });
+
+  it("is decided again, for blocks that came late", async () => {
+    show("unified", { cached: false });
+    gate.open();
+    await settle();
+    resize(300);
+    expect(rooms()[1]).toEqual(R(1, 9));
+  });
+});
+
+describe("the room in a folder", () => {
+  beforeEach(() => {
+    FakeIntersectionObserver.all.clear();
+    FakeResizeObserver.all.clear();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  });
+  const files = (): DiffFile[] => ["src/a.ts", "src/b.ts"].map((path) => nestedFile(path));
+  const section = (path: string): HTMLElement =>
+    document.querySelector<HTMLElement>(`[data-section-path="${path}"]`)!;
+  const drawn = (path: string): boolean => section(path).querySelector("table") !== null;
+  const near = async (path: string, isNear: boolean): Promise<void> => {
+    act(() => FakeIntersectionObserver.report(section(path), isNear));
+    await waitFor(() => expect(drawn(path)).toBe(isNear));
+  };
+  const held = (path: string): number =>
+    Number.parseFloat(
+      section(path).querySelector<HTMLElement>(".file-section-placeholder")!.style.height,
+    );
+
+  it("stays as it was when a section comes back, late blocks or not", async () => {
+    show("unified", { files: files(), dir: "src", cached: false });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    gate.open();
+    await settle();
+    await near("src/b.ts", false);
+    await near("src/b.ts", true);
+    expect(rooms("src/b.ts").flat()).toEqual([]);
+    act(() => useUi.setState({ view: "split" }));
+    await waitFor(() => expect(rooms("src/b.ts")[0]).toHaveLength(2));
+    await near("src/b.ts", false);
+    await near("src/b.ts", true);
+    expect(rooms("src/b.ts")[0]).toHaveLength(2);
+  });
+
+  it("has its room without the query cache's blocks", async () => {
+    show("unified", { files: files(), dir: "src" });
+    await waitFor(() => expect(rooms("src/b.ts")[1]).toHaveLength(5));
+    await near("src/b.ts", false);
+    queryClient.removeQueries({ queryKey: ["global", "blocks"] });
+    await near("src/b.ts", true);
+    expect(rooms("src/b.ts")).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("counts the room in a section's estimate, and measures it apart from one without", async () => {
+    show("unified", { files: files(), dir: "src" });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    Object.defineProperty(root(), "clientHeight", { configurable: true, value: 800 });
+    const body = section("src/b.ts").querySelector(".file-section-body")!;
+    // Never measured: its rows, with 2 + 5 + 5 of room.
+    const rows = section("src/b.ts").querySelectorAll("tr").length;
+    await near("src/b.ts", false);
+    expect(held("src/b.ts")).toBe(rows * 20);
+    act(() => setPinOpeningLines(false));
+    expect(held("src/b.ts")).toBe((rows - 12) * 20);
+    act(() => setPinOpeningLines(true));
+
+    await near("src/b.ts", true);
+    act(() => FakeResizeObserver.report(body, 777));
+    await near("src/b.ts", false);
+    expect(held("src/b.ts")).toBe(777);
+    act(() => setPinOpeningLines(false));
+    expect(held("src/b.ts")).toBe((rows - 12) * 20);
+    act(() => setPinOpeningLines(true));
+    expect(held("src/b.ts")).toBe(777);
+  });
+
+  it("records the height of a section without room as one without", async () => {
+    show("unified", { files: files(), dir: "src", cached: false });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    gate.open();
+    await settle();
+    Object.defineProperty(root(), "clientHeight", { configurable: true, value: 800 });
+    const body = section("src/b.ts").querySelector(".file-section-body")!;
+    act(() => FakeResizeObserver.report(body, 555));
+    await near("src/b.ts", false);
+    expect(held("src/b.ts")).toBe(555);
+    act(() => setPinOpeningLines(false));
+    expect(held("src/b.ts")).toBe(555);
+    // Now its blocks are there: it will have room.
+    act(() => setPinOpeningLines(true));
+    expect(held("src/b.ts")).not.toBe(555);
+  });
+});
+
+describe("what looks for rows in the table", () => {
+  it("doesn't take the room for lines", () => {
+    show("unified");
+    const pane = root();
+    const [, room] = chunks()[1]!.rows;
+    // The opener's line has its row in no hunk, and isn't found in the room either.
+    expect(queryLineElement(pane, "RIGHT:4")).toBeNull();
+    expect(queryLineElement(pane, "RIGHT:12")!.closest("tr")).toBe(chunks()[1]!.rows[6]);
+    expect(pointedAt(room!.querySelector("[data-pin-code]")!)).toBeNull();
+    expect(
+      room!.querySelector("[data-line-key], [data-code-cell], [data-side], [data-line]"),
+    ).toBeNull();
+  });
+
+  it("finds the first line in view below the room", () => {
+    show("unified");
+    const pane = root();
+    // Laid out as 20 px rows; the pane's top is 30 px down, in the first hunk's room.
+    const all = [...pane.querySelectorAll("tr")];
+    const rect = (top: number, height: number): DOMRect => new DOMRect(0, top, 800, height);
+    for (const [at, row] of all.entries()) row.getBoundingClientRect = () => rect(at * 20 - 30, 20);
+    // The header is stuck at the top.
+    all[0]!.getBoundingClientRect = () => rect(0, 20);
+    pane.getBoundingClientRect = () => rect(0, 400);
+    expect(captureContextAnchors(pane, null).anchors[0]).toEqual({
+      key: "RIGHT:5",
+      sectionPath: null,
+      offsetTop: 30,
+    });
+  });
+});
+
+describe("the Pin opening lines setting", () => {
+  it("is on by default, says what it does, and is kept", () => {
+    expect(useUi.getInitialState().pinOpeningLines).toBe(true);
+    resetUi();
+    render(<SettingsModal />, { wrapper });
+    act(() => openExclusiveModal("settings"));
+    const toggle = screen.getByRole("button", { name: "Pin opening lines" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      screen.getByText("Keep the start of the current block in view while you scroll."),
+    ).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(useUi.getState().pinOpeningLines).toBe(false);
+    expect(readGlobal().pinOpeningLines).toBe(false);
+  });
+});

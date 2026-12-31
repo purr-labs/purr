@@ -1,7 +1,7 @@
 // Which opening lines stay pinned under a hunk's header, so that a reader in the middle of a long
 // function still sees what the code is inside of. The one answer to it: for the rows drawn while
 // scrolling, the room above a hunk, and where a jump lands. It depends on the scroll position alone.
-import type { DiffHunk, Side } from "@purr/api-types";
+import type { DiffHunk, DiffLine, Side } from "@purr/api-types";
 
 import type { BlockTable } from "./blockTable.ts";
 import { splitPairs } from "./diff.ts";
@@ -48,6 +48,8 @@ export interface HunkPins {
   pathAtRow(row: number): readonly HunkBlock[];
   /** Openers above the first row, before the limit. */
   readonly hidden: readonly HunkBlock[];
+  /** How many `hidden` has. Cheap, for the hunks that aren't drawn: the paths wait until asked for. */
+  readonly hiddenCount: number;
 }
 
 export interface HunkTables {
@@ -241,7 +243,11 @@ const joinSiblings = (paths: Path[], isBlank: (row: number, side: Side) => boole
   }
 };
 
-const build = (hunk: DiffHunk, { left, right }: HunkTables, side: Side | null): HunkPins => {
+const buildPaths = (
+  hunk: DiffHunk,
+  { left, right }: HunkTables,
+  side: Side | null,
+): readonly Path[] => {
   const { lines, oldStart, newStart } = hunk;
   let paths: Path[];
   if (side === null) {
@@ -263,10 +269,49 @@ const build = (hunk: DiffHunk, { left, right }: HunkTables, side: Side | null): 
       : pairs.map(() => NO_PATH);
     joinSiblings(paths, (row) => numbers[row] === null);
   }
+  return paths;
+};
+
+/** `hidden`'s length from the first row alone. In unified view a deleted block is never above it. */
+const countHidden = (
+  { lines, oldStart, newStart }: DiffHunk,
+  { left, right }: HunkTables,
+  side: Side | null,
+): number => {
+  const isLeft = side === "LEFT";
+  const table = isLeft ? left : right;
+  const top = lines[0];
+  if (!table || !top) return 0;
+  const numberOf = (line: DiffLine | null | undefined): number | null =>
+    (isLeft ? line?.oldNumber : line?.newNumber) ?? null;
+  let onTop = numberOf(top);
+  if (onTop === null && side !== null) {
+    const pair = splitPairs(lines)[0];
+    onTop = numberOf(isLeft ? pair?.left : pair?.right);
+  }
+  const first =
+    onTop ??
+    numberOf(lines.find((line) => numberOf(line) !== null)) ??
+    (isLeft ? oldStart : newStart) + 1;
+  return table.pinPathAt(onTop ?? first - 1).filter((index) => {
+    const { start, close } = table.blocks[index]!;
+    return start.line < first && close >= first;
+  }).length;
+};
+
+const build = (hunk: DiffHunk, tables: HunkTables, side: Side | null): HunkPins => {
+  let paths: readonly Path[] | null = null;
+  let hidden: Path | null = null;
+  const allPaths = (): readonly Path[] => (paths ??= buildPaths(hunk, tables, side));
   return {
-    rowCount: paths.length,
-    pathAtRow: (row) => paths[row] ?? NO_PATH,
-    hidden: (paths[0] ?? NO_PATH).filter(({ openRow }) => openRow === null),
+    hiddenCount: countHidden(hunk, tables, side),
+    get rowCount() {
+      return allPaths().length;
+    },
+    pathAtRow: (row) => allPaths()[row] ?? NO_PATH,
+    get hidden() {
+      return (hidden ??= (allPaths()[0] ?? NO_PATH).filter(({ openRow }) => openRow === null));
+    },
   };
 };
 
@@ -377,7 +422,7 @@ export const pinnedRows = (
 
 /** The static rows above the hunk: `hidden`, cut to `capacity` as the pinned rows are. */
 export const roomRows = (pins: HunkPins, capacity: number): readonly PinnedRow[] =>
-  pins.hidden.length === 0 || capacity <= 0
+  pins.hiddenCount === 0 || capacity <= 0
     ? NO_PINS.rows
     : cutTo(pins.hidden, pins.hidden.length, capacity);
 

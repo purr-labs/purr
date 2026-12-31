@@ -205,6 +205,7 @@ export interface GlobalUiState {
   /** Whether an HTML artifact opens in Preview (running its scripts) rather than Source. */
   artifactPreviewByDefault?: boolean;
   showDependencyInsights?: boolean;
+  pinOpeningLines?: boolean;
   showCurrentBlock?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
   svgDiffMode?: RenderedDiffViewMode;
@@ -805,6 +806,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   set(out, "artifactPreviewByDefault", asBoolean(raw.artifactPreviewByDefault));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
+  set(out, "pinOpeningLines", asBoolean(raw.pinOpeningLines));
   set(out, "showCurrentBlock", asBoolean(raw.showCurrentBlock));
   set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));

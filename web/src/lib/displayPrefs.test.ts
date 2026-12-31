@@ -21,6 +21,7 @@ const base: DisplayPrefs = {
   svgDiffMode: "rendered",
   mermaidDiffMode: "rendered",
   imageZoom: "fit",
+  pinOpeningLines: true,
 };
 
 /** `base` with one preference moved to a different value. */
@@ -48,6 +49,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, mermaidDiffMode: "raw" };
     case "imageZoom":
       return { ...base, imageZoom: "2x" };
+    case "pinOpeningLines":
+      return { ...base, pinOpeningLines: false };
     default: {
       const unhandled: never = name;
       throw new Error(`no flip for ${String(unhandled)}`);
@@ -92,6 +95,7 @@ describe("display preferences", () => {
       "svgDiffMode",
       "mermaidDiffMode",
       "imageZoom",
+      "pinOpeningLines",
     ] as const) {
       expect(displayPrefsChange(base, flipped(name))).toEqual({
         windowMs: LAYOUT_CORRECTION_MS,

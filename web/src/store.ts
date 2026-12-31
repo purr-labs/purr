@@ -895,6 +895,8 @@ export interface UiState extends PrSnapshot {
   artifactPreviewByDefault: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
+  /** Whether the opening lines of the blocks around the code stay in view; persisted, default true. */
+  pinOpeningLines: boolean;
   /** Whether to draw a line down the block pointed at or focused; persisted, default true. */
   showCurrentBlock: boolean;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
@@ -1361,6 +1363,7 @@ export const useUi = create<UiState>(() => ({
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
+  pinOpeningLines: readGlobal().pinOpeningLines ?? true,
   showCurrentBlock: readGlobal().showCurrentBlock ?? true,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
@@ -4001,6 +4004,11 @@ export const setShowCiAnnotations = (showCiAnnotations: boolean): void => {
 export const setShowDependencyInsights = (showDependencyInsights: boolean): void => {
   useUi.setState({ showDependencyInsights });
   persistGlobal({ showDependencyInsights });
+};
+
+export const setPinOpeningLines = (pinOpeningLines: boolean): void => {
+  useUi.setState({ pinOpeningLines });
+  persistGlobal({ pinOpeningLines });
 };
 
 export const setShowCurrentBlock = (showCurrentBlock: boolean): void => {

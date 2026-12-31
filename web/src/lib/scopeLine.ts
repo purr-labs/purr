@@ -104,8 +104,8 @@ export const pointedAt = (element: Element): Pointed => {
   const row = element.closest("tr");
   const isBare =
     row !== null &&
-    [ROW_KEY.LEFT, ROW_KEY.RIGHT, "data-hunk-head", PLACEHOLDER_ATTRIBUTE].some((name) =>
-      row.hasAttribute(name),
+    [ROW_KEY.LEFT, ROW_KEY.RIGHT, "data-hunk-head", "data-pin-row", PLACEHOLDER_ATTRIBUTE].some(
+      (name) => row.hasAttribute(name),
     );
   return isBare ? null : "between";
 };

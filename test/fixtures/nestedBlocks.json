@@ -1,0 +1,453 @@
+{
+  "LEFT": {
+    "lines": [
+      "<span class=\"hl-keyword\">export</span> <span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">sync</span>(",
+      "  items, opts) {",
+      "  <span class=\"hl-keyword\">const</span> seen = <span class=\"hl-keyword\">new</span> <span class=\"hl-type\">Set</span>();",
+      "  <span class=\"hl-keyword\">for</span> (<span class=\"hl-keyword\">const</span> item <span class=\"hl-keyword\">of</span> items) {",
+      "    <span class=\"hl-keyword\">if</span> (!item.<span class=\"hl-attr\">ready</span>) <span class=\"hl-keyword\">continue</span>;",
+      "    <span class=\"hl-fn\">count</span>(item);",
+      "    {",
+      "      item.<span class=\"hl-attr\">parts</span>.<span class=\"hl-fn\">forEach</span>((part) =&gt; {",
+      "        <span class=\"hl-keyword\">try</span> {",
+      "          <span class=\"hl-fn\">send</span>(part);",
+      "          <span class=\"hl-fn\">log</span>(part);",
+      "          seen.<span class=\"hl-fn\">add</span>(part.<span class=\"hl-attr\">id</span>);",
+      "          <span class=\"hl-fn\">count</span>(part);",
+      "          <span class=\"hl-fn\">flush</span>();",
+      "          <span class=\"hl-fn\">done</span>(part);",
+      "        } <span class=\"hl-keyword\">catch</span> (error) {",
+      "          <span class=\"hl-keyword\">if</span> (opts.<span class=\"hl-attr\">retry</span>) {",
+      "            <span class=\"hl-keyword\">while</span> (<span class=\"hl-fn\">tries</span>(part) &gt; <span class=\"hl-attr\">0</span>) {",
+      "              <span class=\"hl-fn\">retry</span>(part);",
+      "              <span class=\"hl-fn\">wait</span>(part);",
+      "              <span class=\"hl-fn\">back</span>();",
+      "              <span class=\"hl-fn\">tell</span>(part);",
+      "              <span class=\"hl-fn\">stop</span>(part);",
+      "            }",
+      "          }",
+      "        }",
+      "      });",
+      "    }",
+      "  }",
+      "  <span class=\"hl-keyword\">return</span> seen;",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 7
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 16
+        },
+        "close": 31,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 2,
+            "column": 15,
+            "length": 1
+          },
+          {
+            "line": 31,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "loop",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 29
+        },
+        "close": 29,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 4,
+            "column": 28,
+            "length": 1
+          },
+          {
+            "line": 29,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 8,
+          "column": 25
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 36
+        },
+        "close": 27,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 8,
+            "column": 35,
+            "length": 1
+          },
+          {
+            "line": 27,
+            "column": 6,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "try",
+        "start": {
+          "line": 9,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 9,
+          "column": 13
+        },
+        "close": 16,
+        "parent": 2,
+        "marks": [
+          {
+            "line": 9,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 8,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "catch",
+        "start": {
+          "line": 16,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 25
+        },
+        "close": 26,
+        "parent": 2,
+        "marks": [
+          {
+            "line": 16,
+            "column": 24,
+            "length": 1
+          },
+          {
+            "line": 26,
+            "column": 8,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 17,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 17,
+          "column": 27
+        },
+        "close": 25,
+        "parent": 4,
+        "marks": [
+          {
+            "line": 17,
+            "column": 26,
+            "length": 1
+          },
+          {
+            "line": 25,
+            "column": 10,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "loop",
+        "start": {
+          "line": 18,
+          "column": 12
+        },
+        "openerEnd": {
+          "line": 18,
+          "column": 37
+        },
+        "close": 24,
+        "parent": 5,
+        "marks": [
+          {
+            "line": 18,
+            "column": 36,
+            "length": 1
+          },
+          {
+            "line": 24,
+            "column": 12,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "RIGHT": {
+    "lines": [
+      "<span class=\"hl-keyword\">export</span> <span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">sync</span>(",
+      "  items, opts) {",
+      "  <span class=\"hl-keyword\">const</span> seen = <span class=\"hl-keyword\">new</span> <span class=\"hl-type\">Set</span>();",
+      "  <span class=\"hl-keyword\">for</span> (<span class=\"hl-keyword\">const</span> item <span class=\"hl-keyword\">of</span> items) {",
+      "    <span class=\"hl-keyword\">if</span> (!item.<span class=\"hl-attr\">ready</span>) <span class=\"hl-keyword\">continue</span>;",
+      "    <span class=\"hl-fn\">count</span>(item);",
+      "    <span class=\"hl-keyword\">if</span> (item.<span class=\"hl-attr\">parts</span>.<span class=\"hl-attr\">length</span> &gt; <span class=\"hl-attr\">0</span>) {",
+      "      item.<span class=\"hl-attr\">parts</span>.<span class=\"hl-fn\">forEach</span>((part) =&gt; {",
+      "        <span class=\"hl-keyword\">try</span> {",
+      "          <span class=\"hl-fn\">send</span>(part);",
+      "          <span class=\"hl-fn\">log</span>(part);",
+      "          seen.<span class=\"hl-fn\">add</span>(part.<span class=\"hl-attr\">id</span>);",
+      "          <span class=\"hl-fn\">count</span>(part);",
+      "          <span class=\"hl-fn\">flush</span>(part);",
+      "          <span class=\"hl-fn\">done</span>(part);",
+      "        } <span class=\"hl-keyword\">catch</span> (error) {",
+      "          <span class=\"hl-keyword\">if</span> (opts.<span class=\"hl-attr\">retry</span>) {",
+      "            <span class=\"hl-keyword\">while</span> (<span class=\"hl-fn\">tries</span>(part) &gt; <span class=\"hl-attr\">0</span>) {",
+      "              <span class=\"hl-fn\">retry</span>(part);",
+      "              <span class=\"hl-fn\">wait</span>(part);",
+      "              <span class=\"hl-fn\">back</span>(part);",
+      "              <span class=\"hl-fn\">tell</span>(part);",
+      "              <span class=\"hl-fn\">stop</span>(part);",
+      "            }",
+      "          }",
+      "        }",
+      "      });",
+      "    }",
+      "  }",
+      "  <span class=\"hl-keyword\">return</span> seen;",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 7
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 16
+        },
+        "close": 31,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 2,
+            "column": 15,
+            "length": 1
+          },
+          {
+            "line": 31,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "loop",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 29
+        },
+        "close": 29,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 4,
+            "column": 28,
+            "length": 1
+          },
+          {
+            "line": 29,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 7,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 7,
+          "column": 32
+        },
+        "close": 28,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 7,
+            "column": 31,
+            "length": 1
+          },
+          {
+            "line": 28,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 8,
+          "column": 25
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 36
+        },
+        "close": 27,
+        "parent": 2,
+        "marks": [
+          {
+            "line": 8,
+            "column": 35,
+            "length": 1
+          },
+          {
+            "line": 27,
+            "column": 6,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "try",
+        "start": {
+          "line": 9,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 9,
+          "column": 13
+        },
+        "close": 16,
+        "parent": 3,
+        "marks": [
+          {
+            "line": 9,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 8,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "catch",
+        "start": {
+          "line": 16,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 25
+        },
+        "close": 26,
+        "parent": 3,
+        "marks": [
+          {
+            "line": 16,
+            "column": 24,
+            "length": 1
+          },
+          {
+            "line": 26,
+            "column": 8,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 17,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 17,
+          "column": 27
+        },
+        "close": 25,
+        "parent": 5,
+        "marks": [
+          {
+            "line": 17,
+            "column": 26,
+            "length": 1
+          },
+          {
+            "line": 25,
+            "column": 10,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "loop",
+        "start": {
+          "line": 18,
+          "column": 12
+        },
+        "openerEnd": {
+          "line": 18,
+          "column": 37
+        },
+        "close": 24,
+        "parent": 6,
+        "marks": [
+          {
+            "line": 18,
+            "column": 36,
+            "length": 1
+          },
+          {
+            "line": 24,
+            "column": 12,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  }
+}

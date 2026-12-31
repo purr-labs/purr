@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
 import { fixtureRef, makeSession, renderWithData, resetUi, testRef } from "../test/fixtures.tsx";
+import { NESTED, nestedFile, nestedHunk } from "../test/nestedDiff.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { selectSearchOpen } from "../lib/searchTabs.ts";
@@ -1088,6 +1089,40 @@ describe("CommitViewer server-side syntax highlighting", () => {
     ).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
   });
+});
+
+it("has the opening lines a hunk starts inside above it, once its blocks are there", async () => {
+  resetUi({ pr: null, view: "split" });
+  const revs = { left: "parent-commit-sha", right: commitRef.oid };
+  let blockRequests = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const isLeft = new URL(url, "http://localhost").searchParams.get("rev") === revs.left;
+      const { lines, blocks } = NESTED[isLeft ? "LEFT" : "RIGHT"];
+      const answer = { blob: isLeft ? "old-blob" : "new-blob", language: "typescript" };
+      if (url.includes("/highlight?")) return Response.json({ ...answer, lines });
+      if (url.includes("/blocks?")) {
+        blockRequests++;
+        return Response.json({ ...answer, blocks });
+      }
+      if (!url.includes("/diff")) return Response.json(commitDetail);
+      const file = nestedFile("src/blame.ts", { hunks: [nestedHunk(8, 14)] });
+      return Response.json({ files: [file], revs, whitespaceOnly: false } satisfies DiffResponse);
+    }),
+  );
+  const { container } = renderWithData(<CommitViewer commit={commitRef} />);
+  await waitFor(() => expect(container.querySelector("[data-hunk-head]")).not.toBeNull());
+  await waitFor(() => expect(blockRequests).toBe(2));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(container.querySelectorAll("tr[data-pin-row]")).toHaveLength(0);
+  act(() => useUi.setState({ view: "unified" }));
+  const lines = [...container.querySelectorAll('[data-pin-cell="code"]')].map((cell) =>
+    cell.getAttribute("data-pin-line"),
+  );
+  expect(lines).toEqual(["1", "4", "7"]);
+  queryClient.clear();
 });
 
 it.each(["split", "unified"] as const)(

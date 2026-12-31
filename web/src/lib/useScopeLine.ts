@@ -89,7 +89,7 @@ const createPaneBlocks = (): PaneBlocks => {
 export const PaneBlocksContext = createContext<PaneBlocks | null>(null);
 
 /** Whether any feature that uses blocks is on: with none, they are never asked for. */
-const blocksWanted = (state: UiState): boolean => state.showCurrentBlock;
+const blocksWanted = (state: UiState): boolean => state.showCurrentBlock || state.pinOpeningLines;
 
 /**
  * Hands the pane the blocks of the rows it is rendered beside. A component of its own, so that

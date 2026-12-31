@@ -601,7 +601,7 @@ describe("the scope line in the diff", () => {
   });
 
   it("asks for no blocks while off", async () => {
-    show("unified", undefined, null, { showCurrentBlock: false });
+    show("unified", undefined, null, { showCurrentBlock: false, pinOpeningLines: false });
     // Blocks are asked for by the render that shows a side's highlighting.
     await waitFor(() => {
       expect(cell("LEFT:3").querySelector("b")).not.toBeNull();

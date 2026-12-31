@@ -29,6 +29,8 @@ export interface LayoutPrefs {
   mermaidDiffMode: RenderedDiffViewMode;
   imageZoom: ImageZoomMode;
   blameGutterOpen: boolean;
+  /** How many pinned opening lines a hunk has room for above it; 0 where the file has no room. */
+  pinRoom: 0 | 2 | 5;
   /** The split divider's ratio (0-100). A folder section that has never rendered assumes 50. */
   splitRatio: number;
   /** The pane's width, in exact px: no bucketing here (the registry's own bound is what's bounded). */
@@ -53,6 +55,7 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.mermaidDiffMode,
     prefs.imageZoom,
     prefs.blameGutterOpen,
+    prefs.pinRoom,
     prefs.splitRatio,
   ].join("|");
 

@@ -71,9 +71,10 @@ export interface PlaceBlockOptions {
   id?: string;
   /**
    * The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`), with
-   * `id`. The keeper adds the pane's width when it records a height.
+   * `id`. The keeper adds the pane's width when it records a height. A function is
+   * asked at that moment, for a key that what the block shows decides.
    */
-  layout?: string;
+  layout?: string | (() => string);
   /** Register only while true (a thread card is a block only outside a table). */
   enabled?: boolean;
 }
@@ -153,7 +154,7 @@ const placeholderIn = (element: Element, kind: PlaceBlockKind): Element | null =
 interface Block {
   kind: PlaceBlockKind;
   id: string | undefined;
-  layout: string | undefined;
+  layout: PlaceBlockOptions["layout"];
   /** The border-box height the observer last reported; undefined before its first report. */
   height: number | undefined;
   /** The callback that first reported it: a block known only since this one is new. */
@@ -439,7 +440,8 @@ export const createPlaceKeeper = ({
       block.placeholder = placeholder;
       watchPlaceholder(target, block);
       if (!placeholder && height > 0 && block.id !== undefined && block.layout !== undefined) {
-        heights.set(block.id, withWidth(block.layout, width), height);
+        const layout = typeof block.layout === "function" ? block.layout() : block.layout;
+        heights.set(block.id, withWidth(layout, width), height);
       }
       if (previous === undefined) {
         block.since = calls;

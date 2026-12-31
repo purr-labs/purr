@@ -127,6 +127,13 @@ describe("diffBodyHeight", () => {
     ],
   };
 
+  it("adds the rows of room above the hunks, which it doesn't mix up with another number of them", () => {
+    const bare = diffBodyHeight(addedFile, "split", null);
+    expect(diffBodyHeight(addedFile, "split", null, 7)).toBe(bare + 7 * 20);
+    expect(diffBodyHeight(addedFile, "split", null, 2)).toBe(bare + 2 * 20);
+    expect(diffBodyHeight(addedFile, "split", null)).toBe(bare);
+  });
+
   it("section estimate for a one-sided file equals its unified estimate", () => {
     const chars = { unified: 80, left: 40, right: 40 };
     expect(diffBodyHeight(addedFile, "split", chars)).toBe(

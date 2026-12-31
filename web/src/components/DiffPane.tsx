@@ -906,6 +906,7 @@ import {
   progressLabel,
 } from "../lib/reviewProgress.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
+import { PaneRoomsContext, useFileRoom, usePaneRooms } from "../lib/useFileRoom.ts";
 import { FileBlocksSource, PaneBlocksContext, useScopeLine } from "../lib/useScopeLine.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
@@ -996,6 +997,7 @@ import {
   prefsKey,
   withWidth,
   type BlockHeights,
+  type LayoutPrefs,
   type LayoutViewMode,
 } from "../lib/blockHeights.ts";
 import { createChunkRecycler, NO_RECYCLING, type ChunkRecycler } from "../lib/chunkRecycler.ts";
@@ -1178,6 +1180,7 @@ import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
+import { PinRoom } from "./PinRoom.tsx";
 import {
   CommentControls,
   ThreadActions,
@@ -3946,15 +3949,19 @@ export const wrapCharsFor = ({
   };
 };
 
-/** A chunk's estimated height: its rows' wrapped lines (one each without wrapping), plus its hunk header. */
+/**
+ * A chunk's estimated height: its rows' wrapped lines (one each without wrapping), plus its hunk
+ * header and the room under it.
+ */
 const chunkEstimate = <Row,>(
   rows: readonly Row[],
   hasHead: boolean,
   linesOf: (row: Row) => number = () => 1,
+  roomPx = 0,
 ): number => {
   let lines = hasHead ? 1 : 0;
   for (const row of rows) lines += linesOf(row);
-  return lines * ROW_HEIGHT;
+  return lines * ROW_HEIGHT + (hasHead ? roomPx : 0);
 };
 
 /** The pane's scroll container, for the few writes a thread card makes to keep its place. */
@@ -6703,7 +6710,11 @@ const chunkSeedPx = (): number =>
  * columns to split); callers there pass a fixed placeholder so the key stays
  * stable across renders.
  */
-const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
+const useRowPrefsKey = (
+  view: LayoutViewMode,
+  splitRatio: number,
+  pinRoom: LayoutPrefs["pinRoom"] = 0,
+): string => {
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -6728,6 +6739,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
+    pinRoom,
     splitRatio,
   });
 };
@@ -7064,7 +7076,16 @@ const UnifiedRows = memo(function UnifiedRows({
       ? 1
       : unifiedRowLines(line, wrapChars);
   const seedPx = chunkSeedPx();
-  const baseBlockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
+  const { room, capacity } = useFileRoom({
+    file,
+    revs: rowRevs,
+    highlighted,
+    placeholder,
+    repo: highlightRepo,
+    isSplit: false,
+  });
+  const rowsView = oneSided ? "one-column" : "unified";
+  const baseBlockLayout = useRowPrefsKey(rowsView, NO_SPLIT_RATIO, capacity);
   const blockLayout =
     draftPlacements.groups.size > 0
       ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
@@ -7092,7 +7113,12 @@ const UnifiedRows = memo(function UnifiedRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
+              estimate={chunkEstimate(
+                chunk.rows,
+                chunk.head !== null,
+                estimateLineLines,
+                room?.heights[chunk.hunkIndex],
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
@@ -7101,17 +7127,27 @@ const UnifiedRows = memo(function UnifiedRows({
               head={
                 chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
-              render={() =>
-                chunk.rows.map((line, lineIndex) =>
-                  row(
-                    line,
-                    chunk.hunkIndex,
-                    lineIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
-                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                  ),
-                )
-              }
+              render={() => (
+                <>
+                  {chunk.head && room && (
+                    <PinRoom
+                      rows={room.rowsOf(chunk.hunkIndex)}
+                      view={rowsView}
+                      blame={blameGutterOpen}
+                      moveLane={moveLane}
+                    />
+                  )}
+                  {chunk.rows.map((line, lineIndex) =>
+                    row(
+                      line,
+                      chunk.hunkIndex,
+                      lineIndex,
+                      (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
+                      file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                    ),
+                  )}
+                </>
+              )}
             />
           ))}
         </MoveLanesProvider>
@@ -7612,7 +7648,15 @@ const SplitRows = memo(function SplitRows({
       ? 1
       : splitRowLines(pair, wrapChars);
   const seedPx = chunkSeedPx();
-  const baseBlockLayout = useRowPrefsKey("split", splitRatio);
+  const { room, capacity } = useFileRoom({
+    file,
+    revs: rowRevs,
+    highlighted,
+    placeholder,
+    repo: highlightRepo,
+    isSplit: true,
+  });
+  const baseBlockLayout = useRowPrefsKey("split", splitRatio, capacity);
   const blockLayout =
     draftPlacements.groups.size > 0
       ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
@@ -7640,7 +7684,12 @@ const SplitRows = memo(function SplitRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
+              estimate={chunkEstimate(
+                chunk.rows,
+                chunk.head !== null,
+                estimatePairLines,
+                room?.heights[chunk.hunkIndex],
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
@@ -7649,17 +7698,27 @@ const SplitRows = memo(function SplitRows({
               head={
                 chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
-              render={() =>
-                chunk.rows.map((pair, pairIndex) =>
-                  row(
-                    pair,
-                    chunk.hunkIndex,
-                    pairIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
-                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
-                  ),
-                )
-              }
+              render={() => (
+                <>
+                  {chunk.head && room && (
+                    <PinRoom
+                      rows={room.rowsOf(chunk.hunkIndex)}
+                      view="split"
+                      blame={blameGutterOpen}
+                      moveLane={moveLane}
+                    />
+                  )}
+                  {chunk.rows.map((pair, pairIndex) =>
+                    row(
+                      pair,
+                      chunk.hunkIndex,
+                      pairIndex,
+                      (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
+                      pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
+                    ),
+                  )}
+                </>
+              )}
             />
           ))}
         </MoveLanesProvider>
@@ -10736,6 +10795,7 @@ const DiffViewport = ({
   const container = useRef<HTMLDivElement>(null);
   MoveUI.useMoveHoverPairing(container);
   const paneBlocks = useScopeLine(container, { active, path, dir });
+  const { rooms, onHeight } = usePaneRooms();
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -10792,6 +10852,7 @@ const DiffViewport = ({
     scrollSlot,
     hasContent,
     documentKey: navKey,
+    onHeight,
     onGesture: () => {
       // A summary has nothing to scroll: the press is on its "Load diff".
       if (!isCollapsed) stopOpening();
@@ -10993,6 +11054,14 @@ const DiffViewport = ({
     reader.hold(LAYOUT_CORRECTION_MS);
   }, [layoutSig]);
 
+  // The pane became too short for as many pinned lines, or tall enough.
+  const prevCapacityRef = useRef(rooms.capacity);
+  useLayoutEffect(() => {
+    if (prevCapacityRef.current === rooms.capacity) return;
+    prevCapacityRef.current = rooms.capacity;
+    reader.hold(LAYOUT_CORRECTION_MS);
+  }, [rooms.capacity]);
+
   const diffReady = hasFileRows && !isPlaceholderData;
   const diffReadyRef = useRef(diffReady);
   diffReadyRef.current = diffReady;
@@ -11150,7 +11219,9 @@ const DiffViewport = ({
                               }
                             >
                               <PaneBlocksContext.Provider value={paneBlocks}>
-                                <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                <PaneRoomsContext.Provider value={rooms}>
+                                  <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                </PaneRoomsContext.Provider>
                               </PaneBlocksContext.Provider>
                             </OpenAtChangeContext.Provider>
                           </ReviewContext.Provider>
