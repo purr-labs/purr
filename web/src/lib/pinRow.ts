@@ -3,15 +3,19 @@
 import type { CodeBlock, Side } from "@purr/api-types";
 
 import type { PinnedRow } from "./hunkPins.ts";
-import { decodeHtmlText, sliceHtml } from "./markRanges.ts";
+import type { Segment } from "./intraline.ts";
+import { decodeHtmlText, htmlTextLength, sliceHtml } from "./markRanges.ts";
 
 export interface PinRowContent {
   key: string;
   side: Side;
   line: number;
-  /** The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element. */
+  /**
+   * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element. Ends
+   * in `…` where a very long one is cut.
+   */
   html: string;
-  /** The same as plain text, for the tooltip and the accessible name. */
+  /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
   fullText: string;
   tint: "add" | "del" | null;
   /**
@@ -31,15 +35,50 @@ export interface PinColumns {
 
 type Opener = Pick<CodeBlock, "start" | "openerEnd">;
 
-/** Joins an opener's lines as if it had been written on one: `if (` and `a` make `if (a`. */
-const joinText = (parts: readonly string[]): string => {
-  let text = "";
-  for (const part of parts) {
-    const isTight = text === "" || /[([]$/.test(text) || /^[)\]]/.test(part);
-    text += isTight ? part : ` ${part}`;
+/** `text`, cut to `max` characters and never inside a surrogate pair, with `…` for the rest. */
+const clip = (text: string, max: number): string =>
+  text.length <= max ? text : `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "")}…`;
+
+const COMMENT = '<span class="hl-comment">';
+
+/** Where the comments are in the text of a highlighted line, whose elements are never nested. */
+const commentsIn = (html: string): Segment[] => {
+  const comments: Segment[] = [];
+  let at = 0;
+  let offset = 0;
+  for (let from = html.indexOf(COMMENT); from >= 0; from = html.indexOf(COMMENT, at)) {
+    const start = offset + htmlTextLength(html.slice(at, from));
+    const close = html.indexOf("</span>", from);
+    at = close < 0 ? html.length : close;
+    offset = start + htmlTextLength(html.slice(from, at));
+    comments.push({ start, end: offset });
   }
-  return text;
+  return comments;
 };
+
+/**
+ * The parts of `[from, to)` of a line to join with others, without the space around them. Comments
+ * are left out: `// why` would seem to have the next line's code in it.
+ */
+const partsToJoin = (html: string, text: string, from: number, to: number): Segment[] => {
+  const parts: Segment[] = [];
+  let at = from;
+  for (const comment of [...commentsIn(html), { start: to, end: to }]) {
+    const part = text.slice(at, Math.min(comment.start, to));
+    const start = at + part.length - part.trimStart().length;
+    const end = at + part.trimEnd().length;
+    if (end > start) parts.push({ start, end });
+    at = Math.max(at, comment.end);
+  }
+  return parts;
+};
+
+/** Between two parts, as if they had been written on one line: `if (` and `a` make `if (a`. */
+const spaceBetween = (before: string, after: string): "" | " " =>
+  before === "" || /[([]$/.test(before) || /^[)\],]/.test(after) ? "" : " ";
+
+/** Far more than a row shows; only generated code and data have openers this long. */
+const MAX_OPENER = 1_000;
 
 /**
  * The opener's whole lines, joined. It stops at a line that isn't there: with the rest after it,
@@ -49,50 +88,66 @@ const joinLines = (
   { start, openerEnd, marks }: CodeBlock,
   lines: readonly string[],
 ): Pick<PinRowContent, "html" | "fullText"> => {
-  const htmls: string[] = [];
-  const texts: string[] = [];
+  let html = "";
+  let fullText = "";
+  const mark = marks?.[0];
   for (let number = start.line; number <= openerEnd.line; number++) {
-    const html = lines[number - 1];
-    if (html === undefined) break;
-    const text = decodeHtmlText(html);
-    const to = text.trimEnd().length;
-    if (to === 0) continue;
-    // The first line keeps its indentation.
-    const from = number === start.line ? 0 : text.length - text.trimStart().length;
-    const mark = marks?.[0];
-    if (mark?.line === number) {
+    const line = lines[number - 1];
+    // Past the limit the rest is cut off anyway.
+    if (line === undefined || fullText.length > MAX_OPENER) break;
+    const text = decodeHtmlText(line);
+    const slice = (from: number, to: number): string => {
+      if (mark?.line !== number || mark.column < from || mark.column >= to)
+        return sliceHtml(line, from, to);
       const end = mark.column + mark.length;
       // Sliced, as one element has to hold the mark over several colours too.
-      htmls.push(
-        `${sliceHtml(html, from, mark.column)}<span data-pin-bracket="">${sliceHtml(html, mark.column, end)}</span>${sliceHtml(html, end, to)}`,
-      );
-    } else {
-      htmls.push(sliceHtml(html, from, to));
+      return `${sliceHtml(line, from, mark.column)}<span data-pin-bracket="">${sliceHtml(line, mark.column, end)}</span>${sliceHtml(line, end, to)}`;
+    };
+    const indent = text.length - text.trimStart().length;
+    if (number === start.line) html = sliceHtml(line, 0, indent);
+    const parts =
+      start.line === openerEnd.line
+        ? [{ start: indent, end: text.trimEnd().length }]
+        : partsToJoin(line, text, 0, text.length);
+    for (const [at, part] of parts.entries()) {
+      const plain = text.slice(part.start, part.end);
+      const space = spaceBetween(fullText, plain);
+      // The row shows where the lines were joined.
+      html += (at === 0 && number > start.line ? " " : space) + slice(part.start, part.end);
+      fullText += space + plain;
     }
-    texts.push(text.trim());
   }
-  return { html: htmls.join(" "), fullText: joinText(texts) };
+  const shown = decodeHtmlText(html);
+  const kept = clip(shown, MAX_OPENER);
+  if (kept !== shown) html = `${sliceHtml(html, 0, kept.length - 1)}…`;
+  return { html, fullText: clip(fullText, MAX_OPENER) };
 };
 
 /** `else if (a) {` as `else if (a)`, or null when one of its lines isn't there. */
 const conditionOf = ({ start, openerEnd }: Opener, lines: readonly string[]): string | null => {
-  const parts: string[] = [];
+  let condition = "";
   for (let number = start.line; number <= openerEnd.line; number++) {
-    const html = lines[number - 1];
-    if (html === undefined) return null;
+    const line = lines[number - 1];
+    if (line === undefined) return null;
+    const text = decodeHtmlText(line);
     const from = number === start.line ? start.column : 0;
-    const to = number === openerEnd.line ? openerEnd.column : undefined;
-    const part = decodeHtmlText(html).slice(from, to).trim();
-    if (part) parts.push(part);
+    const to = number === openerEnd.line ? openerEnd.column : text.length;
+    if (start.line === openerEnd.line) condition = text.slice(from, to);
+    else
+      for (const part of partsToJoin(line, text, from, to)) {
+        const plain = text.slice(part.start, part.end);
+        condition += spaceBetween(condition, plain) + plain;
+      }
   }
-  return joinText(parts).replace(/[{:]$/, "").trimEnd();
+  return condition.replace(/[{:]$/, "").trimEnd();
 };
 
 /** About as many characters as a row has room for, and a tooltip or a screen reader is bearable at. */
 const MAX_CONDITIONS = 300;
 
 /**
- * Every branch before an `else`, or null when one is unknown: some would pass for all. A list too
+ * Every branch before an `else`, or null when one is unknown: some would pass for all. Null too
+ * when not all of the `else` is there: alone, they would read as what the code is under. A list too
  * long ends in `…`. It keeps the first ones: they say what the chain is about, and read in order
  * from its `if`, while the last ones are the nearest to the code being read.
  */
@@ -101,6 +156,8 @@ const conditionsBefore = (
   blocks: readonly CodeBlock[],
   lines: readonly string[],
 ): string | null => {
+  for (let number = block.start.line; number <= block.openerEnd.line; number++)
+    if (lines[number - 1] === undefined) return null;
   const openers: Opener[] = [];
   let at: CodeBlock | undefined = block;
   while (at) {
@@ -115,9 +172,8 @@ const conditionsBefore = (
     if (condition === null) return null;
     const longer = list ? `${list}, ${condition}` : condition;
     if (longer.length > MAX_CONDITIONS) {
-      if (list) return `${list}, …`;
-      // Not even the first one fits. Never half of a surrogate pair.
-      return `${longer.slice(0, MAX_CONDITIONS).replace(/[\uD800-\uDBFF]$/, "")}…`;
+      // Cut inside only when not even the first one fits.
+      return list ? `${list}, …` : clip(longer, MAX_CONDITIONS);
     }
     list = longer;
   }
@@ -155,6 +211,7 @@ interface Gutter {
 
 interface Code {
   button: HTMLButtonElement;
+  tooltip: HTMLElement;
   marker: HTMLElement;
   code: HTMLElement;
   alternatives: HTMLElement;
@@ -227,9 +284,13 @@ const buildRow = (tr: HTMLTableRowElement, columns: PinColumns): Row => {
 const buildCode = (): Code => {
   const button = document.createElement("button");
   button.type = "button";
-  const body = span(button, "body");
+  // The tooltip is inside: a title on the button would be read out as well as its name.
+  const tooltip = span(button, "tooltip");
+  tooltip.setAttribute("aria-hidden", "true");
+  const body = span(tooltip, "body");
   return {
     button,
+    tooltip,
     marker: span(body, "marker"),
     code: span(body, "code"),
     alternatives: span(body, "else"),
@@ -239,8 +300,9 @@ const buildCode = (): Code => {
 /**
  * Fills a `<tr data-pin-row>`, for the rows that stay in the diff and those that follow scrolling.
  * In split view it fills the content's side alone: the sides pin their own blocks, so a row can
- * hold one of each, and a side with none is see-through. Each filled cell has the side and line
- * a click goes to.
+ * hold one of each, and a side with none is see-through. Other columns than last time make new
+ * cells, so then both sides have to be filled again. Each filled cell has the side and line a click
+ * goes to.
  */
 export const fillPinRow = (
   tr: HTMLTableRowElement,
@@ -288,11 +350,13 @@ export const fillPinRow = (
   if (shown?.html !== html) code.code.innerHTML = html;
   if (!shown || shown.elseOf !== elseOf) code.alternatives.textContent = elseOf ?? "";
   if (isMoved || shown.fullText !== fullText || shown.elseOf !== elseOf) {
-    const name = elseOf ? `${fullText} ${elseOf}` : fullText;
-    code.button.title = name;
+    // In words: right after the `{`, a condition would seem to be inside the block.
+    const name = elseOf ? `${fullText}, after: ${elseOf}` : fullText;
+    code.tooltip.title = name;
     code.button.setAttribute("aria-label", `Go to line ${line}${name && `: ${name}`}`);
   }
 };
+
 /**
  * Makes `side` as if it had never been filled, for a row that stays while its other side still has
  * a line. Without split view's sides, all of the row. Its elements are kept for the next filling.

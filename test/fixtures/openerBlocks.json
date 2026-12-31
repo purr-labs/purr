@@ -476,6 +476,597 @@
       }
     ]
   },
+  "commentsTypescript": {
+    "lines": [
+      "  <span class=\"hl-comment\">/* start */</span> <span class=\"hl-keyword\">if</span> (",
+      "    a &amp;&amp; <span class=\"hl-comment\">// why &quot; </span><span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span><span class=\"hl-comment\">#fff, it&#39;s</span>",
+      "    <span class=\"hl-comment\">/* all of it */</span>",
+      "    (b <span class=\"hl-comment\">/* or</span>",
+      "<span class=\"hl-comment\">      this */</span> || c)",
+      "  ) { <span class=\"hl-comment\">// go</span>",
+      "    <span class=\"hl-fn\">one</span>();",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (",
+      "    <span class=\"hl-comment\">// first</span>",
+      "    d",
+      "  ) {",
+      "    <span class=\"hl-fn\">two</span>();",
+      "  } <span class=\"hl-keyword\">else</span> { <span class=\"hl-comment\">// last</span>",
+      "    <span class=\"hl-fn\">three</span>();",
+      "  }"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 5
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 5
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 10
+        },
+        "close": 15,
+        "parent": null,
+        "marks": [
+          {
+            "line": 13,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 15,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "commentsTsx": {
+    "lines": [
+      "  <span class=\"hl-comment\">/* start */</span> <span class=\"hl-keyword\">if</span> (",
+      "    a &amp;&amp; <span class=\"hl-comment\">// why &quot; </span><span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span><span class=\"hl-comment\">#fff, it&#39;s</span>",
+      "    <span class=\"hl-comment\">/* all of it */</span>",
+      "    (b <span class=\"hl-comment\">/* or</span>",
+      "<span class=\"hl-comment\">      this */</span> || c)",
+      "  ) { <span class=\"hl-comment\">// go</span>",
+      "    <span class=\"hl-fn\">one</span>();",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (",
+      "    <span class=\"hl-comment\">// first</span>",
+      "    d",
+      "  ) {",
+      "    <span class=\"hl-fn\">two</span>();",
+      "  } <span class=\"hl-keyword\">else</span> { <span class=\"hl-comment\">// last</span>",
+      "    <span class=\"hl-fn\">three</span>();",
+      "  }"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 5
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 5
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 10
+        },
+        "close": 15,
+        "parent": null,
+        "marks": [
+          {
+            "line": 13,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 15,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "commentsJavascript": {
+    "lines": [
+      "  <span class=\"hl-comment\">/* start */</span> <span class=\"hl-keyword\">if</span> (",
+      "    a &amp;&amp; <span class=\"hl-comment\">// why &quot; </span><span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span><span class=\"hl-comment\">#fff, it&#39;s</span>",
+      "    <span class=\"hl-comment\">/* all of it */</span>",
+      "    (b <span class=\"hl-comment\">/* or</span>",
+      "<span class=\"hl-comment\">      this */</span> || c)",
+      "  ) { <span class=\"hl-comment\">// go</span>",
+      "    <span class=\"hl-fn\">one</span>();",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (",
+      "    <span class=\"hl-comment\">// first</span>",
+      "    d",
+      "  ) {",
+      "    <span class=\"hl-fn\">two</span>();",
+      "  } <span class=\"hl-keyword\">else</span> { <span class=\"hl-comment\">// last</span>",
+      "    <span class=\"hl-fn\">three</span>();",
+      "  }"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 5
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 5
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 10
+        },
+        "close": 15,
+        "parent": null,
+        "marks": [
+          {
+            "line": 13,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 15,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "commentsJsx": {
+    "lines": [
+      "  <span class=\"hl-comment\">/* start */</span> <span class=\"hl-keyword\">if</span> (",
+      "    a &amp;&amp; <span class=\"hl-comment\">// why &quot; </span><span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span><span class=\"hl-comment\">#fff, it&#39;s</span>",
+      "    <span class=\"hl-comment\">/* all of it */</span>",
+      "    (b <span class=\"hl-comment\">/* or</span>",
+      "<span class=\"hl-comment\">      this */</span> || c)",
+      "  ) { <span class=\"hl-comment\">// go</span>",
+      "    <span class=\"hl-fn\">one</span>();",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (",
+      "    <span class=\"hl-comment\">// first</span>",
+      "    d",
+      "  ) {",
+      "    <span class=\"hl-fn\">two</span>();",
+      "  } <span class=\"hl-keyword\">else</span> { <span class=\"hl-comment\">// last</span>",
+      "    <span class=\"hl-fn\">three</span>();",
+      "  }"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 5
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 5
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 10
+        },
+        "close": 15,
+        "parent": null,
+        "marks": [
+          {
+            "line": 13,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 15,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "commentsPython": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (",
+      "    a <span class=\"hl-keyword\">and</span>  <span class=\"hl-comment\"># why</span>",
+      "    <span class=\"hl-comment\"># all of it</span>",
+      "    b == <span class=\"hl-string\">&quot;# c&quot;</span>",
+      "):  <span class=\"hl-comment\"># go</span>",
+      "    <span class=\"hl-fn\">one</span>()",
+      "<span class=\"hl-keyword\">elif</span> (d  <span class=\"hl-comment\"># no</span>",
+      "      ):",
+      "    <span class=\"hl-fn\">two</span>()",
+      "<span class=\"hl-keyword\">else</span>:  <span class=\"hl-comment\"># last</span>",
+      "    <span class=\"hl-fn\">three</span>()"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 2
+        },
+        "close": 6,
+        "parent": null
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 8
+        },
+        "close": 9,
+        "parent": null,
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 10,
+          "column": 5
+        },
+        "close": 11,
+        "parent": null,
+        "elseOf": 1
+      }
+    ]
+  },
+  "commentsGo": {
+    "lines": [
+      "<span class=\"hl-keyword\">package</span> p",
+      "",
+      "<span class=\"hl-keyword\">func</span> <span class=\"hl-fn\">f</span>(",
+      "\ta <span class=\"hl-type\">int</span> <span class=\"hl-comment\">/* one */</span>, <span class=\"hl-comment\">// why</span>",
+      "\t<span class=\"hl-comment\">/* all */</span> b <span class=\"hl-type\">int</span>,",
+      ") {",
+      "\t<span class=\"hl-keyword\">if</span> a &gt; <span class=\"hl-attr\">0</span> &amp;&amp; <span class=\"hl-comment\">// why</span>",
+      "\t\tb &gt; <span class=\"hl-attr\">0</span> {",
+      "\t\t<span class=\"hl-fn\">one</span>()",
+      "\t} <span class=\"hl-keyword\">else</span> { <span class=\"hl-comment\">// last</span>",
+      "\t\t<span class=\"hl-fn\">two</span>()",
+      "\t}",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 3,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 3
+        },
+        "close": 13,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 6,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 7,
+          "column": 1
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 9
+        },
+        "close": 10,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 8,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 1,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 3
+        },
+        "openerEnd": {
+          "line": 10,
+          "column": 9
+        },
+        "close": 12,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 10,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 12,
+            "column": 1,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "longOpener": {
+    "lines": [
+      "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",
+      "  p0 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p1 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p2 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p3 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p4 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p5 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p6 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p7 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      "  p8 = <span class=\"hl-string\">&quot;&lt;&amp;𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳𝒳&quot;</span>,",
+      ") {",
+      "  <span class=\"hl-fn\">go</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 3
+        },
+        "close": 13,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 11,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
   "cut": {
     "lines": [
       "<span class=\"hl-keyword\">if</span> a:",

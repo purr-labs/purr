@@ -1012,6 +1012,23 @@ void test("a block whose opener ends on its closing line has both brackets there
 });
 
 // For the rows of opening lines that stay pinned (web/src/lib/pinRow.test.ts).
+const COMMENTED = `  /* start */ if (
+    a && // why " #fff, it's
+    /* all of it */
+    (b /* or
+      this */ || c)
+  ) { // go
+    one();
+  } else if (
+    // first
+    d
+  ) {
+    two();
+  } else { // last
+    three();
+  }
+`;
+
 const OPENERS: Record<string, { language: string; text: string }> = {
   typescript: {
     language: "typescript",
@@ -1070,6 +1087,47 @@ if ${Array.from({ length: 40 }, (_, i) => `part_${i}`).join(" and ")}: go()
 else:
     stop()
 `,
+  },
+  commentsTypescript: { language: "typescript", text: COMMENTED },
+  commentsTsx: { language: "tsx", text: COMMENTED },
+  commentsJavascript: { language: "javascript", text: COMMENTED },
+  commentsJsx: { language: "jsx", text: COMMENTED },
+  commentsPython: {
+    language: "python",
+    text: `if (
+    a and  # why
+    # all of it
+    b == "# c"
+):  # go
+    one()
+elif (d  # no
+      ):
+    two()
+else:  # last
+    three()
+`,
+  },
+  commentsGo: {
+    language: "go",
+    text: `package p
+
+func f(
+\ta int /* one */, // why
+\t/* all */ b int,
+) {
+\tif a > 0 && // why
+\t\tb > 0 {
+\t\tone()
+\t} else { // last
+\t\ttwo()
+\t}
+}
+`,
+  },
+  // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
+  longOpener: {
+    language: "typescript",
+    text: `function f(\n${Array.from({ length: 9 }, (_, i) => `  p${i} = "<&${"𝒳".repeat(70)}",\n`).join("")}) {\n  go();\n}\n`,
   },
   // The branch on line 3 can't be read.
   cut: {

@@ -1917,7 +1917,7 @@ table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] 
   display: block;
   width: 100%;
   margin: 0;
-  padding: 0 10px 0 12px;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: none;
@@ -1932,6 +1932,13 @@ table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] 
 
 [data-pin-row] button:focus-visible {
   outline-offset: -3px;
+}
+
+/* All of the button, so that its tooltip shows wherever it is pointed at. */
+[data-pin-tooltip] {
+  position: absolute;
+  inset: 0;
+  padding: 0 10px 0 12px;
 }
 
 [data-pin-body] {
@@ -1962,7 +1969,8 @@ table.diff-table.split.nowrap td[data-pin-side="RIGHT"] [data-pin-body] {
   margin-left: 2ch;
 }
 
+/* At the edge: a six-digit line number leaves it no more room. */
 [data-pin-omitted] {
   position: absolute;
-  left: 4px;
+  left: 0;
 }

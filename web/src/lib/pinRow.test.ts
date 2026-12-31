@@ -70,6 +70,8 @@ const buttonIn = (tr: Element): HTMLButtonElement => {
   expect(buttons).toHaveLength(1);
   return buttons[0]!;
 };
+const tooltipOf = (tr: Element): string | null =>
+  tr.querySelector("[data-pin-tooltip]")!.getAttribute("title");
 const cellsOf = (tr: Element, kind: string): HTMLElement[] => [
   ...tr.querySelectorAll<HTMLElement>(`[data-pin-cell="${kind}"]`),
 ];
@@ -99,9 +101,47 @@ describe("an opener's text", () => {
   it("leaves out blank lines and the space at the ends of lines", () => {
     const { html, fullText } = contentAt("typescript", 13);
     expect(decodeHtmlText(html)).toBe(
-      '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, // why y = "<i>", ) => {',
+      '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, y = "<i>", ) => {',
     );
-    expect(fullText).toBe('const 名 = "𝒳", go = (x: Map<string, "a&b">, // why y = "<i>",) => {');
+    expect(fullText).toBe('const 名 = "𝒳", go = (x: Map<string, "a&b">, y = "<i>",) => {');
+  });
+
+  it.each([
+    ["commentsTypescript", 1, "  if ( a && (b || c) ) {", "if (a && (b || c)) {"],
+    ["commentsTsx", 1, "  if ( a && (b || c) ) {", "if (a && (b || c)) {"],
+    ["commentsJavascript", 1, "  if ( a && (b || c) ) {", "if (a && (b || c)) {"],
+    ["commentsJsx", 1, "  if ( a && (b || c) ) {", "if (a && (b || c)) {"],
+    ["commentsTypescript", 8, "  } else if ( d ) {", "} else if (d) {"],
+    ["commentsPython", 1, 'if ( a and b == "# c" ):', 'if (a and b == "# c"):'],
+    ["commentsPython", 7, "elif (d ):", "elif (d):"],
+    ["commentsGo", 3, "func f( a int, b int, ) {", "func f(a int, b int,) {"],
+    ["commentsGo", 7, "\tif a > 0 && b > 0 {", "if a > 0 && b > 0 {"],
+  ] as const)("has no comments once joined: %s, line %i", (name, line, joined, plain) => {
+    const { html, fullText } = contentAt(name, line);
+    expect(decodeHtmlText(html)).toBe(joined);
+    expect(fullText).toBe(plain);
+    expect(html).not.toMatch(/hl-comment|color-swatch/);
+    expect(bracketsIn(html)).toEqual(name === "commentsPython" ? [] : ["{"]);
+  });
+
+  it("keeps a comment after an opener on one line", () => {
+    expect(contentAt("commentsTypescript", 13).fullText).toBe("} else { // last");
+    expect(contentAt("commentsPython", 10).fullText).toBe("else:  # last");
+    expect(decodeHtmlText(contentAt("commentsGo", 10).html)).toBe("\t} else { // last");
+  });
+
+  it("is cut when it is very long, and stays well formed", () => {
+    const { html, fullText } = contentAt("longOpener", 1);
+    for (const text of [decodeHtmlText(html), fullText]) {
+      expect(text.length).toBeGreaterThan(990);
+      expect(text.length).toBeLessThanOrEqual(1001);
+      expect(text).toMatch(/^function f\( ?p0 = .*…$/);
+      expect(text.isWellFormed()).toBe(true);
+    }
+    const holder = document.createElement("div");
+    holder.innerHTML = html;
+    expect(holder.innerHTML).toBe(html.replaceAll("&quot;", '"'));
+    expect(holder.textContent).toBe(decodeHtmlText(html));
   });
 
   it("has no carriage returns", () => {
@@ -125,12 +165,7 @@ describe("an opener's bracket", () => {
   it.each([
     ["typescript", 1, "{", "function f(a: string, b: string) "],
     ["typescript", 2, "{", "  if ( a && b ) "],
-    [
-      "typescript",
-      13,
-      "{",
-      '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, // why y = "<i>", ) => ',
-    ],
+    ["typescript", 13, "{", '\tconst 名 = "𝒳", go = ( x: Map<string, "a&b">, y = "<i>", ) => '],
     ["typescript", 20, "{", '\tif (名 === "𝒳") '],
     ["crlf", 1, "{", "if ( a ) "],
     ["oneLine", 1, "{", "if (aaa && b) "],
@@ -175,9 +210,9 @@ describe("what an else is the alternative to", () => {
     expect(elseOf!.length).toBeLessThanOrEqual(305);
     // The next one would not have fitted.
     expect(written.slice(0, kept.length).join(", ").length).toBeGreaterThan(300);
-    const button = buttonIn(rowOf(contentAt("long", 6)));
-    expect(button.title).toBe(`else: ${elseOf}`);
-    expect(button.getAttribute("aria-label")).toBe(`Go to line 6: else: ${elseOf}`);
+    const tr = rowOf(contentAt("long", 6));
+    expect(tooltipOf(tr)).toBe(`else:, after: ${elseOf}`);
+    expect(buttonIn(tr).getAttribute("aria-label")).toBe(`Go to line 6: else:, after: ${elseOf}`);
   });
 
   it("cuts a first one that is too long by itself", () => {
@@ -193,6 +228,28 @@ describe("what an else is the alternative to", () => {
     expect(contentAt("cut", 7).elseOf).toBeNull();
   });
 
+  it("has no comments from a condition over several lines", () => {
+    expect(contentAt("commentsTypescript", 13).elseOf).toBe("if (a && (b || c)), else if (d)");
+    expect(contentAt("commentsPython", 10).elseOf).toBe('if (a and b == "# c"), elif (d)');
+    expect(contentAt("commentsGo", 10).elseOf).toBe("if a > 0 && b > 0");
+  });
+
+  it("is left out when any line of the else itself is missing", () => {
+    // Alone, the conditions would read as those the code is under.
+    for (const [name, line, missing] of [
+      ["typescript", 10, 10],
+      ["commentsTypescript", 8, 8],
+      ["commentsTypescript", 8, 10],
+      ["commentsTypescript", 8, 11],
+    ] as const) {
+      const { blocks, lines } = SOURCES[name];
+      const index = blocks.findIndex(({ start }) => start.line === line);
+      expect(contentAt(name, line).elseOf).not.toBeNull();
+      const { elseOf } = pinRowContent(pinned(index), blocks, without(lines, missing), null);
+      expect(elseOf, `${name}, line ${missing}`).toBeNull();
+    }
+  });
+
   it("is left out when the text of a branch is missing", () => {
     const { blocks, lines } = SOURCES.typescript;
     const some = without(lines, 4);
@@ -202,10 +259,18 @@ describe("what an else is the alternative to", () => {
 
 describe("a pinned row", () => {
   it("has one button, named after the line it goes to", () => {
-    const button = buttonIn(rowOf(contentAt("typescript", 2)));
+    const tr = rowOf(contentAt("typescript", 2));
+    const button = buttonIn(tr);
     expect(button.type).toBe("button");
-    expect(button.title).toBe("if (a && b) {");
+    expect(tooltipOf(tr)).toBe("if (a && b) {");
     expect(button.getAttribute("aria-label")).toBe("Go to line 2: if (a && b) {");
+  });
+
+  it("has a tooltip that isn't read out after the name", () => {
+    const tr = rowOf(contentAt("typescript", 2));
+    // A title on the button, or on a cell, would be its description.
+    expect([tr, ...tr.children, buttonIn(tr)].filter((el) => el.hasAttribute("title"))).toEqual([]);
+    expect(tr.querySelector("[title]")!.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
   it("shows the conditions after an else, and names them", () => {
@@ -213,7 +278,7 @@ describe("a pinned row", () => {
     expect(textOf(tr, "code")).toBe("  } else {");
     expect(textOf(tr, "else")).toBe('if (a && b), else if (a === "<i>&"), else if (b)');
     expect(buttonIn(tr).getAttribute("aria-label")).toBe(
-      'Go to line 10: } else { if (a && b), else if (a === "<i>&"), else if (b)',
+      'Go to line 10: } else {, after: if (a && b), else if (a === "<i>&"), else if (b)',
     );
     expect(textOf(rowOf(contentAt("typescript", 2)), "else")).toBe("");
   });
@@ -281,8 +346,8 @@ describe("a pinned row", () => {
     expect(sides()).toEqual(["LEFT", "LEFT", null, "RIGHT", "RIGHT"]);
     const [left, right] = tr.querySelectorAll("button");
     expect(left).toBe(button);
-    expect(left!.title).toBe("if (a && b) {");
-    expect(right!.title).toContain("} else {");
+    expect(left!.getAttribute("aria-label")).toContain("if (a && b) {");
+    expect(right!.getAttribute("aria-label")).toContain("} else {");
   });
 });
 
