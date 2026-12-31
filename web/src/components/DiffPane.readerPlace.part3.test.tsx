@@ -20,6 +20,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { scrollMemory } from "../lib/panels.ts";
 import { emptyNotes, fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
 import { setWrap, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -215,6 +216,7 @@ describe("reader place: the window a display change asks for", TIMEOUT, () => {
   beforeEach(() => installLayoutModel());
   afterEach(() => {
     cleanup();
+    scrollMemory.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     queryClient.clear();
@@ -270,6 +272,7 @@ describe("reader place: a refetched file on the same document", TIMEOUT, () => {
   beforeEach(() => installLayoutModel());
   afterEach(() => {
     cleanup();
+    scrollMemory.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     queryClient.clear();
@@ -414,6 +417,7 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
   });
   afterEach(() => {
     cleanup();
+    scrollMemory.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     queryClient.clear();
@@ -709,8 +713,9 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
         drive(allChunks()[index]!, true);
         if (index >= 3) drive(allChunks()[index - 3]!, false);
         await settle(20);
+        // The three near ones, the one it opened on, and the one read as the pane last rendered.
         expect(document.querySelectorAll("tr[data-right-key]").length).toBeLessThanOrEqual(
-          4 * CHUNK_ROWS,
+          5 * CHUNK_ROWS,
         );
       }
     },

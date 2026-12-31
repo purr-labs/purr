@@ -549,6 +549,20 @@ export const queryLineElement = (
 };
 
 export const scrollMemory = new Map<string, number>();
+const placeMemory = new Map<string, { place: CapturedContext; scrollTop: number }>();
+/**
+ * Keeps the lines a pane shows as it leaves a document, by the document's key in `scrollMemory`: the
+ * same scroll position can show others when it returns.
+ */
+export const rememberPlace = (scrollSlot: string, place: CapturedContext): void => {
+  const scrollTop = scrollMemory.get(scrollSlot);
+  if (scrollTop !== undefined) placeMemory.set(scrollSlot, { place, scrollTop });
+};
+/** The lines left at the position `scrollMemory` still has, if they are known. */
+export const rememberedPlace = (scrollSlot: string): CapturedContext | undefined => {
+  const kept = placeMemory.get(scrollSlot);
+  return kept && kept.scrollTop === scrollMemory.get(scrollSlot) ? kept.place : undefined;
+};
 export const panelAnchors = new Map<string, CapturedContext>();
 /**
  * Documents a pane showed but hasn't opened on their first change yet (`openAtChange.ts`), as
@@ -560,6 +574,9 @@ export const unopened = new Set<string>();
 export const cleanPanelMemory = (prKeyStr: string): void => {
   for (const k of scrollMemory.keys()) {
     if (k.startsWith(`${prKeyStr}|`)) scrollMemory.delete(k);
+  }
+  for (const k of placeMemory.keys()) {
+    if (k.startsWith(`${prKeyStr}|`)) placeMemory.delete(k);
   }
   for (const k of panelAnchors.keys()) {
     if (k.startsWith(`${prKeyStr}|`)) panelAnchors.delete(k);

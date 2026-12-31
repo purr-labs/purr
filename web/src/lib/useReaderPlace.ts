@@ -25,6 +25,8 @@ import {
   captureContextAnchors,
   panelAnchors,
   queryLineElement,
+  rememberedPlace,
+  rememberPlace,
   scrollMemory,
   STICKY_TOLERANCE_PX,
   stickyTopEdge,
@@ -190,6 +192,8 @@ export interface ReaderPlace {
   gesture: () => void;
   /** A programmatic landing takes the position: end any correction session or restore. */
   release: () => void;
+  /** The pane is back in a document: holds the lines it left there (`rememberedPlace`). */
+  resume: (place: CapturedContext) => void;
   onScroll: (scrollTop: number) => void;
   placeRef: { readonly current: CapturedContext | null };
   /**
@@ -770,9 +774,20 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const documentRef = useRef(options.documentKey);
   const drawnDocumentRef = useRef(options.documentKey);
   drawnDocumentRef.current = options.documentKey;
-  const placeHere = useCallback(
-    () => (documentRef.current === drawnDocumentRef.current ? placeRef.current : null),
-    [],
+  const drawnSlotRef = useRef(scrollSlot);
+  drawnSlotRef.current = scrollSlot;
+  const placeHere = useCallback(() => {
+    const here = documentRef.current === drawnDocumentRef.current ? placeRef.current : null;
+    // Back in a document, it is on the lines it left there, once they are drawn.
+    return here && here.anchors.length > 0 ? here : (rememberedPlace(drawnSlotRef.current) ?? here);
+  }, []);
+  // Before the effect below clears the place of the document it leaves.
+  useLayoutEffect(
+    () => () => {
+      const place = placeRef.current;
+      if (place && place.anchors.length > 0) rememberPlace(scrollSlot, place);
+    },
+    [scrollSlot],
   );
   useLayoutEffect(() => {
     if (documentRef.current === options.documentKey) return;
@@ -876,6 +891,17 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   );
   const gesture = useCallback(() => signalGesture(), []);
   const release = useCallback(() => dispatchRef.current({ kind: "release" }), []);
+  const resume = useCallback(
+    (place: CapturedContext) => {
+      const node = container.current;
+      // Hidden, it has no layout to go by, only its scroll position.
+      if (!node || node.getBoundingClientRect().height <= 0) return;
+      setPlace(place, node.scrollTop);
+      dispatchRef.current({ kind: "captured" });
+      dispatchRef.current({ kind: "intent", windowMs: LAYOUT_CORRECTION_MS });
+    },
+    [container, setPlace],
+  );
   // The rows land in one commit; chunks that re-key remount over the next
   // frame or two (placeholders, then rows as they near the viewport). The
   // pane-layout window covers that. The folder's 4s context window is for
@@ -970,6 +996,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       rowsMounted,
       gesture,
       release,
+      resume,
       onScroll,
       awaitData,
       dataArrived,
@@ -987,6 +1014,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       rowsMounted,
       gesture,
       release,
+      resume,
       onScroll,
       awaitData,
       dataArrived,

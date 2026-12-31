@@ -10315,7 +10315,7 @@ export const FileDiffBody = memo(function FileDiffBody({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-import { copyPanelScrollMemory, scrollMemory, unopened } from "../lib/panels.ts";
+import { copyPanelScrollMemory, rememberedPlace, scrollMemory, unopened } from "../lib/panels.ts";
 import { OpenAtChangeContext, hunkTop } from "../lib/openAtChange.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 export { copyPanelScrollMemory };
@@ -10795,7 +10795,7 @@ const DiffViewport = ({
   const container = useRef<HTMLDivElement>(null);
   MoveUI.useMoveHoverPairing(container);
   const paneBlocks = useScopeLine(container, { active, path, dir });
-  const { rooms, onHeight } = usePaneRooms();
+  const { rooms, onHeight } = usePaneRooms(navKey);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -10972,6 +10972,15 @@ const DiffViewport = ({
     [documentSlot, pane, active, reader, placeKeeper],
   );
 
+  /**
+   * Back at a scroll position where the hunks above may have more room than they had, or less: the
+   * lines that were there are held, not the position.
+   */
+  const resumePlace = (): void => {
+    const place = rooms.capacity > 0 ? rememberedPlace(scrollSlot) : undefined;
+    if (place) reader.resume(place);
+  };
+
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
@@ -11001,6 +11010,7 @@ const DiffViewport = ({
         }
       }
       reader.onScroll(container.current.scrollTop);
+      if (remembered !== undefined && !currentFocus) resumePlace();
       if (remembered === undefined) awaitOpening();
       noteRestored();
     }
@@ -11037,6 +11047,7 @@ const DiffViewport = ({
       }
     }
     reader.onScroll(container.current.scrollTop);
+    if (remembered !== undefined && !currentFocus) resumePlace();
     if (remembered === undefined) awaitOpening();
     noteRestored();
   }, [hasContent, scrollSlot, active, noteRestored]);

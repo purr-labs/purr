@@ -16,6 +16,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { scrollMemory } from "../lib/panels.ts";
 import {
   emptyNotes,
   fixtureRef,
@@ -205,6 +206,7 @@ describe(
 
     afterEach(() => {
       cleanup();
+      scrollMemory.clear();
       vi.restoreAllMocks();
       queryClient.clear();
     });
@@ -329,6 +331,7 @@ describe(
 
     afterEach(() => {
       cleanup();
+      scrollMemory.clear();
       vi.restoreAllMocks();
       queryClient.clear();
     });
@@ -369,6 +372,7 @@ describe("repeated changes do not accumulate rounding", { timeout: SCROLL_TEST_T
   afterEach(() => {
     CARD_EXPANDED = 180;
     cleanup();
+    scrollMemory.clear();
     vi.restoreAllMocks();
     queryClient.clear();
   });

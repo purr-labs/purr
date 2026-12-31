@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { fullPrefetchItem, runFullPrefetchBatch } from "../lib/fullPrefetch.ts";
 import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
-import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
+import { captureContextAnchors, queryLineElement, scrollMemory } from "../lib/panels.ts";
 import { pointedAt } from "../lib/scopeLine.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { blocksKey, diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -138,8 +138,10 @@ const rooms = (path?: string): string[][] => chunks(path).map(roomOf);
 const roomCount = (): number => document.querySelectorAll("tr[data-pin-row]").length;
 const blockRequests = (): string[] => requested.filter((url) => url.includes("/blocks?"));
 /** All that was asked for is in. */
+/** Everything asked for is in, but the diffs, which are never answered. */
 const settle = async (): Promise<void> => {
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  const isAnswered = ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[2] !== "diff";
+  await waitFor(() => expect(queryClient.isFetching({ predicate: isAnswered })).toBe(0));
   await act(async () => {});
 };
 
@@ -168,7 +170,7 @@ beforeEach(() => {
       const rev = new URL(url, "http://localhost").searchParams.get("rev") ?? "";
       const side = rev === REVS.left ? "LEFT" : "RIGHT";
       // Its answer is the test's to put in the cache.
-      if (url.includes("/diff?")) return new Promise<Response>(() => undefined);
+      if (url.includes("/diff")) return new Promise<Response>(() => undefined);
       if (url.includes("/highlight?")) return json(highlightAnswer(side));
       if (url.includes("/blocks?")) {
         await gate.opened;
@@ -180,6 +182,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  scrollMemory.clear();
   queryClient.clear();
   resetGestureTrackingForTests();
   resetUiState();
@@ -289,19 +292,19 @@ describe("the room above a hunk", () => {
     expect(rooms("src/b.ts")).toEqual(UNIFIED_ROOMS);
   });
 
-  it("is kept from one file to the next and back", async () => {
-    const files = [nestedFile("src/a.ts"), nestedFile("src/b.ts")];
-    show("unified", { files, cached: false });
+  it("is decided again for a file that was left and opened again", async () => {
+    show("unified", { files: [nestedFile("src/a.ts"), nestedFile("src/b.ts")], cached: false });
     gate.open();
     await settle();
+    expect(roomCount()).toBe(0);
     open("src/b.ts");
     await settle();
     open("src/a.ts");
-    await settle();
-    expect(roomCount()).toBe(0);
-    act(() => useUi.setState({ view: "split" }));
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
     open("src/b.ts");
-    expect(rooms("src/b.ts")[0]).toHaveLength(2);
+    queryClient.removeQueries({ queryKey: ["global", "blocks"] });
+    open("src/a.ts");
+    expect(roomCount()).toBe(0);
   });
 
   it("goes and comes back with the setting", () => {
@@ -515,6 +518,7 @@ describe("the room and the chunks that come and go", () => {
       });
       const px = Number.parseFloat(placeholder(chunks().at(-1)!).style.height);
       cleanup();
+      scrollMemory.clear();
       return px;
     };
     expect(height(true) - height(false)).toBe(100);
@@ -563,6 +567,64 @@ describe("the room in a short pane", () => {
     await settle();
     resize(300);
     expect(rooms()[1]).toEqual(R(1, 9));
+  });
+});
+
+describe("the line being read, and the room above it", () => {
+  beforeEach(() => {
+    // Every row is 20 px.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, 800);
+      const rows = [...root().querySelectorAll("tr")];
+      const own = this.closest("tr") ?? this.querySelector("tr");
+      const top = own ? rows.indexOf(own) * 20 : 0;
+      const count = this.closest("tr") ? 1 : this.querySelectorAll("tr").length;
+      return new DOMRect(0, top - root().scrollTop, 800, count * 20);
+    });
+  });
+  const scrollTo = (top: number): void =>
+    act(() => {
+      root().scrollTop = top;
+      fireEvent.scroll(root());
+      // A while later.
+      resetGestureTrackingForTests();
+    });
+  const topOf = (key: string): number =>
+    root().querySelector(`tr[data-right-key="${key}"]`)!.getBoundingClientRect().top;
+  /** Puts the last hunk's first line just below its header. */
+  const read = (): void => {
+    scrollTo(0);
+    scrollTo(topOf("RIGHT:19") - 20);
+    expect(topOf("RIGHT:19")).toBe(20);
+  };
+
+  const both = [nestedFile("src/a.ts"), nestedFile("src/b.ts")];
+
+  it("is where it was in a file that has room only now", async () => {
+    show("unified", { files: both, cached: false });
+    gate.open();
+    await settle();
+    read();
+    open("src/b.ts");
+    await settle();
+    open("src/a.ts");
+    expect(roomCount()).toBeGreaterThan(0);
+    expect(topOf("RIGHT:19")).toBe(20);
+    // The scroll event of the pane's own move.
+    fireEvent.scroll(root());
+    expect(topOf("RIGHT:19")).toBe(20);
+  });
+
+  it("is where it was in a file that had room and has none now", () => {
+    show("unified", { files: both });
+    read();
+    open("src/b.ts");
+    queryClient.removeQueries({ queryKey: ["global", "blocks"] });
+    open("src/a.ts");
+    expect(roomCount()).toBe(0);
+    expect(topOf("RIGHT:19")).toBe(20);
   });
 });
 

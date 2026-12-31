@@ -30,6 +30,7 @@ export interface PaneRooms {
   capacity: 0 | 2 | 5;
   /** Everything a file's room is decided again for. */
   layout: string;
+  /** Of the document the pane shows: a file that was left and opened again is decided again. */
   decisions: RoomDecisions;
   /**
    * The blocks of the files that have room, by `roomFileKey`: a file that comes back has its room
@@ -41,20 +42,29 @@ export interface PaneRooms {
 /** Null outside a pane, where no hunk has room. */
 export const PaneRoomsContext = createContext<PaneRooms | null>(null);
 
-/** The pane's rooms, and what to tell of its height, after layout. */
-export const usePaneRooms = (): { rooms: PaneRooms; onHeight: (px: number) => void } => {
+/** The rooms of the document a pane shows, and what to tell of the pane's height, after layout. */
+export const usePaneRooms = (
+  documentKey: string,
+): { rooms: PaneRooms; onHeight: (px: number) => void } => {
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const pinned = useUi((state) => state.pinOpeningLines);
   const [fitting, setFitting] = useState<2 | 5>(MAX_PINS);
-  const [kept] = useState(() => ({
+  const keep = () => ({
+    documentKey,
     decisions: createRoomDecisions(),
     blocks: new Map<string, FileBlocks>(),
-  }));
+  });
+  const [kept, setKept] = useState(keep);
+  if (kept.documentKey !== documentKey) setKept(keep());
+  const { decisions, blocks } = kept;
   const capacity: PaneRooms["capacity"] = pinned ? fitting : 0;
   const layout = [view, context, hideWhitespace, capacity].join("|");
-  const rooms = useMemo((): PaneRooms => ({ ...kept, capacity, layout }), [kept, capacity, layout]);
+  const rooms = useMemo(
+    (): PaneRooms => ({ decisions, blocks, capacity, layout }),
+    [decisions, blocks, capacity, layout],
+  );
 
   const next = useRef<2 | 5>(fitting);
   const stopWaiting = useRef<(() => void) | null>(null);
