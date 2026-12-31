@@ -72,7 +72,7 @@ export const getJson = async (gh: Gh, path: string): Promise<unknown> =>
   JSON.parse(await gh(["api", path])) as unknown;
 
 /** Every page of a list endpoint. */
-const getAll = async (gh: Gh, path: string): Promise<Record<string, unknown>[]> => {
+export const getAll = async (gh: Gh, path: string): Promise<Record<string, unknown>[]> => {
   const pages: unknown = JSON.parse(await gh(["api", "--paginate", "--slurp", path]));
   if (!Array.isArray(pages) || !pages.every((page) => Array.isArray(page))) {
     throw new Error(`GitHub list ${path} is not a list of pages`);

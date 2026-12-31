@@ -139,17 +139,20 @@ bun run lint
 
 # 4. Formatter check
 bun run fmt:check
-
-# 5. Performance gate (headless Chrome; also runs on pre-push)
-bun run perf:check
-
-# 6. Server CPU budgets (test/*.perf.ts; also runs on pre-push)
-bun run test:perf
 ```
+
+Performance is measured in CI, not locally (below).
 
 - To automatically format: `bun run fmt`
 - GitHub Actions are referenced by major version only (`actions/checkout@v7`; the lockfile's own verify action, which has no major tag, is the one exact tag) and locked to commits in `.github/workflows/actions.lock`, which satisfies the repository's "require full-length commit SHA" policy. After changing any `uses:`, run `gh actions-lock --no-narrow` (the `github/gh-actions-lock` extension; without `--no-narrow` it rewrites `@v7` to `@v7.x.y`) and commit the lockfile; never edit it by hand. CI's `actions lockfile` job (part of the required `ci` check) runs `--verify` on every pull request. Same-repo actions use `$/…`, not `./…`, so the lockfile covers what they call. See `docs/development.md`.
-- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `bun perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
+- **Performance gate:** the `perf` status on a pull request comes from the Perf workflow (`.github/workflows/perf.yml`), which measures the budgets in `perf/budgets.json` and `test/*.perf.ts` on parallel runners. A change that exceeds one fails; fix the regression, never raise the budget to pass.
+  - Add the `perf` label when a pull request is ready to be measured. In a stack, label only the top, once the whole stack is open: it is measured against `main`, and its pass covers the layers below for as long as it is open above them. With the label on, every push measures again.
+  - `perf` is pending until a measurement decides, and a failure stays until a newer one, or one of a layer above, passes; both block the merge. A pull request passes at once if neither its own diff nor its whole diff against `main` changes anything measured (`isMeasured` in `scripts/perfGate.ts`).
+  - To merge only the lower part of a stack, measure its highest layer by hand: `gh workflow run perf.yml --ref <branch>`. A branch from before the gate must be rebased on `main` first, since the workflow runs from the branch.
+  - `scripts/perfGate.ts` works all statuses out again on every event and about once an hour. That usually takes a minute, and longer if GitHub is slow or fails. Do not merge lower layers right after closing the top of their stack: their pass may not have been taken back yet. `gh workflow run perf-gate.yml` updates them by hand.
+  - Runners differ in speed, so a _timing_ (milliseconds, and counts of long frames) over its budget is measured again beside the commit the branch left `main` at, on the same runner, ten runs a side. It fails if it is over the budget again, more than 5% slower than the base, and worse in at least 85% of the pairs (`isRegression` in `perf/perf.mjs`). So a slowdown can pass when it is under 5%, or when the timing varies so much that the two sides overlap: one of about 20% did in calibration. Every other metric (drift, counts, memory) must hold its budget outright. Of the server's tests only the highlight pool's time is compared this way.
+  - `bun run perf:check` and `bun run test:perf` are for debugging a failure: `bun perf/perf.mjs run --only <scenario>`, `--heap <scenario>`, `check --base main`. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
+  - A new scenario goes in a shard of `perf/shards.mjs`.
 
 ### 4.3 Live Browser Verification
 

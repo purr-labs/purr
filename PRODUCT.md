@@ -28,7 +28,7 @@ Success: a reviewer can get through a large PR without re-reading work they alre
 Two claims carry equal weight:
 
 1. **The mechanism:** reviewed state keyed by blob, with a commit dimension. GitHub's `markFileAsViewed` can't express this, because it has no commit dimension and only clears on a new push. "Since my review" replays the reviewer's reviewed version onto the current base, so rebases and base merges don't show up as changes.
-2. **The promise:** speed at huge-diff scale. Performance is table stakes, enforced by perf budgets that only ever tighten (`perf/budgets.json`, `bun run perf:check`).
+2. **The promise:** speed at huge-diff scale. Performance is table stakes, enforced by perf budgets that only ever tighten (`perf/budgets.json`, the required `perf` check).
 
 ## Operating Context
 

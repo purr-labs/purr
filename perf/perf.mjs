@@ -3,20 +3,21 @@
 // perf/serve.ts), drives headless Chrome over CDP, runs each scenario N times, and
 // compares the medians to perf/budgets.json (`check`) or to another ref (`--base`).
 //   bun perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
-//   bun perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
+//   bun perf/perf.mjs check [--runs 5] [--base <ref>]
+//   bun perf/perf.mjs gate --base <ref> [--shard <n>]   (the Perf workflow's check)
 //   bun perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
 import cp from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
+import { ChromeClient, ChromeGoneError, getFreePort } from "../.smoke/cdp.mjs";
 import { distMatchesSources } from "../grammars/inputs.ts";
 import { verifyGrammars } from "../grammars/verify.ts";
-import { bootFixture, isolatedEnv } from "./fixture.mjs";
+import { bootFixture } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
+import { SHARDS } from "./shards.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -24,6 +25,7 @@ const ROOT = path.resolve(HERE, "..");
 export const median = (xs) => {
   const s = xs.toSorted((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
+  if (xs.some(Number.isNaN)) return Number.NaN;
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
 
@@ -70,7 +72,16 @@ const arg = (name, fallback) => {
 
 /** One scenario run in a fresh tab; returns its metrics (and an allocation profile when asked). */
 export const runScenario = async (chrome, url, scenario, { heap, root }) => {
-  const { targetId, sessionId } = await chrome.createTarget();
+  const target = await chrome.createTarget();
+  try {
+    return await runInTab(chrome, target, url, scenario, { heap, root });
+  } finally {
+    // A tab left open by a scenario that threw would run beside the next one.
+    await chrome.send("Target.closeTarget", { targetId: target.targetId }).catch(() => {});
+  }
+};
+
+const runInTab = async (chrome, { targetId, sessionId }, url, scenario, { heap, root }) => {
   const send = (method, params) => chrome.send(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
@@ -123,7 +134,6 @@ export const runScenario = async (chrome, url, scenario, { heap, root }) => {
     metrics.heapProfile = profile;
   }
   delete metrics.scrolledPx;
-  await chrome.send("Target.closeTarget", { targetId });
   return metrics;
 };
 
@@ -157,13 +167,16 @@ export const measure = async ({ root, runs, only, budgets }) => {
   });
   const samples = {};
   try {
-    for (const scenario of SCENARIOS.filter((s) => !only || s.name === only)) {
+    for (const scenario of scenariosNamed(only)) {
       samples[scenario.name] = {};
       const started = Date.now();
       let run = 0;
       while (run < runs) {
         const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
         delete metrics.heapProfile;
+        for (const metric of Object.keys(budgets?.[scenario.name] ?? {})) {
+          metrics[metric] = numberOrNaN(metrics[metric]);
+        }
         for (const [metric, value] of Object.entries(metrics)) {
           (samples[scenario.name][metric] ??= []).push(value);
         }
@@ -187,6 +200,201 @@ export const measure = async ({ root, runs, only, budgets }) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   return samples;
+};
+
+/** A budgeted value, or NaN, which is over any budget, when a run did not report a number. */
+const numberOrNaN = (value) => (Number.isFinite(value) ? value : Number.NaN);
+
+/** The scenarios `--only a,b` names, in the order they are listed; all of them without it. */
+export const scenariosNamed = (only) => {
+  if (only === undefined) return SCENARIOS;
+  const names = only.split(",");
+  for (const name of names) {
+    if (!SCENARIOS.some((scenario) => scenario.name === name)) {
+      throw new Error(
+        `unknown scenario: ${name} (scenarios: ${SCENARIOS.map((scenario) => scenario.name).join(", ")})`,
+      );
+    }
+  }
+  return SCENARIOS.filter((scenario) => names.includes(scenario.name));
+};
+
+const budgetsOf = (only, budgets) =>
+  Object.fromEntries(
+    scenariosNamed(only)
+      .filter(({ name }) => budgets[name])
+      .map(({ name }) => [name, budgets[name]]),
+  );
+
+/**
+ * Measures two built checkouts side by side on one machine: each has a server
+ * of its own, and their runs alternate (base first, then head first), so what
+ * the machine does meanwhile falls on both. Every run is kept, in order. A run
+ * that throws is kept as `{ error }` and does not stop the others. `enough`,
+ * when given, is asked after every pair whether to stop.
+ */
+export const samplePair = async ({ head, base, runs, only, enough }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-pair-"));
+  const sides = [];
+  let chrome;
+  const samples = {};
+  try {
+    for (const [side, root] of [
+      ["base", base],
+      ["head", head],
+    ]) {
+      const port = await getFreePort();
+      const server = await bootFixture({ root, port, dir: path.join(dir, side) });
+      sides.push({ side, root, server });
+    }
+    chrome = await ChromeClient.launch(path.join(dir, "chrome"), {
+      extraArgs: ["--enable-precise-memory-info"],
+    });
+    for (const scenario of scenariosNamed(only)) {
+      const kept = { base: [], head: [] };
+      const started = Date.now();
+      for (let run = 0; run < runs; run++) {
+        for (const { side, root, server } of run % 2 === 0 ? sides : sides.toReversed()) {
+          try {
+            const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
+            delete metrics.heapProfile;
+            kept[side].push(metrics);
+          } catch (error) {
+            if (error instanceof ChromeGoneError) throw error;
+            console.error(`perf: ${scenario.name} (${side}) threw: ${error.message}`);
+            kept[side].push({ error: error.message });
+          }
+        }
+        if (enough?.(kept)) break;
+      }
+      samples[scenario.name] = { ...kept, seconds: (Date.now() - started) / 1000 };
+      console.error(
+        `perf: ${scenario.name} ${kept.head.length} pairs, ${samples[scenario.name].seconds}s`,
+      );
+    }
+  } finally {
+    await chrome?.close();
+    for (const { server } of sides) await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return samples;
+};
+
+/**
+ * Metrics that depend on how fast the machine is. The rest (drift, counts of
+ * rows and requests, memory, estimates) read the same on any.
+ */
+export const isTiming = (metric) =>
+  metric.endsWith("Ms") ||
+  ["taskMsPerPress", "longFrames", "droppedFrames", "maxGapFrames"].includes(metric);
+
+/** How often a run of `head` is worse than a run of `base`, over every pair of them; a tie is half. */
+export const shareWorse = (head, base) => {
+  let worse = 0;
+  for (const h of head) for (const b of base) worse += h > b ? 1 : h === b ? 0.5 : 0;
+  return worse / (head.length * base.length);
+};
+
+/** Whether `head` is over `budget`, and slower than `base` by enough and often enough. */
+const isOverAndSlower = (head, base, budget) =>
+  median(head) > budget && median(head) > 1.05 * median(base) && shareWorse(head, base) >= 0.85;
+
+/**
+ * Whether the code is what puts a timing over its budget, from runs measured
+ * side by side with the base, and not a slow or busy machine: the head's median
+ * is over the budget, more than 5% above the base's, and the head is worse in
+ * at least 85% of all pairs of one run from each. For ten runs a side of the
+ * same code, chance reaches that share about once in 290, if the runs are
+ * independent and without ties. A head run without a number is a regression. A
+ * base run without one excuses nothing: the budget alone decides.
+ */
+export const isRegression = (head, base, budget) => {
+  if (head.length === 0 || !head.every(Number.isFinite)) return true;
+  if (base.length === 0 || !base.every(Number.isFinite)) return median(head) > budget;
+  return isOverAndSlower(head, base, budget);
+};
+
+/** Runs a side in a comparison with the base. */
+export const PAIRED_RUNS = 10;
+
+/**
+ * Whether no outcome of the runs still to come could change `isRegression`:
+ * not a regression with them all as bad for the head as can be, or one with
+ * them all as good.
+ */
+export const isSettled = (head, base, budget, runs = PAIRED_RUNS) => {
+  if (!head.every(Number.isFinite)) return true;
+  if (!base.every(Number.isFinite)) return false;
+  const left = Array(Math.max(0, runs - head.length));
+  const low = [...left].fill(Number.NEGATIVE_INFINITY);
+  const high = [...left].fill(Number.POSITIVE_INFINITY);
+  return (
+    !isOverAndSlower([...head, ...high], [...base, ...low], budget) ||
+    isOverAndSlower([...head, ...low], [...base, ...high], budget)
+  );
+};
+
+/** The outcome in words, for a log. */
+export const besideBase = (head, base, budget) =>
+  `${median(head).toFixed(1)} beside ${median(base).toFixed(1)} for the base (budget ${budget}), worse in ${(100 * shareWorse(head, base)).toFixed(0)}%`;
+
+/** `measuring`, once more if the browser went away in it, as it seems to in one job of 400 on CI. */
+export const againIfChromeGoes = async (measuring) => {
+  try {
+    return await measuring();
+  } catch (error) {
+    if (!(error instanceof ChromeGoneError)) throw error;
+    console.error("perf: Chrome went away; measuring once more");
+    return await measuring();
+  }
+};
+
+/**
+ * The gate for a machine whose speed is not known, as CI's runners. First the
+ * plain check: every median against its budget. A metric that is not a timing
+ * must hold there. A timing over its budget may only mean a slow runner, so
+ * its scenario is measured again beside `baseRef` on this machine, and fails
+ * if it is over the budget again and slower than the base.
+ */
+const gate = async ({ baseRef, only, budgets }) => {
+  const head = await againIfChromeGoes(() => measure({ root: ROOT, runs: 5, only, budgets }));
+  const rows = compareToBudgets(medians(head), budgetsOf(only, budgets));
+  printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
+  const over = rows.filter((row) => !row.ok);
+  const retried = over.filter((row) => isTiming(row.metric) && !Number.isNaN(row.value));
+  let ok = retried.length === over.length;
+  if (!ok || retried.length === 0) return ok;
+
+  console.log(`\nOver budget, maybe for a slow runner: measuring again beside ${baseRef}`);
+  await withMergeBaseCheckout(baseRef, async (dir) => {
+    for (const name of new Set(retried.map((row) => row.scenario))) {
+      const metrics = retried.filter((row) => row.scenario === name);
+      const valuesOf = (runs, metric) => runs.map((run) => numberOrNaN(run[metric]));
+      const { head: headRuns, base: baseRuns } = (
+        await againIfChromeGoes(() =>
+          samplePair({
+            head: ROOT,
+            base: dir,
+            runs: PAIRED_RUNS,
+            only: name,
+            enough: (kept) =>
+              metrics.every(({ metric, budget }) =>
+                isSettled(valuesOf(kept.head, metric), valuesOf(kept.base, metric), budget),
+              ),
+          }),
+        )
+      )[name];
+      for (const { scenario, metric, budget } of metrics) {
+        const [own, other] = [valuesOf(headRuns, metric), valuesOf(baseRuns, metric)];
+        const regressed = isRegression(own, other, budget);
+        printRows([{ ok: !regressed, scenario, metric }], () => besideBase(own, other, budget));
+        ok &&= !regressed;
+      }
+      // The outcome is known; on a much slower head the rest could take many minutes.
+      if (!ok) break;
+    }
+  });
+  return ok;
 };
 
 const medians = (samples) =>
@@ -248,6 +456,13 @@ export const headGrammarsProblem = ({ headHasGrammars, fitsHead, verified }) => 
   }
   return null;
 };
+
+/** `fn` with a checkout of the commit this one left `ref` at (see `withBaseCheckout`). */
+export const withMergeBaseCheckout = (ref, fn) =>
+  withBaseCheckout(
+    cp.execFileSync("git", ["-C", ROOT, "merge-base", "HEAD", ref], { encoding: "utf8" }).trim(),
+    fn,
+  );
 
 /** A temporary worktree of `ref`, installed and built, removed afterwards. */
 const withBaseCheckout = async (ref, fn) => {
@@ -323,66 +538,6 @@ export const takeMachineLock = async () => {
   }
 };
 
-/** Paths whose content cannot move a measurement; edits to them keep a recorded pass. */
-const PASS_IGNORES = [
-  "docs",
-  "design",
-  "desktop",
-  "test",
-  ".agents",
-  ".claude",
-  "**/*.md",
-  "**/*.test.ts",
-  "**/*.test.tsx",
-];
-
-/**
- * What a plain `check` measures, as one hash: the working tree's content
- * (untracked files included, ignored ones not, PASS_IGNORES aside), Node
- * and Chrome. Undefined when it cannot be told; the gate then just runs.
- */
-const passKey = () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-key-"));
-  try {
-    const git = (args, extra) =>
-      cp
-        .execFileSync("git", ["-C", ROOT, ...args], {
-          encoding: "utf8",
-          // After isolatedEnv, which drops any GIT_INDEX_FILE, so the temporary index is the one used.
-          env: { ...isolatedEnv(), ...extra },
-          stdio: ["ignore", "pipe", "ignore"],
-        })
-        .trim();
-    const index = path.join(dir, "index");
-    // A copy of the real index keeps its stat cache, so `add` rehashes only what changed.
-    fs.copyFileSync(path.resolve(ROOT, git(["rev-parse", "--git-path", "index"])), index);
-    const env = { GIT_INDEX_FILE: index };
-    git(["add", "-A", "--", ".", ...PASS_IGNORES.map((p) => `:(exclude,glob)${p}`)], env);
-    const tree = git(["write-tree"], env);
-    const chrome = cp.execFileSync("google-chrome", ["--version"], { encoding: "utf8" }).trim();
-    return crypto
-      .createHash("sha256")
-      .update(`${tree}\nbun ${process.versions.bun}\n${chrome}`)
-      .digest("hex")
-      .slice(0, 16);
-  } catch {
-    return undefined;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-};
-
-/** Where passes are recorded: one empty file per key, shared by every worktree of the clone. */
-const passFile = (key) => {
-  const common = cp
-    .execFileSync("git", ["-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      encoding: "utf8",
-      env: isolatedEnv(),
-    })
-    .trim();
-  return path.join(common, "purr-perf", "passed", key);
-};
-
 const printRows = (rows, columns) => {
   for (const row of rows) {
     console.log(
@@ -407,13 +562,9 @@ const main = async () => {
   const runs = Number(arg("--runs", "5"));
   const only = arg("--only", undefined);
   const heapScenario = arg("--heap", undefined);
-  for (const name of [only, heapScenario]) {
-    if (name !== undefined && !SCENARIOS.some((scenario) => scenario.name === name)) {
-      throw new Error(
-        `unknown scenario: ${name} (scenarios: ${SCENARIOS.map((scenario) => scenario.name).join(", ")})`,
-      );
-    }
-  }
+  scenariosNamed(only);
+  if (heapScenario?.includes(",")) throw new Error("--heap takes one scenario");
+  scenariosNamed(heapScenario);
   if (heapScenario) {
     await takeMachineLock();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-heap-"));
@@ -438,17 +589,21 @@ const main = async () => {
     return;
   }
   const baseRef = arg("--base", undefined);
-  const jsonOut = arg("--json", undefined);
-  // A plain check of content that passed before is not run again (unless
-  // --fresh); a plain check that passes is recorded either way.
-  const key =
-    command === "check" && !only && !baseRef && !jsonOut && runs === 5 ? passKey() : undefined;
-  if (key && !process.argv.includes("--fresh") && fs.existsSync(passFile(key))) {
-    console.log(
-      `perf: this content passed the gate before (${key}); not run again (--fresh runs it)`,
-    );
+  if (command === "gate") {
+    const shard = arg("--shard", undefined);
+    if (!baseRef || (shard !== undefined && !SHARDS[shard - 1])) {
+      throw new Error(`usage: perf.mjs gate --base <ref> [--shard 1-${SHARDS.length}]`);
+    }
+    await takeMachineLock();
+    const ok = await gate({
+      baseRef,
+      only: shard === undefined ? only : SHARDS[shard - 1].join(","),
+      budgets: JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8")),
+    });
+    process.exitCode = ok ? 0 : 1;
     return;
   }
+  const jsonOut = arg("--json", undefined);
   await takeMachineLock();
   if (baseRef) {
     // Under the lock: verification loads and parses with every grammar, which
@@ -491,9 +646,9 @@ const main = async () => {
   }
   if (command !== "check")
     throw new Error(
-      "usage: perf.mjs run|check [--runs N (5)] [--only s] [--base ref] [--heap s] [--fresh]",
+      "usage: perf.mjs run|check|gate [--runs N (5)] [--only s] [--base ref] [--heap s]",
     );
-  const scenarioBudgets = only ? (budgets[only] ? { [only]: budgets[only] } : {}) : budgets;
+  const scenarioBudgets = budgetsOf(only, budgets);
   const rows = compareToBudgets(result, scenarioBudgets);
   printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
   let ok = rows.every((row) => row.ok);
@@ -505,11 +660,6 @@ const main = async () => {
       (row) => `${row.value.toFixed(1)} vs ${row.base.toFixed(1)} (±${row.bound.toFixed(1)})`,
     );
     ok &&= baseRows.every((row) => row.ok);
-  }
-  // Recorded only if the content did not change while it was measured.
-  if (ok && key && passKey() === key) {
-    fs.mkdirSync(path.dirname(passFile(key)), { recursive: true });
-    fs.writeFileSync(passFile(key), "");
   }
   process.exitCode = ok ? 0 : 1;
 };

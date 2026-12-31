@@ -1,8 +1,8 @@
 // The test bootstrap (test/helpers/noRealGitHub.ts) keeps test git away
-// from the environment a git hook exports. The pre-push hook runs test:perf; before this, GIT_DIR
-// pointed a fixture's `git -C <scratch> commit` at the repository being
-// pushed (it committed, reset and rebased there), and config variables could
-// run the caller's hooks inside fixtures.
+// from the environment a git hook exports. Before this, in a suite run from a hook, GIT_DIR
+// pointed a fixture's `git -C <scratch> commit` at the hook's repository (it
+// committed, reset and rebased there), and config variables could run the
+// caller's hooks inside fixtures.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

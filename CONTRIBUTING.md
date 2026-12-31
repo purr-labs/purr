@@ -33,8 +33,10 @@ bun run test       # server + web test suites
 bun run typecheck  # server, web, desktop
 bun run lint       # oxlint (type-aware)
 bun run fmt:check  # oxfmt
-bun run perf:check # diff-rendering performance budgets
 ```
+
+Performance budgets are measured in CI: a maintainer adds the `perf` label when
+a pull request is ready for it.
 
 Agent-authored changes should follow [AGENTS.md](./AGENTS.md).
 

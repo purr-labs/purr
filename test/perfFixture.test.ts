@@ -42,11 +42,10 @@ void test("the perf fixture has a 10k-line file, a 60-file folder and a lockfile
   rmSync(join(again.clone, ".."), { recursive: true, force: true });
 });
 
-// Git exports GIT_DIR (and friends) to hooks, and the pre-push hook runs the
-// gate: inherited, it pointed every fixture git command at the repository
-// being pushed — the fixture's commits landed on the pushed branch, its
-// identity in that repository's config, and its push went to that
-// repository's real remote.
+// Git exports GIT_DIR (and friends) to hooks: inherited from one, it pointed
+// every fixture git command at the hook's repository — the fixture's commits
+// landed on its branch, its identity in that repository's config, and its
+// push went to that repository's real remote.
 void test("the perf fixture builds its own repository even under a git hook's environment", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "purr-perf-fixture-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

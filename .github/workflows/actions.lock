@@ -24,6 +24,13 @@ workflows:
         - 'actions/checkout@v7'
         - 'oven-sh/setup-bun@v2'
         - 'taiki-e/install-action@v2'
+    '.github/workflows/perf-gate.yml':
+        - 'actions/checkout@v7'
+        - 'oven-sh/setup-bun@v2'
+    '.github/workflows/perf.yml':
+        - 'actions/cache@v6'
+        - 'actions/checkout@v7'
+        - 'oven-sh/setup-bun@v2'
     '.github/workflows/release-please.yml':
         - 'actions/checkout@v7'
         - 'actions/download-artifact@v8'

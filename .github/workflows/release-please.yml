@@ -29,9 +29,11 @@
 # bumps only the patch version). Main bumps at least the minor version
 # (release-please-config.json), so it never takes a hotfix's version.
 #
-# GITHUB_TOKEN opens and updates the release pull request, and pull request
-# events from GITHUB_TOKEN start no workflows, so the checks job dispatches
-# CI and Licenses on the release branch; their checks attach to its head commit.
+# GITHUB_TOKEN opens and updates the release pull request, and the workflows of
+# its pull request events wait for someone to approve them. The checks job starts
+# CI and Licenses on the release branch meanwhile, to show early whether it is
+# sound, but GitHub does not count checks started by hand for a pull request's
+# required ones. It also has the perf status set, which does count.
 name: Release app
 
 on:
@@ -98,6 +100,7 @@ jobs:
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           gh workflow run licenses.yml --ref "$BRANCH"
+          gh workflow run perf-gate.yml
 
   # Runs even when release-please failed after creating the draft.
   resolve:

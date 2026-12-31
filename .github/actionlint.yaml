@@ -13,6 +13,9 @@ paths:
   .github/workflows/hotfix.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/perf.yml:
+    ignore:
+      - 'specifying action "\$/\.github/actions/setup" in invalid format'
   .github/workflows/release-please.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

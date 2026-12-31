@@ -275,10 +275,9 @@ export const artifactsFor = (commits) => {
 
 /**
  * This process's environment without git's repository-location variables.
- * Git exports them to hooks, and the pre-push hook runs the gate: inherited,
- * they point every git command the fixture runs at the repository being
- * pushed instead of the fixture — `-C` does not override them. (The purr it
- * serves gets an environment of its own.)
+ * Git exports them to hooks: inherited from one, they point every git command
+ * the fixture runs at the hook's repository instead of the fixture — `-C` does
+ * not override them. (The purr it serves gets an environment of its own.)
  */
 export const isolatedEnv = (extra = {}) => {
   const env = { ...process.env, ...extra };
