@@ -1572,23 +1572,18 @@ const SelectionActionsBar = ({
   );
 };
 
-/** ⌘ or Ctrl alone: a click peeks at the definition. */
-const isPeekModifier = (event: {
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): boolean => (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+type Modifiers = Pick<MouseEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
-const isHoverModifier = (event: {
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): boolean => {
-  const isAltShiftHover = event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
-  return isPeekModifier(event) || isAltShiftHover;
-};
+/** ⌘ or Ctrl alone: a click peeks at the definition. */
+const isPeekModifier = (event: Modifiers): boolean =>
+  (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+
+/** ⌥⇧ alone: a click traces the flow. */
+const isTraceModifier = (event: Modifiers): boolean =>
+  event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
+
+const isHoverModifier = (event: Modifiers): boolean =>
+  isPeekModifier(event) || isTraceModifier(event);
 
 /**
  * Delegated ⌘-hover / ⌥⇧-hover identifier underline, ⌘-click / F12 definition peek,
@@ -1932,9 +1927,7 @@ export const useDefinitionPeek = (
 
     const onClick = (event: MouseEvent): void => {
       if (event.button !== 0) return;
-      const isAltShift = event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
-      const isModClick = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
-      if (!isAltShift && !isModClick) return;
+      if (!isHoverModifier(event)) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       // A ⌘-click lands on the underline ⌘-hover drew. A synthetic underline
@@ -1952,7 +1945,7 @@ export const useDefinitionPeek = (
       }
       event.preventDefault();
       event.stopPropagation();
-      if (isAltShift) {
+      if (isTraceModifier(event)) {
         callbacksRef.current.openRabbitHoleForToken(token);
       } else {
         callbacksRef.current.openForToken(token);
