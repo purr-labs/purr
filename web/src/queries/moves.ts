@@ -1,7 +1,12 @@
 import { prApiPath } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { useContext, useMemo } from "react";
-import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQuery,
+  type DefaultError,
+  type Query,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type {
   MoveComparisonResponse,
   MovedSinceReviewPayload,
@@ -171,10 +176,13 @@ export const invalidateMovedSinceReview = (ref: PrLocated, snapshotId?: string):
 
 /** Reads again, in either whitespace setting, what was read already. */
 export const rereadMovedSinceReview = (ref: PrLocated, snapshotId: string): void => {
-  void queryClient.invalidateQueries({
+  const read = {
     queryKey: movedSinceReviewPrefix(ref, snapshotId),
-    predicate: ({ state }) => state.data !== undefined,
-  });
+    predicate: ({ state }: Query) => state.data !== undefined,
+  };
+  if (queryClient.getQueryCache().findAll(read).length > 0) {
+    void queryClient.invalidateQueries(read);
+  }
 };
 
 export const repoMovesQuery = (

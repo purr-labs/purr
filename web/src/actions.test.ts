@@ -4,7 +4,7 @@ import { moveDiffFile } from "./test/moveFixtures.tsx";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
 import { createElement, type ReactElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 
@@ -10660,6 +10660,56 @@ describe("marks actions", () => {
       expect(
         removedInView({ ...group, viewRows: [group.viewRows[1]!] }, { startLine: 20, endLine: 24 }),
       ).toBeNull();
+    });
+
+    it.each([
+      ["another change is on screen", "tab"],
+      ["the change acts as another account", "account"],
+    ])("marks nothing of an old place once %s by the time its lines are read", async (_, moved) => {
+      const other = { ...fixtureRef, number: 99, locator: "L99" };
+      onTestFinished(installPrScope());
+      for (const ref of [fixtureRef, other]) {
+        queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
+        queryClient.setQueryData(sessionKey(ref), makeSession());
+      }
+      const read = Promise.withResolvers<unknown>();
+      const spy = vi.fn<FakeFetch>((url) =>
+        url.includes("/diff")
+          ? Promise.resolve({ ok: true, json: () => read.promise })
+          : Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+      );
+      vi.stubGlobal("fetch", spy);
+      const rows = [{ side: "LEFT" as const, start: 1, end: 1 }];
+      const group = { since: SINCE, path: "src/widget.ts", viewPath: "src/widget.ts", rows };
+
+      const marked = markOldPlaceReviewed({ ...group, viewRows: rows }, rows, "head-sha");
+      if (moved === "tab") useUi.setState({ pr: other });
+      else queryClient.setQueryData(actingKey(fixtureRef), actingAnswerAs("u-b", "rev-b"));
+      read.resolve({
+        files: [
+          {
+            ...moveDiffFile,
+            path: "src/widget.ts",
+            oldPath: "src/widget.ts",
+            hunks: [
+              {
+                header: "@@",
+                oldStart: 1,
+                newStart: 1,
+                lines: [{ type: "del", oldNumber: 1, newNumber: null, text: "x" }],
+              },
+            ],
+          },
+        ],
+        whitespaceOnly: false,
+        revs: { left: "base-sha", right: "head-sha" },
+      });
+      await marked;
+
+      expect(spy.mock.calls.filter(([url]) => url.includes("/marks/batch"))).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(
+        "Nothing was marked: you switched change or account meanwhile",
+      );
     });
 
     it("a failed Mark reviewed toasts and leaves no marks standing for a scope nothing had loaded", async () => {

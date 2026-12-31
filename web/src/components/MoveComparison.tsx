@@ -71,6 +71,7 @@ import { WalkStopContext } from "./WalkStop.tsx";
 import { isOfShownStop, NOT_OF_STOP } from "../shownStop.ts";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
+const NOT_DRAWN = "There is no comparison to look at yet";
 
 const backdropClass = css({
   position: "fixed",
@@ -781,6 +782,9 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     isSinceReview ? (witnessData?.id ?? null) : null,
   );
   const query = isSinceReview ? sinceReviewQuery : standardQuery;
+  // Nothing is marked by the controls of the header that the reader has not had before them.
+  const isDrawn =
+    query.data !== undefined && (!query.isError || isSnapshotChangedError(query.error));
 
   // A 404 from the compare endpoint closes the dialog (for since-review when the
   // witness was superseded, and for standard moves when another window flipped
@@ -1260,6 +1264,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
           <Spacer />
           <Button
             size="sm"
+            disabled={!isDrawn}
+            title={isDrawn ? undefined : NOT_DRAWN}
             onClick={() => void actions.markOldPlaceReviewed(matchingGroup, removed, effectiveHead)}
           >
             Mark reviewed
@@ -1268,12 +1274,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       );
     }
     return null;
-  }, [matchingGroup, removed, effectiveHead, analysisComplete, handleClose, at]);
+  }, [matchingGroup, removed, effectiveHead, analysisComplete, handleClose, at, isDrawn]);
 
-  // As All changes has it now: which of its lines are changes goes by the whitespace setting.
-  const newPlace =
-    movedSinceQuery.data?.moves.find(({ id }) => id === witnessData?.id) ?? witnessData;
-  const isChangedEmpty = !newPlace || newPlace.changed.length === 0;
+  // As All changes has it now: which of its lines are changes goes by the whitespace setting, so
+  // the witness it was opened with, which can be of the other one, says nothing of them.
+  const newPlace = movedSinceQuery.data?.moves.find(({ id }) => id === witnessData?.id);
+  const isNewPlaceComing =
+    movedSinceQuery.isPending || (newPlace === undefined && movedSinceQuery.data?.pending === true);
+  const isChangedEmpty = newPlace === undefined || newPlace.changed.length === 0;
   const isTargetFullyCovered = useMemo(() => {
     if (!newPlace || isChangedEmpty) return false;
     return newPlace.changed.every(([start, end]) => {
@@ -1296,20 +1304,24 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     right: newPlace?.allChanges.head ?? "",
   };
   const isNewPlaceMarkable = isOfShownStop(at, newPlaceChanges, newPlaceRevs);
-  const isMarkNewPlaceDisabled = isChangedEmpty || isTargetFullyCovered || !isNewPlaceMarkable;
-  const newPlaceReason = isChangedEmpty
-    ? "Nothing to review here in All changes"
-    : isNewPlaceMarkable
-      ? undefined
-      : NOT_OF_STOP;
+  const isMarkNewPlaceDisabled =
+    !isDrawn || isChangedEmpty || isTargetFullyCovered || !isNewPlaceMarkable;
+  const newPlaceReason = ((): string | undefined => {
+    if (!isDrawn) return NOT_DRAWN;
+    if (isNewPlaceComing) return "Still reading what All changes has here";
+    if (newPlace === undefined) return "Couldn't read what All changes has here";
+    if (isChangedEmpty) return "Nothing to review here in All changes";
+    return isNewPlaceMarkable ? undefined : NOT_OF_STOP;
+  })();
   const handleMarkNewPlaceReviewed = async () => {
-    if (!newPlace || isChangedEmpty || !pr) return;
+    if (!isDrawn || !newPlace || isChangedEmpty || !pr) return;
     if (!isOfShownStop(at, newPlaceChanges, newPlaceRevs)) return;
     setMutationError(null);
     try {
       const res = await actions.batchSetMarks(newPlaceChanges, {
         scope: "head",
-        ...(at === null ? {} : { mode: at.ws }),
+        // That of the answer the lines are from.
+        mode: hideWhitespace ? "hidden" : "shown",
         expectedBase: newPlace.allChanges.base,
         expectedHead: newPlace.allChanges.head,
       });
@@ -1460,14 +1472,19 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   (() => {
                     const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
                     const isMarkBothDisabled =
-                      coverage.totalLines === 0 || isRevisionsUnavailable || !isAllMarkable;
-                    const markBothReason = isRevisionsUnavailable
-                      ? "Review marks are not ready yet"
-                      : coverage.totalLines === 0
-                        ? "Only partial lines moved — review them in the file diff"
-                        : isAllMarkable
-                          ? undefined
-                          : NOT_OF_STOP;
+                      !isDrawn ||
+                      coverage.totalLines === 0 ||
+                      isRevisionsUnavailable ||
+                      !isAllMarkable;
+                    const markBothReason = !isDrawn
+                      ? NOT_DRAWN
+                      : isRevisionsUnavailable
+                        ? "Review marks are not ready yet"
+                        : coverage.totalLines === 0
+                          ? "Only partial lines moved — review them in the file diff"
+                          : isAllMarkable
+                            ? undefined
+                            : NOT_OF_STOP;
                     const group = getMoveGroup(effectiveMove);
                     const groupLabel =
                       group?.groupRole === "target"
@@ -1638,7 +1655,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 : "Comparison is stale (revisions changed) or unavailable. Please refresh or close."}
             </div>
           )}
-          {(!query.isError || isSnapshotChangedError(query.error)) && query.data && (
+          {isDrawn && (
             <div className={tableWrapClass}>
               <table className={cx("diff-table split", comparisonTableClass)}>
                 <colgroup>

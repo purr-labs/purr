@@ -3167,11 +3167,19 @@ export const markOldPlaceReviewed = async (
   const { since, viewPath } = group;
   if (pr === null || session === undefined || viewPath === null) return;
   const query = diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath);
+  const gesture = beginWriteGesture(pr);
   let diff: DiffResponse;
+  let binding: WriteBinding;
   try {
     diff = await queryClient.fetchQuery({ ...query, staleTime: Infinity });
+    binding = await gesture;
   } catch (error) {
     failureToast("Mark failed", error);
+    return;
+  }
+  // The write goes to the PR on screen, as who it acts as: by now that can be another one.
+  if (!isActive(pr) || !binding.current()) {
+    toast("Nothing was marked: you switched change or account meanwhile");
     return;
   }
   const file = fileOfGroup(diff, group);
