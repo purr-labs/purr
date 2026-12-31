@@ -480,6 +480,40 @@ void test("loadSession returns unrestorable when clone directory does not exist"
   assert.deepEqual(restored, { outcome: "unrestorable", reason: "clone" });
 });
 
+void test("a session saved with its head as its base is built again, not restored", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, tmpDir(t, "purr-repo-"));
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: () => "octo/widget",
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  const restoredWith = async (base: string): Promise<string> => {
+    sessionCache.saveSession(
+      ref,
+      { ...session, base },
+      undefined,
+      "github.com",
+      writerDeps(deps, session.account),
+      testWriterContext(session),
+    );
+    const ledger = testLedger(emptyReviewState());
+    return (await sessionCache.loadSession(ref, ledger, session.account, deps)).outcome;
+  };
+  assert.ok(session.pr.commits.length > 0);
+  assert.equal(await restoredWith(session.base), "restored");
+  assert.equal(await restoredWith(session.head), "no-file");
+});
+
 void test("loadSession returns unrestorable when local git repository is missing head or base commits", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");

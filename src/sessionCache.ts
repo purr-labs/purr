@@ -762,6 +762,9 @@ export const loadSession = async (
   const { shared: data, viewer } = read.stored;
 
   const { dir, head, base, repo } = data;
+  // An earlier purr compared a merged pull request with a branch that already held it, and saved
+  // it with nothing changed: it is built again.
+  if (base === head && data.pr.commits.length > 0) return { outcome: "no-file" };
   if (!deps.existsSync(dir)) {
     return { outcome: "unrestorable", reason: "clone" };
   }

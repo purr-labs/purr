@@ -403,3 +403,44 @@ for (const clone of ["shallow", "full"] as const) {
     }
   });
 }
+
+for (const branch of ["deleted", "rewritten"] as const) {
+  void test(`a merged PR shows what it changed when its base branch was ${branch} since (full clone)`, async (t) => {
+    const h = await harness(t, { policy: "never", mergesBase: true, advanceBaseAfter: 2 });
+    const { fixture } = h;
+    initShallowClone(fixture, h.dir);
+    if (branch === "deleted") {
+      scratchGit(h.dir, "fetch", "-q", "origin", "main:refs/heads/main");
+      scratchGit(fixture.originDir, "update-ref", "-d", "refs/heads/main");
+    } else {
+      // The recorded tip is on no branch and not in the clone, and the branch is at the PR's head.
+      scratchGit(h.dir, "fetch", "-q", "origin", `${fixture.forkOid}:refs/heads/main`);
+      scratchGit(fixture.originDir, "update-ref", "refs/heads/main", fixture.headOid);
+    }
+    h.gh.respondWhen(
+      "PurrPullRequest",
+      prJson(fixture, { state: "MERGED", baseRefOid: fixture.mainTip }),
+    );
+    const response = await fetch(`${h.prPath}/session`);
+    const session = await json<SessionPayload>(response);
+    assert.equal(response.status, 200, JSON.stringify(session));
+    assert.equal(session.base, fixture.trueMergeBase);
+    assert.deepEqual(
+      session.commits.map((commit) => commit.oid),
+      fixture.prCommits,
+    );
+  });
+}
+
+void test("a PR whose base branch is gone, with no tip named, is read from its first commit's parent (full clone)", async (t) => {
+  const h = await harness(t, { policy: "never", mergesBase: false });
+  const { fixture } = h;
+  initShallowClone(fixture, h.dir);
+  scratchGit(h.dir, "fetch", "-q", "origin", "main:refs/heads/main");
+  scratchGit(fixture.originDir, "update-ref", "-d", "refs/heads/main");
+  h.gh.respondWhen("PurrPullRequest", prJson(fixture, { state: "CLOSED", baseTip: "" }));
+  const response = await fetch(`${h.prPath}/session`);
+  const session = await json<SessionPayload>(response);
+  assert.equal(response.status, 200, JSON.stringify(session));
+  assert.equal(session.base, fixture.forkOid);
+});

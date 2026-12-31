@@ -1827,7 +1827,9 @@ const fetchPullRequestFull = async (
       );
       const resolvedBase =
         base?.trim() ||
-        (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] }))));
+        (await runner.run(
+          inDir(dir, gitArgv({ options: ["rev-parse", "--verify"], revs: [firstParent] })),
+        ));
       return {
         head: pr.headRefOid,
         base: resolvedBase,
@@ -1848,8 +1850,10 @@ const fetchPullRequestFull = async (
   const combined =
     baseValid &&
     (await runner.tryRun(inDir(dir, ["fetch", "--quiet", fetchTarget, ref, baseRef]))) !== null;
-  const tipPresent =
-    combined && pr.baseTip && (await presentObjects([pr.baseTip], runner, dir)).has(pr.baseTip);
+  const { baseTip } = pr;
+  const hasTip = async (): Promise<boolean> =>
+    !!baseTip && (await presentObjects([baseTip], runner, dir)).has(baseTip);
+  let tipPresent = combined && (await hasTip());
   let head: string;
   let baseFetched: boolean;
   if (tipPresent) {
@@ -1858,17 +1862,25 @@ const fetchPullRequestFull = async (
   } else {
     await runner.run(inDir(dir, ["fetch", "--quiet", fetchTarget, ref]));
     head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
+    // The branch may be gone or rewritten since: the tip GitHub named is asked for by itself.
+    if (baseTip && !(await hasTip())) {
+      await runner.tryRun(
+        inDir(dir, gitArgv({ options: ["fetch", "--quiet", fetchTarget], revs: [baseTip] })),
+      );
+    }
+    tipPresent = await hasTip();
     baseFetched =
-      baseValid &&
-      (await runner.tryRun(
-        inDir(
-          dir,
-          gitArgv({
-            options: ["fetch", "--quiet", fetchTarget],
-            revs: [baseRef],
-          }),
-        ),
-      )) !== null;
+      tipPresent ||
+      (baseValid &&
+        (await runner.tryRun(
+          inDir(
+            dir,
+            gitArgv({
+              options: ["fetch", "--quiet", fetchTarget],
+              revs: [baseRef],
+            }),
+          ),
+        )) !== null);
   }
   const mergeBase = baseFetched
     ? await runner.tryRun(
@@ -1876,14 +1888,16 @@ const fetchPullRequestFull = async (
           dir,
           gitArgv({
             options: ["merge-base"],
-            revs: [tipPresent ? pr.baseTip! : "FETCH_HEAD", head],
+            revs: [tipPresent ? baseTip! : "FETCH_HEAD", head],
           }),
         ),
       )
     : null;
   const resolvedBase =
     mergeBase?.trim() ||
-    (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] }))));
+    (await runner.run(
+      inDir(dir, gitArgv({ options: ["rev-parse", "--verify"], revs: [firstParent] })),
+    ));
   return {
     head,
     base: resolvedBase,

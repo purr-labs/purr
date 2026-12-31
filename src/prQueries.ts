@@ -1034,7 +1034,7 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
     author: mapGhAuthor(pr.author),
     baseRefName: pr.baseRefName ?? "",
     // A branch the pull request was merged into holds its commits, so its tip now is no base to
-    // diff from. `baseRefOid` stays at the tip from before the merge.
+    // diff from. `baseRefOid` stays at the last tip GitHub recorded while it was open.
     baseTip: (pr.state === "MERGED" ? pr.baseRefOid : pr.baseRef?.target?.oid) ?? null,
     headRefName: pr.headRefName ?? "",
     headRefOid: pr.headRefOid ?? "",
