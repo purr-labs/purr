@@ -1,11 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { renameSync } from "node:fs";
+import { join } from "node:path";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
-import { firstParentDeltas } from "../src/git.ts";
+import {
+  ancestorsAmong,
+  firstParentDeltas,
+  GitError,
+  RepoMissingError,
+  setGitLauncherForTests,
+} from "../src/git.ts";
 import { buildIncarnations, sessionIncarnations } from "../src/incarnations.ts";
 import type { ReviewState } from "../src/state.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
@@ -244,4 +253,186 @@ void test("9. a rename seen by both comparisons", async (t) => {
   const inc = await sessionIncarnations(session);
 
   assert.equal(inc.at(O, "a"), "base:b");
+});
+
+/** The git launches that ask how commits descend from each other, while `run` runs. */
+const ancestryLaunches = async (run: () => Promise<unknown>): Promise<string[]> => {
+  const launches: string[] = [];
+  const note = (args: readonly string[]): void => {
+    const line = args.join(" ");
+    if (/ merge-base /.test(line)) launches.push(line);
+  };
+  const restore = setGitLauncherForTests((base) => ({
+    spawn: (args, options) => {
+      note(args);
+      return base.spawn(args, options);
+    },
+    execFile: (args, options) => {
+      note(args);
+      return base.execFile(args, options);
+    },
+  }));
+  try {
+    await run();
+  } finally {
+    restore();
+  }
+  return launches;
+};
+
+void test("10. a PR that merged its base many times asks about ancestry once a merge", async (t) => {
+  const root = initRepo(t, "purr-ic-10-");
+  // The base branch adds a file and it is merged in, over and over; then the base moves on
+  // without the files, so each is known only through the merged-in parents.
+  let main = commitTree(root, { keep: "stay\n" }, "O");
+  let pr = commitTree(root, { mine: "mine\n" }, "P");
+  const commits = [pr];
+  const merged: string[] = [];
+  const merges = 8;
+  for (let i = 0; i < merges; i += 1) {
+    git(root, "checkout", "-q", "--detach", main);
+    main = commitTree(root, { [`f${i}`]: `file ${i}\n` }, `N${i}`);
+    merged.push(main);
+    git(root, "checkout", "-q", "--detach", pr);
+    git(root, "merge", "-q", "--no-edit", main);
+    pr = git(root, "rev-parse", "HEAD");
+    commits.push(pr);
+  }
+  git(root, "checkout", "-q", "--detach", main);
+  const gone = Object.fromEntries(merged.map((_, i) => [`f${i}`, null]));
+  const base = commitTree(root, gone, "the base removes them");
+
+  const session = sessionFor(root, [base, ...commits], emptyState());
+  let inc: Awaited<ReturnType<typeof sessionIncarnations>> | undefined;
+  const launches = await ancestryLaunches(async () => {
+    inc = await sessionIncarnations(session);
+  });
+
+  // Every file is the one its own base commit added, carried through each later merged parent.
+  for (let i = 0; i < merges; i += 1) {
+    for (const rev of [...merged.slice(i), pr]) {
+      assert.equal(inc!.at(rev, `f${i}`), `ext:${merged[i]}:f${i}`, `f${i} at ${rev}`);
+    }
+  }
+  // The merged-in parents, the fork point and the base: one line, a launch for each but one.
+  assert.ok(
+    launches.length <= merges + 1,
+    `${launches.length} ancestry launches for ${merges} merges`,
+  );
+});
+
+void test("11. ancestorsAmong answers as git merge-base --is-ancestor does", async (t) => {
+  const root = initRepo(t, "purr-ic-11-");
+  const at = (from: string, name: string): string => {
+    git(root, "checkout", "-q", "--detach", from);
+    return commitTree(root, { [name]: `${name}\n` }, name);
+  };
+  const merge = (into: string, other: string): string => {
+    git(root, "checkout", "-q", "--detach", into);
+    git(root, "merge", "-q", "--no-edit", "--allow-unrelated-histories", other);
+    return git(root, "rev-parse", "HEAD");
+  };
+  const O = commitTree(root, { o: "o\n" }, "O");
+  const F = at(O, "f");
+  const A = at(F, "a");
+  const B = at(F, "b");
+  // A criss-cross: neither merge descends from the other, and both hold A and B.
+  const X = merge(A, B);
+  const Y = merge(B, A);
+  const top = at(merge(X, Y), "top");
+  git(root, "checkout", "-q", "--orphan", "other");
+  const U = commitTree(root, { u: "u\n" }, "a history of its own");
+  const both = merge(top, U);
+
+  const expected = (dir: string, oids: readonly string[]): Record<string, string[]> =>
+    Object.fromEntries(
+      oids.map((rev) => [
+        rev,
+        oids
+          .filter((oid) => {
+            if (oid === rev) return false;
+            try {
+              execFileSync("git", ["-C", dir, "merge-base", "--is-ancestor", oid, rev], {
+                stdio: "ignore",
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          })
+          .toSorted(),
+      ]),
+    );
+  const answered = async (
+    dir: string,
+    oids: readonly string[],
+  ): Promise<Record<string, string[]>> => {
+    const among = await ancestorsAmong(oids, dir);
+    return Object.fromEntries(oids.map((oid) => [oid, [...among.get(oid)!].toSorted()]));
+  };
+
+  for (const oids of [
+    // F is the common ancestor of the rest, and one of those asked about.
+    [F, A, B, X, Y, top],
+    // X and Y share two best common ancestors, neither of them asked about.
+    [X, Y, top],
+    // Layers of two, where only some of the pairs are related.
+    [A, B, X, U, both],
+    // No common ancestor at all.
+    [O, B, U, top, both],
+    [top],
+  ]) {
+    assert.deepEqual(await answered(root, oids), expected(root, oids));
+  }
+
+  // A depth-limited clone holding both, each fetched alone: the cut hides that one descends
+  // from the other, as it does from `--is-ancestor`.
+  const cut = tmpDir(t, "purr-ic-11-cut-");
+  git(root, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(cut, "init", "-q", "--bare");
+  for (const oid of [top, A]) git(cut, "fetch", "-q", "--depth=1", `file://${root}`, oid);
+  assert.deepEqual(await answered(cut, [A, top]), { [A]: [], [top]: [] });
+  assert.deepEqual(await answered(cut, [A, top]), expected(cut, [A, top]));
+  assert.deepEqual(expected(root, [A, top])[top], [A]);
+
+  assert.deepEqual(await ancestorsAmong([], root), new Map());
+
+  // What git traces is no failure, whatever the answer.
+  const traced = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = "1";
+  try {
+    assert.deepEqual(await answered(root, [A, B, X, U, both]), expected(root, [A, B, X, U, both]));
+  } finally {
+    if (traced === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = traced;
+  }
+});
+
+void test("12. ancestorsAmong throws when git cannot tell, and the history is built again", async (t) => {
+  const root = initRepo(t, "purr-ic-12-");
+  const O = commitTree(root, { o: "o\n" }, "O");
+  const A = commitTree(root, { x: "x\n" }, "A adds x");
+  const between = commitTree(root, { y: "y\n" }, "between");
+  const B = commitTree(root, { z: "z\n" }, "B");
+  git(root, "checkout", "-q", "--detach", O);
+  const base = commitTree(root, { base: "base\n" }, "the base went another way");
+  git(root, "checkout", "-q", "--detach", O);
+  const P = commitTree(root, { mine: "mine\n" }, "P");
+  git(root, "merge", "-q", "--no-edit", A);
+  const M1 = git(root, "rev-parse", "HEAD");
+  git(root, "merge", "-q", "--no-edit", B);
+  const M2 = git(root, "rev-parse", "HEAD");
+
+  await assert.rejects(ancestorsAmong([A, "f".repeat(40)], root), GitError);
+  await assert.rejects(ancestorsAmong([A, B], join(root, "gone")), RepoMissingError);
+
+  // Both ends are there and a commit between them is not: git says so, names both as tips, and
+  // still exits 0.
+  const object = join(root, ".git", "objects", between.slice(0, 2), between.slice(2));
+  const session = sessionFor(root, [base, P, M1, M2], emptyState());
+  renameSync(object, `${object}.away`);
+  await assert.rejects(ancestorsAmong([A, B], root), GitError);
+  await assert.rejects(sessionIncarnations(session), GitError);
+  renameSync(`${object}.away`, object);
+  assert.equal((await sessionIncarnations(session)).at(B, "x"), `ext:${A}:x`);
 });

@@ -706,6 +706,65 @@ export const isAncestor = async (ancestor: string, rev: string, dir?: string): P
   }
 };
 
+/** A line git prints when something failed, with whatever status it exits: `gitEnv` keeps it English. */
+const GIT_FAILURE_LINE = /^(?:error|fatal): /m;
+
+/**
+ * Which of `oids` each of them descends from, never itself: `isAncestor` for every pair, in far
+ * fewer git launches. Commits that lie on one line take one launch each, less one. git prints no
+ * more than `oids` back, however long the histories are. Throws when git cannot tell, where
+ * `isAncestor` answers false.
+ */
+export const ancestorsAmong = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<Map<string, ReadonlySet<string>>> => {
+  /** What `git merge-base` prints; null for its "no" (exit 1). */
+  const ask = async (...asked: string[]): Promise<string | null> => {
+    const args = inDir(dir, ["merge-base", ...asked]);
+    const { status, stdout, stderr } = await runGit(args);
+    if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+    // A commit missing from the middle of a history is an error line, and still exit 0 or 1.
+    if ((status !== 0 && status !== 1) || GIT_FAILURE_LINE.test(stderr)) {
+      throw new GitError(args, status, stderr);
+    }
+    return status === 0 ? stdout : null;
+  };
+
+  // Peeled into layers: the commits no other one left descends from, then those of the rest. A
+  // commit's ancestors are all in later layers than its own.
+  const layers: string[][] = [];
+  let left = [...new Set(oids)];
+  while (left.length > 0) {
+    const tips =
+      left.length === 1
+        ? left
+        : ((await ask("--independent", ...left)) ?? "").split("\n").filter(Boolean);
+    const rest = left.filter((oid) => !tips.includes(oid));
+    if (rest.length === left.length) throw new Error("git named no tip among the commits");
+    layers.push(tips);
+    left = rest;
+  }
+
+  const found = new Map<string, ReadonlySet<string>>();
+  const later: string[] = [];
+  for (const layer of layers.toReversed()) {
+    for (const oid of layer) {
+      // Every commit in a later layer is an ancestor of some tip: with one tip, of that one.
+      const ancestors = new Set(layer.length === 1 ? later : []);
+      for (const other of later) {
+        if (ancestors.has(other) || (await ask("--is-ancestor", other, oid)) === null) continue;
+        ancestors.add(other);
+        for (const above of found.get(other) ?? []) ancestors.add(above);
+      }
+      found.set(oid, ancestors);
+    }
+    // Nearest layer first: its ancestors then need no question of their own.
+    later.unshift(...layer);
+  }
+  return found;
+};
+
 /** What an in-memory `git merge-tree --write-tree` produced. */
 export type MergeTreeResult =
   | { kind: "clean"; tree: string }
