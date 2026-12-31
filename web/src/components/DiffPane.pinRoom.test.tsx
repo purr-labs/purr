@@ -682,6 +682,51 @@ describe("the line being read, and the room above it", () => {
     expect(root().scrollTop).toBe(0);
   });
 
+  describe("in a file too short now for the position it was left at", () => {
+    // A browser clamps the position whenever the content is laid out.
+    let position: number;
+    const longest = (): number => root().querySelectorAll("tr").length * 20 - height;
+    beforeEach(() => {
+      height = 200;
+      position = 0;
+      Object.defineProperties(HTMLElement.prototype, {
+        scrollHeight: { configurable: true, get: () => longest() + height },
+        scrollTop: {
+          configurable: true,
+          get: () => (position = Math.max(0, Math.min(position, longest()))),
+          set: (top: number) => {
+            position = top;
+          },
+        },
+      });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
+    });
+
+    it.each(["in the same pane", "in a pane drawn anew"])("is where it was, %s", (where) => {
+      const pane = show("unified", { files: both });
+      resize(200);
+      scrollTo(topOf("RIGHT:13") - 20);
+      const left = root().scrollTop;
+      if (where === "in the same pane") open("src/b.ts");
+      else pane.unmount();
+      queryClient.removeQueries({ queryKey: ["global", "blocks"] });
+      if (where === "in the same pane") open("src/a.ts");
+      else {
+        position = 0;
+        render(<DiffPane panelId="main" />, { wrapper });
+        resize(200);
+      }
+      expect(roomCount()).toBe(0);
+      expect(longest()).toBeLessThan(left);
+      expect(topOf("RIGHT:13")).toBe(20);
+      fireEvent.scroll(root());
+      expect(topOf("RIGHT:13")).toBe(20);
+    });
+  });
+
   it("is where it was in a file that had room and has none now", () => {
     show("unified", { files: both });
     read();

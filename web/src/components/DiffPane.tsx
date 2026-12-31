@@ -10328,7 +10328,13 @@ export const FileDiffBody = memo(function FileDiffBody({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-import { copyPanelScrollMemory, rememberedPlace, scrollMemory, unopened } from "../lib/panels.ts";
+import {
+  copyPanelScrollMemory,
+  rememberedPlace,
+  scrollMemory,
+  unopened,
+  type CapturedContext,
+} from "../lib/panels.ts";
 import { OpenAtChangeContext, hunkTop } from "../lib/openAtChange.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 export { copyPanelScrollMemory };
@@ -10997,14 +11003,13 @@ const DiffViewport = ({
   );
 
   /**
-   * Back at a scroll position where the hunks above may have more room than they had, or less: the
-   * lines that were there are held, not the position.
+   * The lines the pane left at `scrollTop`, to be held in its place: the hunks above may have more
+   * room now than they had, or less. For before the pane scrolls there, as a file too short now for
+   * that position replaces it. Left at its very top, it is there again, with the room that is first
+   * in it.
    */
-  const resumePlace = (): void => {
-    const place = rooms.capacity > 0 ? rememberedPlace(scrollSlot) : undefined;
-    // Left at its very top, it is there again, with the room that is first in it.
-    if (place && container.current?.scrollTop) reader.resume(place);
-  };
+  const placeLeftAt = (scrollTop: number | undefined): CapturedContext | undefined =>
+    scrollTop && rooms.capacity > 0 ? rememberedPlace(scrollSlot) : undefined;
 
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
@@ -11026,6 +11031,7 @@ const DiffViewport = ({
     if (restorePending()) return;
     if (container.current) {
       const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
+      const placeLeft = placeLeftAt(remembered);
       placeKeeper.scrollPaneTo(remembered ?? 0);
       const currentFocus = active ? useUi.getState().focusLine : null;
       if (currentFocus) {
@@ -11035,7 +11041,7 @@ const DiffViewport = ({
         }
       }
       reader.onScroll(container.current.scrollTop);
-      if (remembered !== undefined && !currentFocus) resumePlace();
+      if (placeLeft && !currentFocus) reader.resume(placeLeft);
       if (remembered === undefined) awaitOpening();
       noteRestored();
     }
@@ -11060,6 +11066,7 @@ const DiffViewport = ({
     restored.current = true;
     if (restorePending()) return;
     const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
+    const placeLeft = placeLeftAt(remembered);
     if (remembered !== undefined) {
       placeKeeper.scrollPaneTo(remembered);
     }
@@ -11071,7 +11078,7 @@ const DiffViewport = ({
       }
     }
     reader.onScroll(container.current.scrollTop);
-    if (remembered !== undefined && !currentFocus) resumePlace();
+    if (placeLeft && !currentFocus) reader.resume(placeLeft);
     if (remembered === undefined) awaitOpening();
     noteRestored();
   }, [hasContent, isFitted, scrollSlot, active, noteRestored]);
