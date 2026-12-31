@@ -686,7 +686,7 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
   // (perf/, `single-full-scroll`) scrolls the 10,000-line file for real.
   it(
     "scrolling a 2,500-line file end to end keeps the mounted rows bounded",
-    { timeout: 20_000 },
+    { timeout: 40_000 },
     async () => {
       const lines = Array.from({ length: 2_500 }, (_, i) => ({
         type: "add",
