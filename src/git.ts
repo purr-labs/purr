@@ -24,7 +24,7 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
 import { endInput } from "./childInput.ts";
-import { fetchQueue } from "./fetchQueue.ts";
+import { cutStamp, fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import {
@@ -1653,113 +1653,25 @@ const prCommitsOf = (
   return listed.every((commit) => oids.has(commit.oid)) ? local : listed;
 };
 
-/**
- * The depth-limited fetch (design §3.1). `--depth=<totalCount + 1>` is
- * provably enough for every PR commit AND every PR commit's parent — which
- * includes the fork point and, for a PR that merged its base branch in, the
- * merged-in base tip: a PR's commits are `rev-list base..head`, so every PR
- * commit is within `totalCount - 1` parent steps of head and every parent
- * within `totalCount`, and `--depth=k` includes everything within `k - 1`
- * steps along EVERY parent path.
- *
- * It is also the only safe fetch shape here: a plain fetch of new commits
- * into a shallow clone walks to the root commit, because the protocol
- * excludes only what the client "has" and a shallow have is cut at its root
- * (§2 E).
- *
- * `mergeBase` is GitHub's answer for this PR, resolved by the caller BEFORE
- * the queue lane is taken (it is a network call, and holding a clone's git
- * lock across one would block every other fetch for that repo). It is
- * validated here, once both commits are local: if it is not an ancestor of
- * head, purr diffs from `<firstCommit>^` instead and says so, because a
- * non-ancestor base silently attributes other people's commits to this PR.
- */
-const fetchPullRequestShallow = async (
-  { number, commits, totalCommits, headRefOid }: PullRequestRef,
+/** `base..head`'s commits as `usablePrCommits` read them, and the base it read them from. */
+interface CheckedCommits {
+  rangeBase: string;
+  commits: { oid: string }[];
+}
+
+/** The range of a depth-limited clone that holds `head`; `mergeBase` is used if it is there too. */
+const shallowRange = async (
+  { number, commits, totalCommits }: PullRequestRef,
+  head: string,
+  mergeBase: string | null,
+  checked: CheckedCommits | null,
   dir: string | undefined,
   runner: GitRunner,
-  mergeBase: string | null,
-  fetchTarget = "origin",
-  onSkip?: () => Promise<void>,
   prName = `#${number}`,
 ): Promise<PullRequestRange> => {
-  if (!number) throw new Error("pull request summary missing number");
-  const [firstCommit] = commits;
-  if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
-  const firstParent = `${firstCommit.oid}^`;
-  const totalCount = totalCommits ?? commits.length;
-  const ref = `pull/${number}/head`;
-  const depth = totalCount + 1;
-  const present = headRefOid
-    ? await presentObjects([headRefOid, ...(mergeBase ? [mergeBase] : [])], runner, dir)
-    : new Set<string>();
-  let checkedRangeBase = "";
-  let checkedCommits: { oid: string }[] | null = null;
-  let skip = false;
-  if (headRefOid && present.has(headRefOid) && (!mergeBase || present.has(mergeBase))) {
-    const candidateBase = mergeBase ?? firstParent;
-    const check = await usablePrCommits(
-      candidateBase,
-      headRefOid,
-      commits,
-      totalCount,
-      runner,
-      dir,
-    );
-    if (check.usable) {
-      skip = true;
-      checkedRangeBase = candidateBase;
-      checkedCommits = check.commits;
-    }
-  }
-  let head: string;
-  if (skip && headRefOid) {
-    await onSkip?.();
-    head = headRefOid;
-  } else {
-    await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
-    await ungraftReachableRoots(dir, runner);
-    head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
-
-    let prevRawCount = -1;
-    let prevRoots: Set<string> | null = null;
-    for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
-      const mergeBasePresent =
-        !!mergeBase && (await presentObjects([mergeBase], runner, dir)).has(mergeBase);
-      const rangeBase = mergeBasePresent ? mergeBase : firstParent;
-      const check = await usablePrCommits(rangeBase, head, commits, totalCount, runner, dir);
-      if (check.usable) {
-        checkedRangeBase = rangeBase;
-        checkedCommits = check.commits;
-        break;
-      }
-      if (
-        check.roots.size === 0 ||
-        (prevRoots !== null &&
-          check.rawCount === prevRawCount &&
-          sameStringSet(check.roots, prevRoots))
-      ) {
-        checkedRangeBase = rangeBase;
-        checkedCommits = check.commits;
-        break;
-      }
-      prevRawCount = check.rawCount;
-      prevRoots = check.roots;
-      await runner.tryRun(
-        inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, fetchTarget, ref]),
-      );
-      await ungraftReachableRoots(dir, runner);
-    }
-  }
-
-  // GitHub's merge base can sit outside the depth window; it is one fetch BY
-  // SHA away (§2 F/P2).
+  const firstParent = `${commits[0]!.oid}^`;
   let base = "";
   if (mergeBase) {
-    if (!(await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
-      await runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", fetchTarget, mergeBase]));
-      await ungraftReachableRoots(dir, runner);
-    }
     if ((await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
       // The belt that would have caught trusting the base branch's TIP: a base
       // with commits of its own that head does not have is not a merge base,
@@ -1790,8 +1702,8 @@ const fetchPullRequestShallow = async (
   const resolvedBase = base || (await runner.run(inDir(dir, ["rev-parse", firstParent]))).trim();
   const finalRoots = await shallowRoots(dir);
   const rangeCommits =
-    checkedCommits !== null && checkedRangeBase === resolvedBase
-      ? checkedCommits
+    checked !== null && checked.rangeBase === resolvedBase
+      ? checked.commits
       : (await commitsInRange(resolvedBase, head, dir, runner)).filter(
           (commit) => !finalRoots.has(commit.oid),
         );
@@ -1801,8 +1713,147 @@ const fetchPullRequestShallow = async (
     baseIsMergeBase: base !== "",
     // A widening round above can have completed the clone; report what IS.
     history: await cloneHistoryOf(dir),
-    commits: prCommitsOf(rangeCommits, commits, totalCount),
+    commits: prCommitsOf(rangeCommits, commits, totalCommits ?? commits.length),
   };
+};
+
+/**
+ * The range as a depth-limited clone has it already, with nothing fetched; null unless it holds
+ * the PR's head, GitHub's merge base and every commit between.
+ */
+const localShallowRange = async (
+  pr: PullRequestRef,
+  dir: string | undefined,
+  runner: GitRunner,
+  mergeBase: string | null,
+  prName?: string,
+): Promise<PullRequestRange | null> => {
+  const { headRefOid: head, commits } = pr;
+  const [firstCommit] = commits;
+  if (!head || !firstCommit) return null;
+  const present = await presentObjects([head, ...(mergeBase ? [mergeBase] : [])], runner, dir);
+  if (!present.has(head) || (mergeBase && !present.has(mergeBase))) return null;
+  const rangeBase = mergeBase ?? `${firstCommit.oid}^`;
+  const totalCount = pr.totalCommits ?? commits.length;
+  const check = await usablePrCommits(rangeBase, head, commits, totalCount, runner, dir);
+  if (!check.usable) return null;
+  return shallowRange(
+    pr,
+    head,
+    mergeBase,
+    { rangeBase, commits: check.commits },
+    dir,
+    runner,
+    prName,
+  );
+};
+
+/**
+ * The depth-limited fetch (design §3.1). `--depth=<totalCount + 1>` is
+ * provably enough for every PR commit AND every PR commit's parent — which
+ * includes the fork point and, for a PR that merged its base branch in, the
+ * merged-in base tip: a PR's commits are `rev-list base..head`, so every PR
+ * commit is within `totalCount - 1` parent steps of head and every parent
+ * within `totalCount`, and `--depth=k` includes everything within `k - 1`
+ * steps along EVERY parent path.
+ *
+ * It is also the only safe fetch shape here: a plain fetch of new commits
+ * into a shallow clone walks to the root commit, because the protocol
+ * excludes only what the client "has" and a shallow have is cut at its root
+ * (§2 E).
+ *
+ * `mergeBase` is GitHub's answer for this PR, resolved by the caller BEFORE
+ * the queue lane is taken (it is a network call, and holding a clone's git
+ * lock across one would block every other fetch for that repo). It is
+ * validated here, once both commits are local: if it is not an ancestor of
+ * head, purr diffs from `<firstCommit>^` instead and says so, because a
+ * non-ancestor base silently attributes other people's commits to this PR.
+ */
+const fetchPullRequestShallow = async (
+  pr: PullRequestRef,
+  dir: string | undefined,
+  runner: GitRunner,
+  mergeBase: string | null,
+  fetchTarget = "origin",
+  onSkip?: () => Promise<void>,
+  prName?: string,
+): Promise<PullRequestRange> => {
+  const { number, commits, totalCommits } = pr;
+  if (!number) throw new Error("pull request summary missing number");
+  const [firstCommit] = commits;
+  if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
+  const firstParent = `${firstCommit.oid}^`;
+  const totalCount = totalCommits ?? commits.length;
+  const ref = `pull/${number}/head`;
+  const depth = totalCount + 1;
+  const local = await localShallowRange(pr, dir, runner, mergeBase, prName);
+  if (local) {
+    await onSkip?.();
+    return local;
+  }
+  let checked: CheckedCommits | null = null;
+  await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
+  await ungraftReachableRoots(dir, runner);
+  const head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
+
+  let prevRawCount = -1;
+  let prevRoots: Set<string> | null = null;
+  for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
+    const mergeBasePresent =
+      !!mergeBase && (await presentObjects([mergeBase], runner, dir)).has(mergeBase);
+    const rangeBase = mergeBasePresent ? mergeBase : firstParent;
+    const check = await usablePrCommits(rangeBase, head, commits, totalCount, runner, dir);
+    if (check.usable) {
+      checked = { rangeBase, commits: check.commits };
+      break;
+    }
+    if (
+      check.roots.size === 0 ||
+      (prevRoots !== null &&
+        check.rawCount === prevRawCount &&
+        sameStringSet(check.roots, prevRoots))
+    ) {
+      checked = { rangeBase, commits: check.commits };
+      break;
+    }
+    prevRawCount = check.rawCount;
+    prevRoots = check.roots;
+    await runner.tryRun(
+      inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, fetchTarget, ref]),
+    );
+    await ungraftReachableRoots(dir, runner);
+  }
+
+  // GitHub's merge base can sit outside the depth window; it is one fetch BY
+  // SHA away (§2 F/P2).
+  if (mergeBase && !(await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
+    await runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", fetchTarget, mergeBase]));
+    await ungraftReachableRoots(dir, runner);
+  }
+  return shallowRange(pr, head, mergeBase, checked, dir, runner, prName);
+};
+
+/**
+ * The range as a depth-limited clone has it already, read beside the section that holds the
+ * clone. `cut` is the clone's cut from when that section started. Null when the range has to be
+ * fetched, or when the cut was written since: a fetch leaves it wrong until
+ * `ungraftReachableRoots` has run, even where that ends in the cut it started from. Objects are
+ * only ever added. Null too when the read fails: the caller's own turn answers for that.
+ */
+const rangeBesideAWriter = async (
+  pr: PullRequestRef,
+  dir: string,
+  cut: string,
+  mergeBase: string | null,
+  runner: GitRunner,
+  prName?: string,
+): Promise<PullRequestRange | null> => {
+  try {
+    const range = await localShallowRange(pr, dir, runner, mergeBase, prName);
+    return cutStamp(dir) === cut ? range : null;
+  } catch {
+    return null;
+  }
 };
 
 const fetchPullRequestFull = async (
@@ -1992,7 +2043,11 @@ export interface FetchPullRequestOptions {
  * Async, and holding the clone's queue lock across the fetch(es) AND the
  * `rev-parse FETCH_HEAD` that reads their result: a background deepen step
  * writes `FETCH_HEAD` too, and git makes two concurrent fetches in one repo
- * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. The lane
+ * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. While the
+ * lane is busy, a caller somebody waits for also looks whether the clone holds
+ * the PR already, and is answered without its turn if so: a download of the
+ * rest of a big repository can hold the lane for minutes. Only a depth-limited
+ * clone has such a download, so only there. The lane
  * is asked for before anything awaits, so a fetch requested first is queued
  * first; the `depthLimited` probe runs inside it, re-derived from the clone's
  * own state on every call.
@@ -2035,7 +2090,9 @@ export async function fetchPullRequest(
     prName,
   }: FetchPullRequestOptions,
 ): Promise<PullRequestRange | undefined> {
-  const result = queue.runExclusive(
+  const cut = dir && managed && !background && !forceFetch ? queue.cutAtStart(dir) : null;
+  let turn: "waiting" | "started" | "not needed" = "waiting";
+  const queued = queue.runExclusive(
     dir ?? process.cwd(),
     {
       background,
@@ -2045,6 +2102,8 @@ export async function fetchPullRequest(
       lease,
     },
     async () => {
+      if (turn === "not needed") return undefined;
+      turn = "started";
       if (stillCurrent && !stillCurrent()) return undefined;
       let activeLease = lease;
       if (account && activeLease === undefined) {
@@ -2153,10 +2212,26 @@ export async function fetchPullRequest(
         : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget, onSkip, forceFetch);
     },
   );
-  return result.catch((error: unknown) => {
+  const fetched = queued.catch((error: unknown) => {
     if (error instanceof StaleFetchWork) return undefined;
     throw error;
   });
+  if (!dir || cut === null) return fetched;
+  // Whichever answers first: its turn, or the read beside the section it waits for.
+  const local = await Promise.race([
+    rangeBesideAWriter(pr, dir, cut, mergeBase, runner, prName),
+    fetched.then(
+      () => null,
+      () => null,
+    ),
+  ]);
+  const allowed = !account || !lease || account.isCurrent(lease);
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the queued section
+  if (!local || !allowed || turn !== "waiting") return fetched;
+  turn = "not needed";
+  if (stillCurrent && !stillCurrent()) return undefined;
+  await touchFetchHead(dir);
+  return local;
 }
 
 /**

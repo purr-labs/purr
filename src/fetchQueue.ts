@@ -28,6 +28,8 @@
 // and the deepen job classifies that failure as `busy` and retries. purr
 // writes no lock file of its own.
 
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
 
 export interface RunExclusiveOptions {
@@ -78,6 +80,20 @@ export class LaneBusyError extends Error {
   }
 }
 
+/**
+ * Names one writing of the bare clone `dir`'s `shallow` file, where git keeps the cut of its
+ * history. Every write replaces the file, so a cut that moved and moved back has another stamp.
+ * Null when there is none: the clone is empty, or has all of its history.
+ */
+export const cutStamp = (dir: string): string | null => {
+  try {
+    const stat = statSync(join(dir, "shallow"), { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.ino}:${stat.ctimeNs}` : null;
+  } catch {
+    return null;
+  }
+};
+
 export interface FetchQueue {
   /**
    * Runs `fn` with exclusive access to `dir`. Different dirs never wait on
@@ -89,6 +105,9 @@ export interface FetchQueue {
     options: RunExclusiveOptions,
     fn: () => T | Promise<T>,
   ) => Promise<T>;
+  /** The `cutStamp` of `dir` from when its running section started; null when none is running or
+   *  the clone had no cut. */
+  cutAtStart: (dir: string) => string | null;
   /** How many callers are waiting for `dir` (0 when nothing is queued) — for tests. */
   waiting: (dir: string) => number;
 }
@@ -99,6 +118,8 @@ interface Task {
 
 interface Lane {
   running: boolean;
+  /** Set while a section runs. */
+  cutAtStart: string | null;
   foreground: Task[];
   background: Task[];
 }
@@ -110,7 +131,7 @@ export const createFetchQueue = (): FetchQueue => {
   const laneFor = (dir: string): Lane => {
     const existing = lanes.get(dir);
     if (existing) return existing;
-    const lane: Lane = { running: false, foreground: [], background: [] };
+    const lane: Lane = { running: false, cutAtStart: null, foreground: [], background: [] };
     lanes.set(dir, lane);
     return lane;
   };
@@ -127,6 +148,7 @@ export const createFetchQueue = (): FetchQueue => {
       return;
     }
     lane.running = true;
+    lane.cutAtStart = cutStamp(dir);
     next.start();
   };
 
@@ -143,11 +165,13 @@ export const createFetchQueue = (): FetchQueue => {
             // than running work nobody is listening for.
             if (abandoned) {
               lane.running = false;
+              lane.cutAtStart = null;
               pump(dir, lane);
               return;
             }
             const release = (): void => {
               lane.running = false;
+              lane.cutAtStart = null;
               pump(dir, lane);
             };
             if (options.account && options.lease !== undefined && options.lease !== null) {
@@ -199,6 +223,7 @@ export const createFetchQueue = (): FetchQueue => {
         }
         pump(dir, lane);
       }),
+    cutAtStart: (dir) => lanes.get(dir)?.cutAtStart ?? null,
     waiting: (dir) => {
       const lane = lanes.get(dir);
       return lane ? lane.foreground.length + lane.background.length : 0;

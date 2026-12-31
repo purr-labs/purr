@@ -7,10 +7,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createFetchQueue, LaneBusyError } from "../src/fetchQueue.ts";
+import { createFetchQueue, cutStamp, LaneBusyError } from "../src/fetchQueue.ts";
 import { defaultGitRunner, fetchPullRequest, type GitRunner } from "../src/git.ts";
 import { initShallowClone, makeScratchRemote, scratchGitResult } from "./helpers/scratchRemote.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -305,4 +305,27 @@ void test("git's own shallow.lock makes a concurrent fetch FAIL, and the queue s
   assert.ok(order.length >= 2 && order.at(-1) === "deepen", order.join(" "));
   assert.equal(order.indexOf("deepen"), order.length - 1, order.join(" "));
   assert.equal(result.status, 0, result.stderr);
+});
+
+void test("a lane names the clone's cut from when its section started, and nothing when it is free", async (t) => {
+  const queue = createFetchQueue();
+  const dir = tmpDir(t, "purr-cut-stamp-");
+  const path = join(dir, "shallow");
+  assert.equal(cutStamp(dir), null);
+  writeFileSync(path, "a\n");
+  const before = cutStamp(dir);
+  assert.equal(queue.cutAtStart(dir), null);
+
+  const held = gate();
+  const section = queue.runExclusive(dir, { background: true }, () => held.promise);
+  // The same content, written anew.
+  writeFileSync(`${path}.new`, "a\n");
+  renameSync(`${path}.new`, path);
+  assert.equal(queue.cutAtStart(dir), before);
+  assert.notEqual(cutStamp(dir), before);
+  assert.equal(queue.cutAtStart("/another"), null);
+  held.open();
+  await section;
+  await tick();
+  assert.equal(queue.cutAtStart(dir), null);
 });

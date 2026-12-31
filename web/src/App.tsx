@@ -1489,7 +1489,8 @@ export const SessionLoadingView = ({ pr }: { pr: PrTab }): ReactNode => {
   // Under `eager` the first open really is a whole-repository clone, and
   // "cloning the repo" is the honest thing to say. Under every other policy it
   // is a fetch of just this PR's commits — usually a second or two even on a
-  // large repo — with the rest arriving afterwards.
+  // large repo — with the rest arriving afterwards. One that takes longer is
+  // past that fetch, or not at it yet, and the hint stops naming it.
   //
   // `undefined` is its own case, not "not eager": a server from before this
   // feature (or one with no background downloads wired in) reports no policy at
@@ -1497,12 +1498,20 @@ export const SessionLoadingView = ({ pr }: { pr: PrTab }): ReactNode => {
   // "fetches only this PR's commits" would be describing a different program.
   const policy = useLaunch(historyPolicyOf).data;
   const shallowFirst = policy !== undefined && policy !== "eager";
+  // A slow open may be waiting for a download that holds this repo's clone.
+  const clone = useClone(pr.host, pr.repoPath ?? null, shallowFirst && pastDelay).data;
+  const slowHint =
+    clone?.state === "deepening"
+      ? "purr is also downloading this repo's full history, and this PR may have to wait for that. You can stop the download in Settings → Storage."
+      : "Still opening — reading this PR's commits and what they changed.";
   return (
     <main data-pr-loading="" className={prLoadingClass} aria-busy="true">
       <KrakenLoadingLine text={`Opening ${prMention(pr)}…`} startAt="bubbles" />
       <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {shallowFirst
-          ? "Fetching this PR's commits — the repo's full history downloads afterwards."
+          ? pastDelay
+            ? slowHint
+            : "Fetching this PR's commits — the repo's full history downloads afterwards."
           : pastDelay
             ? "Cloning the repo — first open of a repo can take a minute."
             : "First open of a repo may clone it in the background."}
