@@ -252,7 +252,7 @@ const ancestryLaunches = async (run: () => Promise<unknown>): Promise<string[]> 
   const launches: string[] = [];
   const note = (args: readonly string[]): void => {
     const line = args.join(" ");
-    if (/ merge-base | rev-list .*--topo-order/.test(line)) launches.push(line);
+    if (/ merge-base /.test(line)) launches.push(line);
   };
   const restore = setGitLauncherForTests((base) => ({
     spawn: (args, options) => {
@@ -272,7 +272,7 @@ const ancestryLaunches = async (run: () => Promise<unknown>): Promise<string[]> 
   return launches;
 };
 
-void test("10. a PR that merged its base many times asks for ancestry once", async (t) => {
+void test("10. a PR that merged its base many times asks about ancestry once a merge", async (t) => {
   const root = initRepo(t, "purr-ic-10-");
   // The base branch adds a file and it is merged in, over and over; then the base moves on
   // without the files, so each is known only through the merged-in parents.
@@ -302,9 +302,15 @@ void test("10. a PR that merged its base many times asks for ancestry once", asy
 
   // Every file is the one its own base commit added, carried through each later merged parent.
   for (let i = 0; i < merges; i += 1) {
-    assert.equal(inc!.at(pr, `f${i}`), `ext:${merged[i]}:f${i}`);
+    for (const rev of [...merged.slice(i), pr]) {
+      assert.equal(inc!.at(rev, `f${i}`), `ext:${merged[i]}:f${i}`, `f${i} at ${rev}`);
+    }
   }
-  assert.ok(launches.length <= 2, `${launches.length} ancestry launches for ${merges} merges`);
+  // The merged-in parents, the fork point and the base: one line, a launch for each but one.
+  assert.ok(
+    launches.length <= merges + 1,
+    `${launches.length} ancestry launches for ${merges} merges`,
+  );
 });
 
 void test("11. ancestorsAmong answers as git merge-base --is-ancestor does", async (t) => {
@@ -360,8 +366,10 @@ void test("11. ancestorsAmong answers as git merge-base --is-ancestor does", asy
   for (const oids of [
     // F is the common ancestor of the rest, and one of those asked about.
     [F, A, B, X, Y, top],
-    // None of those asked about is it.
-    [A, X, Y, top],
+    // X and Y share two best common ancestors, neither of them asked about.
+    [X, Y, top],
+    // Layers of two, where only some of the pairs are related.
+    [A, B, X, U, both],
     // No common ancestor at all.
     [O, B, U, top, both],
     [top],
@@ -369,13 +377,15 @@ void test("11. ancestorsAmong answers as git merge-base --is-ancestor does", asy
     assert.deepEqual(await answered(root, oids), expected(root, oids));
   }
 
-  // A depth-limited clone, cut below X and Y: what git cannot see there is no ancestor.
+  // A depth-limited clone holding both, each fetched alone: the cut hides that one descends
+  // from the other, as it does from `--is-ancestor`.
   const cut = tmpDir(t, "purr-ic-11-cut-");
-  git(root, "branch", "-f", "cut", top);
-  execFileSync("git", ["clone", "-q", "--bare", "--depth=3", "-b", "cut", `file://${root}`, cut], {
-    stdio: "ignore",
-  });
-  assert.deepEqual(await answered(cut, [X, Y, top]), expected(cut, [X, Y, top]));
+  git(root, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(cut, "init", "-q", "--bare");
+  for (const oid of [top, A]) git(cut, "fetch", "-q", "--depth=1", `file://${root}`, oid);
+  assert.deepEqual(await answered(cut, [A, top]), { [A]: [], [top]: [] });
+  assert.deepEqual(await answered(cut, [A, top]), expected(cut, [A, top]));
+  assert.deepEqual(expected(root, [A, top])[top], [A]);
 
   assert.deepEqual(await ancestorsAmong([], root), new Map());
   await assert.rejects(ancestorsAmong([A, "f".repeat(40)], root));

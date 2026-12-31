@@ -707,52 +707,55 @@ export const isAncestor = async (ancestor: string, rev: string, dir?: string): P
 };
 
 /**
- * Which of `oids` each of them descends from, never itself: `isAncestor` for every pair, in at
- * most two git launches however many there are. It reads the commits above one ancestor all of
- * them share, and their whole histories only when there is none. Throws when git fails.
+ * Which of `oids` each of them descends from, never itself: `isAncestor` for every pair, in far
+ * fewer git launches. Commits that lie on one line take one launch each. git prints no more than
+ * `oids` back, however long the histories are. Throws when git cannot tell, where `isAncestor`
+ * answers false.
  */
 export const ancestorsAmong = async (
   oids: readonly string[],
   dir?: string,
 ): Promise<Map<string, ReadonlySet<string>>> => {
-  const asked = new Set(oids);
-  if (asked.size === 0) return new Map();
-  // No path between two of them passes through an ancestor of this one, except to end at it, and
-  // then the last commit read names it as a parent.
-  const shared = (
-    await gitOrNull(
-      ...inDir(dir, gitArgv({ options: ["merge-base", "--octopus"], revs: [...asked] })),
-    )
-  )?.trim();
-  const out = await gitOrNull(
-    ...inDir(
-      dir,
-      gitArgv({
-        options: ["rev-list", "--topo-order", "--reverse", "--parents"],
-        revs: [...asked, ...(shared ? [`^${shared}`] : [])],
-      }),
-    ),
-  );
-  if (out === null) throw new Error("git could not read how the commits descend from each other");
-
-  const none: ReadonlySet<string> = new Set();
-  const above = new Map<string, ReadonlySet<string>>();
-  // Parents come before their children, so each commit adds up what its parents have. A commit
-  // with nothing to add shares its parent's set: most have one parent, which was not asked about.
-  for (const line of out.split("\n")) {
-    const [oid, ...parents] = line.split(" ");
-    if (!oid) continue;
-    let found = none;
-    for (const parent of parents) {
-      const its = above.get(parent) ?? none;
-      if (found.size === 0 && !asked.has(parent)) found = its;
-      else if (asked.has(parent) || its !== found) {
-        found = new Set([...found, ...its, ...(asked.has(parent) ? [parent] : [])]);
-      }
+  const ask = async (args: string[]): Promise<{ yes: boolean; stdout: string }> => {
+    const { status, stdout, stderr } = await runGit(inDir(dir, ["merge-base", ...args]));
+    if (status !== 0 && (status !== 1 || stderr !== "")) {
+      throw new Error(`git could not tell how the commits descend from each other: ${stderr}`);
     }
-    above.set(oid, found);
+    return { yes: status === 0, stdout };
+  };
+
+  // Peeled into layers: the commits no other one left descends from, then those of the rest. A
+  // commit's ancestors are all in later layers than its own.
+  const layers: string[][] = [];
+  let left = [...new Set(oids)];
+  while (left.length > 0) {
+    const tips =
+      left.length === 1
+        ? left
+        : (await ask(["--independent", ...left])).stdout.split("\n").filter(Boolean);
+    const rest = left.filter((oid) => !tips.includes(oid));
+    if (rest.length === left.length) throw new Error("git named no tip among the commits");
+    layers.push(tips);
+    left = rest;
   }
-  return new Map([...asked].map((oid) => [oid, above.get(oid) ?? none]));
+
+  const found = new Map<string, ReadonlySet<string>>();
+  const later: string[] = [];
+  for (const layer of layers.toReversed()) {
+    for (const oid of layer) {
+      // Every commit in a later layer is an ancestor of some tip: with one tip, of that one.
+      const ancestors = new Set(layer.length === 1 ? later : []);
+      for (const other of later) {
+        if (ancestors.has(other) || !(await ask(["--is-ancestor", other, oid])).yes) continue;
+        ancestors.add(other);
+        for (const above of found.get(other) ?? []) ancestors.add(above);
+      }
+      found.set(oid, ancestors);
+    }
+    // Nearest layer first: its ancestors then need no question of their own.
+    later.unshift(...layer);
+  }
+  return found;
 };
 
 /** What an in-memory `git merge-tree --write-tree` produced. */
