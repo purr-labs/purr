@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 
-import { selectBlocksWanted, useUi, type UiState } from "../store.ts";
+import { useUi, type UiState } from "../store.ts";
 import { blockTable, builtBlockTable, type BlockTable } from "./blockTable.ts";
 import { onGestureIdle } from "./gesture.ts";
 import { decodeHtmlText } from "./markRanges.ts";
@@ -88,6 +88,9 @@ const createPaneBlocks = (): PaneBlocks => {
 /** The pane's blocks; null outside one, where rows ask for none. */
 export const PaneBlocksContext = createContext<PaneBlocks | null>(null);
 
+/** Whether any feature that uses blocks is on: with none, they are never asked for. */
+const blocksWanted = (state: UiState): boolean => state.showCurrentBlock || state.pinOpeningLines;
+
 /**
  * Hands the pane the blocks of the rows it is rendered beside. A component of its own, so that
  * their arrival doesn't render the rows.
@@ -109,7 +112,7 @@ export const FileBlocksSource = ({
   repo?: HighlightRepoRef;
 }): null => {
   const pane = useContext(PaneBlocksContext);
-  const enabled = useUi(selectBlocksWanted) && pane !== null;
+  const enabled = useUi(blocksWanted) && pane !== null;
   const { left, right } = useFileBlocks(file, revs, highlighted, { placeholder, enabled, repo });
   // `file` too: other rows in the same cells need painting again, whatever the blocks.
   useLayoutEffect(

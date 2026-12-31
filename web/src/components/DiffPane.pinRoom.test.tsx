@@ -6,8 +6,6 @@ import { dirname, join } from "node:path";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FULL_CONTEXT } from "../lib/diff.ts";
-import { fullPrefetchItem, runFullPrefetchBatch } from "../lib/fullPrefetch.ts";
 import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
 import { captureContextAnchors, queryLineElement, scrollMemory } from "../lib/panels.ts";
 import { pointedAt } from "../lib/scopeLine.ts";
@@ -137,7 +135,6 @@ const roomOf = (chunk: HTMLTableSectionElement): string[] =>
 const rooms = (path?: string): string[][] => chunks(path).map(roomOf);
 const roomCount = (): number => document.querySelectorAll("tr[data-pin-row]").length;
 const blockRequests = (): string[] => requested.filter((url) => url.includes("/blocks?"));
-/** All that was asked for is in. */
 /** Everything asked for is in, but the diffs, which are never answered. */
 const settle = async (): Promise<void> => {
   const isAnswered = ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[2] !== "diff";
@@ -272,27 +269,6 @@ describe("the room above a hunk", () => {
     expect(roomCount()).toBeGreaterThan(0);
     act(() => useUi.setState({ view: "unified" }));
     expect(rooms()).toEqual(UNIFIED_ROOMS);
-  });
-
-  it("is there at once in a file whose blocks came with the idle prefetch", async () => {
-    const next = nestedFile("src/b.ts");
-    show("unified", { files: [nestedFile("src/a.ts"), next], cached: false });
-    gate.open();
-    await settle();
-    const response = { files: [next], revs: REVS, whitespaceOnly: false };
-    queryClient.setQueryData(
-      diffKey(fixtureRef, "unbound", "head", "src/b.ts", FULL_CONTEXT, false),
-      diffAt(queryClient, "head", response),
-    );
-    for (const side of ["LEFT", "RIGHT"] as const) {
-      const rev = side === "LEFT" ? REVS.left : REVS.right;
-      const key = highlightKey(fixtureRef, BLOBS[side], rev, "src/b.ts");
-      queryClient.setQueryData(key, highlightAnswer(side));
-    }
-    const session = makeSession({ snapshotId: undefined });
-    await runFullPrefetchBatch([fullPrefetchItem(fixtureRef, session, "head", "src/b.ts", false)]);
-    open("src/b.ts");
-    expect(rooms("src/b.ts")).toEqual(UNIFIED_ROOMS);
   });
 
   it("is decided again for a file that was left and opened again", async () => {

@@ -1,8 +1,7 @@
 import { QueryObserver } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  blocksKey,
   closeTab,
   diffKey,
   diffPrefix,
@@ -13,10 +12,8 @@ import {
   prefetchHighlights,
   prKey,
 } from "../queries.ts";
-import { blocksQuery } from "../queries/blocks.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession } from "../test/fixtures.tsx";
 import { fullPrefetchItem, fullPrefetchQueueFor, runFullPrefetchBatch } from "./fullPrefetch.ts";
 import { refreshMovedScope } from "./viewReaction.ts";
 
@@ -138,7 +135,7 @@ describe("runFullPrefetchBatch", () => {
   });
 
   // Each in-view file used to cost two requests of its own (its Full diff,
-  // then one per side's highlighting); a batch is two requests for all of these.
+  // then one per side's highlighting); a batch is two requests in all.
   it("fetches a batch's Full diffs in one request and all their highlighting in another", async () => {
     const session = makeSession();
     const paths = ["src/a.ts", "src/b.ts", "src/c.ts"];
@@ -154,8 +151,6 @@ describe("runFullPrefetchBatch", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string, init?: RequestInit) => {
-        // Those have no bulk route.
-        if (input.includes("/blocks?")) return new Response("{}", { status: 200 });
         requests.push(input);
         const body = bulkBody(init);
         const payload = input.includes("/diff/bulk")
@@ -271,207 +266,6 @@ describe("runFullPrefetchBatch", () => {
     await prefetchDiffs(fixtureRef, "unbound", "head", [path], 100000, true);
     expect(queryClient.getQueryData(key)).toEqual(pushed);
     expect(asked.filter((url) => url.includes("/highlight"))).toEqual([]);
-  });
-});
-
-describe("the blocks of a prefetched file", () => {
-  beforeEach(() => resetUi());
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    queryClient.clear();
-  });
-
-  const session = makeSession();
-  const itemFor = (p: string) => fullPrefetchItem(fixtureRef, session, "head", p, true);
-  const sidesOf = (p: string) => [
-    { blob: `old-${p}`, rev: session.base, path: p },
-    { blob: `new-${p}`, rev: session.head, path: p },
-  ];
-  const blocksOf = (side: { blob: string; rev: string; path: string }) =>
-    queryClient.getQueryState(blocksKey(fixtureRef, side.blob, side.rev, side.path));
-  const seedDiffOf = (p: string): void => {
-    const file = { ...fullDiff.files[0]!, oldPath: p, path: p, displayPath: p };
-    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", p, 100000, true), {
-      ...fullDiff,
-      files: [{ ...file, oldBlob: `old-${p}`, newBlob: `new-${p}` }],
-    });
-  };
-  /** The server: `blocks` answers a blocks request, given its path and side. */
-  const serve = (
-    blocks: (path: string, blob: string) => Response | Promise<Response>,
-    lines: string[] | null = ["x"],
-  ): string[] => {
-    const asked: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string, init?: RequestInit) => {
-        const url = new URL(input, "http://localhost");
-        const blobAt = (rev: string, p: string): string =>
-          `${rev === session.base ? "old" : "new"}-${p}`;
-        if (url.pathname.endsWith("/highlight/bulk")) {
-          asked.push("highlight");
-          await Promise.resolve();
-          asked.push("highlight in");
-          const sides = (bulkBody(init).sides ?? []).map(({ rev, path: p }) => ({
-            blob: blobAt(rev, p),
-            language: "typescript",
-            lines,
-          }));
-          return Response.json({ sides });
-        }
-        if (!url.pathname.endsWith("/blocks")) return Response.json({});
-        const p = url.searchParams.get("path") ?? "";
-        const blob = blobAt(url.searchParams.get("rev") ?? "", p);
-        asked.push(blob);
-        return blocks(p, blob);
-      }),
-    );
-    return asked;
-  };
-  const answer = (_p: string, blob: string): Response =>
-    Response.json({ blob, language: "typescript", blocks: [] });
-  const failure = (): Response => Response.json({ error: "failed" }, { status: 503 });
-
-  it("are in the cache under the pane's own key, asked for after the highlighting", async () => {
-    seedDiffOf(path);
-    const asked = serve(answer);
-    await runFullPrefetchBatch([itemFor(path)]);
-    expect(asked).toEqual(["highlight", "highlight in", `old-${path}`, `new-${path}`]);
-    for (const side of sidesOf(path))
-      expect(blocksOf(side)?.data).toEqual({ blob: side.blob, language: "typescript", blocks: [] });
-  });
-
-  it("are asked for while either setting is on, going by when the batch runs", async () => {
-    seedDiffOf(path);
-    const asked = serve(answer);
-    const item = itemFor(path);
-    useUi.setState({ showCurrentBlock: false, pinOpeningLines: false });
-    await runFullPrefetchBatch([item]);
-    expect(asked).toEqual(["highlight", "highlight in"]);
-    expect(item.done()).toBe(true);
-    useUi.setState({ pinOpeningLines: true });
-    expect(item.done()).toBe(false);
-    await runFullPrefetchBatch([item]);
-    expect(asked.slice(2)).toEqual([`old-${path}`, `new-${path}`]);
-    expect(item.done()).toBe(true);
-    queryClient.removeQueries({ queryKey: ["global", "blocks"] });
-    useUi.setState({ pinOpeningLines: false, showCurrentBlock: true });
-    expect(item.done()).toBe(false);
-  });
-
-  it("a failed side leaves the rest, and isn't asked for again while the cache knows", async () => {
-    vi.useFakeTimers();
-    const paths = ["src/a.ts", "src/b.ts"];
-    for (const p of paths) seedDiffOf(p);
-    const asked = serve((p, blob) => (blob === "old-src/a.ts" ? failure() : answer(p, blob)));
-    const items = paths.map(itemFor);
-    const batch = runFullPrefetchBatch(items);
-    await vi.advanceTimersByTimeAsync(5000);
-    await batch;
-    const [failed, ...rest] = paths.flatMap(sidesOf);
-    expect(blocksOf(failed!)?.status).toBe("error");
-    expect(rest.map((side) => blocksOf(side)?.status)).toEqual(["success", "success", "success"]);
-    // Its one retry included.
-    expect(asked.filter((blob) => blob === "old-src/a.ts")).toHaveLength(2);
-    expect(items.every((item) => item.done())).toBe(true);
-    const before = asked.length;
-    await runFullPrefetchBatch(items);
-    expect(asked).toHaveLength(before);
-  });
-
-  it("two at a time, and slow ones hold the batch up for a second at most", async () => {
-    vi.useFakeTimers();
-    const paths = ["src/a.ts", "src/b.ts", "src/c.ts"];
-    for (const p of paths) seedDiffOf(p);
-    const replies: (() => void)[] = [];
-    const asked = serve(
-      (p, blob) => new Promise((resolve) => replies.push(() => resolve(answer(p, blob)))),
-    );
-    let settled = false;
-    const batch = runFullPrefetchBatch(paths.map(itemFor)).then(() => (settled = true));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(asked.slice(2)).toEqual(["old-src/a.ts", "new-src/a.ts"]);
-    replies[1]!();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(asked.slice(2)).toEqual(["old-src/a.ts", "new-src/a.ts", "old-src/b.ts"]);
-    await vi.advanceTimersByTimeAsync(998);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(2);
-    expect(settled).toBe(true);
-    await batch;
-    // Those under way still land; the rest wait until their files are wanted again.
-    for (const reply of replies) reply();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(asked.slice(2)).toHaveLength(3);
-    const [first] = sidesOf("src/a.ts");
-    expect(blocksOf(first!)?.status).toBe("success");
-    expect(paths.map((p) => itemFor(p).done())).toEqual([true, false, false]);
-  });
-
-  it("no more are asked for once nobody wants the batch", async () => {
-    const paths = ["src/a.ts", "src/b.ts"];
-    for (const p of paths) seedDiffOf(p);
-    const controller = new AbortController();
-    const asked = serve((p, blob) => {
-      if (blob === "new-src/a.ts") controller.abort();
-      return answer(p, blob);
-    });
-    await runFullPrefetchBatch(paths.map(itemFor), controller.signal);
-    expect(asked.slice(2)).toEqual(["old-src/a.ts", "new-src/a.ts"]);
-  });
-
-  it("a file is done once they are in, on their way, or have nothing to come from", async () => {
-    seedDiffOf(path);
-    const item = itemFor(path);
-    const seedHighlight = (lines: string[] | null): void => {
-      for (const { blob, rev } of sidesOf(path))
-        queryClient.setQueryData(highlightKey(fixtureRef, blob, rev, path), {
-          blob,
-          language: "typescript",
-          lines,
-        });
-    };
-    // A file that isn't highlighted has its blocks asked for by nobody.
-    seedHighlight(null);
-    expect(item.done()).toBe(true);
-    const asked = serve(answer);
-    await runFullPrefetchBatch([item]);
-    expect(asked).toEqual([]);
-
-    seedHighlight(["x"]);
-    expect(item.done()).toBe(false);
-    const replies: (() => void)[] = [];
-    serve((p, blob) => new Promise((resolve) => replies.push(() => resolve(answer(p, blob)))));
-    const batch = runFullPrefetchBatch([item]);
-    await vi.waitFor(() => expect(replies).toHaveLength(2));
-    expect(item.done()).toBe(true);
-    for (const reply of replies) reply();
-    await batch;
-    expect(item.done()).toBe(true);
-    queryClient.removeQueries({ queryKey: ["global", "blocks"] });
-    expect(item.done()).toBe(false);
-  });
-
-  it("a pane that asks meanwhile joins the request", async () => {
-    seedDiffOf(path);
-    const replies: (() => void)[] = [];
-    const asked = serve(
-      (p, blob) => new Promise((resolve) => replies.push(() => resolve(answer(p, blob)))),
-    );
-    const batch = runFullPrefetchBatch([itemFor(path)]);
-    await vi.waitFor(() => expect(replies).toHaveLength(2));
-    const [side] = sidesOf(path);
-    const observer = new QueryObserver(
-      queryClient,
-      blocksQuery(fixtureRef, side!.blob, side!.rev, side!.path),
-    );
-    const unsubscribe = observer.subscribe(() => {});
-    for (const reply of replies) reply();
-    await batch;
-    await vi.waitFor(() => expect(observer.getCurrentResult().data?.blocks).toEqual([]));
-    unsubscribe();
-    expect(asked.slice(2)).toHaveLength(2);
   });
 });
 

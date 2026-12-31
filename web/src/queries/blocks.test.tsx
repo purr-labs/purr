@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CodeBlock } from "@purr/api-types";
 
+import { runFullPrefetchBatch, fullPrefetchItem } from "../lib/fullPrefetch.ts";
 import { useFileBlocks } from "../lib/useFileBlocks.ts";
 import { queryClient } from "../queryClient.ts";
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 
 const file = {
   path: "a.ts",
@@ -179,5 +180,13 @@ describe("useFileBlocks", () => {
     const second = render(ready, client);
     await waitFor(() => expect(second.result.current).toEqual({ left: [block], right: [block] }));
     expect(urls).toHaveLength(6);
+  });
+
+  it("is not asked for by prefetching a diff", async () => {
+    const urls = stubFetch();
+    const session = makeSession();
+    await runFullPrefetchBatch([fullPrefetchItem(fixtureRef, session, "head", "a.ts", true)]);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.filter((url) => url.includes("/blocks"))).toEqual([]);
   });
 });
