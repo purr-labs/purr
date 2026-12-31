@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.10.0](https://github.com/purr-labs/purr/compare/v0.9.0...v0.10.0) (2026-12-31)
+
+
+### Features
+
+* **ai:** AI knows the stack a pull request is in ([#192](https://github.com/purr-labs/purr/issues/192)) ([dc3d310](https://github.com/purr-labs/purr/commit/dc3d310ea47b49265aafbd88ccffb7780a857792))
+* **ai:** AI reads what people said about the change ([#191](https://github.com/purr-labs/purr/issues/191)) ([e23033e](https://github.com/purr-labs/purr/commit/e23033eb7497590bcf22151c0e004a53834706fd))
+* **ai:** ask AI about any lines, or the whole pull request ([#190](https://github.com/purr-labs/purr/issues/190)) ([8e72d61](https://github.com/purr-labs/purr/commit/8e72d617d3c5d8708255fe5d756d49ce00a2c002))
+* **ai:** choose a model and effort for each AI provider ([#187](https://github.com/purr-labs/purr/issues/187)) ([85febe8](https://github.com/purr-labs/purr/commit/85febe8de4ce393c3db76813520a36cf05332c13))
+* **ai:** explain lines with your own agent or an API key ([#186](https://github.com/purr-labs/purr/issues/186)) ([cb1fc72](https://github.com/purr-labs/purr/commit/cb1fc72a5faa498efaf44f051da98f8d11e8ee80))
+* **ai:** questions are kept until a week after the pull request is closed ([#189](https://github.com/purr-labs/purr/issues/189)) ([a51ef1c](https://github.com/purr-labs/purr/commit/a51ef1c3d7e499eabd37f08ff1a5cd9c0a39c3ff))
+* every answer and request names its server ([#197](https://github.com/purr-labs/purr/issues/197)) ([6fcf8aa](https://github.com/purr-labs/purr/commit/6fcf8aa469255d62f9753b3a9b765fa6c68ad85b))
+* one inbox, finder and recents over all servers ([#198](https://github.com/purr-labs/purr/issues/198)) ([5c4a993](https://github.com/purr-labs/purr/commit/5c4a993cc9ddeff78bb804907c0b1e4177420d76))
+
+
+### Bug Fixes
+
+* a pull request that can't be closed no longer blocks the others ([#167](https://github.com/purr-labs/purr/issues/167)) ([c36b4f7](https://github.com/purr-labs/purr/commit/c36b4f7c9155913f2659a45e18a0ab0c6a409154))
+* a pull request that merged its base many times opens fast again ([#218](https://github.com/purr-labs/purr/issues/218)) ([1735619](https://github.com/purr-labs/purr/commit/1735619ca5e8ebe3d080ceddef9812b7903d0811))
+* accounts changed by another purr, a leftover chip, and a lost launch ([#199](https://github.com/purr-labs/purr/issues/199)) ([9ca3a24](https://github.com/purr-labs/purr/commit/9ca3a2423a4e2f2068aa3b2802d802ec71262c4a))
+* **accounts:** a slow or failed sign-in read hurts only its own account ([#195](https://github.com/purr-labs/purr/issues/195)) ([256d3b0](https://github.com/purr-labs/purr/commit/256d3b072edfcbec9a8786f427093c404e0c853e))
+* **diff:** dragging over line numbers stays in the file it began in ([#188](https://github.com/purr-labs/purr/issues/188)) ([f4e6dfe](https://github.com/purr-labs/purr/commit/f4e6dfe834cf4ee6a03a9c3cca5784c2c6656738))
+* **search:** find matches whatever git's colour and column settings are ([#146](https://github.com/purr-labs/purr/issues/146)) ([353c40e](https://github.com/purr-labs/purr/commit/353c40e10e9cc23f67805533a1e71347898808c6))
+* **storage:** never clean up or fetch into a repository purr didn't make ([#168](https://github.com/purr-labs/purr/issues/168)) ([0bd9c8b](https://github.com/purr-labs/purr/commit/0bd9c8b3aae093541278e12928792dfa9f228071))
+* **storage:** what purr keeps on disk belongs to one server ([#164](https://github.com/purr-labs/purr/issues/164)) ([3b86472](https://github.com/purr-labs/purr/commit/3b8647221a603b9fbe2210803a1f2c907f7d92fb))
+
 ## [0.9.0](https://github.com/purr-labs/purr/compare/v0.8.0...v0.9.0) (2026-12-27)
 
 
