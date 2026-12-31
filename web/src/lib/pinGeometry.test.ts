@@ -3,6 +3,8 @@
 import type { BlobPayload, DiffFile, DiffHunk, ReviewThreadPayload } from "@purr/api-types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -208,7 +210,25 @@ const topsIn = (pins: PinGeometry, scrollTop: number, rows: readonly number[]): 
 };
 const upTo = (count: number): number[] => Array.from({ length: count + 1 }, (_, at) => at);
 
+/** The stylesheet's own rules for where a hunk header sticks, its variables filled in for jsdom. */
+const stickyRules = (): string => {
+  const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
+  const rules = css.match(/^[^\n{}]*\.hunk-head \{[^}]*\btop: [^}]*\}/gm)!;
+  expect(rules).toHaveLength(4);
+  const px: Record<string, number> = {
+    "file-section-head-h": FILE_HEAD,
+    "rendered-raw-toolbar-h": TOOLBAR,
+    "file-section-toolbar-top": FILE_HEAD + TOOLBAR,
+  };
+  return rules
+    .join("\n")
+    .replace(/top: var\(--([\w-]+)\)/g, (_, name: string) => `top: ${px[name]}px`);
+};
+
 beforeEach(() => {
+  const style = document.createElement("style");
+  style.textContent = stickyRules();
+  document.head.replaceChildren(style);
   zoom = 1;
   paneHeight = PANE_HEIGHT;
   boxes = new Map();
@@ -227,6 +247,11 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
     counted((element) => (element === root() && boxes.size > 0 ? paneHeight : 0)),
   );
+  const computed = getComputedStyle;
+  vi.stubGlobal("getComputedStyle", (element: Element) => {
+    reads += 1;
+    return computed(element);
+  });
   for (const name of ["offsetTop", "offsetHeight"] as const)
     vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(counted(() => 0));
 });
@@ -465,8 +490,9 @@ describe("which hunk's header is stuck", () => {
     const top = (dir === null ? 0 : FILE_HEAD) + TOOLBAR + HUNK_HEAD;
     for (const path of dir === null ? ["docs/a.md"] : ["docs/a.md", "docs/b.md"]) {
       const sticks = boxes.get(chunks(path)[0]!)!.top + HUNK_HEAD - top;
-      // Read before the toolbar is stuck, while it is, and with the header stuck too.
-      for (const readAt of [0, sticks - 10, sticks + 300]) {
+      // Read before the toolbar is stuck, while it is, with the header stuck too, and just past
+      // the file and further on, where the toolbar left with it.
+      for (const readAt of [0, sticks - 10, sticks + 300, sticks + 905, sticks + 1150]) {
         const pins = geometry();
         scrolledTo(pins, readAt);
         expect(pins.at(sticks - 0.5)?.path).not.toBe(path);

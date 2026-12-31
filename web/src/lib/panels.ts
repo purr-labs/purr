@@ -608,10 +608,7 @@ export const firstEndingBelow = (elements: ArrayLike<Element>, y: number): numbe
 };
 
 /** The section's own head and the Rendered/Raw toolbar over the rows of `scopeEl`, in px. */
-export const fileHeadsHeight = (
-  scopeEl: ParentNode,
-  containerRect: Pick<DOMRect, "top">,
-): number => {
+const fileHeadsHeight = (scopeEl: ParentNode, containerRect: DOMRect): number => {
   const first = scopeEl.firstElementChild;
   const head = first?.hasAttribute(SECTION_HEAD_ATTRIBUTE) ? heightOf(first) : 0;
   const toolbar = scopeEl.querySelector<HTMLElement>("[data-rendered-raw-toolbar]");

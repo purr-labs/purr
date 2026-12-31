@@ -63,7 +63,7 @@ export interface RowTops {
   topOf(row: number): number;
   /** The row at `y`, which is at least 0 and less than `end`. */
   rowAt(y: number): number;
-  /** The next hunk or file header's top. */
+  /** The next hunk header's top; for a file's last hunk, its table's bottom. */
   readonly end: number;
 }
 

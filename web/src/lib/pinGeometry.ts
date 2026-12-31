@@ -1,7 +1,7 @@
 // Where a diff pane's rows are, for the opening lines pinned under a hunk's header: read once after
 // the layout changed, and from then on worked out from `scrollTop` alone.
 import type { RowTops } from "./hunkPins.ts";
-import { fileHeadsHeight, firstEndingBelow, STICKY_TOLERANCE_PX } from "./panels.ts";
+import { firstEndingBelow } from "./panels.ts";
 import { OVERSCAN_PX } from "./sectionVirtualizer.ts";
 
 export interface StuckHunk {
@@ -72,17 +72,16 @@ const measureTable = (
 ): MeasuredHunk[] => {
   const paneTop = topOf(pane);
   const tableRect = table.getBoundingClientRect();
-  // As it is with the table's top at the pane's: a toolbar further down isn't stuck yet.
-  const heads = fileHeadsHeight(table.closest("[data-section-path]") ?? pane, {
-    top: Math.max(paneTop, tableRect.top - STICKY_TOLERANCE_PX),
-  });
-  /** The `scrollTop` that puts `y` right under them. */
-  const scrollTo = (y: number): number => y - paneTop + pane.scrollTop - heads;
-
   const chunks = [...table.tBodies];
   const firsts = [...chunks.keys()].filter((at) =>
     chunks[at]!.firstElementChild?.hasAttribute("data-hunk-head"),
   );
+  if (firsts.length === 0) return [];
+  // Where the stylesheet has its headers stick: under the file head and the toolbar, if any. Those
+  // can't be measured, as a toolbar isn't stuck yet, or no longer, in a file that isn't at the top.
+  const heads = Number.parseFloat(getComputedStyle(chunks[firsts[0]!]!.rows[0]!).top);
+  /** The `scrollTop` that puts `y` right under them. */
+  const scrollTo = (y: number): number => y - paneTop + pane.scrollTop - heads;
   const near = firstEndingBelow(chunks, from);
   const hunks: MeasuredHunk[] = [];
   for (let hunk = Math.max(0, lastAtMost(firsts, near)); hunk < firsts.length; hunk++) {
