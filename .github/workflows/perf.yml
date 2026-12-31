@@ -20,14 +20,6 @@ permissions:
   contents: read
   pull-requests: read
 
-# A push replaces the run it outdates. Another label changes nothing, so its
-# event gets a group of its own rather than cancelling a measurement.
-concurrency:
-  group: >-
-    perf-${{ github.event.action == 'labeled' && github.event.label.name != 'perf'
-    && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 defaults:
   run:
     shell: bash
@@ -59,6 +51,11 @@ jobs:
     name: scenarios (${{ matrix.shard }})
     needs: plan
     if: needs.plan.outputs.measure == 'true'
+    # A newer push replaces an older measurement. Here and not on the workflow:
+    # `plan` has made sure by now that this is the newest commit.
+    concurrency:
+      group: perf-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -82,8 +79,10 @@ jobs:
           key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
       - if: steps.grammars-cache.outputs.cache-hit != 'true'
         run: bun run build:grammars
+      - if: steps.grammars-cache.outputs.cache-hit == 'true'
+        run: bun grammars/verify.ts grammars/dist
       - run: bun run build:web:perf
-      - run: bun perf/perf.mjs gate --base "$(git merge-base HEAD origin/main)" --shard "$SHARD"
+      - run: bun perf/perf.mjs gate --base origin/main --shard "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}
 
@@ -91,6 +90,9 @@ jobs:
     name: server CPU budgets
     needs: plan
     if: needs.plan.outputs.measure == 'true'
+    concurrency:
+      group: perf-${{ github.event.pull_request.number || github.ref }}-server
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -108,21 +110,20 @@ jobs:
           key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
       - if: steps.grammars-cache.outputs.cache-hit != 'true'
         run: bun run build:grammars
-      # Over a bound, maybe for a slow runner: again, with the commit the
-      # branch left main at beside it to compare the highlight pool with.
-      - run: |
-          bun run test:perf && exit
-          base="$RUNNER_TEMP/base"
-          git worktree add --detach "$base" "$(git merge-base HEAD origin/main)"
-          (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
-          cp -r grammars/dist "$base/grammars/dist"
-          PURR_PERF_BASE="$base" bun run test:perf
+      - if: steps.grammars-cache.outputs.cache-hit == 'true'
+        run: bun grammars/verify.ts grammars/dist
+      - run: bun run test:perf
+        env:
+          PURR_PERF_BASE: origin/main
 
   # perf-gate.yml reads this job by its name (VERDICT_JOB in scripts/perfGate.ts).
+  # Cancelled measurements (a newer push, a time limit) decide nothing, so it is skipped.
   verdict:
     name: perf verdict
     needs: [plan, scenarios, server]
-    if: always() && !cancelled() && needs.plan.outputs.measure == 'true'
+    if: >-
+      !cancelled() && needs.plan.outputs.measure == 'true'
+      && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

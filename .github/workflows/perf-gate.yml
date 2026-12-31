@@ -1,7 +1,12 @@
-# Writes the `perf` status main requires (scripts/perfGate.ts says when it is
-# green). The Perf workflow measures with a token that can only read; this one
-# may write statuses, so it never runs a pull request's code: both events run
-# this file, and check out the script, from the default branch.
+# Writes the `perf` status of every open pull request (scripts/perfGate.ts says
+# when it is green). The Perf workflow measures with a token that can only read;
+# this one may write statuses, so it never runs a pull request's code: these
+# events run this file, and check out the script, from the default branch.
+#
+# Every run works everything out again from GitHub's current state, so any run
+# makes up for one that was lost or failed. By hand:
+#
+#   gh workflow run perf-gate.yml
 name: Perf gate
 
 on:
@@ -10,22 +15,23 @@ on:
   workflow_run:
     workflows: [Perf]
     types: [completed]
+  workflow_dispatch:
 
 permissions:
-  actions: read
+  checks: read
   contents: read
   pull-requests: read
   statuses: write
 
-# In order, none dropped: a result must not be overtaken by an older "pending".
+# One at a time. Of the runs waiting only the newest is kept, which is enough:
+# it starts after every event so far.
 concurrency:
   group: perf-gate
-  queue: max
   cancel-in-progress: false
 
 jobs:
   update:
-    name: update the perf status
+    name: update the perf statuses
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

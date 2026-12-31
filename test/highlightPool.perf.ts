@@ -8,8 +8,15 @@ import { test, type TestContext } from "node:test";
 
 import { createDisposerScope } from "../src/cache.ts";
 import { HighlightService } from "../src/highlightService.ts";
-// @ts-expect-error — a plain .mjs module without types
-import { isSlower } from "../perf/perf.mjs";
+import {
+  PAIRED_RUNS,
+  besideBase,
+  isRegression,
+  isSettled,
+  median,
+  withMergeBaseCheckout,
+  // @ts-expect-error — a plain .mjs module without types
+} from "../perf/perf.mjs";
 import { tmpDir } from "./helpers/tmp.ts";
 
 // Bounds from spec §9, measured on one machine on 2026-11-04 (medians of five
@@ -18,12 +25,11 @@ import { tmpDir } from "./helpers/tmp.ts";
 const WALL_TIME_BOUND_MS = 1_500;
 
 /**
- * CI's runners differ in speed by more than the bound's headroom. There, over the bound, the Perf
- * workflow names a checkout of the base here, and the pool must not be slower than the base's,
- * the two taking turns on this machine (`isSlower`, as for the diff-rendering timings).
+ * CI's runners differ in speed by more than the bound's headroom. There this names the branch to
+ * compare with: over the bound, the pool is timed again in turns with the pool of the commit this
+ * one left that branch at, by the rule for the diff-rendering timings (`isRegression`).
  */
-const BASE_ROOT = process.env.PURR_PERF_BASE;
-const PAIRED_RUNS = 10;
+const BASE_REF = process.env.PURR_PERF_BASE;
 
 // Settled RSS at most 150 MB above highlight.js's median (176 MB).
 const RSS_BOUND_BYTES = 326 * 1024 * 1024;
@@ -195,11 +201,6 @@ const buildCorpus = (): CorpusItem[] => [
 
 const mb = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(1);
 
-const median = (values: number[]): number => {
-  const sorted = values.toSorted((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)]!;
-};
-
 /** Settles the process and returns what it keeps: the lowest RSS over a few full-GC rounds. */
 const settledRss = async (): Promise<number> => {
   let rssBytes = Number.POSITIVE_INFINITY;
@@ -276,22 +277,25 @@ void test("highlight pool processes fixed corpus within time and memory bounds",
     `median settled process RSS ${mb(rssBytes)}MB exceeded bound ${mb(RSS_BOUND_BYTES)}MB`,
   );
 
-  if (wallTimeMs >= WALL_TIME_BOUND_MS && BASE_ROOT !== undefined) {
-    const base: { HighlightService: typeof HighlightService } = await import(
-      join(BASE_ROOT, "src", "highlightService.ts")
-    );
-    const headMs: number[] = [];
-    const baseMs: number[] = [];
-    for (let run = 0; run < PAIRED_RUNS; run++) {
-      const turns = [
-        async () => headMs.push((await runPool(t, HighlightService, corpus)).wallMs),
-        async () => baseMs.push((await runPool(t, base.HighlightService, corpus)).wallMs),
-      ];
-      for (const turn of run % 2 === 0 ? turns : turns.toReversed()) await turn();
-    }
-    const text = `median wall time ${median(headMs).toFixed(0)}ms beside ${median(baseMs).toFixed(0)}ms for the base`;
-    t.diagnostic(text);
-    assert.ok(!isSlower(headMs, baseMs), `${text}: slower, and over ${WALL_TIME_BOUND_MS}ms`);
+  if (wallTimeMs >= WALL_TIME_BOUND_MS && BASE_REF !== undefined) {
+    await withMergeBaseCheckout(BASE_REF, async (root: string) => {
+      const base: { HighlightService: typeof HighlightService } = await import(
+        join(root, "src", "highlightService.ts")
+      );
+      const headMs: number[] = [];
+      const baseMs: number[] = [];
+      for (let run = 0; run < PAIRED_RUNS; run++) {
+        const turns = [
+          async () => headMs.push((await runPool(t, HighlightService, corpus)).wallMs),
+          async () => baseMs.push((await runPool(t, base.HighlightService, corpus)).wallMs),
+        ];
+        for (const turn of run % 2 === 0 ? turns : turns.toReversed()) await turn();
+        if (isSettled(headMs, baseMs, WALL_TIME_BOUND_MS)) break;
+      }
+      const text = `wall time ${besideBase(headMs, baseMs, WALL_TIME_BOUND_MS)}`;
+      t.diagnostic(text);
+      assert.ok(!isRegression(headMs, baseMs, WALL_TIME_BOUND_MS), text);
+    });
     return;
   }
   assert.ok(

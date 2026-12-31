@@ -6,9 +6,10 @@ import { test } from "node:test";
 import { ChromeClient, ChromeGoneError } from "../.smoke/cdp.mjs";
 import {
   againIfChromeGoes,
+  isRegression,
   isSettled,
-  isSlower,
   isTiming,
+  median,
   scenariosNamed,
   shareWorse,
   // @ts-expect-error — a plain .mjs module without types
@@ -29,6 +30,14 @@ void test("every scenario is in exactly one shard, and the workflow runs every s
   assert.deepEqual(
     listed.split(", ").map(Number),
     SHARDS.map((_: unknown, i: number) => i + 1),
+  );
+});
+
+void test("every budget is a scenario's, so none is left behind by a rename", () => {
+  const names = SCENARIOS.map((scenario: { name: string }) => scenario.name);
+  assert.deepEqual(
+    Object.keys(JSON.parse(read("perf/budgets.json"))).filter((name) => !names.includes(name)),
+    [],
   );
 });
 
@@ -57,41 +66,70 @@ void test("--only takes a list, and refuses a name it does not know", () => {
   assert.throws(() => scenariosNamed("hold-next,nope"), /unknown scenario: nope/);
 });
 
-void test("the same code on a slow machine is not slower; a real slowdown is", () => {
-  const base = [1600, 1622, 1650, 1590, 1702, 1611, 1640, 1605, 1630, 1618];
-  assert.equal(isSlower(base.toReversed(), base), false);
-  assert.equal(
-    isSlower(
-      base.map((ms) => ms * 1.03),
-      base,
-    ),
-    false,
-  );
-  assert.equal(
-    isSlower(
-      base.map((ms) => ms * 1.15),
-      base,
-    ),
-    true,
-  );
+const SLOW_MACHINE = [1600, 1622, 1650, 1590, 1702, 1611, 1640, 1605, 1630, 1618];
+const times = (xs: readonly number[], by: number): number[] => xs.map((x) => x * by);
+
+void test("over the budget on a slow machine is no regression; slower than the base is", () => {
+  assert.equal(isRegression(SLOW_MACHINE.toReversed(), SLOW_MACHINE, 1500), false);
+  assert.equal(isRegression(times(SLOW_MACHINE, 1.03), SLOW_MACHINE, 1500), false);
+  assert.equal(isRegression(times(SLOW_MACHINE, 1.15), SLOW_MACHINE, 1500), true);
+  assert.equal(isRegression(times(SLOW_MACHINE, 1.15), SLOW_MACHINE, 5000), false);
   // One long frame now and then on both sides is the machine; in every run it is the code.
-  assert.equal(isSlower([1, 0, 1, 0, 1, 1, 0, 1, 1, 0], [0, 1, 0, 0, 1, 0, 0, 0, 1, 0]), false);
-  assert.equal(isSlower(Array(10).fill(1), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), true);
+  const now = [1, 0, 1, 0, 1, 1, 0, 1, 1, 0];
+  assert.equal(isRegression(now, [0, 1, 0, 0, 1, 0, 0, 0, 1, 0], 0), false);
+  assert.equal(isRegression(Array(10).fill(1), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0], 0), true);
 });
 
-void test("without base runs a timing over its budget has no excuse", () => {
-  assert.equal(isSlower([1], []), true);
-  assert.equal(shareWorse([1, 2], [1, 2]), 0.5);
+void test("the rule's edges: more than 5% slower, and worse in at least 85% of the pairs", () => {
+  const base = Array(10).fill(100);
+  assert.equal(isRegression(Array(10).fill(105), base, 50), false);
+  assert.equal(isRegression(Array(10).fill(105.1), base, 50), true);
+  // Ties count half: 7 worse and 3 equal make exactly 85%; 6 and 4 make 80%.
+  const worse = (n: number) => [...Array(n).fill(200), ...Array(10 - n).fill(100)];
+  assert.equal(shareWorse(worse(7), base), 0.85);
+  assert.equal(isRegression(worse(7), base, 50), true);
+  assert.equal(isRegression(worse(6), base, 50), false);
 });
 
-void test("the second look stops early only when the outcome is clear", () => {
-  const base = [100, 102, 98, 101, 99, 100];
-  assert.equal(isSettled([101, 99, 100, 98, 102, 100], base), true);
-  assert.equal(isSettled([101, 99, 100, 98, 102], base), false);
-  assert.equal(isSettled([103, 104, 99, 105, 101, 106], base), false);
-  assert.equal(isSettled([201, 220, 190, 240, 199, 230], base), true);
-  // Worse in every pair, but by less than counts as slower: not settled.
-  assert.equal(isSettled([103, 104, 103, 104, 103, 104], base), false);
+void test("a run without a number counts against the head, and never excuses it", () => {
+  assert.equal(isRegression([], SLOW_MACHINE, 1500), true);
+  assert.equal(isRegression([1, Number.NaN], [100, 100], 1500), true);
+  // Nine base runs failed and one was slow: only the budget is left to judge by.
+  const base = [9000, ...Array(9).fill(Number.NaN)];
+  assert.equal(isRegression(SLOW_MACHINE, base, 1500), true);
+  assert.equal(isRegression(SLOW_MACHINE, base, 5000), false);
+  for (const runs of [
+    [1, 2, Number.NaN],
+    [Number.NaN, 1, 2],
+  ])
+    assert.ok(Number.isNaN(median(runs)));
+});
+
+void test("measuring stops early only when the runs left cannot change the outcome", () => {
+  // 58% worse after six runs, and a regression after ten.
+  const head = [115, 125, 135, 145, 155, 165, 180, 180, 180, 180];
+  const base = [110, 120, 130, 140, 150, 160, 100, 100, 100, 100];
+  assert.equal(isRegression(head, base, 150), true);
+  assert.equal(isSettled(head.slice(0, 6), base.slice(0, 6), 150), false);
+
+  // Every prefix it settles on agrees with all ten runs, whatever they are.
+  let seed = 7;
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
+  let early = 0;
+  for (let round = 0; round < 2000; round++) {
+    const slower = 1 + next() * 0.4;
+    const h = Array.from({ length: 10 }, () => 100 * slower * (1 + next() * 0.3));
+    const b = Array.from({ length: 10 }, () => 100 * (1 + next() * 0.3));
+    for (let n = 1; n <= 10; n++) {
+      if (!isSettled(h.slice(0, n), b.slice(0, n), 120)) continue;
+      if (n < 10) early++;
+      // The verdict is on the runs measured, so it must match the one on all ten.
+      assert.equal(isRegression(h.slice(0, n), b.slice(0, n), 120), isRegression(h, b, 120));
+      break;
+    }
+    assert.ok(isSettled(h, b, 120));
+  }
+  assert.ok(early > 100, `stopped early ${early} times`);
 });
 
 void test("a crashed Chrome fails every waiting command, and is measured once more", async () => {
@@ -109,12 +147,15 @@ void test("a crashed Chrome fails every waiting command, and is measured once mo
     return "measured";
   };
   assert.equal(await againIfChromeGoes(crash), "measured");
+  tries = 0;
   await assert.rejects(
     againIfChromeGoes(async () => {
+      tries++;
       throw new ChromeGoneError();
     }),
     ChromeGoneError,
   );
+  assert.equal(tries, 2);
   tries = 0;
   await assert.rejects(
     againIfChromeGoes(async () => {

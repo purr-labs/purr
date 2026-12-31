@@ -16,9 +16,6 @@ paths:
   .github/workflows/perf.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup" in invalid format'
-  .github/workflows/perf-gate.yml:
-    ignore:
-      - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/release-please.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
