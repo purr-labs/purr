@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
@@ -21,6 +20,7 @@ import {
 import { SCENARIOS } from "../perf/scenarios.mjs";
 // @ts-expect-error — a plain .mjs module without types
 import { SHARDS } from "../perf/shards.mjs";
+import { tmpDir } from "./helpers/tmp.ts";
 
 const read = (path: string): string => readFileSync(join(import.meta.dirname, "..", path), "utf8");
 
@@ -208,7 +208,7 @@ void test(
 void test(
   "the run's page has a table: failures first, then what was compared with main",
   { skip: process.platform === "win32" },
-  () => {
+  (t) => {
     const workflow = read(".github/workflows/perf.yml");
     const rowsFrom = [
       ...workflow.matchAll(/^ {6}(rows-\d+): \$\{\{ steps\.rows\.outputs\.(.+) \}\}$/gm),
@@ -223,23 +223,21 @@ void test(
       .at(-2)!
       .split(/\n {6}[#-]/)[0]!;
     const summary = (outputs: Record<string, string>, server: string): string => {
-      const file = join(mkdtempSync(join(tmpdir(), "purr-perf-summary-")), "summary.md");
-      try {
-        const { status, stderr } = spawnSync("bash", ["-e", "-c", script], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            ROWS: Object.values(outputs).join("~"),
-            SHARDS: JSON.stringify(outputs, null, 2),
-            SERVER: server,
-            GITHUB_STEP_SUMMARY: file,
-          },
-        });
-        assert.equal(status, 0, stderr);
-        return readFileSync(file, "utf8");
-      } finally {
-        rmSync(dirname(file), { recursive: true, force: true });
-      }
+      const cwd = tmpDir(t, "purr-perf-summary-");
+      const file = join(cwd, "summary.md");
+      const { status, stderr } = spawnSync("bash", ["-e", "-c", script], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ROWS: Object.values(outputs).join("~"),
+          SHARDS: JSON.stringify(outputs, null, 2),
+          SERVER: server,
+          GITHUB_STEP_SUMMARY: file,
+        },
+      });
+      assert.equal(status, 0, stderr);
+      return readFileSync(file, "utf8");
     };
     const row = { scenario: "s", metric: "m", value: 12.34, budget: 10 };
     const failed = tableRows([{ ...row, result: "FAIL", base: 11, worse: 0.912 }]);
@@ -264,7 +262,7 @@ void test(
     );
     assert.doesNotMatch(text, /stopped before|passed\n~|budgets` failed/);
 
-    assert.doesNotMatch(summary(outputs, "passed"), /### Failed|no slower than/);
+    assert.doesNotMatch(summary(outputs, "passed"), /### Failed|not clearly slower/);
 
     const { "rows-4": _, ...withoutFour } = outputs;
     const broken = summary(withoutFour, "");

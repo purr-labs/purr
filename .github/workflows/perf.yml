@@ -205,10 +205,11 @@ jobs:
               echo '- ❌ `server CPU budgets` failed: its log says which.'
             fi
             table '### Failed' '^\| ❌'
-            table 'Over the budget, but no slower than `main` on the same runner (⚪: not compared, as its shard had failed by then):' '^\| (✅ ok beside main|⚪)'
+            table 'Over the budget at first, then measured again beside `main` and not clearly slower (⚪: not compared, as its shard had failed by then):' '^\| (✅ ok beside main|⚪)'
             table '<details><summary>Within the budget</summary>' '^\| ✅ ok \|'
             echo '</details>'
-          } >> "$GITHUB_STEP_SUMMARY" || true
+          } > table.md || true
+          tee -a "$GITHUB_STEP_SUMMARY" < table.md
       # Not only by `needs.*.result`: a matrix has been seen to count as passed
       # although one of its jobs never got a runner.
       - name: Every measurement passed
@@ -217,7 +218,7 @@ jobs:
           SHARDS: ${{ toJSON(needs.scenarios.outputs) }}
           SERVER: ${{ needs.server.outputs.server }}
         run: |
-          echo "results: $RESULTS; server: $SERVER; shards: $SHARDS"
+          echo "results: $RESULTS; server: $SERVER; shards passed: $(grep -c '"shard-.*"passed"' <<< "$SHARDS")"
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
