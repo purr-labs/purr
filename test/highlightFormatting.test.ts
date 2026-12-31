@@ -282,6 +282,7 @@ void test("createHighlightSides.formatting enforces whitespaceSignificant and ge
       blobsAt: async (_rev, paths) => Object.fromEntries(paths.map((p) => [p, `oid-${p}`])),
       generatedAttrs: async (_rev, paths) =>
         Object.fromEntries(paths.map((p) => [p, p.includes("gen")])),
+      blobContents: () => Promise.resolve(new Map()),
       blobContent: async () => "const a = 1;\n",
     },
     { scope },

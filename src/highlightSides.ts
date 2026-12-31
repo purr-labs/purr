@@ -13,7 +13,13 @@ import { isOid } from "@purr/scope";
 
 import { isFormattingLanguage } from "./highlight/formatting.ts";
 import { isGeneratedFile } from "./generated.ts";
-import { blobsAt, checkAttrGenerated, resolveRev, viewableBlobContent } from "./git.ts";
+import {
+  blobsAt,
+  checkAttrGenerated,
+  resolveRev,
+  viewableBlobContent,
+  viewableBlobContents,
+} from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
 import type { HighlightFlowEngineQuery, HighlightFlowEngineResult } from "./symbols/flow.ts";
 import type { ServerBlobOutline } from "./symbols/extract.ts";
@@ -81,6 +87,8 @@ export interface HighlightSidesDeps {
   generatedAttrs: typeof checkAttrGenerated;
   /** A blob's text, or null when it is past the file view's size limit (never read). */
   blobContent: (oid: string, dir?: string) => Promise<string | null>;
+  /** Many blobs' text in one read; a blob it leaves out is read with `blobContent`. */
+  blobContents: (oids: readonly string[], dir?: string) => Promise<Map<string, string | null>>;
 }
 
 const defaultDeps: HighlightSidesDeps = {
@@ -88,6 +96,7 @@ const defaultDeps: HighlightSidesDeps = {
   blobsAt: blobsAt,
   generatedAttrs: checkAttrGenerated,
   blobContent: viewableBlobContent,
+  blobContents: viewableBlobContents,
 };
 
 const revKeyOf = (dir: string, rev: string): string => `${dir}\0${rev}`;
@@ -105,6 +114,9 @@ const isSideResolved = (path: string, entry: Resolved | undefined): boolean => {
   return entry.generated !== undefined;
 };
 
+const unlessBinary = (text: string | null): string | null =>
+  text === null || text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+
 export interface Highlighter {
   highlight: (
     blob: string,
@@ -118,6 +130,8 @@ export interface Highlighter {
     load: () => Promise<string | null>,
     priority?: HighlightPriority,
   ) => Promise<ServerBlobOutline | null>;
+  /** Whether `outline` would answer from memory, without reading the blob. */
+  holdsOutline?: (blob: string, language: string) => boolean;
   resolve?: (
     blob: string,
     language: string,
@@ -167,6 +181,22 @@ export const createHighlightSides = (
     priority?: HighlightPriority,
     knownRevs?: HighlightKnownRevs,
   ) => Promise<(ServerBlobOutline | null)[]>;
+  /**
+   * `outline` for many sides at once: git reads the blobs together, and a side
+   * whose outline is unavailable costs only itself.
+   */
+  outlineEach: (
+    dir: string,
+    sides: HighlightSide[],
+    priority?: HighlightPriority,
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<PromiseSettledResult<ServerBlobOutline | null>[]>;
+  /** Whether each side is a file at its rev, asked of git together. */
+  present: (
+    dir: string,
+    sides: HighlightSide[],
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<boolean[]>;
   /** Resolves the binding and member chain at `(line, column)` on `side` at foreground priority (§3.1). */
   resolve: (
     dir: string,
@@ -392,9 +422,25 @@ export const createHighlightSides = (
    * `oid`'s text for the highlighter's `load`: null for a binary blob, or one
    * past the file view's size limit, whose content is never read.
    */
-  const textOf = async (oid: string, dir: string): Promise<string | null> => {
-    const text = await deps.blobContent(oid, dir);
-    return text === null || text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+  const textOf = async (oid: string, dir: string): Promise<string | null> =>
+    unlessBinary(await deps.blobContent(oid, dir));
+
+  /**
+   * `textOf` for blobs likely to be asked for together: the first one asked
+   * for reads them all. One the batch lacks, or all when it fails, are read
+   * alone, so a blob git cannot read fails by itself.
+   */
+  const textsOf = (
+    oids: readonly string[],
+    dir: string,
+  ): ((oid: string) => Promise<string | null>) => {
+    if (oids.length < 2) return (oid) => textOf(oid, dir);
+    let batch: Promise<Map<string, string | null>> | undefined;
+    return async (oid) => {
+      batch ??= deps.blobContents(oids, dir).catch(() => new Map<string, string | null>());
+      const text = (await batch).get(oid);
+      return text === undefined ? textOf(oid, dir) : unlessBinary(text);
+    };
   };
 
   const resolve = async (dir: string, sides: HighlightSide[]): Promise<void> => {
@@ -463,6 +509,32 @@ export const createHighlightSides = (
     }
   };
 
+  const outlineEach = async (
+    dir: string,
+    sides: HighlightSide[],
+    priority: HighlightPriority = "foreground",
+    knownRevs?: HighlightKnownRevs,
+  ): Promise<PromiseSettledResult<ServerBlobOutline | null>[]> => {
+    if (!service.outline) return sides.map(() => ({ status: "fulfilled", value: null }));
+    const outlineFn = service.outline.bind(service);
+    const resolvedSides = await resolveRevs(dir, sides, knownRevs);
+    await resolve(dir, resolvedSides);
+    const outlined = resolvedSides.map((side): { oid: string; language: string } | null => {
+      const blob = resolved.peek(keyOf(dir, side))?.value;
+      const language = languageFor(side.path);
+      return blob?.oid && language && !blob.generated ? { oid: blob.oid, language } : null;
+    });
+    const unread = outlined.flatMap((side) =>
+      side && !service.holdsOutline?.(side.oid, side.language) ? [side.oid] : [],
+    );
+    const load = textsOf(unread, dir);
+    return Promise.allSettled(
+      outlined.map(async (side) =>
+        side ? outlineFn(side.oid, side.language, () => load(side.oid), priority) : null,
+      ),
+    );
+  };
+
   return {
     remember,
     rememberSpan,
@@ -482,22 +554,17 @@ export const createHighlightSides = (
         }),
       );
     },
-    outline: async (dir, sides, priority = "foreground", knownRevs) => {
-      if (!service.outline) return sides.map(() => null);
-      const outlineFn = service.outline.bind(service);
+    present: async (dir, sides, knownRevs) => {
       const resolvedSides = await resolveRevs(dir, sides, knownRevs);
       await resolve(dir, resolvedSides);
-      return Promise.all(
-        resolvedSides.map(async (side): Promise<ServerBlobOutline | null> => {
-          const blob = resolved.peek(keyOf(dir, side))?.value;
-          const oid = blob?.oid;
-          if (!oid) return null;
-          const language = languageFor(side.path);
-          if (!language || blob.generated) return null;
-          return outlineFn(oid, language, () => textOf(oid, dir), priority);
-        }),
-      );
+      return resolvedSides.map((side) => Boolean(resolved.peek(keyOf(dir, side))?.value.oid));
     },
+    outlineEach,
+    outline: async (dir, sides, priority, knownRevs) =>
+      (await outlineEach(dir, sides, priority, knownRevs)).map((settled) => {
+        if (settled.status === "rejected") throw settled.reason;
+        return settled.value;
+      }),
     resolve: async (dir, side, line, column, knownRevs, query) => {
       if (!service.resolve) return null;
       const resolveFn = service.resolve.bind(service);

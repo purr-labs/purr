@@ -1,14 +1,15 @@
 import { prApiPath } from "@purr/api-types";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import {
   useQuery,
+  useQueryClient,
   type DefaultError,
-  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { DefinitionPayload, PrLocated } from "@purr/api-types";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import { holdAnswer } from "./hold.ts";
 import {
   definitionDisabledKey,
   definitionKey,
@@ -20,7 +21,7 @@ import { scopedRepoApi } from "./repoRead.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { isPrRepo, type ReadScope } from "../lib/prRef.ts";
-import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import { useCodeReadScope } from "../lib/readScope.tsx";
 
 export type DefinitionQueryKey =
   | ReturnType<typeof definitionKey>
@@ -113,39 +114,62 @@ export const definitionDisabledQuery = (): QueryDef<
       Promise.reject(new Error("no definition lookup available")),
   });
 
+type DefinitionQueryDef = QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey>;
+
+/** Which query answers a lookup where the caller is: the PR's route, or a repository's. */
+const useDefinitionRoute = (
+  overrideSnapshotId?: string,
+): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
+  const scope = useCodeReadScope();
+  const pr = useRoutedPr();
+  const activeCommit = useUi((state) => state.activeCommit);
+  const snapshotIdFromHook = useSnapshotId(overrideSnapshotId !== undefined ? null : pr, {
+    enabled: false,
+  });
+  const snapshotId = overrideSnapshotId ?? snapshotIdFromHook;
+
+  return useCallback(
+    (p) => {
+      if (p.path.length === 0 || p.line < 1 || p.column < 0) return null;
+      // The PR route answers for the PR's own repository while a PR is shown; a
+      // commit tab, or a file of another repository, asks the repository route.
+      const prRoute =
+        activeCommit === null &&
+        pr !== null &&
+        snapshotId !== undefined &&
+        (!p.repoPath || isPrRepo(pr, p.repoPath));
+      if (prRoute) return definitionQuery(pr, snapshotId, p);
+      const repoPath = p.repoPath || activeCommit?.repoPath || "";
+      return repoPath ? repoDefinitionQuery(scope, repoPath, p) : null;
+    },
+    [activeCommit, pr, snapshotId, scope],
+  );
+};
+
 export const useDefinition = (
   p: DefinitionParams | null,
   options?: { snapshotId?: string },
 ): UseQueryResult<DefinitionPayload> => {
-  const ctxScope = useReadScope();
-  const pr = useRoutedPr();
-  const activeCommit = useUi((state) => state.activeCommit);
-  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
-  const snapshotIdFromHook = useSnapshotId(options?.snapshotId !== undefined ? null : pr, {
-    enabled: false,
-  });
-  const snapshotId = options?.snapshotId ?? snapshotIdFromHook;
-  // The PR route answers for the PR's own repository while a PR is shown; a
-  // commit tab, or a file of another repository, asks the repository route.
-  const prRoute =
-    activeCommit === null &&
-    pr !== null &&
-    snapshotId !== undefined &&
-    (!p?.repoPath || isPrRepo(pr, p?.repoPath));
-  const repoPath = p?.repoPath || activeCommit?.repoPath || "";
+  const queryFor = useDefinitionRoute(options?.snapshotId);
+  const def = useMemo(() => (p && queryFor(p)) ?? definitionDisabledQuery(), [p, queryFor]);
+  return useQuery(def);
+};
 
-  const queryOptions = useMemo((): UseQueryOptions<
-    DefinitionPayload,
-    DefaultError,
-    DefinitionPayload,
-    DefinitionQueryKey
-  > => {
-    if (p === null) return definitionDisabledQuery();
-    const enabled = p.path.length > 0 && p.line >= 1 && p.column >= 0;
-    if (prRoute) return { ...definitionQuery(pr, snapshotId, p), enabled };
-    if (repoPath) return { ...repoDefinitionQuery(scope, repoPath, p), enabled };
-    return definitionDisabledQuery();
-  }, [p, prRoute, pr, snapshotId, scope, repoPath]);
-
-  return useQuery(queryOptions);
+/**
+ * Fetches a lookup's answer into the cache `useDefinition` reads, before it is
+ * shown, and holds it until the returned release (see `holdAnswer`).
+ */
+export const usePreloadDefinition = (): ((
+  p: DefinitionParams,
+  onAnswer: (answer: DefinitionPayload) => void,
+) => (() => void) | null) => {
+  const queryClient = useQueryClient();
+  const queryFor = useDefinitionRoute();
+  return useCallback(
+    (p, onAnswer) => {
+      const def = queryFor(p);
+      return def && holdAnswer(queryClient, def, onAnswer);
+    },
+    [queryClient, queryFor],
+  );
 };

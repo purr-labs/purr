@@ -3390,6 +3390,34 @@ export const viewableBlobContent = async (oid: string, dir?: string): Promise<st
   return blobContent(oid, dir);
 };
 
+/** How much text `viewableBlobContents` reads, and holds, at once. */
+const MAX_VIEWABLE_BATCH_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Many blobs' contents under the file view's limit (null past it, as
+ * `viewableBlobContent` answers), sized and read by one git process each. A
+ * blob past the batch's own limit is left out: the caller reads it alone.
+ * Throws when git fails or a blob is missing.
+ */
+export const viewableBlobContents = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<Map<string, string | null>> => {
+  const contents = new Map<string, string | null>();
+  const wanted: string[] = [];
+  let held = 0;
+  for (const [oid, size] of await blobSizes(oids, dir)) {
+    if (size > MAX_BLOB_VIEW_BYTES) {
+      contents.set(oid, null);
+    } else if (held + size <= MAX_VIEWABLE_BATCH_BYTES) {
+      held += size;
+      wanted.push(oid);
+    }
+  }
+  for (const [oid, text] of await blobTexts(wanted, dir)) contents.set(oid, text);
+  return contents;
+};
+
 /** A line range whose own text passes `MAX_BLOB_VIEW_BYTES` (one enormous line). */
 export class BlobRangeTooLargeError extends Error {
   constructor(oid: string, from: number, to: number) {

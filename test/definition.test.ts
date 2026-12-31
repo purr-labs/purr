@@ -430,11 +430,11 @@ void test("findDefinitions combines same-file, ranked cross-file, prStatus, and 
   assert.equal(result.complete, false, "47 other files exceeds MAX_DEFINITION_FILES (40)");
   assert.equal(result.filesCapped, true);
 
-  // 1 foreground call for current file + MAX_DEFINITION_FILES (40) background calls
-  const bgCalls = outlineCalls.filter((c) => c.priority === "background");
-  assert.equal(bgCalls.length, MAX_DEFINITION_FILES);
+  // The current file + MAX_DEFINITION_FILES (40) others, all in the foreground:
+  // background outlines wait for the pool to be idle, and the reader is waiting.
+  assert.equal(outlineCalls.length, 1 + MAX_DEFINITION_FILES);
   assert.equal(outlineCalls[0]?.path, "src/review/scheduler.ts");
-  assert.equal(outlineCalls[0]?.priority, "foreground");
+  assert.deepEqual([...new Set(outlineCalls.map((c) => c.priority))], ["foreground"]);
 
   // Order (duplicate `report` is unresolved -> name fallback):
   // 1. Same-file candidate (`src/review/scheduler.ts:4`, added in PR)
@@ -4128,4 +4128,146 @@ void test("desktop/src/menu.rs reserves F12 for the webview, documents F12 in he
   assert.match(menuRs, /\/\/.*F12 \(definition peek\)/);
   assert.match(menuRs, /const RESERVED:[\s\S]*?"F12"/);
   assert.equal(/accelerator:\s*Some\("F12"\)/.test(menuRs), false);
+});
+
+void test("a name lookup asks for its candidate files' outlines together, and one that cannot be read costs only itself", async () => {
+  const together: { paths: readonly string[]; priority: string }[] = [];
+  const res = await findDefinitions(
+    { commit: "c", path: "src/b.ts", line: 1, column: 0 },
+    {
+      fileText: () => Promise.resolve("helper();\n"),
+      outlineFor: (_c, p) => {
+        assert.equal(p, "src/b.ts", "only the current file is asked for alone");
+        return Promise.resolve(makeOutline([]));
+      },
+      outlinesFor: (_c, paths, priority) => {
+        together.push({ paths, priority });
+        return Promise.resolve(
+          paths.map((p): PromiseSettledResult<ServerBlobOutline | null> =>
+            p === "src/down.ts"
+              ? { status: "rejected", reason: new OutlineUnavailableError("crash") }
+              : {
+                  status: "fulfilled",
+                  value: makeOutline([makeSymbol("function", "helper", 4, 6)]),
+                },
+          ),
+        );
+      },
+      grepFiles: () => Promise.resolve(["src/h.ts", "src/down.ts", "src/i.ts"]),
+      scopeDiffFiles: () => Promise.resolve([]),
+    },
+  );
+
+  assert.deepEqual(together, [
+    { paths: ["src/h.ts", "src/down.ts", "src/i.ts"], priority: "foreground" },
+  ]);
+  assert.deepEqual(
+    res.candidates.map((c) => c.path),
+    ["src/h.ts", "src/i.ts"],
+  );
+  assert.equal(res.transient, true);
+});
+
+void test("a lookup its reader gave up on parses no candidate files", async () => {
+  const gone = new AbortController();
+  const asked: string[] = [];
+  await assert.rejects(
+    findDefinitions(
+      { commit: "c", path: "src/b.ts", line: 1, column: 0, signal: gone.signal },
+      {
+        fileText: () => Promise.resolve("helper();\n"),
+        outlineFor: (_c, p) => {
+          asked.push(p);
+          return Promise.resolve(makeOutline([]));
+        },
+        grepFiles: () => {
+          gone.abort();
+          return Promise.reject(new Error("git grep was killed"));
+        },
+        scopeDiffFiles: () => Promise.resolve([]),
+      },
+    ),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(asked, ["src/b.ts"]);
+});
+
+void test("an import's file is looked for among all the paths it can name at once, and reads none that has an outline", async () => {
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./h";\nhelper();\n',
+    "src/h/index.ts": "export function helper() {}\n",
+  };
+  const looked: (readonly string[])[] = [];
+  const res = await rawFindDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.reject(new Error(`read ${p}`)),
+      filesExist: (_c, paths) => {
+        looked.push(paths);
+        return Promise.resolve(paths.map((p) => p in text));
+      },
+      outlineFor: (_c, p) =>
+        Promise.resolve(
+          makeOutline(p === "src/h/index.ts" ? [makeSymbol("function", "helper", 1, 1)] : []),
+        ),
+      resolveFor: (_c, p, line, column, query) =>
+        sharedTestEngine.resolve(text[p] ?? "", languageFor(p), line, column, query),
+    },
+  );
+  assert.deepEqual(looked, [expandRelativeModuleCandidates("src/h")]);
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.line, c.match]),
+    [["src/h/index.ts", 1, "import"]],
+  );
+});
+
+void test("an import's file is looked for one path at a time when they cannot be asked for together", async () => {
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./h";\nhelper();\n',
+    "src/h/index.ts": "export function helper() {}\n",
+  };
+  const res = await findDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.resolve(text[p] ?? null),
+      filesExist: () => Promise.reject(new Error("git failed")),
+      outlineFor: (_c, p) =>
+        Promise.resolve(
+          makeOutline(p === "src/h/index.ts" ? [makeSymbol("function", "helper", 1, 1)] : []),
+        ),
+    },
+  );
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.line, c.match]),
+    [["src/h/index.ts", 1, "import"]],
+  );
+});
+
+void test("a path the file view cannot show takes none of the files a lookup may parse", async () => {
+  // A barrel re-exporting as many modules as fit beside it; the last one has the function.
+  const modules = Array.from({ length: MAX_DEFINITION_FILES - 1 }, (_, i) => `m${i}`);
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./barrel";\nhelper();\n',
+    "src/barrel/index.ts": modules.map((m) => `export * from "./${m}";\n`).join(""),
+    ...Object.fromEntries(modules.map((m) => [`src/barrel/${m}.ts`, `export const ${m} = 1;\n`])),
+  };
+  text[`src/barrel/${modules.at(-1)}.ts`] = "export function helper() {}\n";
+  const res = await findDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.resolve(text[p] ?? null),
+      filesExist: (_c, paths) =>
+        Promise.resolve(paths.map((p) => p in text || p === "src/barrel.ts")),
+      outlineFor: async (_c, p) => {
+        const source = text[p];
+        const symbols =
+          source === undefined ? null : await sharedTestEngine.extractOutline(source, "typescript");
+        return symbols && makeOutline(symbols);
+      },
+    },
+  );
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.match]),
+    [[`src/barrel/${modules.at(-1)}.ts`, "import"]],
+  );
 });

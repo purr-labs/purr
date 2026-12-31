@@ -1064,6 +1064,7 @@ void test("data, markup, config, and script language outlines (JSON, YAML, TOML,
       },
       {
         blobsAt: async (_rev, paths) => Object.fromEntries(paths.map((p, i) => [p, `oid-${i}`])),
+        blobContents: () => Promise.resolve(new Map()),
         blobContent: async () => "{}",
         generatedAttrs: async () => ({}),
         resolveRev: async (rev) => rev,

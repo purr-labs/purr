@@ -892,6 +892,8 @@ export class HighlightService {
     const idx = this.backgroundQueue.indexOf(queued);
     if (idx !== -1) {
       this.backgroundQueue.splice(idx, 1);
+      // Its wait so far was a background job's: here it queues with those a reader waits for.
+      queued.skipCount = 0;
       this.queue.push(queued);
       this.backgroundReady = false;
       this.cancelBackgroundTimer();
@@ -993,6 +995,11 @@ export class HighlightService {
       })
       .catch(() => undefined);
     return job;
+  }
+
+  /** Whether `outline` would answer from memory, without reading the blob. */
+  holdsOutline(blob: string, language: string): boolean {
+    return this.outlineState.memory.has(outlineCacheKey(blob, language));
   }
 
   /**
@@ -1966,6 +1973,30 @@ export class HighlightService {
     );
   }
 
+  /**
+   * The next foreground job. Others go ahead of outlines, since one lookup can
+   * queue dozens and colour or a resolve should not wait for them all, but only
+   * `maxBackgroundSkips` times: then the outline has its turn.
+   */
+  private nextForegroundIndex(): number {
+    const due = this.queue.findIndex(
+      (q) =>
+        q.job.kind === "outline" &&
+        q.skipCount >= this.maxBackgroundSkips &&
+        !this.isAdoptingOutline(q),
+    );
+    if (due !== -1) return due;
+    const urgent = this.queue.findIndex((q) => q.job.kind !== "outline");
+    return urgent !== -1 ? urgent : this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+  }
+
+  /** Counts a job that went ahead of the first foreground outline waiting. */
+  private incrementWaitingOutlineSkips(dispatched: HighlightJob): void {
+    if (dispatched.kind === "outline") return;
+    const waiting = this.queue.find((q) => q.job.kind === "outline" && !this.isAdoptingOutline(q));
+    if (waiting) waiting.skipCount += 1;
+  }
+
   private incrementWaitingBackgroundSkips(): void {
     for (const waiting of this.backgroundQueue) {
       if (waiting.job.kind !== "highlight" && !this.isAdoptingOutline(waiting)) {
@@ -2009,7 +2040,7 @@ export class HighlightService {
           candidate = this.backgroundQueue.splice(dueBgIdx, 1)[0];
           fromBg = true;
         } else {
-          const fgReadyIdx = this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+          const fgReadyIdx = this.nextForegroundIndex();
           if (fgReadyIdx !== -1) {
             candidate = this.queue.splice(fgReadyIdx, 1)[0];
             fromFg = true;
@@ -2049,6 +2080,7 @@ export class HighlightService {
       if (nextBlob) {
         const dispatchedBlob = nextBlob;
         this.incrementWaitingBackgroundSkips();
+        this.incrementWaitingOutlineSkips(dispatchedBlob.job);
         slot.busy = true;
         slot.foreground = isForeground;
         slot.background = isBackground;

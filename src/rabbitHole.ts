@@ -263,6 +263,8 @@ export interface RabbitHoleRequest {
 
 export interface RabbitHoleDeps {
   readonly fileText: (commit: string, path: string) => Promise<string | null>;
+  /** As `DefinitionLookupDeps.filesExist`. */
+  readonly filesExist?: DefinitionLookupDeps["filesExist"];
   readonly fileBlobOid?: (commit: string, path: string) => Promise<string | null>;
   readonly outlineFor: (
     commit: string,
@@ -1049,6 +1051,7 @@ const traceRabbitHoleInternal = async (
 
   const defDeps: DefinitionLookupDeps = {
     fileText: deps.fileText,
+    ...(deps.filesExist ? { filesExist: deps.filesExist } : {}),
     outlineFor: (_commit, filePath) => getOutline(filePath, "foreground"),
     resolveFor: deps.resolveFor,
     grepFiles: deps.grepFiles,
@@ -1098,7 +1101,7 @@ const traceRabbitHoleInternal = async (
     const key = `${targetPath}:${line}:${column}`;
     const existing = defMemo.get(key);
     if (existing) return existing;
-    const loadUncached = () =>
+    const load = (signal?: AbortSignal) =>
       findDefinitions(
         {
           commit: req.commit,
@@ -1106,7 +1109,7 @@ const traceRabbitHoleInternal = async (
           line,
           column,
           isLeft,
-          ...(req.signal ? { signal: req.signal } : {}),
+          ...(signal ? { signal } : {}),
         },
         defDeps,
       );
@@ -1115,15 +1118,15 @@ const traceRabbitHoleInternal = async (
         ? companionCaches.defs
             .get(
               `${req.commit}\0${rootBlob}\0${isLeft ? "L" : "R"}\0${scopeDiffKey}\0${targetPath}\0${line}\0${column}`,
+              // Another trace may be waiting for this too, so this one's reader leaving stops
+              // nothing here.
               async () => {
-                const res = await loadUncached();
-                return res.transient || req.signal?.aborted
-                  ? { kind: "failure", value: res }
-                  : { kind: "ok", value: res };
+                const res = await load();
+                return res.transient ? { kind: "failure", value: res } : { kind: "ok", value: res };
               },
             )
             .then((answer) => answer.value)
-        : loadUncached();
+        : load(req.signal);
     defMemo.set(key, p);
     return p;
   };

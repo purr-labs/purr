@@ -40,6 +40,12 @@ export interface DefinitionLookupDeps {
   /** Reads the UTF-8 text of `path` at `commit`, or `null` when absent or binary. */
   fileText: (commit: string, path: string) => Promise<string | null>;
   /**
+   * Which of `paths` are files at `commit`, asked of git together. Without it,
+   * or when it fails, each is read, in order, until one is there.
+   * Wired to `createHighlightSides(...).present`.
+   */
+  filesExist?: (commit: string, paths: readonly string[]) => Promise<readonly boolean[]>;
+  /**
    * Resolves the symbol outline for `path` at `commit`.
    * Rejects with `OutlineUnavailableError` when the outline service cannot
    * answer right now (transient failure); a deterministic absence is `null`.
@@ -50,6 +56,16 @@ export interface DefinitionLookupDeps {
     path: string,
     priority?: HighlightPriority,
   ) => Promise<ServerBlobOutline | null>;
+  /**
+   * `outlineFor` for many files, read together; one that is unavailable
+   * rejects alone. Without it each file is asked for by itself.
+   * Wired to `createHighlightSides(...).outlineEach`.
+   */
+  outlinesFor?: (
+    commit: string,
+    paths: readonly string[],
+    priority: HighlightPriority,
+  ) => Promise<PromiseSettledResult<ServerBlobOutline | null>[]>;
   /**
    * Runs the tree-sitter scope resolver on `path` at `commit`.
    * Wired to `createHighlightSides(...).resolve` in `server.ts`.
@@ -211,6 +227,8 @@ const MAX_INHERITS_HOPS = 8;
 
 interface LanguageModuleResolverContext {
   readonly checkFileExists: (filePath: string) => Promise<boolean>;
+  /** The first of `filePaths` that is a file purr can show. */
+  readonly firstExisting: (filePaths: readonly string[]) => Promise<string | null>;
   readonly getCrossOutline: (filePath: string) => Promise<ServerBlobOutline | null>;
   readonly runResolveOnFile: (
     filePath: string,
@@ -354,11 +372,7 @@ const locateExistingTsJsModule = async (
   specifier: string,
 ): Promise<string | null> => {
   const norm = normalizeRelativeImportPath(baseDir, specifier);
-  if (!norm) return null;
-  for (const p of expandRelativeModuleCandidates(norm)) {
-    if (await ctx.checkFileExists(p)) return p;
-  }
-  return null;
+  return norm ? ctx.firstExisting(expandRelativeModuleCandidates(norm)) : null;
 };
 
 const TS_JS_MODULE_RESOLVER: LanguageModuleResolver = {
@@ -1494,9 +1508,6 @@ export const findDefinitions = async (
     return p;
   };
 
-  const checkFileExists = (filePath: string): Promise<boolean> =>
-    getFileText(filePath).then((t) => t !== null);
-
   const runResolveOnFile = (
     filePath: string,
     line: number,
@@ -1546,28 +1557,73 @@ export const findDefinitions = async (
 
   let crossTransient = false;
   const outlineByPath = new Map<string, ServerBlobOutline | null>();
-  let backgroundOutlineCount = 0;
+  let crossOutlineCount = 0;
+
+  const outlinesOf = (
+    paths: readonly string[],
+  ): Promise<PromiseSettledResult<ServerBlobOutline | null>[]> =>
+    deps.outlinesFor
+      ? deps.outlinesFor(req.commit, paths, "foreground")
+      : Promise.allSettled(paths.map((path) => deps.outlineFor(req.commit, path, "foreground")));
+
+  /**
+   * Reads other files' outlines into `outlineByPath`, up to
+   * `MAX_DEFINITION_FILES` in all. In the foreground: the reader is waiting,
+   * and background outlines start only once the pool has been idle.
+   */
+  const loadCrossOutlines = async (paths: readonly string[]): Promise<void> => {
+    const wanted = paths
+      .filter((path) => path !== req.path && !outlineByPath.has(path))
+      .slice(0, MAX_DEFINITION_FILES - crossOutlineCount);
+    if (wanted.length === 0) return;
+    crossOutlineCount += wanted.length;
+    const settled = await outlinesOf(wanted);
+    for (const [i, path] of wanted.entries()) {
+      const answer = settled[i]!;
+      if (answer.status === "fulfilled") {
+        outlineByPath.set(path, answer.value);
+      } else if (answer.reason instanceof OutlineUnavailableError) {
+        crossTransient = true;
+        outlineByPath.set(path, null);
+      } else {
+        throw answer.reason;
+      }
+    }
+  };
 
   const getCrossOutline = async (filePath: string): Promise<ServerBlobOutline | null> => {
     if (filePath === req.path) return sameFileOutline;
-    if (outlineByPath.has(filePath)) return outlineByPath.get(filePath) ?? null;
-    if (backgroundOutlineCount >= MAX_DEFINITION_FILES) return null;
-    backgroundOutlineCount++;
-    const outline = await deps
-      .outlineFor(req.commit, filePath, "background")
-      .catch((err: unknown) => {
-        if (err instanceof OutlineUnavailableError) {
-          crossTransient = true;
-          return null;
-        }
-        throw err;
-      });
-    outlineByPath.set(filePath, outline);
-    return outline;
+    await loadCrossOutlines([filePath]);
+    return outlineByPath.get(filePath) ?? null;
   };
+
+  /** Whether `filePath` has an outline, asked for outside the lookup's `MAX_DEFINITION_FILES`. */
+  const hasOutline = async (filePath: string): Promise<boolean> => {
+    const [answer] = await outlinesOf([filePath]);
+    return answer?.status === "fulfilled" && answer.value !== null;
+  };
+
+  /**
+   * The first of `filePaths` the file view can show: one that is binary or too
+   * large is passed over. An outline proves a file is neither, and is what is
+   * asked for next.
+   */
+  const firstExisting = async (filePaths: readonly string[]): Promise<string | null> => {
+    const present = await deps.filesExist?.(req.commit, filePaths).catch(() => undefined);
+    for (const [i, filePath] of filePaths.entries()) {
+      if (present && !present[i]) continue;
+      if (present && (await hasOutline(filePath))) return filePath;
+      if ((await getFileText(filePath)) !== null) return filePath;
+    }
+    return null;
+  };
+
+  const checkFileExists = async (filePath: string): Promise<boolean> =>
+    (await firstExisting([filePath])) !== null;
 
   const resolverCtx: LanguageModuleResolverContext = {
     checkFileExists,
+    firstExisting,
     getCrossOutline,
     runResolveOnFile,
   };
@@ -2091,10 +2147,8 @@ export const findDefinitions = async (
       const matched = hits.filter((p) => pathSet.has(p));
       if (matched.length > 0) return matched;
     }
-    for (const p of item.paths) {
-      if (await checkFileExists(p)) return [p];
-    }
-    return [];
+    const existing = await firstExisting(item.paths);
+    return existing === null ? [] : [existing];
   };
 
   const extraTargetsToLocate: ResolvedImportTarget[] = [
@@ -2138,7 +2192,9 @@ export const findDefinitions = async (
   const filesComplete = grepOutcome.ok && !filesCapped;
   const cappedFiles = rankedFiles.slice(0, MAX_DEFINITION_FILES);
 
-  await Promise.all(cappedFiles.map((filePath) => getCrossOutline(filePath)));
+  // A reader who moved on (the request is gone) has no use for up to 40 parses.
+  req.signal?.throwIfAborted();
+  await loadCrossOutlines(cappedFiles);
 
   const crossFileContainerFallback: DefinitionCandidate[] = [];
   const crossFilePlain: DefinitionCandidate[] = [];

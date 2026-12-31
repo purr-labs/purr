@@ -1,0 +1,55 @@
+/* oxlint-disable @tanstack/query/exhaustive-deps -- each test has a client and an answer of its own */
+import { QueryClient } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
+
+import { defineQuery } from "./define.ts";
+import { holdAnswer } from "./hold.ts";
+
+const setUp = () => {
+  const client = new QueryClient();
+  const { promise: answered, resolve: answer } = Promise.withResolvers<string>();
+  const signals: AbortSignal[] = [];
+  const def = defineQuery<string>({
+    class: "snapshot",
+    account: "local",
+    queryKey: ["repo", "held"],
+    queryFn: ({ signal }) => {
+      signals.push(signal);
+      return answered;
+    },
+  });
+  return { client, answer, signals, def };
+};
+
+describe("holdAnswer", () => {
+  it("cancels a fetch only when the last holder lets go", async () => {
+    const { client, answer, signals, def } = setUp();
+    const first = vi.fn();
+    const second = vi.fn();
+    const releaseFirst = holdAnswer(client, def, first);
+    const releaseSecond = holdAnswer(client, def, second);
+    releaseFirst();
+    expect(signals.map((s) => s.aborted)).toEqual([false]);
+    answer("defined");
+    await vi.waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith("defined"));
+    expect(first).not.toHaveBeenCalled();
+    releaseSecond();
+    expect(client.getQueryData(def.queryKey)).toBe("defined");
+  });
+
+  it("cancels the fetch nobody holds any more, leaving no error behind", () => {
+    const { client, signals, def } = setUp();
+    holdAnswer(client, def)();
+    expect(signals.map((s) => s.aborted)).toEqual([true]);
+    expect(client.getQueryState(def.queryKey)?.status).toBe("pending");
+  });
+
+  it("tells of an answer already cached at once, and asks nothing", () => {
+    const { client, signals, def } = setUp();
+    client.setQueryData(def.queryKey, "cached");
+    const told = vi.fn();
+    holdAnswer(client, def, told);
+    expect(told).toHaveBeenCalledExactlyOnceWith("cached");
+    expect(signals).toEqual([]);
+  });
+});
