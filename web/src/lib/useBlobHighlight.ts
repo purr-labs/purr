@@ -188,6 +188,27 @@ export const useBlobHighlight = (
   return useDeferredArrival(targetKey, lines);
 };
 
+/** Reads both sides' highlighting from the cache, without asking for it or hearing of its arrival. */
+export const useCachedFileHighlight = (): ((
+  file: Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">,
+  revs: DiffResponse["revs"],
+) => { left: readonly string[] | null; right: readonly string[] | null }) => {
+  const queryClient = useQueryClient();
+  const queryFor = useHighlightRoute();
+  return useCallback(
+    (file, revs) => {
+      const cached = (side: HighlightSide | null): readonly string[] | null => {
+        const def = side && queryFor(side);
+        const data = def && queryClient.getQueryData<HighlightPayload>(def.queryKey);
+        return data && data.blob === side?.blob ? data.lines : null;
+      };
+      const { left, right } = highlightSides(revs, file);
+      return { left: cached(left), right: cached(right) };
+    },
+    [queryClient, queryFor],
+  );
+};
+
 export interface UseFileHighlightOptions {
   /** Scope whose file list carries `generated` metadata (defaults to active UI scope). */
   scope?: string;

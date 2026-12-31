@@ -8,20 +8,21 @@ import { pinRowContent, type PinRowContent } from "./pinRow.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
 
 /**
- * Which files of a pane have room. Blocks that arrive once a file's rows are on screen must not
- * move them, so a file's answer stays, however often its rows remount, until `layout` changes.
+ * Which files of a document have room, by the blocks (`T`) it is made from; null for none. Blocks
+ * that arrive once a file's rows are on screen must not move them, so a file's answer stays, however
+ * often its rows remount, until `layout` changes.
  */
-export interface RoomDecisions {
-  /** `ready`: the blocks and the highlighting are in as the file's rows are first displayed. */
-  decide: (file: string, layout: string, ready: boolean) => boolean;
+export interface RoomDecisions<T> {
+  /** `ready`: what there is as the file's rows are first displayed, if all of it is in. */
+  decide: (file: string, layout: string, ready: T | null) => T | null;
   /** What was decided, or undefined where nothing was yet. A render that may be dropped asks this. */
-  answer: (file: string, layout: string) => boolean | undefined;
+  answer: (file: string, layout: string) => T | null | undefined;
 }
 
-export const createRoomDecisions = (): RoomDecisions => {
-  // One layout for all: a pane's files all change it together.
+export const createRoomDecisions = <T>(): RoomDecisions<T> => {
+  // One layout for all: a document's files all change it together.
   let current: string | null = null;
-  const answers = new Map<string, boolean>();
+  const answers = new Map<string, T | null>();
   return {
     decide: (file, layout, ready) => {
       if (layout !== current) {
@@ -30,7 +31,7 @@ export const createRoomDecisions = (): RoomDecisions => {
       }
       const had = answers.get(file);
       if (had === undefined) answers.set(file, ready);
-      return had ?? ready;
+      return had === undefined ? ready : had;
     },
     answer: (file, layout) => (layout === current ? answers.get(file) : undefined),
   };

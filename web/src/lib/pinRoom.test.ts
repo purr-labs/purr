@@ -16,49 +16,54 @@ const split = (hunk: DiffHunk): HunkPins[] => [
 ];
 
 describe("whether a file has room", () => {
+  const none = null;
+
   it("stays no once its blocks arrive", () => {
-    const { decide } = createRoomDecisions();
-    expect(decide("a", "split", false)).toBe(false);
-    expect(decide("a", "split", true)).toBe(false);
+    const { decide } = createRoomDecisions<string>();
+    expect(decide("a", "split", none)).toBeNull();
+    expect(decide("a", "split", "blocks")).toBeNull();
   });
 
-  it("stays yes when its rows come back, whatever is at hand then", () => {
-    const { decide } = createRoomDecisions();
-    expect(decide("a", "split", true)).toBe(true);
-    expect(decide("a", "split", false)).toBe(true);
+  it("stays yes when its rows come back, with the blocks it was decided with", () => {
+    const { decide } = createRoomDecisions<string>();
+    expect(decide("a", "split", "blocks")).toBe("blocks");
+    expect(decide("a", "split", none)).toBe("blocks");
   });
 
   it("is decided again by a new layout, also by one it had before", () => {
-    const { decide } = createRoomDecisions();
-    decide("a", "split", false);
-    expect(decide("a", "unified", true)).toBe(true);
-    expect(decide("a", "split", true)).toBe(true);
+    const { decide } = createRoomDecisions<string>();
+    decide("a", "split", none);
+    expect(decide("a", "unified", "blocks")).toBe("blocks");
+    expect(decide("a", "split", none)).toBeNull();
   });
 
   it("is decided again by a layout that passed while its rows were away", () => {
-    const { decide } = createRoomDecisions();
-    decide("a", "split", false);
-    decide("b", "unified", false);
-    expect(decide("a", "split", true)).toBe(true);
+    const { decide } = createRoomDecisions<string>();
+    decide("a", "split", none);
+    decide("b", "unified", none);
+    expect(decide("a", "split", "blocks")).toBe("blocks");
   });
 
   it("is decided for each file, and again for a new blob at the same path", () => {
-    const { decide } = createRoomDecisions();
+    const { decide } = createRoomDecisions<string>();
     const key = roomFileKey(nestedFile("a.ts"));
-    decide(key, "split", false);
-    expect(decide(roomFileKey(nestedFile("b.ts")), "split", true)).toBe(true);
-    expect(decide(roomFileKey(nestedFile("a.ts", { newBlob: "newer" })), "split", true)).toBe(true);
-    expect(decide(roomFileKey(nestedFile("a.ts", { oldBlob: "older" })), "split", true)).toBe(true);
-    expect(decide(key, "split", true)).toBe(false);
+    decide(key, "split", none);
+    for (const other of [
+      nestedFile("b.ts"),
+      nestedFile("a.ts", { newBlob: "newer" }),
+      nestedFile("a.ts", { oldBlob: "older" }),
+    ])
+      expect(decide(roomFileKey(other), "split", "blocks")).toBe("blocks");
+    expect(decide(key, "split", "blocks")).toBeNull();
   });
 
   it("can be asked for without deciding", () => {
-    const { decide, answer } = createRoomDecisions();
+    const { decide, answer } = createRoomDecisions<string>();
     expect(answer("a", "split")).toBeUndefined();
-    decide("a", "split", false);
-    expect(answer("a", "split")).toBe(false);
+    decide("a", "split", none);
+    expect(answer("a", "split")).toBeNull();
     expect(answer("a", "unified")).toBeUndefined();
-    expect(decide("a", "split", true)).toBe(false);
+    expect(decide("a", "split", "blocks")).toBeNull();
   });
 });
 

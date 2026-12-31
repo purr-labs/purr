@@ -155,6 +155,9 @@ const open = (path: string, dir: string | null = null): void =>
     }),
   );
 
+const pause = (ms: number): Promise<void> =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
 const R = (...lines: number[]): string[] => lines.map((line) => `RIGHT:${line}`);
 const UNIFIED_ROOMS = [R(1, 4), R(1, 4, 7, 8, 9), R(1, 8, 16, 17, 18)];
 
@@ -305,6 +308,30 @@ describe("the room above a hunk", () => {
     queryClient.removeQueries({ queryKey: ["global", "blocks"] });
     open("src/a.ts");
     expect(roomCount()).toBe(0);
+  });
+
+  it("loses the opening lines that come into view, whatever way they do", async () => {
+    const replaceHunks = (...hunks: DiffHunk[]): void =>
+      act(() => {
+        queryClient.setQueryData(
+          diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, false),
+          diffAt(queryClient, "head", {
+            files: [nestedFile("src/a.ts", { hunks })],
+            revs: REVS,
+            whitespaceOnly: false,
+          }),
+        );
+      });
+    show("unified");
+    expect(rooms()[1]).toEqual(R(1, 4, 7, 8, 9));
+    // More context above the hunk, up to the line of its two inmost openers.
+    replaceHunks(nestedHunk(8, 16));
+    await waitFor(() => expect(rooms()).toEqual([R(1, 4, 7)]));
+    // Joined to the hunk before, whose rows have all of them.
+    replaceHunks(nestedHunk(5, 16));
+    await waitFor(() => expect(rooms()).toEqual([R(1, 4)]));
+    replaceHunks(nestedHunk(1, 16));
+    await waitFor(() => expect(rooms()).toEqual([[]]));
   });
 
   it("goes and comes back with the setting", () => {
@@ -561,22 +588,31 @@ describe("the room in a short pane", () => {
     expect(rooms()[1]).toEqual(R(1, 9));
   });
 
-  it("is decided again, for blocks that came late", async () => {
+  it("comes to no file that has none, whatever the height", async () => {
     show("unified", { cached: false });
     gate.open();
     await settle();
     resize(300);
-    expect(rooms()[1]).toEqual(R(1, 9));
+    expect(roomCount()).toBe(0);
+    resize(800);
+    expect(roomCount()).toBe(0);
   });
 });
 
 describe("the line being read, and the room above it", () => {
+  let height: number;
   beforeEach(() => {
+    height = 800;
+    FakeResizeObserver.all.clear();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.hasAttribute("data-diff-root") ? height : 0;
+    });
     // Every row is 20 px.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
-      if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, 800);
+      if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, height);
       const rows = [...root().querySelectorAll("tr")];
       const own = this.closest("tr") ?? this.querySelector("tr");
       const top = own ? rows.indexOf(own) * 20 : 0;
@@ -584,6 +620,10 @@ describe("the line being read, and the room above it", () => {
       return new DOMRect(0, top - root().scrollTop, 800, count * 20);
     });
   });
+  const resize = (px: number): void => {
+    height = px;
+    act(() => FakeResizeObserver.report(root(), px));
+  };
   const scrollTo = (top: number): void =>
     act(() => {
       root().scrollTop = top;
@@ -599,6 +639,37 @@ describe("the line being read, and the room above it", () => {
     scrollTo(topOf("RIGHT:19") - 20);
     expect(topOf("RIGHT:19")).toBe(20);
   };
+
+  it("a short pane has its two rows in its first paint", () => {
+    height = 300;
+    show("unified");
+    expect(rooms()).toEqual([R(1, 4), R(1, 9), R(1, 18)]);
+  });
+
+  it("a short pane that is opened again has the line where it was", () => {
+    height = 300;
+    const pane = show("unified");
+    resize(300);
+    read();
+    pane.unmount();
+    render(<DiffPane panelId="main" />, { wrapper });
+    expect(rooms()).toEqual([R(1, 4), R(1, 9), R(1, 18)]);
+    expect(topOf("RIGHT:19")).toBe(20);
+    resize(300);
+    expect(topOf("RIGHT:19")).toBe(20);
+  });
+
+  it("stays where it is as the pane becomes short, and tall again", () => {
+    show("unified");
+    resize(800);
+    read();
+    resize(300);
+    expect(rooms()[2]).toHaveLength(2);
+    expect(topOf("RIGHT:19")).toBe(20);
+    resize(800);
+    expect(rooms()[2]).toHaveLength(5);
+    expect(topOf("RIGHT:19")).toBe(20);
+  });
 
   const both = [nestedFile("src/a.ts"), nestedFile("src/b.ts")];
 
@@ -693,6 +764,34 @@ describe("the room in a folder", () => {
     expect(held("src/b.ts")).toBe((rows - 12) * 20);
     act(() => setPinOpeningLines(true));
     expect(held("src/b.ts")).toBe(777);
+  });
+
+  it("counts the room of blocks that come for a section out of view, once scrolling ends", async () => {
+    show("unified", { files: files(), dir: "src", cached: false });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    await near("src/b.ts", false);
+    // A new layout: it is to be decided again.
+    act(() => useUi.setState({ context: 12 }));
+    await pause(50);
+    const without = held("src/b.ts");
+    setGestureActiveForTesting(true);
+    gate.open();
+    act(() => cacheSides("src/b.ts"));
+    await pause(200);
+    expect(held("src/b.ts")).toBe(without);
+    act(() => setGestureActiveForTesting(false));
+    await waitFor(() => expect(held("src/b.ts")).toBe(without + 12 * 20));
+  });
+
+  it("counts no room for a section whose highlighting isn't there", async () => {
+    show("unified", { files: files(), dir: "src" });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    await near("src/b.ts", false);
+    const withRoom = held("src/b.ts");
+    const key = highlightKey(fixtureRef, "new-blob", REVS.right, "src/b.ts");
+    queryClient.removeQueries({ queryKey: key });
+    act(() => useUi.setState({ hideWhitespace: true }));
+    expect(held("src/b.ts")).toBe(withRoom - 12 * 20);
   });
 
   it("records the height of a section without room as one without", async () => {

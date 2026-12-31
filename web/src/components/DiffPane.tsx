@@ -10795,7 +10795,7 @@ const DiffViewport = ({
   const container = useRef<HTMLDivElement>(null);
   MoveUI.useMoveHoverPairing(container);
   const paneBlocks = useScopeLine(container, { active, path, dir });
-  const { rooms, onHeight } = usePaneRooms(navKey);
+  const { rooms, isFitted, onHeight } = usePaneRooms(navKey);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -11032,7 +11032,7 @@ const DiffViewport = ({
   });
 
   useEffect(() => {
-    if (restored.current || !hasContent || !container.current) return;
+    if (restored.current || !hasContent || !isFitted || !container.current) return;
     restored.current = true;
     if (restorePending()) return;
     const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
@@ -11050,7 +11050,7 @@ const DiffViewport = ({
     if (remembered !== undefined && !currentFocus) resumePlace();
     if (remembered === undefined) awaitOpening();
     noteRestored();
-  }, [hasContent, scrollSlot, active, noteRestored]);
+  }, [hasContent, isFitted, scrollSlot, active, noteRestored]);
 
   const panelCount = useUi((state) => state.panels.panels.length);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
@@ -11066,12 +11066,14 @@ const DiffViewport = ({
   }, [layoutSig]);
 
   // The pane became too short for as many pinned lines, or tall enough.
-  const prevCapacityRef = useRef(rooms.capacity);
+  const prevCapacityRef = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (prevCapacityRef.current === rooms.capacity) return;
+    if (!isFitted || prevCapacityRef.current === rooms.capacity) return;
+    // Its first is what it opens with: there is no place to hold yet.
+    const isFirst = prevCapacityRef.current === null;
     prevCapacityRef.current = rooms.capacity;
-    reader.hold(LAYOUT_CORRECTION_MS);
-  }, [rooms.capacity]);
+    if (!isFirst) reader.hold(LAYOUT_CORRECTION_MS);
+  }, [rooms.capacity, isFitted]);
 
   const diffReady = hasFileRows && !isPlaceholderData;
   const diffReadyRef = useRef(diffReady);

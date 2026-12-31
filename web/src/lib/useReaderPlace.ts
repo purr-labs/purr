@@ -152,7 +152,10 @@ export interface ReaderPlaceOptions {
   scrollSlot: string;
   hasContent: boolean;
   documentKey: string;
-  /** Told the pane's clientHeight, after layout, from its one ResizeObserver. */
+  /**
+   * Told the pane's clientHeight: as the pane mounts, before anything is painted, then after
+   * layout, from its one ResizeObserver.
+   */
   onHeight?: (px: number) => void;
   /** Fired on every user scroll gesture: wheel, touch, pointer, and the pane scroll keys. */
   onGesture?: () => void;
@@ -808,6 +811,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   // note in DiffPane's history).
   const widthRef = useRef<number | null>(null);
   const heightRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    onHeightRef.current?.(container.current?.clientHeight ?? 0);
+  }, [container]);
   const viewportRef = useRef<number | null>(null);
   useEffect(() => {
     const node = container.current;

@@ -48,6 +48,7 @@ import {
   sectionHeightEstimate,
 } from "../lib/sectionVirtualizer.ts";
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
+import { useBlocksArrivals } from "../queries/blocks.ts";
 import { effectiveView, isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
@@ -526,6 +527,7 @@ const FolderDiffInner = ({
     [cachedDiffOf, shapes],
   );
   const diffArrivals = useDiffArrivals(pr, snapshotId);
+  const blocksArrivals = useBlocksArrivals(pr);
   // The files whose hunks have room above them, as far as is known before they are displayed.
   const expectedRoom = useExpectedRoom();
   const expectedRooms = useMemo(() => {
@@ -541,11 +543,12 @@ const FolderDiffInner = ({
       map.set(path, { key: roomFileKey(file), rows });
     }
     return map;
-  }, [files, cachedDiffOf, diffArrivals, expectedRoom, pinRoom, view]);
+  }, [files, cachedDiffOf, diffArrivals, blocksArrivals, expectedRoom, pinRoom, view]);
   const hasRoomNow = (path: string): boolean => {
     const expected = expectedRooms.get(path);
     if (!rooms || !expected) return false;
-    return rooms.decisions.answer(expected.key, rooms.layout) ?? expected.rows !== null;
+    const answer = rooms.decisions.answer(expected.key, rooms.layout);
+    return answer === undefined ? expected.rows !== null : answer !== null;
   };
   // One function for the memoized sections, which ask it when a height is recorded.
   const hasRoomRef = useRef(hasRoomNow);
