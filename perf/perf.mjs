@@ -4,7 +4,7 @@
 // compares the medians to perf/budgets.json (`check`) or to another ref (`--base`).
 //   bun perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
 //   bun perf/perf.mjs check [--runs 5] [--base <ref>]
-//   bun perf/perf.mjs gate --base <ref> [--shard <n>]   (the Perf workflow's check)
+//   bun perf/perf.mjs gate --base <ref> [--shard <n>] [--report <file>]   (the Perf workflow's check)
 //   bun perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
 import cp from "node:child_process";
 import fs from "node:fs";
@@ -354,15 +354,21 @@ export const againIfChromeGoes = async (measuring) => {
  * plain check: every median against its budget. A metric that is not a timing
  * must hold there. A timing over its budget may only mean a slow runner, so
  * its scenario is measured again beside `baseRef` on this machine, and fails
- * if it is over the budget again and slower than the base.
+ * if it is over the budget again and slower than the base. `report` is called
+ * with every metric's outcome, again when a comparison has changed some.
  */
-const gate = async ({ baseRef, only, budgets }) => {
+const gate = async ({ baseRef, only, budgets, report }) => {
   const head = await againIfChromeGoes(() => measure({ root: ROOT, runs: 5, only, budgets }));
   const rows = compareToBudgets(medians(head), budgetsOf(only, budgets));
   printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
   const over = rows.filter((row) => !row.ok);
   const retried = over.filter((row) => isTiming(row.metric) && !Number.isNaN(row.value));
   let ok = retried.length === over.length;
+  const outcomes = rows.map((row) => ({
+    ...row,
+    result: row.ok ? "ok" : retried.includes(row) ? "not compared" : "FAIL",
+  }));
+  report(outcomes);
   if (!ok || retried.length === 0) return ok;
 
   console.log(`\nOver budget, maybe for a slow runner: measuring again beside ${baseRef}`);
@@ -389,7 +395,17 @@ const gate = async ({ baseRef, only, budgets }) => {
         const regressed = isRegression(own, other, budget);
         printRows([{ ok: !regressed, scenario, metric }], () => besideBase(own, other, budget));
         ok &&= !regressed;
+        Object.assign(
+          outcomes.find((row) => row.scenario === scenario && row.metric === metric),
+          {
+            result: regressed ? "FAIL" : "ok beside main",
+            value: median(own),
+            base: median(other),
+            worse: shareWorse(own, other),
+          },
+        );
       }
+      report(outcomes);
       // The outcome is known; on a much slower head the rest could take many minutes.
       if (!ok) break;
     }
@@ -538,6 +554,26 @@ export const takeMachineLock = async () => {
   }
 };
 
+const RESULT_MARKS = { ok: "✅", "ok beside main": "✅", "not compared": "⚪", FAIL: "❌" };
+
+/** The gate's outcomes as rows of the table that the Perf workflow's `verdict` job puts together. */
+export const tableRows = (outcomes) =>
+  outcomes
+    .map(({ result, scenario, metric, value, budget, base, worse }) => {
+      const number = (x) => (Number.isFinite(x) ? String(Number(x.toFixed(1))) : "no number");
+      const beside = base === undefined ? ["", ""] : [number(base), `${Math.round(100 * worse)}%`];
+      const cells = [
+        `${RESULT_MARKS[result]} ${result}`,
+        scenario,
+        metric,
+        number(value),
+        budget,
+        ...beside,
+      ];
+      return `| ${cells.join(" | ")} |\n`;
+    })
+    .join("");
+
 const printRows = (rows, columns) => {
   for (const row of rows) {
     console.log(
@@ -592,13 +628,19 @@ const main = async () => {
   if (command === "gate") {
     const shard = arg("--shard", undefined);
     if (!baseRef || (shard !== undefined && !SHARDS[shard - 1])) {
-      throw new Error(`usage: perf.mjs gate --base <ref> [--shard 1-${SHARDS.length}]`);
+      throw new Error(
+        `usage: perf.mjs gate --base <ref> [--shard 1-${SHARDS.length}] [--report <file>]`,
+      );
     }
+    const reportFile = arg("--report", undefined);
     await takeMachineLock();
     const ok = await gate({
       baseRef,
       only: shard === undefined ? only : SHARDS[shard - 1].join(","),
       budgets: JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8")),
+      report: (outcomes) => {
+        if (reportFile !== undefined) fs.writeFileSync(reportFile, tableRows(outcomes));
+      },
     });
     process.exitCode = ok ? 0 : 1;
     return;

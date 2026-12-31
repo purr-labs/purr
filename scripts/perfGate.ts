@@ -103,6 +103,8 @@ export interface Pull {
 export interface Status {
   state: "success" | "failure" | "pending";
   description: string;
+  /** What clicking it opens: the run that decided, or the pull request it waits for. */
+  url: string | null;
 }
 
 export const parsePull = (v: unknown): Pull => {
@@ -169,7 +171,7 @@ export interface Evidence {
   measured: boolean;
 }
 
-export const statusFor = (evidence: Evidence): Status => {
+export const statusFor = (evidence: Evidence): Omit<Status, "url"> => {
   const { own, coveredBy, top, labelled, read, measured } = evidence;
   if (own === "success") {
     return { state: "success", description: "Within the performance budgets" };
@@ -202,11 +204,15 @@ const openPulls = async (gh: Gh, repo: string): Promise<Pull[]> =>
 /** What one query tells about a pull request's head commit. */
 interface Facts {
   own: Evidence["own"];
+  /** The run `own` is from. */
+  run: string | null;
   /** The status it has now. */
   status: Status | null;
   /** Paths its own diff changes, at most 100. */
   paths: string[];
-  /** Whether it is still open with this head commit, a moment after it was listed. */
+  /** Whether it is still open, a moment after it was listed. */
+  open: boolean;
+  /** Whether it is, and with the head commit it was listed with. */
   current: boolean;
 }
 
@@ -237,7 +243,7 @@ const suites = (before: string | null): string => `
   checkSuites(last: 30, filterBy: { appId: ${ACTIONS_APP_ID} }${before === null ? "" : `, before: ${JSON.stringify(before)}`}) {
     pageInfo { hasPreviousPage startCursor }
     nodes {
-      workflowRun { file { path } }
+      workflowRun { url file { path } }
       checkRuns(first: ${ATTEMPTS_MAX}, filterBy: { checkType: ALL, checkName: "${VERDICT_JOB}", conclusions: [SUCCESS, FAILURE] }) {
         nodes { conclusion completedAt }
       }
@@ -250,14 +256,15 @@ const newestVerdict = async (
   repo: string,
   sha: string,
   commit: Record<string, unknown>,
-): Promise<Evidence["own"]> => {
+): Promise<Pick<Facts, "own" | "run">> => {
   const verdicts: Record<string, unknown>[] = [];
   let connection = commit.checkSuites;
   for (;;) {
     for (const suite of nodesOf(connection)) {
       const run = suite.workflowRun;
       const file = isRecord(run) ? run.file : undefined;
-      if (isRecord(file) && file.path === PERF_WORKFLOW) verdicts.push(...nodesOf(suite.checkRuns));
+      if (!isRecord(run) || !isRecord(file) || file.path !== PERF_WORKFLOW) continue;
+      verdicts.push(...nodesOf(suite.checkRuns).map((verdict) => ({ ...verdict, run: run.url })));
     }
     const page = isRecord(connection) ? connection.pageInfo : undefined;
     if (!isRecord(page) || page.hasPreviousPage !== true) break;
@@ -271,8 +278,11 @@ const newestVerdict = async (
   const newest = verdicts.toSorted((a, b) =>
     String(b.completedAt).localeCompare(String(a.completedAt)),
   )[0];
-  if (newest === undefined) return null;
-  return newest.conclusion === "SUCCESS" ? "success" : "failure";
+  if (newest === undefined) return { own: null, run: null };
+  return {
+    own: newest.conclusion === "SUCCESS" ? "success" : "failure",
+    run: typeof newest.run === "string" ? newest.run : null,
+  };
 };
 
 const statusOf = (commit: Record<string, unknown>): Status | null => {
@@ -282,6 +292,7 @@ const statusOf = (commit: Record<string, unknown>): Status | null => {
     state:
       context.state === "SUCCESS" ? "success" : context.state === "PENDING" ? "pending" : "failure",
     description: typeof context.description === "string" ? context.description : "",
+    url: typeof context.targetUrl === "string" ? context.targetUrl : null,
   };
 };
 
@@ -293,7 +304,7 @@ const readFacts = async (gh: Gh, repo: string, pulls: readonly Pull[]): Promise<
       .map(
         ({ number, sha }) => `
   pull${number}: pullRequest(number: ${number}) { state headRefOid files(first: 100) { nodes { path } } }
-  commit${number}: object(oid: "${sha}") { ... on Commit { status { context(name: "${STATUS}") { state description } } ${suites(null)} } }`,
+  commit${number}: object(oid: "${sha}") { ... on Commit { status { context(name: "${STATUS}") { state description targetUrl } } ${suites(null)} } }`,
       )
       .join(""),
   );
@@ -303,9 +314,10 @@ const readFacts = async (gh: Gh, repo: string, pulls: readonly Pull[]): Promise<
       const commit = answer[`commit${number}`];
       if (!isRecord(pull) || !isRecord(commit)) throw new Error(`nothing known about #${number}`);
       return {
-        own: await newestVerdict(gh, repo, sha, commit),
+        ...(await newestVerdict(gh, repo, sha, commit)),
         status: statusOf(commit),
         paths: nodesOf(pull.files).map((file) => String(file.path)),
+        open: pull.state === "OPEN",
         current: pull.state === "OPEN" && pull.headRefOid === sha,
       };
     }),
@@ -367,7 +379,27 @@ const readStatus = async (gh: Gh, repo: string, sha: string): Promise<Status | n
     .find((status) => status.context === STATUS);
   return found === undefined
     ? null
-    : statusOf({ status: { context: { ...found, state: String(found.state).toUpperCase() } } });
+    : statusOf({
+        status: {
+          context: {
+            ...found,
+            state: String(found.state).toUpperCase(),
+            targetUrl: found.target_url,
+          },
+        },
+      });
+};
+
+/** Where the evidence for a status is: the run that decided it, or the pull request waited for. */
+const linkFor = (
+  repo: string,
+  { own, coveredBy, top }: Pick<Evidence, "own" | "coveredBy" | "top">,
+  facts: ReadonlyMap<number, Facts>,
+  number: number,
+): string | null => {
+  const decider = coveredBy ?? (own === null ? null : number);
+  if (decider !== null) return facts.get(decider)?.run ?? null;
+  return top === null ? null : `https://github.com/${repo}/pull/${top}`;
 };
 
 const post = (gh: Gh, repo: string, sha: string, status: Status): Promise<string> =>
@@ -382,6 +414,7 @@ const post = (gh: Gh, repo: string, sha: string, status: Status): Promise<string
     `state=${status.state}`,
     "-f",
     `description=${status.description}`,
+    ...(status.url === null ? [] : ["-f", `target_url=${status.url}`]),
   ]);
 
 /**
@@ -402,7 +435,7 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
     const known = facts.get(pull.number);
     // Pushed to or closed since it was listed: its event brings another update.
     if (known?.current === false) continue;
-    const layers = above(pull, open);
+    const layers = above(pull, open).filter((layer) => facts.get(layer.number)?.open !== false);
     const own = known?.own ?? null;
     let coveredBy: number | null = null;
     if (own !== "success") {
@@ -435,14 +468,16 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
         read = false;
       }
     }
-    const status = statusFor({
+    const top = layers[0]?.number ?? null;
+    const decided = statusFor({
       own,
       coveredBy,
-      top: layers[0]?.number ?? null,
+      top,
       labelled: pull.labels.includes(LABEL),
       read,
       measured,
     });
+    const status = { ...decided, url: linkFor(repo, { own, coveredBy, top }, facts, pull.number) };
     // A status is the commit's: of two pull requests with one head, the one that passed counts.
     if (wanted.get(pull.sha)?.status.state !== "success") {
       let now = known?.status ?? null;
@@ -463,7 +498,9 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
   const writes = [...wanted]
     .filter(
       ([, { status, now }]) =>
-        now?.state !== status.state || now.description !== status.description,
+        now?.state !== status.state ||
+        now.description !== status.description ||
+        now.url !== status.url,
     )
     .toSorted(([, a], [, b]) => Number(takesBack(b)) - Number(takesBack(a)));
   for (const [sha, { status }] of writes) {
