@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, type RefObje
 
 import { isGestureActive, onGestureIdle } from "./gesture.ts";
 import { cssEscape } from "./cssEscape.ts";
+import { firstEndingBelow } from "./panels.ts";
 import { EVERY_HUNK, hunkStart, NO_HUNK, roomFileKey, type GivenRoom } from "./pinRoom.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
 import { useCachedFileBlocks, type FileBlocks } from "./useFileBlocks.ts";
@@ -26,17 +27,21 @@ export const LateRoomsContext = createContext<((file: LateFile) => () => void) |
 const STILL_MS = 150;
 
 /** After which hunk the first one is that starts at or below `bottom`. */
-const roomBelow = (root: HTMLElement, { path, hunks }: LateFile, bottom: number): number => {
+export const roomBelow = (
+  root: HTMLElement,
+  { path, hunks }: Pick<LateFile, "path" | "hunks">,
+  bottom: number,
+): number => {
   const heads = root.querySelectorAll(
     `table[data-path="${cssEscape(path)}"] > tbody > tr[data-hunk-head]`,
   );
   // Its rows are another diff's.
   if (heads.length !== hunks.length) return NO_HUNK;
-  const first = [...heads].findIndex(
-    // The header itself sticks to the top of the pane.
-    (head) => head.parentElement!.getBoundingClientRect().top >= bottom,
-  );
-  if (first < 0) return NO_HUNK;
+  // The headers themselves stick to the top of the pane.
+  const chunks = [...heads].map((head) => head.parentElement!);
+  let first = firstEndingBelow(chunks, bottom);
+  if (first < chunks.length && chunks[first]!.getBoundingClientRect().top < bottom) first++;
+  if (first === chunks.length) return NO_HUNK;
   return first === 0 ? EVERY_HUNK : hunkStart(hunks[first - 1]!);
 };
 
