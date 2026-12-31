@@ -5755,7 +5755,13 @@ export interface MarkBatchRequest {
   changes: MarkChange[];
   files?: { path: string; reviewed: boolean }[];
   names?: { path: string }[];
+  /** The reader's whitespace setting. */
   mode: WhitespaceMode;
+  /**
+   * The setting that the lines of `changes` were read with, where that is another one than `mode`:
+   * what a push did to reviewed lines is always shown whole. Only for `changes` alone.
+   */
+  linesMode?: WhitespaceMode;
 }
 
 /** The POST .../marks convenience request body. */

@@ -1170,6 +1170,8 @@ describe("what is still open since the last review", () => {
       {
         scope: "since:aaaa11",
         changes: [{ path: "src/a.ts", side: "RIGHT", start: 5, end: 5, on: true }],
+        // They are read whole, whatever the reader's whitespace setting is.
+        linesMode: "shown",
       },
     ];
 

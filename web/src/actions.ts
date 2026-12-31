@@ -3159,6 +3159,8 @@ export const markOpenLines = async (group: SinceGroup, hunk?: DiffHunk): Promise
       scope: group.since,
       expectedBase: diff.revs.left,
       expectedHead: diff.revs.right,
+      // The lines of a group are shown whole, whatever the setting is (`diffSnippetQuery`).
+      linesMode: "shown",
       accepted: ({ transactionId }, showUndo) => {
         if (transactionId !== "") showUndo("Marked reviewed");
       },
@@ -5215,6 +5217,8 @@ export const batchSetMarks = async (
     expectedHead?: string;
     /** The whitespace setting the lines are of; the one on screen, unless named. */
     mode?: WhitespaceMode;
+    /** The setting they were read with, where that is not the reader's. */
+    linesMode?: WhitespaceMode;
     names?: { path: string }[];
     /** Files to check whole in the same write. None of them may be in `changes` too. */
     files?: { path: string; reviewed: boolean }[];
@@ -5293,6 +5297,7 @@ export const batchSetMarks = async (
           expectedHead,
           changes,
           mode,
+          ...(options?.linesMode ? { linesMode: options.linesMode } : {}),
           ...(options?.names ? { names } : {}),
           ...(files.length > 0 ? { files } : {}),
         },
@@ -5645,6 +5650,8 @@ export const markChangedSinceReviewed = async (
       scope: since,
       expectedBase,
       expectedHead,
+      // The snippet has them whole, whatever the setting is (`diffSnippetQuery`).
+      linesMode: "shown",
     });
     if (res?.transactionId) offerUndo(pr, "Marked reviewed", res.transactionId);
   } catch (error) {

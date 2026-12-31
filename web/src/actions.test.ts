@@ -10533,6 +10533,7 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
         mode: "shown",
+        linesMode: "shown",
       });
       // The panel writes from All changes and stays there.
       expect(useUi.getState().scope).toBe("head");
@@ -10584,6 +10585,7 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
         mode: "shown",
+        linesMode: "shown",
       });
     });
 
