@@ -4,6 +4,8 @@
 // transitions here keeps them testable without Dockview's DOM machinery.
 
 import { cssEscape } from "./cssEscape.ts";
+import { PLACEHOLDER_ATTRIBUTE } from "./placeKeeper.ts";
+import { HUNK_HEAD_HEIGHT, ROW_HEIGHT } from "./sectionVirtualizer.ts";
 
 import type { PrTab } from "./prRef.ts";
 export type PanelKind = "diff" | "blob";
@@ -367,7 +369,8 @@ export const placeRowIn = (
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
-const parseRangeAttr = (el: Element, attr: string): [number, number] | null => {
+/** The two numbers of an attribute like `12-15`; null without them. */
+export const rangeOf = (el: Element, attr: string): [number, number] | null => {
   const raw = el.getAttribute(attr);
   if (!raw) return null;
   const dash = raw.indexOf("-");
@@ -394,7 +397,7 @@ const tbodyRangeBounds = (
   tbody: HTMLTableSectionElement,
   attr: string,
 ): [number, number] | null => {
-  const direct = parseRangeAttr(tbody, attr);
+  const direct = rangeOf(tbody, attr);
   if (direct) return direct;
   if (isPlaceholderTbody(tbody)) return null;
   const rows = tbody.rows;
@@ -404,7 +407,7 @@ const tbodyRangeBounds = (
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, attr);
+    const r = rangeOf(row, attr);
     if (r) {
       firstStart = r[0];
       break;
@@ -415,7 +418,7 @@ const tbodyRangeBounds = (
   for (let i = n - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, attr);
+    const r = rangeOf(row, attr);
     if (r) {
       lastEnd = r[1];
       break;
@@ -440,7 +443,7 @@ const binarySearchTbodyRows = (
       if (mid - d >= lo) {
         const candidate = rows[mid - d]!;
         if (!isAuxiliaryRow(candidate)) {
-          parsed = parseRangeAttr(candidate, attr);
+          parsed = rangeOf(candidate, attr);
           if (parsed) {
             probe = mid - d;
             break;
@@ -450,7 +453,7 @@ const binarySearchTbodyRows = (
       if (d > 0 && mid + d <= hi) {
         const candidate = rows[mid + d]!;
         if (!isAuxiliaryRow(candidate)) {
-          parsed = parseRangeAttr(candidate, attr);
+          parsed = rangeOf(candidate, attr);
           if (parsed) {
             probe = mid + d;
             break;
@@ -480,14 +483,14 @@ const tbodyCumulativeMax = (
     const m = Number(rawMax);
     if (Number.isFinite(m)) return m;
   }
-  const direct = parseRangeAttr(tbody, rangeAttr);
+  const direct = rangeOf(tbody, rangeAttr);
   if (direct) return direct[1];
   if (isPlaceholderTbody(tbody)) return 0;
   const rows = tbody.rows;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (isAuxiliaryRow(row)) continue;
-    const r = parseRangeAttr(row, rangeAttr);
+    const r = rangeOf(row, rangeAttr);
     if (r) return r[1];
   }
   return 0;
@@ -615,6 +618,113 @@ const hunkHeadOver = (el: Element): Element | null => {
     at = before ?? at.parentElement?.previousElementSibling?.lastElementChild ?? null;
   }
   return null;
+};
+
+/** The heads that stick over the rows of `section` once it is scrolled, and `rows` rows, in px. */
+export const heightWithRows = (section: HTMLElement | null, pane: DOMRect, rows: number): number =>
+  (section ? fileHeadsHeight(section, pane) : 0) +
+  (heightOf(section?.querySelector("tr[data-hunk-head]")) || HUNK_HEAD_HEIGHT) +
+  rows * ROW_HEIGHT;
+
+/** The most that the name of a file takes in a stop, by the lines it has where the page is narrow. */
+const NAME_HEIGHTS = { wide: 37, narrow: 62, narrowWithOpen: 87 };
+/** From here on the page of a stop is wide (`stop-files`, components/FolderDiff.tsx). */
+const WIDE_ABOVE = 940;
+/** What is said under that name keeps this much (components/walk/ScrolledWords.tsx). */
+const WORDS_HEIGHT = 36;
+
+/**
+ * The least height of the page of a stop with three whole rows on it wherever it is scrolled to in
+ * a file, whichever that is, where lines do not wrap. `isWithOpen`: a file there can have a tick
+ * that closes what is still open as well, on a line by itself.
+ *
+ * Over the rows is the greatest head that a file can have: its name and what is said of it, which
+ * lies over the head of the hunk that sticks there. Between them can be what is folded away and the
+ * head of the next hunk, and two rows can be cut, which together are less than two.
+ *
+ * A file with the choice of Rendered or Raw has it, 36 px, and the head of the hunk under all of
+ * that until it is scrolled, but no row is cut there: that is less. Then what is said is gone, and
+ * nothing of such a file is folded away, as it is in no other stop.
+ */
+export const leastOfCode = (page: HTMLElement, isWithOpen: boolean): number => {
+  const isWide = page.clientWidth > WIDE_ABOVE;
+  const name = NAME_HEIGHTS[isWide ? "wide" : isWithOpen ? "narrowWithOpen" : "narrow"];
+  return name + WORDS_HEIGHT + 2 * HUNK_HEAD_HEIGHT + 4 * ROW_HEIGHT;
+};
+
+/**
+ * The index of the first of `rows` for which `isPast` says yes, where it does for all that come
+ * after one; all of them when it does for none.
+ */
+const firstRowThat = (
+  rows: HTMLCollectionOf<HTMLTableRowElement>,
+  isPast: (rect: DOMRect) => boolean,
+): number => {
+  let low = 0;
+  let high = rows.length - 1;
+  let first = rows.length;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const row = rows[mid]!;
+    // A STUCK hunk header reports a top pinned to the scrollport rather than
+    // its own place in the flow (`position: sticky`, styles/diff-canvas.css), so it
+    // is not monotonic with its neighbours and can send the search the wrong
+    // way. Step off it to the nearest ordinary row instead of probing it.
+    const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
+    if (isPast(probe.getBoundingClientRect())) {
+      first = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return first;
+};
+
+/** The index of the first of `rows` that ends below `edge`; all of them when none does. */
+const firstRowBelow = (rows: HTMLCollectionOf<HTMLTableRowElement>, edge: number): number =>
+  firstRowThat(rows, ({ bottom }) => bottom > edge);
+
+/** The rows of a section that can be seen in a pane, and which is in the middle of it. */
+export interface RowsInSight {
+  /** False while rows that belong on screen are not there yet, only the room for them. */
+  isWhole: boolean;
+  rows: HTMLTableRowElement[];
+  /** The index of the last one that starts above the middle of what the heads leave of the pane. */
+  middle: number;
+}
+
+/** Whether what can be seen of a section is the room for a table that is not there yet. */
+const isRoomInSight = (section: HTMLElement, pane: DOMRect): boolean => {
+  const room = section.querySelector(`[${PLACEHOLDER_ATTRIBUTE}]`)?.getBoundingClientRect();
+  return room !== undefined && room.bottom > pane.top && room.top < pane.bottom;
+};
+
+/**
+ * The rows below the sticky heads of `section`; without a layout, the first ones. Only its borders
+ * are searched for: no row between them is measured.
+ */
+export const rowsInSight = (section: HTMLElement, pane: DOMRect): RowsInSight => {
+  const all = section.getElementsByTagName("tr");
+  if (pane.height <= 0) return { rows: [...all].slice(0, 50), middle: 0, isWhole: true };
+  const headsBottom = pane.top + fileHeadsHeight(section, pane);
+  const half = (headsBottom + pane.bottom) / 2;
+  const under = all[firstRowBelow(all, headsBottom)];
+  const top = headsBottom + (under ? heightOf(hunkHeadOver(under)) : 0);
+  const start = firstRowBelow(all, top + STICKY_TOLERANCE_PX);
+  const end = firstRowThat(all, (rect) => rect.top >= pane.bottom - STICKY_TOLERANCE_PX);
+  const past = firstRowThat(all, (rect) => rect.top > half);
+  const rows: HTMLTableRowElement[] = [];
+  let middle = 0;
+  let isWhole = all.length > 0 || !isRoomInSight(section, pane);
+  for (let index = start; index < end; index++) {
+    const row = all[index]!;
+    if (isHunkHead(row)) continue;
+    if (row.hasAttribute(PLACEHOLDER_ATTRIBUTE)) isWhole = false;
+    if (index < past) middle = rows.length;
+    rows.push(row);
+  }
+  return { rows, middle, isWhole };
 };
 
 /**
@@ -868,24 +978,7 @@ export const captureContextAnchors = (
   const scan = (scope: HTMLElement): void => {
     const rows = scope.getElementsByTagName("tr");
     const headsBottom = containerRect.top + fileHeadsHeight(scope, containerRect);
-    let low = 0;
-    let high = rows.length - 1;
-    let firstVisible = rows.length;
-    while (low <= high) {
-      const mid = (low + high) >> 1;
-      const row = rows[mid]!;
-      // A STUCK hunk header reports a top pinned to the scrollport rather than
-      // its own place in the flow (`position: sticky`, styles/diff-canvas.css), so it
-      // is not monotonic with its neighbours and can send the search the wrong
-      // way. Step off it to the nearest ordinary row instead of probing it.
-      const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
-      if (probe.getBoundingClientRect().bottom > headsBottom) {
-        firstVisible = mid;
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
+    const firstVisible = firstRowBelow(rows, headsBottom);
     const first = rows[firstVisible];
     if (!first) {
       lastCovered(rows, rows.length);

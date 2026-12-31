@@ -160,7 +160,15 @@ import {
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
-import { freshWalk, NOT_ASKED, type WalkAsk, type WalkState } from "./lib/walkState.ts";
+import {
+  freshWalk,
+  NOT_ASKED,
+  type WalkAsk,
+  type WalkBeside,
+  type WalkOffer,
+  type WalkSeen,
+  type WalkState,
+} from "./lib/walkState.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -414,6 +422,12 @@ export interface PrSnapshot {
   walks: Readonly<Record<string, WalkState>>;
   /** What they did about having one written, by scope. Session only: the server has the rest. */
   walkAsks: Readonly<Record<string, WalkAsk>>;
+  /** What each panel on a stop has on screen, noted at rest and only for a picture that says it. */
+  walkSeen: Readonly<Record<string, WalkSeen>>;
+  /** The pictures each panel on a stop offers for the step it is at. */
+  walkOffers: Readonly<Record<string, WalkOffer>>;
+  /** What of a walkthrough is shown over a panel's page; null for nothing. */
+  walkBeside: WalkBeside | null;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -547,6 +561,9 @@ export const freshSnapshot = (): PrSnapshot => {
     openedFolds: {},
     walks: {},
     walkAsks: {},
+    walkSeen: {},
+    walkOffers: {},
+    walkBeside: null,
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -596,6 +613,10 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   openedFolds: state.openedFolds,
   walks: state.walks,
   walkAsks: state.walkAsks,
+  // Of the page as it stood, which is drawn anew.
+  walkSeen: {},
+  walkOffers: {},
+  walkBeside: null,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -931,6 +952,7 @@ export interface UiState extends PrSnapshot {
   imageZoom: ImageZoomMode;
   /** Whether the bottom context keybar is visible; persisted globally, default true. */
   showKeybar: boolean;
+  showWalkPicture: boolean;
   /** How high the bar of a walkthrough is, in px; 0 while there is none. Never persisted. */
   guideBarHeight: number;
   /** Whether contextual workflow hints and the first-run Guide pill are visible; persisted globally, default true. */
@@ -1392,6 +1414,7 @@ export const useUi = create<UiState>(() => ({
   imageDiffMode: initialImageDiffMode(),
   imageZoom: initialImageZoom(),
   showKeybar: saved.showKeybar ?? true,
+  showWalkPicture: saved.showWalkPicture ?? true,
   guideBarHeight: 0,
   showDiscoveryHints: saved.showDiscoveryHints ?? true,
   dismissedHints: saved.dismissedHints ?? [],
@@ -4464,6 +4487,12 @@ export const setShowKeybar = (showKeybar: boolean): void => {
   if (useUi.getState().showKeybar === showKeybar) return;
   useUi.setState({ showKeybar });
   persistGlobal({ showKeybar });
+};
+
+export const setShowWalkPicture = (showWalkPicture: boolean): void => {
+  if (useUi.getState().showWalkPicture === showWalkPicture) return;
+  useUi.setState({ showWalkPicture });
+  persistGlobal({ showWalkPicture });
 };
 
 export const setArtifactPreviewByDefault = (artifactPreviewByDefault: boolean): void => {

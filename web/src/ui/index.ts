@@ -41,6 +41,14 @@ export {
 } from "./Chip/Chip.tsx";
 export { ChipButton, type ChipButtonProps } from "./Chip/ChipButton.tsx";
 export { EmptyState, type EmptyStateProps } from "./EmptyState/EmptyState.tsx";
+export {
+  PictureButton,
+  PictureText,
+  type PictureButtonProps,
+  type PictureMarkLook,
+  type PictureTextProps,
+} from "./PictureMark/PictureMark.tsx";
+export { Words } from "./PictureMark/Words.tsx";
 export { Notice, type NoticeProps } from "./Notice/Notice.tsx";
 export { Kbd, type KbdProps, type KbdVariant } from "./Kbd/Kbd.tsx";
 export { ListRow, type ListRowProps } from "./ListRow/ListRow.tsx";

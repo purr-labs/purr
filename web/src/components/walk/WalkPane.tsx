@@ -5,15 +5,17 @@ import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } f
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
+import { hasRenderedView } from "../../lib/diff.ts";
 import { compilePathFilter } from "../../lib/files.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
-import { SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
+import { registerPaneEnd } from "../../lib/paneHolds.ts";
+import { heightWithRows, SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
 import { PlaceKeeperContext, usePlaceBlock } from "../../lib/placeKeeper.ts";
 import { isStillOpenIn, openEntries } from "../../lib/stillOpen.ts";
 import { usePaneReveal } from "../../lib/usePaneReveal.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import { foldsKey, isOfRevs, partIn, stopFile } from "../../lib/walkPart.ts";
+import { foldsKey, isOfRevs, isShared, partIn, stopFile } from "../../lib/walkPart.ts";
 import { useConsumerSession, useDiff } from "../../queries.ts";
 import { nameIn } from "../../lib/walkPath.ts";
 import type { DocumentStop } from "../../shownStop.ts";
@@ -26,7 +28,7 @@ import {
   saidOfFile,
   setGroupOpened,
   showAllFiles,
-  showLines,
+  showNamed,
   tickFile,
   useDeed,
   useWalkSpot,
@@ -34,9 +36,11 @@ import {
   whyOff,
   type WalkView,
 } from "../../walk.ts";
+import { openWithTest } from "../../walkPictures.ts";
 import { SinceEntries } from "../ChangedSinceNotice.tsx";
-import { FileDiffBody } from "../DiffPane.tsx";
+import { DiffScrollerContext, FileDiffBody } from "../DiffPane.tsx";
 import { WalkStopContext } from "../WalkStop.tsx";
+import { ScrolledWords } from "./ScrolledWords.tsx";
 import { usePathFollower } from "./usePathFollower.ts";
 import { WalkEnd } from "./WalkEnd.tsx";
 
@@ -171,10 +175,47 @@ export const StopHead = ({
   );
 };
 
+/** Until the page is measured. */
 const tailClass = css({ height: "[70vh]" });
 
-/** Room under the last file, for it to reach the top of the page like any other. */
-export const StopTail = (): ReactNode => <div className={tailClass} aria-hidden="true" />;
+/**
+ * Room under the last file, for it to reach the top of the page like any other. There is more while
+ * lines stay where they are on screen, with less room for the page, that would else move down: as
+ * much as that takes, with a row of the last file on the page. Without that its end would be blank.
+ */
+export const StopTail = ({ panelId }: { panelId: string | undefined }): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  const scroller = useContext(DiffScrollerContext);
+  // Not in a layout effect: the page around this has no ref yet in the commit that brings both.
+  useEffect(() => {
+    const [tail, page] = [ref.current, scroller?.current];
+    const files = tail?.previousElementSibling;
+    if (!tail || !page || !files) return undefined;
+    /** Room for the page as it is, once it is scrolled by `by`. */
+    const makeRoom = (by: number): void => {
+      const pane = page.getBoundingClientRect();
+      if (pane.height <= 0) return;
+      const last = files.lastElementChild instanceof HTMLElement ? files.lastElementChild : null;
+      const end = tail.getBoundingClientRect().top;
+      const used = end - (last ?? files).getBoundingClientRect().top;
+      const least = Math.max(0, page.clientHeight - used);
+      const toStay = pane.top + page.clientHeight - (end - by);
+      const isLeft = end - by >= pane.top + Math.min(used, heightWithRows(last, pane, 1));
+      tail.style.height = `${String(isLeft ? Math.max(least, toStay) : least)}px`;
+    };
+    const measure = (): void => makeRoom(0);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    observer.observe(files);
+    const unregister = registerPaneEnd(panelId ?? "main", makeRoom);
+    return () => {
+      observer.disconnect();
+      unregister();
+    };
+  });
+  return <div ref={ref} className={tailClass} aria-hidden="true" />;
+};
 
 /** The page of a stop, or the end of the walkthrough in its place. */
 export const StopPage = ({
@@ -257,7 +298,8 @@ export const NoFilesOnPage = ({
 const topClass = css({
   position: "sticky",
   top: "0",
-  zIndex: "sectionHead",
+  // Over the head of the hunk that sticks there, too. The section keeps it to itself.
+  zIndex: "raised",
   background: "bg.raised",
 });
 
@@ -266,9 +308,6 @@ const wordsClass = css({
   paddingBlockStart: "2",
   paddingBlockEnd: "3.5",
   paddingInline: "8",
-  borderBottomWidth: "1px",
-  borderBottomStyle: "solid",
-  borderBottomColor: "hairline",
   fontSize: "title",
   lineHeight: "[1.4]",
   overflowWrap: "anywhere",
@@ -318,67 +357,69 @@ const isAt = (
 };
 
 /** Beside a file's name, which goes first where the page is narrow. */
-const wideClass = css({ "@media (max-width: 1200px)": { display: "none" } });
-const narrowClass = css({ "@media (min-width: 1200.02px)": { display: "none" } });
+const wideClass = css({ "@container stop-files (max-width: 940px)": { display: "none" } });
+const narrowClass = css({ "@container stop-files (min-width: 940.02px)": { display: "none" } });
 
-/** The way to the main lines, where the file does not begin with them. */
-export const MainLines = ({ path }: { path: string }): ReactNode => {
-  const at = useContext(WalkStopContext);
-  const look = at === null ? undefined : stopFile(at, path)?.look;
-  return at === null || look === undefined ? null : <MainLinesOf at={at} path={path} look={look} />;
-};
-
-const MainLinesOf = ({
-  at,
-  path,
-  look,
-}: {
-  at: DocumentStop;
-  path: string;
-  look: WalkPlace;
-}): ReactNode => {
-  const { data } = useDiff(path);
+/**
+ * The main lines of a file whose rows are on the page, where these do not begin with them; null
+ * where there is no way to show.
+ */
+export const useMainLines = (
+  at: DocumentStop,
+  path: string,
+  hasRows: boolean,
+): WalkPlace | null => {
+  const look = hasRows ? stopFile(at, path)?.look : undefined;
+  const { data } = useDiff(look === undefined ? null : path);
   const context = useUi(effectiveContext);
   const opened = useUi((state) => state.openedFolds[foldsKey(at, path)]);
-  const isShown = useMemo(() => {
+  return useMemo(() => {
     const file = data?.files.find((one) => (one.displayPath ?? one.path) === path);
-    if (data === undefined || file === undefined || !isOfRevs(at, data.revs)) return false;
-    return !isFirst(partIn(at, path, file.hunks, { opened: opened ?? [], context }), look);
+    if (look === undefined || data === undefined || file === undefined) return null;
+    if (!isOfRevs(at, data.revs)) return null;
+    const hunks = partIn(at, path, file.hunks, { opened: opened ?? [], context });
+    return isFirst(hunks, look) ? null : look;
   }, [data, at, path, look, opened, context]);
-  if (!isShown) return null;
-  return (
-    <button
-      type="button"
-      className={linkRecipe({ kind: "lines" })}
-      aria-label={`Go to the main lines, ${String(look.from)}`}
-      onClick={() => showLines(at.stop.id, look)}
-    >
-      <span className={wideClass}>Go to the main lines, {look.from}</span>
-      <span className={narrowClass}>Line {look.from}</span>
-    </button>
-  );
 };
+
+/** The way to the main lines of a file. */
+export const MainLines = ({ at, look }: { at: DocumentStop; look: WalkPlace }): ReactNode => (
+  <button
+    type="button"
+    className={linkRecipe({ kind: "lines" })}
+    aria-label={`Go to the main lines, ${String(look.from)}`}
+    title={`Go to the main lines, ${String(look.from)}`}
+    onClick={() => showNamed(at.walk, at.stop.id, look)}
+  >
+    <span className={wideClass}>Go to the main lines, {look.from}</span>
+    <span className={narrowClass}>Line {look.from}</span>
+  </button>
+);
 
 /** What was said rests on lines that a push changed since. */
 const OLD_NOTE = " (from before the push)";
 
 /**
- * The head of a file with what is said of it under it, which stays in sight with it. All of it is
- * the model's words: plain text.
+ * The head of a file with what is said of it under it, which stays in sight with it where nothing
+ * else sticks there, and scrolls where the page is too low for it. All of it is the model's words:
+ * plain text.
  */
 export const FileTop = ({
   part,
+  panelId,
   children,
 }: {
   part: WalkFile | null;
+  panelId: string | undefined;
   children: ReactNode;
 }): ReactNode => {
   const at = useContext(WalkStopContext);
-  const { sentence, check } = part ?? {};
-  if (at === null || (sentence === undefined && check === undefined)) return children;
-  return (
-    <div className={topClass} {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
-      {children}
+  const { path = "", sentence, check, test } = part ?? {};
+  if (at === null || (sentence === undefined && check === undefined && test === undefined)) {
+    return children;
+  }
+  const words = (
+    <ScrolledWords of="file" label="About this file">
       <div className={wordsClass} data-walk-words="">
         {sentence !== undefined && (
           <p>
@@ -390,13 +431,38 @@ export const FileTop = ({
           <button
             type="button"
             className={linkRecipe({ kind: "check" })}
-            onClick={() => showLines(at.stop.id, check.at)}
+            onClick={() => showNamed(at.walk, at.stop.id, check.at)}
           >
             <b>Check:</b> {check.ask}
             {check.isOld && <Text tone="muted">{OLD_NOTE}</Text>}
           </button>
         )}
+        {test !== undefined && (
+          <button
+            type="button"
+            className={linkRecipe({ kind: "lines" })}
+            onClick={() => openWithTest(at, path, panelId ?? "main")}
+          >
+            See it with its test
+          </button>
+        )}
       </div>
+    </ScrolledWords>
+  );
+  // The choice of Rendered or Raw sticks under the name, so what is said scrolls away over it. One
+  // that is in other stops too is shown by its lines alone, with no such choice.
+  if (hasRenderedView(path) && !isShared(at, path)) {
+    return (
+      <>
+        {children}
+        {words}
+      </>
+    );
+  }
+  return (
+    <div className={topClass} {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
+      {children}
+      {words}
     </div>
   );
 };

@@ -178,5 +178,6 @@ export const noConversations = (): ChangeConversations => {
     }),
     saved,
     createAboutOf(createArtifactService({ scope: createDisposerScope() })),
+    { peek: async () => null },
   );
 };

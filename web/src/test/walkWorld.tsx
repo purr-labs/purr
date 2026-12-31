@@ -19,6 +19,7 @@ import { incarnationOf } from "../api.ts";
 import { DiffPane } from "../components/DiffPane.tsx";
 import { Sidebar } from "../components/Sidebar.tsx";
 import { GuideBar } from "../components/walk/GuideBar.tsx";
+import { BesideArea } from "../components/walk/WalkBeside.tsx";
 import { WalkHeader } from "../components/walk/WalkHeader.tsx";
 import { activePanelStop } from "../lib/panels.ts";
 import { resetNav } from "../navTransaction.ts";
@@ -119,6 +120,8 @@ export const walkWorld = (
     review?: ReviewPayload;
     /** The walkthrough of one commit, whose oid is its right side: of files without lines. */
     ofCommit?: Walkthrough;
+    /** Every line of a file at a version, asked in a snapshot; null where that cannot be read. */
+    linesAt?: (path: string, rev: string, snapshot: string | null) => string[] | null;
   } = {},
 ): WalkWorld => {
   openedByPurr();
@@ -175,6 +178,7 @@ export const walkWorld = (
       : {
           commits: [
             makeCommit({
+              baseline: over.session?.commits?.[0]?.baseline ?? "exact",
               oid: ofCommit.revs.right,
               left: ofCommit.revs.left,
               files: commitFiles(),
@@ -358,6 +362,17 @@ export const walkWorld = (
       }
       if (/\/marks\?/.test(input)) return Promise.resolve(Response.json(marksOf("shown")));
       if (/\/session(\?|$)/.test(input)) return Promise.resolve(Response.json(session()));
+      if (over.linesAt && /\/lines\?/.test(input)) {
+        const asked = new URL(input, "http://purr.test").searchParams;
+        const [path, rev] = [asked.get("path")!, asked.get("rev")!];
+        const [from, to] = [Number(asked.get("from")), Number(asked.get("to"))];
+        const lines = over.linesAt(path, rev, asked.get("snapshot"))?.slice(from - 1, to);
+        return Promise.resolve(
+          lines === undefined
+            ? Response.json({ error: "gone" }, { status: 410 })
+            : Response.json({ path, rev, from, to: from + lines.length - 1, lines }),
+        );
+      }
       // Nothing else is needed: a read that stays open.
       return new Promise<Response>(() => {});
     }),
@@ -413,7 +428,9 @@ export const showWalkPage = (
     <QueryClientProvider client={queryClient}>
       <Sidebar />
       <WalkHeader panelId="main" />
-      <DiffPane panelId="main" />
+      <BesideArea panelId="main">
+        <DiffPane panelId="main" />
+      </BesideArea>
       <GuideBar />
     </QueryClientProvider>,
   );

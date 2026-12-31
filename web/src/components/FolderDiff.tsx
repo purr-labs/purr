@@ -28,7 +28,7 @@ import {
 } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { DiffResponse, FileView, WalkFile } from "@purr/api-types";
+import type { DiffResponse, FileView, WalkFile, WalkPlace } from "@purr/api-types";
 
 import { css, cva } from "styled-system/css";
 import { Button, EmptyState, IconButton } from "@/ui";
@@ -124,12 +124,15 @@ import {
   AlsoOpen,
   FileTop,
   MainLines,
+  useMainLines,
   NoFilesOnPage,
   StillOpen,
   StopHead,
   StopPage,
   StopTail,
 } from "./walk/WalkPane.tsx";
+import { InPicture, useIsPictured, useIsSpokenOf } from "./walk/StopPicture.tsx";
+import { useLinesSeen } from "./walk/useLinesSeen.ts";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -204,27 +207,87 @@ const COLLAPSE_ICON = <ChevronDown size={14} className={inlineIconClass} aria-hi
 const RENAME_ARROW = <ArrowRight size={12} className={inlineIconClass} aria-hidden="true" />;
 const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
 
-/** The folders give way to the name of the file, that the bar of the walkthrough names it by. */
+/**
+ * What comes before the name of the file gives way to it, that the bar of the walkthrough names it
+ * by. It asks for no width, so that nothing beside the name is cut for a folder.
+ */
 const stopPathClass = css({
   display: "flex",
-  "& > :first-child": { minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" },
-  "& > :last-child": { flex: "none" },
+  "& > :first-child": {
+    flex: "[1 1 0]",
+    width: "[0]",
+    maxWidth: "[max-content]",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  "& > :last-child": { minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" },
 });
 
 const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
   ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
-// Where the page is narrow, the tick that says more has a line of its own under the name of the
-// file. What sticks below the head goes by the same height.
-const twoLinesClass = css({
-  "@media (max-width: 1200px)": { "--file-section-head-h": "[62px]" },
+// Where the pane is narrow, however wide the window is, what a stop says beside the name of a file
+// has a line of its own under it, and so has the tick that says more. What sticks below the head
+// goes by the same height, and `leastOfCode` (lib/panels.ts) by the greatest of these.
+const filesClass = css({ containerType: "inline-size", containerName: "[stop-files]" });
+const linesRecipe = cva({
+  base: {
+    "--file-section-toolbar-top":
+      "calc(var(--file-section-head-h) + var(--rendered-raw-toolbar-h))",
+  },
+  variants: {
+    lines: {
+      1: {},
+      2: { "@container stop-files (max-width: 940px)": { "--file-section-head-h": "[62px]" } },
+      3: { "@container stop-files (max-width: 940px)": { "--file-section-head-h": "[87px]" } },
+    },
+  },
 });
-const twoLineHeadClass = css({
-  "@media (max-width: 1200px)": {
-    flexWrap: "wrap",
-    alignContent: "space-between",
-    // After all of the others, in a row by itself.
-    "& > label": { flexBasis: "full", paddingInlineStart: "8" },
+const headRecipe = cva({
+  base: {
+    "& > [data-said]": { display: "contents" },
+  },
+  variants: {
+    // What the picture says is cut first, then the name of the file. The way to its main lines is
+    // whole wherever it is there.
+    isInStop: {
+      true: {
+        "& > [data-section-path-title]": { flex: "[1 1 auto]" },
+        "& > [data-said] > button": { flex: "none" },
+      },
+      false: {},
+    },
+    isWithSaid: {
+      true: {
+        "@container stop-files (max-width: 940px)": {
+          "& > [data-section-path-title]": { flex: "1" },
+          flexWrap: "wrap",
+          alignContent: "space-between",
+          "& > [data-said]": {
+            order: "1",
+            flexBasis: "full",
+            minWidth: "[0]",
+            display: "flex",
+            gap: "4",
+            paddingInlineStart: "8",
+          },
+          "& > [data-said] > [data-in-picture]": { flex: "1", maxWidth: "[none]" },
+        },
+      },
+      false: {},
+    },
+    isWithOpen: {
+      true: {
+        "@container stop-files (max-width: 940px)": {
+          flexWrap: "wrap",
+          alignContent: "space-between",
+          "& > [data-section-path-title]": { flex: "1" },
+          // After all of the others, in a row by itself.
+          "& > label": { order: "2", flexBasis: "full", paddingInlineStart: "8" },
+        },
+      },
+      false: {},
+    },
   },
 });
 
@@ -307,25 +370,38 @@ const SectionSinceMarker = ({
 const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
-  hasRows,
   isWithOpen,
+  isWithSaid,
+  mainLines,
   onToggle,
   panelId,
 }: {
   file: FileView;
   collapsed: boolean;
-  /** Its diff is on the page, not a placeholder or a bar that loads it. */
-  hasRows: boolean;
   /** Its tick closes what is still open in it as well. */
   isWithOpen: boolean;
+  /** The picture over the page says something of it, or there is a way to its main lines. */
+  isWithSaid: boolean;
+  mainLines: WalkPlace | null;
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
   const at = useContext(WalkStopContext);
   const part = at === null ? null : stopFile(at, file.path);
+  const isRenamed =
+    file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path;
+  const before = isRenamed && (
+    <>
+      <span className="file-section-old-path">{file.oldPath}</span>
+      <span className="file-section-rename-arrow" aria-hidden="true">
+        {" "}
+        {RENAME_ARROW}{" "}
+      </span>
+    </>
+  );
   return (
     <header
-      className={`file-section-head${isWithOpen ? ` ${twoLineHeadClass}` : ""}`}
+      className={`file-section-head ${headRecipe({ isInStop: at !== null, isWithOpen, isWithSaid })}`}
       {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}
     >
       <button
@@ -344,7 +420,7 @@ const SectionHeader = memo(function SectionHeader({
         content={
           file.survivesToHead === false
             ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
-            : file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path
+            : isRenamed
               ? `${file.oldPath} → ${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
               : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
         }
@@ -363,20 +439,17 @@ const SectionHeader = memo(function SectionHeader({
             if (isMiddleClick(event)) openInSplit(file.path);
           }}
         >
-          {file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path ? (
-            <span>
-              <span className="file-section-old-path">{file.oldPath}</span>
-              <span className="file-section-rename-arrow" aria-hidden="true">
-                {" "}
-                {RENAME_ARROW}{" "}
-              </span>
-              <span className="file-section-new-path">{file.path}</span>
-            </span>
-          ) : at === null ? (
-            file.path
+          {at === null ? (
+            <>
+              {before}
+              {isRenamed ? <span className="file-section-new-path">{file.path}</span> : file.path}
+            </>
           ) : (
             <span className={stopPathClass}>
-              <span>{file.path.slice(0, -baseName(file.path).length)}</span>
+              <span>
+                {before}
+                {file.path.slice(0, -baseName(file.path).length)}
+              </span>
               <span>{baseName(file.path)}</span>
             </span>
           )}
@@ -390,7 +463,12 @@ const SectionHeader = memo(function SectionHeader({
           )}
         </span>
       </Tooltip>
-      {part?.look !== undefined && hasRows && <MainLines path={file.path} />}
+      {at !== null && (
+        <span data-said="">
+          <InPicture at={at} path={file.path} panelId={panelId ?? "main"} />
+          {mainLines !== null && <MainLines at={at} look={mainLines} />}
+        </span>
+      )}
       <ChurnWidget
         additions={part === null ? file.additions : linesIn(part.lines.after)}
         deletions={part === null ? file.deletions : linesIn(part.lines.before)}
@@ -569,7 +647,7 @@ const FolderDiffInner = ({
   usePlaceBlock(wrap, { kind: "block" });
   const keeper = useContext(PlaceKeeperContext);
   const anyFiles = files.length > 0;
-  const sections = useRef(new Map<string, Element>());
+  const sections = useRef(new Map<string, HTMLElement>());
   const observer = useRef<IntersectionObserver | null>(null);
   // The pane's height registry (`lib/blockHeights.ts`), shared with the
   // recycler: a section's real body height, once actually rendered, is
@@ -932,7 +1010,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
   estimates: ReadonlyMap<string, number>;
   countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
   wrap: React.RefObject<HTMLDivElement | null>;
-  sections: React.RefObject<Map<string, Element>>;
+  sections: React.RefObject<Map<string, HTMLElement>>;
   observer: React.RefObject<IntersectionObserver | null>;
   keeper: ContextType<typeof PlaceKeeperContext>;
   blockHeights: ContextType<typeof BlockHeightsContext>;
@@ -1124,19 +1202,31 @@ const FolderDiffSections = memo(function FolderDiffSections({
     },
     [panelId],
   );
+  const shown = [document, ...files.map((file) => file.path)].join("\0");
   usePathFollower({
     panelId: panelId ?? "main",
     enabled: stop !== undefined,
-    shown: [document, ...files.map((file) => file.path)].join("\0"),
+    shown,
     sections,
     activate,
   });
+  const isPictured = useIsPictured(at);
+  useLinesSeen({
+    panelId: panelId ?? "main",
+    enabled: isPictured,
+    // The same rows have other numbers in other versions.
+    shown: [shown, at?.walk.revs.left, at?.walk.revs.right].join("\0"),
+    sections,
+  });
 
   return (
-    <div className="folder-diff" ref={wrap}>
-      <PlaceBlock>
-        <MoveStatusBanner />
-      </PlaceBlock>
+    <div className={at === null ? "folder-diff" : `folder-diff ${filesClass}`} ref={wrap}>
+      {/* Over a stop its header says it: here it would take a row of the code. */}
+      {at === null && (
+        <PlaceBlock>
+          <MoveStatusBanner />
+        </PlaceBlock>
+      )}
       {files.map((file) => {
         const gated = isGated(file, loadedLargeDiffs);
         // A real measurement for THESE display prefs first; failing that, the
@@ -1254,7 +1344,7 @@ const StopDocument = ({
         ) : (
           <FolderDocument {...props} />
         )}
-        <StopTail />
+        <StopTail panelId={props.panelId} />
       </StopPage>
     </WalkStopContext.Provider>
   );
@@ -1262,35 +1352,7 @@ const StopDocument = ({
 
 const BLOCK_OPTIONS = { kind: "block" } as const;
 
-/**
- * One file's `<section>` in a folder document — header, plus either the real
- * diff body or a fixed-height placeholder.
- *
- * Memoized on primitives, which is the point. `setNear` fires on every scroll
- * batch, and this used to be an inline `files.map` body with per-file closures
- * and a freshly-built `loading` element, so one scroll re-rendered and
- * reconciled EVERY mounted section in the document. Now a scroll re-renders
- * only the sections whose own membership actually flipped.
- *
- * `placeholderHeight` is passed as a number rather than a ready-made node for
- * the same reason: a JSX element prop is a new object every render.
- */
-const FileSection = memo(function FileSection({
-  file,
-  collapsed,
-  isWithOpen,
-  mounted,
-  isActive,
-  placeholderHeight,
-  id,
-  layout,
-  gated,
-  summaryCounts,
-  register,
-  onToggle,
-  onActivate,
-  panelId,
-}: {
+interface FileSectionProps {
   file: FileView;
   collapsed: boolean;
   /** In a stop: only a check marks it, which closes what is still open in it as well. */
@@ -1311,7 +1373,58 @@ const FileSection = memo(function FileSection({
   onToggle: (path: string) => void;
   onActivate: (path: string) => void;
   panelId?: string;
-}): ReactNode {
+}
+
+/**
+ * One file's `<section>` in a folder document — header, plus either the real
+ * diff body or a fixed-height placeholder.
+ *
+ * Memoized on primitives, which is the point. `setNear` fires on every scroll
+ * batch, and this used to be an inline `files.map` body with per-file closures
+ * and a freshly-built `loading` element, so one scroll re-rendered and
+ * reconciled EVERY mounted section in the document. Now a scroll re-renders
+ * only the sections whose own membership actually flipped.
+ *
+ * `placeholderHeight` is passed as a number rather than a ready-made node for
+ * the same reason: a JSX element prop is a new object every render.
+ */
+const FileSection = memo(function FileSection(props: FileSectionProps): ReactNode {
+  const at = useContext(WalkStopContext);
+  return at === null ? (
+    <Section {...props} at={null} mainLines={null} />
+  ) : (
+    <StopSection {...props} at={at} />
+  );
+});
+
+const StopSection = (props: FileSectionProps & { at: DocumentStop }): ReactNode => {
+  const { at, file, mounted, gated, collapsed } = props;
+  const mainLines = useMainLines(at, file.path, mounted && !gated && !collapsed);
+  return <Section {...props} mainLines={mainLines} />;
+};
+
+const Section = ({
+  at,
+  mainLines,
+  file,
+  collapsed,
+  isWithOpen,
+  mounted,
+  isActive,
+  placeholderHeight,
+  id,
+  layout,
+  gated,
+  summaryCounts,
+  register,
+  onToggle,
+  onActivate,
+  panelId,
+}: FileSectionProps & {
+  /** The stop that is shown; null in a folder. */
+  at: DocumentStop | null;
+  mainLines: WalkPlace | null;
+}): ReactNode => {
   const path = file.path;
   const onMouseDownCapture = (event: ReactMouseEvent<HTMLElement>): void => {
     // A split click (ctrl/⌘/middle) on the path TITLE opens a NEW
@@ -1353,23 +1466,26 @@ const FileSection = memo(function FileSection({
     },
     [register],
   );
-  const at = useContext(WalkStopContext);
+  const isSpokenOf = useIsSpokenOf(at, panelId ?? "main");
+  const isWithSaid = isSpokenOf || mainLines !== null;
+  const lines = isWithOpen && isWithSaid ? 3 : isWithOpen || isWithSaid ? 2 : 1;
   const look = useLook(at, path);
   const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
   const style = useMemo(() => ({ height }), [height]);
   return (
     <section
-      className={`file-section ${isActive ? "active" : ""}${isWithOpen ? ` ${twoLinesClass}` : ""}`}
+      className={`file-section ${isActive ? "active" : ""} ${linesRecipe({ lines })}`}
       data-section-path={path}
       ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
     >
-      <FileTop part={at === null ? null : stopFile(at, path)}>
+      <FileTop part={at === null ? null : stopFile(at, path)} panelId={panelId}>
         <SectionHeader
           file={file}
           collapsed={collapsed}
-          hasRows={mounted && !gated && !collapsed}
           isWithOpen={isWithOpen}
+          isWithSaid={isWithSaid}
+          mainLines={mainLines}
           onToggle={onToggle}
           panelId={panelId}
         />
@@ -1398,4 +1514,4 @@ const FileSection = memo(function FileSection({
       )}
     </section>
   );
-});
+};

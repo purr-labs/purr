@@ -45,8 +45,12 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "a test page's own pane, standing in for the place keeper",
   },
   "components/WalkStop.browserEntry.tsx": {
-    writes: 6,
+    writes: 10,
     scrolls: "a test page's own pane and list, as a reader does",
+  },
+  "lib/pictureScroll.ts": {
+    writes: 2,
+    scrolls: "the room of a walkthrough's picture, to show the mark the reader is at",
   },
   "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
@@ -95,8 +99,9 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",
   },
   "lib/showInList.ts": {
-    writes: 3,
-    scrolls: "a list of its caller (search results, a walkthrough), to keep its row visible",
+    writes: 2,
+    scrolls:
+      "a list of its caller (search results, a walkthrough, lines over its page), to keep its row visible",
   },
   "components/SearchPreviewPane.tsx": {
     writes: 1,

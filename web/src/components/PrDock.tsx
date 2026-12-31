@@ -44,6 +44,7 @@ import { recordRender } from "../perfInstrumentation.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
+import { BesideArea } from "./walk/WalkBeside.tsx";
 import { WalkHeader } from "./walk/WalkHeader.tsx";
 
 const dockClass = css({
@@ -186,7 +187,9 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
       }}
     >
       <WalkHeader panelId={panelId} />
-      <DiffPane panelId={panelId} />
+      <BesideArea panelId={panelId}>
+        <DiffPane panelId={panelId} />
+      </BesideArea>
       {findOpen && <FindBar panelId={panelId} />}
     </div>
   );

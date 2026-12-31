@@ -28,6 +28,7 @@ import {
   type Said,
   type WalkView,
 } from "../../walk.ts";
+import { besideIn, closeBeside, useBeside } from "../../walkPictures.ts";
 
 const barRecipe = cva({
   base: {
@@ -76,6 +77,14 @@ const nextClass = css({
   textOverflow: "ellipsis",
   color: "text.muted",
   "@container (max-width: 700px)": { display: "none" },
+});
+
+const besideClass = css({
+  flex: "[0 1 auto]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  fontWeight: "medium",
 });
 
 const markClass = css({
@@ -264,6 +273,19 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   );
 };
 
+/** While something is over the page: nothing can be marked, and the page is as it was left. */
+const BesideBar = ({ title }: { title: string }): ReactNode => (
+  <Bar isOffPath>
+    <span className={besideClass} title={title}>
+      {title}
+    </span>
+    <Spacer />
+    <Button onClick={closeBeside}>
+      Back to your place <Kbd variant="subtle">{shortcutText("pr.backToPlace")}</Kbd>
+    </Button>
+  </Bar>
+);
+
 /** The bar of the walkthrough on screen, or the way back to one the reader left for another view. */
 export const GuideBar = (): ReactNode => {
   const walk = useWalkView();
@@ -271,7 +293,10 @@ export const GuideBar = (): ReactNode => {
   const keptScope = useKeptScope();
   const scope = useUi((state) => state.scope);
   const isInCommit = useUi((state) => state.activeCommit !== null);
+  const beside = useBeside();
   if (isInCommit) return null;
+  const now = beside === null || walk === null ? null : besideIn(walk.view.walk, beside);
+  if (now !== null) return <BesideBar title={now.title} />;
   if (keptScope !== null && keptScope !== scope && !isWalking) {
     return (
       <Bar isOffPath>

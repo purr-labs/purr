@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { holdPanes, registerPaneHold } from "./paneHolds.ts";
+import { holdPanes, registerPaneEnd, registerPaneHold, shiftPane } from "./paneHolds.ts";
 import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
 
 const fakeReader = () => {
   const extend = vi.fn();
-  return { extend, begin: vi.fn((_windowMs: number) => ({ extend })) };
+  return { extend, begin: vi.fn((_windowMs: number) => ({ extend })), shift: vi.fn() };
 };
 
 describe("holdPanes", () => {
@@ -43,5 +43,34 @@ describe("holdPanes", () => {
     expect(before.begin).not.toHaveBeenCalled();
     expect(after.begin).toHaveBeenCalledTimes(1);
     dropAfter();
+  });
+});
+
+describe("shiftPane", () => {
+  it("asks only the pane that something above it moved", () => {
+    const [left, right] = [fakeReader(), fakeReader()];
+    const drops = [registerPaneHold("left", left), registerPaneHold("right", right)];
+    shiftPane("right", 40);
+    shiftPane("gone", 40);
+    expect(left.shift).not.toHaveBeenCalled();
+    expect(right.shift.mock.calls).toEqual([[40, undefined]]);
+    for (const drop of drops) drop();
+  });
+
+  it("gives a pane what makes room at its end, until that is withdrawn", () => {
+    const reader = fakeReader();
+    const [before, after] = [vi.fn(), vi.fn()];
+    const drops = [registerPaneHold("main", reader), registerPaneEnd("other", vi.fn())];
+    const dropBefore = registerPaneEnd("main", before);
+    const dropAfter = registerPaneEnd("main", after);
+    dropBefore();
+    shiftPane("main", 40);
+    dropAfter();
+    shiftPane("main", 40);
+    expect(reader.shift.mock.calls).toEqual([
+      [40, after],
+      [40, undefined],
+    ]);
+    for (const drop of drops) drop();
   });
 });

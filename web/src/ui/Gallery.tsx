@@ -25,6 +25,8 @@ import {
   IconButton,
   Kbd,
   ListRow,
+  PictureButton,
+  PictureText,
   Pill,
   Segmented,
   Stack,
@@ -33,6 +35,7 @@ import {
   TextInput,
   Toggle,
   type ButtonVariant,
+  type PictureMarkLook,
 } from "./index.ts";
 
 const BUTTON_VARIANTS: ReadonlyArray<ButtonVariant> = [
@@ -42,6 +45,14 @@ const BUTTON_VARIANTS: ReadonlyArray<ButtonVariant> = [
   "ghost",
   "quiet",
   "danger",
+];
+
+const PICTURE_LOOKS: ReadonlyArray<PictureMarkLook> = [
+  { shape: "box", text: "takes the lock", notes: ["4 bytes"] },
+  { shape: "centered", text: "Checks the length", tone: "bad", when: "before" },
+  { shape: "centered", text: "Refuses it", tone: "good", when: "now", isOutside: true },
+  { shape: "cell", text: "queue kept" },
+  { shape: "chip", text: "asks" },
 ];
 
 const pageClass = css({
@@ -386,6 +397,29 @@ export function UiGallery(): ReactNode {
 
               <EmptyState compact>No matching pull requests</EmptyState>
             </Grid>
+          </Box>
+        </Surface>
+
+        <Surface kind="popover" tone="card">
+          <Box css={{ padding: "4" }}>
+            <Stack gap="3">
+              <Text size="caption" weight="semibold" tone="muted">
+                Picture marks: flat, then by state
+              </Text>
+              {PICTURE_LOOKS.map((look) => (
+                <Grid key={look.shape + look.text} columns={5} gap="4">
+                  <PictureText {...look} />
+                  {(["none", "here", "inFile", "done"] as const).map((state) => (
+                    <PictureButton
+                      key={state}
+                      {...look}
+                      state={state}
+                      aria-label={`${look.text}, ${state}`}
+                    />
+                  ))}
+                </Grid>
+              ))}
+            </Stack>
           </Box>
         </Surface>
       </Stack>

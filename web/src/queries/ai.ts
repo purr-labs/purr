@@ -358,10 +358,11 @@ export const useAiConversation = (owner: AiOwner, id: string): UseQueryResult<Ai
   useQuery(aiConversationQuery(owner, id));
 
 /** Reads the walkthroughs of `ref` again. A first read under way would go on, with what was before. */
-const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
+export const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
   const walkthroughs: QueryFilters = {
     predicate: ({ queryKey }) => isAiWalkthroughKeyOf(ref, queryKey),
   };
+  if (client.getQueryCache().findAll(walkthroughs).length === 0) return;
   await client.cancelQueries(walkthroughs);
   await client.invalidateQueries(walkthroughs);
 };

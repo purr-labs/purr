@@ -240,6 +240,10 @@ One universal pick-one control across the entire application—never mismatched 
 - **Style (`<TextInput>` / `<MarkdownEditor>`):** `--bg` field surface inside `--r-control` (`6px`) `1px solid var(--border-muted)` stroke; focus-visible adds a `3px` outer ring of `color-mix(in srgb, var(--accent) 40%, transparent)`.
 - **Composer Discipline:** `Write | Preview` (`<Segmented size="mini">`) sits left and ghost formatting icons sit right on one wrapping header row. Always-mounted secondary composers (`ConversationReply`) keep their submit button quiet while `:placeholder-shown` / `data-empty="true"` holds, promoting to `--primary` as soon as a draft is typed.
 
+### Picture Marks
+
+- **Parts of a picture (`<PictureButton>` / `<PictureText>` from `@/ui`):** What opens code is a button with a border, what does not is flat. A state (`here`, `inFile`, `done`) never changes the size: what it adds is drawn over the upper edge, or the lower one (`flagAt`) where that would hide the tip of an arrow. Good and bad are a sign and a tint, what is outside the repository has a dashed border. Where a part stands and how large it is belongs to the drawing around it.
+
 ### Navigation
 
 - **Source List (`[data-sb-row]` in `FilePane` / `CommitRail`):** `26px` single-line / `40px` two-line rows on `--bg-sunken`, `--r-sm` (`5px`) radius, zero transition latency (`transition: "[none]"`). Selected rows take `--selection-quiet` when unfocused and solid `--accent` (`--accent-fg`) when `[data-sidebar]:focus-within` holds keyboard focus.

@@ -1,7 +1,7 @@
 // The picture of a part, as the model gives it: rows, spans, boxes and cells with short words and
 // the lines behind them. Purr draws it. What is checked here is that it can be drawn, that what
 // opens code opens lines of its own, and that the reader finds their place in it.
-import type { WalkDrawing, WalkPlace } from "@purr/api-types";
+import type { WalkDrawing, WalkPlace, WalkSpan } from "@purr/api-types";
 import { z } from "zod";
 import { mergeIntervals } from "../marks.ts";
 
@@ -15,12 +15,47 @@ export const placeIn: z.ZodType<WalkPlace> = z
   })
   .refine(({ from, to }) => to >= from, "The last line is before the first.");
 
-const label = (most: number) => z.string().trim().min(1).max(most);
-const lane = label(18);
+/**
+ * The most a picture has of each thing: of what the model may give, and of what was saved. What
+ * compares its parts with each other, here and where it is drawn, counts on them.
+ */
+export const MOST = {
+  lanes: 5,
+  spans: 18,
+  /** Where time ends. */
+  time: 8,
+  columns: 4,
+  rows: 10,
+  boxes: 14,
+  /** The last column a box can be in. */
+  column: 6,
+  arrows: 18,
+  strips: 6,
+  cells: 12,
+  size: 1e12,
+  /** An arrow has two ends to open, and so may anything else. */
+  places: 2,
+  /** Letters. */
+  text: { lane: 18, mark: 34, column: 40, cell: 60, id: 40, arrow: 22, unit: 18 },
+} as const;
+
+/**
+ * Text that is read as it is written. A change can bring its reader to repeat what turns the letters
+ * around or cannot be seen, and that could say one thing to the model and another to the reader.
+ */
+export const plainText = z
+  .string()
+  .overwrite((text) => text.replace(/\s+/g, " ").trim())
+  .refine(
+    (text) => !/[\p{Cc}\p{Bidi_Control}]|^[\p{Default_Ignorable_Code_Point} ]+$/u.test(text),
+    "It has characters that cannot be seen. Write it without them.",
+  );
+
+const label = (most: number) => plainText.min(1).max(most);
+const lane = label(MOST.text.lane);
 const when = z.enum(["both", "before", "now"]);
 
-/** An arrow has two ends to open, and so may anything else. */
-const at = z.array(placeIn).min(1).max(2).optional();
+const at = z.array(placeIn).min(1).max(MOST.places).optional();
 
 const mark = {
   tone: z.enum(["good", "bad"]).optional(),
@@ -33,58 +68,67 @@ const mark = {
 
 const timeline = z.strictObject({
   kind: z.literal("timeline"),
-  lanes: z.array(lane).min(2).max(5),
+  lanes: z.array(lane).min(2).max(MOST.lanes),
   spans: z
     .array(
       z.strictObject({
         ...mark,
-        text: label(34),
+        text: label(MOST.text.mark),
         lane: z.int().min(0).describe("The index of its lane, from 0."),
-        start: z.number().min(0).max(8),
-        end: z.number().min(0).max(8),
+        start: z.number().min(0).max(MOST.time),
+        end: z.number().min(0).max(MOST.time),
         when,
       }),
     )
     .min(3)
-    .max(18),
+    .max(MOST.spans),
 });
 
 const table = z.strictObject({
   kind: z.literal("table"),
   of: z.enum(["cases", "places"]),
-  columns: z.array(label(40)).min(2).max(4),
+  columns: z.array(label(MOST.text.column)).min(2).max(MOST.columns),
   rows: z
-    .array(z.array(z.strictObject({ ...mark, text: z.string().trim().max(60) })).max(4))
+    .array(
+      z.array(z.strictObject({ ...mark, text: plainText.max(MOST.text.cell) })).max(MOST.columns),
+    )
     .min(2)
-    .max(10),
+    .max(MOST.rows),
 });
 
 const flow = z.strictObject({
   kind: z.literal("flow"),
   of: z.enum(["path", "decision", "contents"]),
-  lanes: z.array(lane).min(1).max(5),
+  lanes: z.array(lane).min(1).max(MOST.lanes),
   boxes: z
     .array(
       z.strictObject({
         ...mark,
-        id: label(40),
-        text: label(34),
+        id: label(MOST.text.id),
+        text: label(MOST.text.mark),
         lane: z.int().min(0).describe("The index of its lane, from 0."),
-        column: z.int().min(0).max(6),
+        column: z.int().min(0).max(MOST.column),
         when: when.default("both"),
       }),
     )
     .min(3)
-    .max(14),
+    .max(MOST.boxes),
   arrows: z
-    .array(z.strictObject({ from: label(40), to: label(40), text: label(22).optional(), at }))
+    .array(
+      z.strictObject({
+        from: label(MOST.text.id),
+        to: label(MOST.text.id),
+        text: label(MOST.text.arrow).optional(),
+        at,
+      }),
+    )
     .min(1)
-    .max(18),
+    .max(MOST.arrows),
 });
 
 const strips = z.strictObject({
   kind: z.literal("strips"),
-  unit: label(18).describe("What sizes are counted in, such as bytes."),
+  unit: label(MOST.text.unit).describe("What sizes are counted in, such as bytes."),
   strips: z
     .array(
       z.strictObject({
@@ -92,14 +136,18 @@ const strips = z.strictObject({
         when,
         cells: z
           .array(
-            z.strictObject({ ...mark, text: label(34), size: z.number().positive().max(1e12) }),
+            z.strictObject({
+              ...mark,
+              text: label(MOST.text.mark),
+              size: z.number().positive().max(MOST.size),
+            }),
           )
           .min(1)
-          .max(12),
+          .max(MOST.cells),
       }),
     )
     .min(1)
-    .max(6),
+    .max(MOST.strips),
 });
 
 /** What the model gives for a picture. */
@@ -156,17 +204,15 @@ export const openersIn = (picture: PictureIn): Opener[] => {
 const isLane = (lanes: readonly string[], index: number): string[] =>
   index < lanes.length ? [] : [`There is no lane ${String(index)}: the first is 0.`];
 
-type Span = z.infer<typeof timeline>["spans"][number];
-
 /** Whether two spans are drawn in one row of a lane at the same time. */
-const doOverlap = (one: Span, other: Span): boolean =>
+const doOverlap = (one: WalkSpan, other: WalkSpan): boolean =>
   one.lane === other.lane &&
   (one.when === other.when || one.when === "both" || other.when === "both") &&
   one.start < other.end - 0.01 &&
   other.start < one.end - 0.01;
 
-/** Why `picture` cannot be drawn. */
-const shapeProblems = (picture: PictureIn): string[] => {
+/** Why `picture` cannot be drawn, when it has no more of anything than `MOST` says. */
+export const shapeProblems = (picture: WalkDrawing): string[] => {
   switch (picture.kind) {
     case "timeline": {
       const { lanes, spans } = picture;
@@ -230,6 +276,10 @@ export const pictureProblems = (picture: PictureIn): string[] => {
         problems.push(`"${text}" is outside the repository: give the line that uses it.`);
       continue;
     }
+    if (text === "")
+      problems.push(
+        `Something in it opens ${places[0]?.path ?? "code"} but has no words: say in a few what is there.`,
+      );
     const key = keyOf(places);
     const other = seen.get(key);
     if (other !== undefined) {

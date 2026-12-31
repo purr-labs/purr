@@ -153,6 +153,24 @@ const ExcerptRow = memo(function ExcerptRow({
   );
 });
 
+/** The lines of `excerpt`, to be read only; `htmls` is each as sanitized HTML. */
+export const ExcerptRows = ({
+  excerpt,
+  htmls,
+}: {
+  excerpt: Excerpt;
+  htmls: readonly string[];
+}): ReactNode => (
+  <table data-excerpt-table="" className={excerptTableClass}>
+    <tbody>
+      {excerpt.lines.map((row, index) => {
+        const anchor = index >= excerpt.anchorStart && index <= excerpt.anchorEnd;
+        return <ExcerptRow key={index} row={row} anchor={anchor} html={htmls[index]!} />;
+      })}
+    </tbody>
+  </table>
+);
+
 export interface ExcerptTableProps {
   excerpt: Excerpt;
   /** Diff file + revs + session when the excerpt was sliced from a live `DiffResponse`. */
@@ -195,14 +213,5 @@ export const ExcerptTable = ({
     });
   }, [excerpt.lines, file, highlighted.left, highlighted.right]);
 
-  return (
-    <table data-excerpt-table="" className={excerptTableClass}>
-      <tbody>
-        {excerpt.lines.map((row, index) => {
-          const anchor = index >= excerpt.anchorStart && index <= excerpt.anchorEnd;
-          return <ExcerptRow key={index} row={row} anchor={anchor} html={rowHtmls[index]!} />;
-        })}
-      </tbody>
-    </table>
-  );
+  return <ExcerptRows excerpt={excerpt} htmls={rowHtmls} />;
 };

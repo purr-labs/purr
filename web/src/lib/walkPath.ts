@@ -61,6 +61,10 @@ export const stopsOf = (walk: Walkthrough): WalkStop[] => placedStops(walk).map(
 export const stopById = (walk: Walkthrough, id: string): WalkStop | null =>
   placedStops(walk).find(({ stop }) => stop.id === id)?.stop ?? null;
 
+/** The part `id` is a stop of; null for purr's own stops, which are of none. */
+export const partOfStop = (walk: Walkthrough, id: string): WalkPart | null =>
+  placedStops(walk).find(({ stop }) => stop.id === id)?.part ?? null;
+
 /** What a reader calls a stop: its place among all of them, from 1. Null for one not there. */
 export const stopNumber = (walk: Walkthrough, id: string): number | null => {
   const at = placedStops(walk).findIndex(({ stop }) => stop.id === id);

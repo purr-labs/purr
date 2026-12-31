@@ -2,14 +2,14 @@
 // starts in the upper third or above it. Nothing changes while they scroll.
 import { useContext, useEffect, useRef, type RefObject } from "react";
 
-import { isPaneScrollKey } from "../../lib/readerPlace.ts";
+import { onReaderScroll } from "../../lib/readerScroll.ts";
 import { onNavStart } from "../../navTransaction.ts";
 import { useUi } from "../../store.ts";
 import { noteScrolledTo, registerFollower } from "../../walk.ts";
 import { DiffScrollerContext } from "../DiffPane.tsx";
 
 /** How long the page is still before the reader is said to be at a file. */
-const QUIET_MS = 100;
+export const QUIET_MS = 100;
 
 /** The part of the page a file has to reach into: all but the lower two thirds. */
 const UPPER_THIRD = "0px 0px -66.7% 0px";
@@ -84,42 +84,34 @@ export const usePathFollower = ({
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(follow, QUIET_MS);
     };
-    const onGesture = (): void => {
-      isReaders = true;
-    };
-    // On the scrollbar, which is the page's own; a press in a file makes that the current one.
-    const onPress = ({ target }: PointerEvent): void => {
-      if (target === page) isReaders = true;
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (isPaneScrollKey(event.key, event.target instanceof HTMLElement ? event.target : null))
-        isReaders = true;
-    };
-    const options = { passive: true, capture: true } as const;
     page.addEventListener("scroll", onScroll, { passive: true });
-    page.addEventListener("wheel", onGesture, options);
-    page.addEventListener("touchmove", onGesture, options);
-    page.addEventListener("pointerdown", onPress, options);
-    // oxlint-disable-next-line purr/shortcut-discipline -- no shortcut: it handles no key, only notes that one scrolled
-    document.addEventListener("keydown", onKeyDown, options);
-    // A jump says itself which file it goes to.
+    const stopWatching = onReaderScroll(page, () => {
+      isReaders = true;
+    });
+    // A jump says itself which file it goes to: a reader who does not scroll stays at theirs.
     const stopNav = onNavStart(() => {
       isReaders = false;
       if (timer !== null) clearTimeout(timer);
       timer = null;
     });
+    // Nor does one who gives the page another height, as under a picture that they hide.
+    const resized =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (timer !== null) follow();
+            isReaders = false;
+          });
+    resized?.observe(page);
     const unregister = registerFollower(panelId, () => {
       if (timer !== null) follow();
     });
     return () => {
       if (timer !== null) clearTimeout(timer);
       observer.disconnect();
+      resized?.disconnect();
       page.removeEventListener("scroll", onScroll);
-      page.removeEventListener("wheel", onGesture, options);
-      page.removeEventListener("touchmove", onGesture, options);
-      page.removeEventListener("pointerdown", onPress, options);
-      // oxlint-disable-next-line purr/shortcut-discipline -- as above
-      document.removeEventListener("keydown", onKeyDown, options);
+      stopWatching();
       stopNav();
       unregister();
     };

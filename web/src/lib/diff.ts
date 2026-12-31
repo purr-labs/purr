@@ -175,6 +175,10 @@ export const isMermaidFilename = (path: string | null | undefined): boolean => {
   return ext === ".mmd" || ext === ".mermaid";
 };
 
+/** Whether a file by this name can be shown rendered as well as by its lines. */
+export const hasRenderedView = (path: string | null | undefined): boolean =>
+  isMarkdownFilename(path) || isSvgFilename(path) || isMermaidFilename(path);
+
 export type OneSided = "added" | "removed";
 
 export interface OneSidedTarget {

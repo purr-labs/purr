@@ -313,6 +313,20 @@ void test("lines that purr pairs otherwise than git are the ones the marks have"
   await coversAll(repo, stops);
 });
 
+void test("words in any script are kept, with one space where another blank was", async (t) => {
+  const repo = small(t);
+  const titles = ["  Waits\v for\f\tten\n", "ממתין לעשר", "تنتظر عشرة", "می‌خواهد 👩‍💻"];
+  const { records } = await whileWriting(t, repo, async (call) => {
+    for (const [index, title] of titles.entries()) {
+      taken(await call("add_part", { part: index + 1, title, problem: "It did not." }));
+    }
+  });
+  assert.deepEqual(
+    savedIn(resultsIn([{ records }])).parts.map(({ title }) => title),
+    ["Waits for ten", ...titles.slice(1)],
+  );
+});
+
 void test("nonsense is refused with what is wrong, and saves nothing", async (t) => {
   const repo = small(t);
   const good = stop("Good", { "src/a.ts": [3] });
@@ -323,6 +337,10 @@ void test("nonsense is refused with what is wrong, and saves nothing", async (t)
     [{ part: 1, title: "Neither" }, /either files or swaps/],
     [{ ...good, swaps: [{ from: "a", to: "b" }] }, /either files or swaps/],
     [{ ...good, title: "a ".repeat(13) }, /At most 12 words: the title of a stop/],
+    [{ ...good, title: "It is \u202Eefas\u202C now" }, /characters that cannot be seen/],
+    [{ ...good, title: "It is\u0000 safe" }, /characters that cannot be seen/],
+    [{ ...good, title: "It is \u200Fsafe" }, /characters that cannot be seen/],
+    [{ ...good, title: "\u200B \u2060" }, /characters that cannot be seen/],
     [stop("No such", { "src/a.ts": [99] }), /There is no piece 99/],
     [stop("Another's", { "src/a.ts": [2] }), /Piece 2 is of src\/a\.test\.ts, not src\/a\.ts/],
     [stop("Unchanged", { "src/same.ts": [3] }), /src\/same\.ts has no changed line/],
@@ -1223,6 +1241,25 @@ void test("a picture is saved when it can be drawn and the reader finds their pl
       },
       /another number of cells/,
     ],
+    [
+      {
+        part: 1,
+        picture: {
+          kind: "table",
+          of: "cases",
+          columns: ["In", "Out"],
+          rows: [
+            [{ text: "ten" }, { text: " ", at: [at("src/a.ts", 10)] }],
+            [{ text: "" }, { text: "one", at: [at("src/z.ts", 1)] }],
+          ],
+        },
+      },
+      /Something in it opens src\/a\.ts but has no words/,
+    ],
+    ...["\u200F", "\u061C", "\u200B"].map((text): [input: unknown, why: RegExp] => [
+      timeline({ spans: [asks, reads, { ...spells, text }] }),
+      /characters that cannot be seen/,
+    ]),
   ];
   const strips = {
     part: 1,

@@ -11,6 +11,7 @@ import type {
   AiConversation,
   LineRange,
   MarksPayload,
+  MovesResponse,
   Walkthrough,
   WalkthroughPayload,
   WalkFile,
@@ -24,6 +25,7 @@ import { setGitLauncherForTests } from "../src/git.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { resolvedHeadScope } from "../src/scopeResolver.ts";
 import { startServer } from "../src/server.ts";
+import { MOST } from "../src/walkthrough/pictures.ts";
 import {
   SAVED,
   savedIn,
@@ -642,7 +644,8 @@ void test("what is written so far keeps its names as more comes, and only news i
 
   const session = s.session();
   const conversation = await ok<AiConversation>(await page.send("GET", `/${after.conversation}`));
-  const again = { scope: resolvedHeadScope(session), mode: "shown", conversation } as const;
+  const scope = resolvedHeadScope(session);
+  const again = { scope, mode: "shown", conversation, moves: null } as const;
   const spawned = recordGitSpawns(t);
   const { walkthrough } = await walkthroughFor(session, again);
   assert.equal((await walkthroughFor(session, again)).walkthrough, walkthrough, "the same one");
@@ -762,6 +765,61 @@ void test("the walkthroughs of one view are deleted, and those of no other", asy
   assert.deepEqual(await left(), []);
   // Again, by a page that was not told: there is nothing to say about it.
   await ok(await page.send("DELETE", of(since.asked)));
+});
+
+void test("where a big change went is told once the moved code in it is known", async (t) => {
+  const block = (name: string): string =>
+    text(
+      ...Array.from(
+        { length: 12 },
+        (_, nth) => `export const ${name}${String(nth)} = ${name}(${String(nth * 7)});`,
+      ),
+    );
+  const small = Array.from({ length: 8 }, (_, nth) => `small-${String(nth)}.ts`);
+  const s = await change(
+    t,
+    { "all.ts": block("alpha") + block("omega"), "bun.lock": text("a 1") },
+    [
+      {
+        "all.ts": text("moved();"),
+        "alpha.ts": block("alpha"),
+        "omega.ts": block("omega"),
+        "bun.lock": text("a 2"),
+        ...Object.fromEntries(small.map((path) => [path, text("small();")])),
+      },
+    ],
+    writes(storyOf("One small file", "small-0.ts", [], [range(1)])),
+  );
+  const page = await s.page();
+  await written(page);
+  assert.equal((await walkOf(s.pr(), page)).overall, null);
+  /** Asks for the moved code as the page does, until all of it is known. */
+  const findMoves = async (query = ""): Promise<void> => {
+    for (let nth = 0; nth < 200; nth += 1) {
+      const answer = await fetch(`${s.pr()}/moves${query}`, { headers: page.headers });
+      if ((await ok<MovesResponse>(answer)).complete) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail("the moved code is still being looked for");
+  };
+  await findMoves();
+  const walkthrough = await walkOf(s.pr(), page);
+  const rowsOf = ({ overall }: Walkthrough): string[] | undefined =>
+    overall?.drawing.kind === "table"
+      ? overall.drawing.rows.map((row) => row.map(({ text: said }) => said).join(" | "))
+      : undefined;
+  assert.deepEqual(rowsOf(walkthrough), [
+    "Moved | all.ts to alpha.ts | 24",
+    "Moved | all.ts to omega.ts | 24",
+    "Lockfiles | 1 file | 2",
+    "Left to read | 9 files | 9",
+  ]);
+  // With whitespace hidden the change is another one, whose moves nobody asked for yet.
+  assert.equal((await walkOf(s.pr(), page, "?ws=hide")).overall, null);
+  await findMoves("?ws=hide");
+  assert.deepEqual(rowsOf(await walkOf(s.pr(), page, "?ws=hide")), rowsOf(walkthrough));
+  await s.restart();
+  assert.deepEqual(await walkOf(s.pr(), await s.page()), walkthrough);
 });
 
 void test("each view has its own walkthrough, the one last asked for", async (t) => {
@@ -1069,6 +1127,135 @@ void test("records that are no part, stop or picture are left out", () => {
   ]);
   assert.deepEqual(claims, [{ part: 1, id: "add_stop-7.1", ...only(testing) }]);
   assert.deepEqual(parts, [{ ...thePart.data, pictures: [] }]);
+});
+
+void test("a saved picture that cannot be drawn is left out, and nothing else with it", () => {
+  const picture = (nth: number, name: string, drawing: object, part = 1) =>
+    ({
+      kind: "result",
+      seq: nth,
+      id: `add_picture-${String(nth)}`,
+      type: "add_picture",
+      version: 1,
+      data: { part, name, drawing },
+    }) as const;
+  const { drawing } = timeline("Runs on").data;
+  assert.ok(drawing.kind === "timeline");
+  const box = (id: string, lane: number, column: number) => ({
+    id,
+    text: id,
+    lane,
+    column,
+    when: "both",
+  });
+  const flow = { kind: "flow", lanes: ["Server"], arrows: [{ from: "a", to: "b" }] };
+  const { parts } = savedIn([
+    picture(1, "What happens when", drawing),
+    picture(2, "What happens when", {
+      ...drawing,
+      spans: [...drawing.spans, { lane: 2, start: 0, end: 4, when: "both", text: "Nowhere" }],
+    }),
+    picture(3, "Where it goes", { ...flow, boxes: [box("a", 0, 0), box("b", 1, 1)] }),
+    picture(4, "What decides", { ...flow, boxes: [box("a", 0, 0)] }),
+    picture(5, "Case by case", {
+      kind: "table",
+      columns: ["Who", "Now"],
+      rows: [[{ text: "a" }, { text: "b" }], [{ text: "c" }]],
+    }),
+    picture(6, "Where it goes", { ...flow, boxes: [box("a", 0, 0)] }, 2),
+  ]);
+  assert.deepEqual(parts, [
+    {
+      part: 1,
+      title: null,
+      problem: "",
+      pictures: [{ id: "add_picture-1", name: "What happens when", drawing }],
+    },
+  ]);
+});
+
+void test("a saved picture with more in it than a model may give is left out, and its stops stay", () => {
+  const many = <T>(count: number, make: (nth: number) => T): T[] =>
+    Array.from({ length: count }, (_, nth) => make(nth));
+  // Each can be drawn, whatever `count` is: only that it is too much can leave it out.
+  const time = (count: number, lanes: number = MOST.lanes) => ({
+    kind: "timeline",
+    lanes: many(lanes, String),
+    spans: many(count, (nth) => {
+      const start = Math.floor(nth / MOST.lanes);
+      return { lane: nth % MOST.lanes, start, end: start + 1, when: "both", text: "runs" };
+    }),
+  });
+  const boxes = (count: number) =>
+    many(count, (nth) => ({
+      id: String(nth),
+      text: "runs",
+      lane: nth % MOST.lanes,
+      column: Math.floor(nth / MOST.lanes),
+      when: "both",
+    }));
+  const flow = (count: number, arrows: number) => ({
+    kind: "flow",
+    lanes: many(MOST.lanes, String),
+    boxes: boxes(count),
+    arrows: many(arrows, () => ({ from: "0", to: "1" })),
+  });
+  const table = (rows: number, columns: number, said = "a") => ({
+    kind: "table",
+    columns: many(columns, String),
+    rows: many(rows, () => many(columns, () => ({ text: said }))),
+  });
+  const strips = (count: number, cells: number, size = 1) => ({
+    kind: "strips",
+    unit: "bytes",
+    strips: many(count, () => ({
+      name: "Header",
+      when: "both",
+      cells: many(cells, () => ({ text: "kind", size })),
+    })),
+  });
+  const namesOf = (drawings: object[]) => {
+    const { claims, parts } = savedIn([
+      { kind: "result", seq: 1, id: "add_stop-1", version: 1, ...testing },
+      ...drawings.map((drawing, nth) => ({
+        kind: "result" as const,
+        seq: nth + 2,
+        id: `add_picture-${String(nth + 2)}`,
+        type: "add_picture",
+        version: 1,
+        data: { part: 1, name: String(nth), drawing },
+      })),
+    ]);
+    assert.equal(claims.length, 1);
+    return parts.flatMap(({ pictures }) => pictures.map(({ name }) => name));
+  };
+  const { spans, boxes: most, arrows, rows, columns, cells, size } = MOST;
+  const letters = MOST.text.cell;
+  assert.deepEqual(
+    namesOf([
+      time(spans),
+      flow(most, arrows),
+      table(rows, columns, "a".repeat(letters)),
+      strips(MOST.strips, cells, size),
+    ]),
+    ["0", "1", "2", "3"],
+  );
+  assert.deepEqual(
+    namesOf([
+      time(spans + 1),
+      time(spans, MOST.lanes + 1),
+      flow(most + 1, arrows),
+      flow(most, arrows + 1),
+      table(rows + 1, columns),
+      table(rows, columns + 1),
+      table(rows, columns, "a".repeat(letters + 1)),
+      strips(MOST.strips + 1, cells),
+      strips(MOST.strips, cells + 1),
+      strips(MOST.strips, cells, size * 2),
+      time(spans),
+    ]),
+    ["10"],
+  );
 });
 
 const fileTxt: Saved = {

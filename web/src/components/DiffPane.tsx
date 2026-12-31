@@ -772,6 +772,9 @@ const scopeContextBannerRecipe = cva({
   },
 });
 
+// What is said of a file in a stop has a part of the height of the pane.
+const stopPaneClass = css({ containerType: "size", containerName: "[stop-pane]" });
+
 const renderedRawToolbarClass = css({
   position: "sticky",
   top: "0",
@@ -788,7 +791,8 @@ const renderedRawToolbarClass = css({
   borderBottomStyle: "solid",
   borderBottomColor: "border.muted",
   ".file-section &": {
-    top: "fileSectionHeadH",
+    // Not by its token, which has the height that a head has elsewhere.
+    top: "[var(--file-section-head-h)]",
   },
 });
 
@@ -10403,10 +10407,22 @@ const BaselineMarker = ({
   );
 };
 
-export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
+/**
+ * What a narrower scope shows. In a stop of a walkthrough only when its lines may be more than its
+ * own: the list of scopes says the rest, and the room is the code's.
+ */
+export const ScopeContextBanner = ({
+  scope,
+  isStop = false,
+}: {
+  scope: string;
+  isStop?: boolean;
+}): ReactNode => {
   const session = useSession().data;
   const parsed = parseScope(scope);
   const baseRefName = session?.pr.baseRefName ?? "the base branch";
+  const isLeftOut = (baseline: ScopeBaseline | undefined): boolean =>
+    isStop && baseline !== "approximate";
   const since = parsed?.kind === "since" ? parsed.oid : null;
   if (since !== null) {
     const commit = session?.commits.find((c) => c.oid === since);
@@ -10420,6 +10436,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
       (session?.lastReview?.reviewedOid === since
         ? session?.lastReview?.baselineReason
         : undefined);
+    if (isLeftOut(baseline)) return null;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
@@ -10440,6 +10457,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
     const fromShort = fromCommit?.short ?? parsed.from.slice(0, 7);
     const toShort = toCommit?.short ?? parsed.to.slice(0, 7);
     const rangeView = rangeViewOf(session, scope);
+    if (isLeftOut(rangeView?.baseline)) return null;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
@@ -10472,6 +10490,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
     (c) => c.oid === scope || (parsed?.kind === "commit" && c.oid === parsed.oid),
   );
   if (commit) {
+    if (isLeftOut(commit.baseline)) return null;
     const isHeadCommit = commit.oid === session?.head;
     return (
       <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
@@ -10755,6 +10774,8 @@ interface DiffViewportProps {
   findReady: boolean;
   onActivate?: () => void;
   onScrollNote?: () => void;
+  /** Whether the document is a stop of a walkthrough. */
+  isStop?: boolean;
   onTryRestore?: (restoreIntent: NonNullable<UiState["restoreIntent"]>, memoryKey: string) => void;
   prefetchFiles?: (files: readonly FileView[]) => void;
   sessionContextValue?: { prKey: string; session: SessionWithRanges };
@@ -10785,6 +10806,7 @@ const DiffViewport = ({
   findReady,
   onActivate,
   onScrollNote,
+  isStop = false,
   onTryRestore,
   prefetchFiles = NOOP_PREFETCH_FILES,
   sessionContextValue,
@@ -11249,7 +11271,7 @@ const DiffViewport = ({
       <div
         data-diff-root
         data-panel-id={pane}
-        className={`diff${findOpen ? " find-open" : ""}`}
+        className={`diff${findOpen ? " find-open" : ""}${isStop ? ` ${stopPaneClass}` : ""}`}
         ref={container}
         onWheelCapture={reader.gesture}
         onTouchStartCapture={reader.gesture}
@@ -11462,6 +11484,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       findReady={findReady}
       onActivate={handleActivate}
       onScrollNote={handleScrollNote}
+      isStop={stop !== undefined}
       onTryRestore={handleTryRestore}
       prefetchFiles={prefetchFiles}
       sessionContextValue={sessionContextValue}
@@ -11480,7 +11503,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           return (
             <>
               <PlaceBlock>
-                <ScopeContextBanner scope={scope} />
+                <ScopeContextBanner scope={scope} isStop={stop !== undefined} />
               </PlaceBlock>
               <FolderDiff dir={dir} stop={stop} active={active} panelId={panelId} />
             </>

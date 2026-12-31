@@ -25,6 +25,7 @@ import {
   type GitHubRequest,
   type LocalHandlers,
 } from "./changeRoutes.ts";
+import type { MoveService } from "./moveService.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
 import { parseSinceScope, resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
@@ -137,6 +138,7 @@ export const createChangeConversations = (
   conversations: AiConversations,
   saved: Pick<SavedConversations, "removeChange">,
   about: AboutOf,
+  moveService: Pick<MoveService, "peek">,
 ): ChangeConversations => {
   /**
    * The versions a page may name in a place: those `session` knows, and those `owner`'s own
@@ -294,14 +296,27 @@ export const createChangeConversations = (
     try {
       const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
       const scope = scopeFor(session, scopes, "query.scope");
+      const mode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
+      const conversation = walkthroughToShow(
+        owner,
+        formatScope(scope.scope),
+        url.searchParams.get("of"),
+      );
       const answer = await walkthroughFor(session, {
         scope,
-        mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
-        conversation: walkthroughToShow(
-          owner,
-          formatScope(scope.scope),
-          url.searchParams.get("of"),
-        ),
+        mode,
+        conversation,
+        // Never looked for here: the diff on screen asks for it, and its event has this read again.
+        moves:
+          conversation === null
+            ? null
+            : await moveService.peek({
+                repoDir: session.dir,
+                baseRev: scope.left,
+                headRev: scope.right,
+                whitespaceMode: mode,
+                prRef: id,
+              }),
       });
       requireSnapshot(snapshot, serving);
       return answer;

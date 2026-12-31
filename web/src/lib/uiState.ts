@@ -211,6 +211,8 @@ export interface GlobalUiState {
   imageDiffMode?: ImageDiffMode;
   imageZoom?: ImageZoomMode;
   showKeybar?: boolean;
+  /** Whether the pictures of a walkthrough stand above its code. */
+  showWalkPicture?: boolean;
   showDiscoveryHints?: boolean;
   dismissedHints?: DiscoveryHintId[];
   guideSeen?: boolean;
@@ -810,6 +812,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));
   set(out, "imageZoom", asGuarded(raw.imageZoom, isImageZoomMode));
   set(out, "showKeybar", asBoolean(raw.showKeybar));
+  set(out, "showWalkPicture", asBoolean(raw.showWalkPicture));
   set(out, "showDiscoveryHints", asBoolean(raw.showDiscoveryHints));
   set(out, "dismissedHints", asDismissedHints(raw.dismissedHints));
   set(out, "guideSeen", asBoolean(raw.guideSeen));

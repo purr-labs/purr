@@ -1,5 +1,5 @@
 import { prApiPath } from "@purr/api-types";
-import { useCallback, useContext, useMemo } from "react";
+import { useCallback, useContext, useMemo, useRef } from "react";
 import {
   useQueries,
   useQuery,
@@ -158,6 +158,36 @@ export const useBlobLines = (
         lookupRecord[`${rev}\0${path}\0${from}\0${to}`] ?? LINES_LOADING,
     [lookupRecord],
   );
+};
+
+/**
+ * Lines of any file of the repository at a revision of the open pull request, whose own route
+ * answers only for the files it changes. `isCurrent`: whether that revision is one of the snapshot
+ * there is now. Else what was read before stays: the new one may not answer for it.
+ */
+export const useLinesAt = (
+  { rev, path, from, to }: BlobLinesRequest,
+  { isInChange, isCurrent }: { isInChange: boolean; isCurrent: boolean },
+): UseQueryResult<BlobLinesPayload> => {
+  const pr = useUi((state) => state.pr);
+  const snapshotNow = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
+  const readIn = useRef(snapshotNow);
+  if (isCurrent) readIn.current = snapshotNow;
+  const snapshotId = readIn.current;
+  const repo = useSessionRepo(pr);
+  const options = useMemo(() => {
+    if (pr === null) return blobLinesDisabledQueryOptions;
+    if (isInChange) {
+      return snapshotId === undefined
+        ? blobLinesDisabledQueryOptions
+        : blobLinesQuery(pr, snapshotId, rev, path, from, to);
+    }
+    return repo === undefined
+      ? blobLinesDisabledQueryOptions
+      : repoBlobLinesQuery(prReadScope(pr), repo, rev, path, from, to);
+  }, [pr, snapshotId, repo, isInChange, rev, path, from, to]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<BlobLinesPayload>);
 };
 
 /**

@@ -800,6 +800,29 @@ describe("the walkthrough of a commit", () => {
     expect(rows()[0]).toContain("[x] Part p");
   });
 
+  it.each([
+    ["exact", false],
+    ["approximate", true],
+  ] as const)(
+    "says over the code what is shown only when it warns, for %s",
+    async (baseline, is) => {
+      const [commit] = makeSession().commits;
+      const summary = { ...makeSession().summary, changedSinceReview: [] };
+      walkWorld(WALK, FILES, {
+        session: { summary, commits: [{ ...commit!, oid, baseline }] },
+        ofCommit,
+      });
+      showWalkPage("bin/run.sh", { scope: oid });
+      await walkSettled();
+      const isSaid = (): boolean => document.querySelector("[data-scope-context-banner]") !== null;
+      expect(isSaid()).toBe(true);
+      fireEvent.click(screen.getByRole("radio", { name: "Walkthrough" }));
+      await walkSettled();
+      expect(whereabouts()).toBe("mode bin/run.sh");
+      expect(isSaid()).toBe(is);
+    },
+  );
+
   it("ends with the changes of the commit", async () => {
     await startIn({ ...ofCommit, parts: ofCommit.parts.slice(0, 1) });
     act(() => toggleReviewed());

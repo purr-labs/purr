@@ -2,6 +2,7 @@
 import type {
   AiConversation,
   ChangedSinceReviewEntry,
+  MovesResponse,
   Walkthrough,
   WalkthroughPayload,
   WhitespaceMode,
@@ -21,6 +22,7 @@ import { layOut } from "./layout.ts";
 import { restOf, type RestRow } from "./rest.ts";
 import { savedIn } from "./saved.ts";
 import { standingIn } from "./standing.ts";
+import { whereItWent } from "./whereItWent.ts";
 
 /**
  * Whether there is something to walk through in `conversation`: a stop, or purr's own once the
@@ -36,6 +38,8 @@ interface LaidOut {
   isWriting: boolean;
   /** What was open then: the same list for as long as that is so. */
   outstanding: readonly ChangedSinceReviewEntry[];
+  /** The moved code that was known then: the same answer for as long as it is kept. */
+  moves: MovesResponse | null;
   walkthrough: Walkthrough;
 }
 
@@ -87,7 +91,14 @@ export const walkthroughFor = async (
     scope,
     mode,
     conversation,
-  }: { scope: ResolvedScope; mode: WhitespaceMode; conversation: AiConversation | null },
+    moves,
+  }: {
+    scope: ResolvedScope;
+    mode: WhitespaceMode;
+    conversation: AiConversation | null;
+    /** The code moved in the view; null while that is not all known. */
+    moves: MovesResponse | null;
+  },
 ): Promise<WalkthroughPayload> => {
   const revs = { left: scope.left, right: scope.right };
   if (conversation === null) return { revs, walkthrough: null };
@@ -102,7 +113,8 @@ export const walkthroughFor = async (
   if (
     held?.results === results.length &&
     held.isWriting === isWriting &&
-    held.outstanding === outstanding
+    held.outstanding === outstanding &&
+    held.moves === moves
   ) {
     return { revs, walkthrough: held.walkthrough };
   }
@@ -128,18 +140,19 @@ export const walkthroughFor = async (
     conversation.revs,
     revs,
   );
+  const laid = layOut({ files, shown: shown.files, ...saved, rest, outstanding });
   const walkthrough: Walkthrough = {
     conversation: conversation.id,
     ...(isWriting ? { isWriting } : {}),
     revs,
-    ...layOut({ files, shown: shown.files, ...saved, rest, outstanding }),
-    overall: null,
+    ...laid,
+    overall: moves && whereItWent(files, laid, moves.moves),
     push: null,
   };
   if (shown.cached && isKnown) {
     walks.put(session, key, {
       kind: "ok",
-      value: { results: results.length, isWriting, outstanding, walkthrough },
+      value: { results: results.length, isWriting, outstanding, moves, walkthrough },
     });
   }
   return { revs, walkthrough };

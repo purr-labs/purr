@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createElement, type ReactNode } from "react";
 import * as actions from "../actions.ts";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import {
@@ -38,6 +38,7 @@ import {
 import { identityAnswer } from "../test/lists.ts";
 import {
   aiPlacesKey,
+  aiWalkthroughKey,
   artifactContentKey,
   artifactsKey,
   artifactsNewestKey,
@@ -303,6 +304,40 @@ describe("usePurrEvents EventSource client", () => {
         exact: true,
       });
     });
+  });
+
+  it("moved code that is found has the walkthrough on screen read again, also a first read under way", async () => {
+    const session = makeSession({ base: "base-1111", head: "head-2222" });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+    let reads = 0;
+    const early = Promise.withResolvers<string>();
+    const queryKey = aiWalkthroughKey(fixtureRef, null, "unbound", "head", "shown");
+    const { result } = renderHook(
+      () => {
+        usePurrEvents();
+        // oxlint-disable-next-line purr/query-definitions -- stands for the page's own
+        return useQuery({
+          queryKey,
+          queryFn: () => (++reads === 1 ? early.promise : Promise.resolve(`read ${reads}`)),
+        });
+      },
+      { wrapper: queryWrapper },
+    );
+    const found = (scope: string) =>
+      MockEventSource.instances[0]!.emit("move-index-updated", {
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
+        scope,
+        base: "base-1111",
+        head: "head-2222",
+      });
+    found("head");
+    await waitFor(() => expect(result.current.data).toBe("read 2"));
+    early.resolve("read before the moves were known");
+    found("another-scope");
+    found("head");
+    await waitFor(() => expect(result.current.data).toBe("read 3"));
   });
 
   it("three checkpoint events in rapid succession produce ONE application, not three", async () => {
