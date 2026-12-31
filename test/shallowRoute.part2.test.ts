@@ -444,3 +444,35 @@ void test("a PR whose base branch is gone, with no tip named, is read from its f
   assert.equal(response.status, 200, JSON.stringify(session));
   assert.equal(session.base, fixture.forkOid);
 });
+
+for (const clone of ["shallow", "full"] as const) {
+  void test(`a merged PR whose recorded base is lost is read from its first commit's parent, never as empty (${clone} clone)`, async (t) => {
+    const h = await harness(t, { policy: "never", mergesBase: false, advanceBaseAfter: 2 });
+    const { fixture } = h;
+    scratchGit(fixture.originDir, "update-ref", "refs/heads/main", fixture.headOid);
+    scratchGit(fixture.originDir, "reflog", "expire", "--expire=now", "--all");
+    scratchGit(fixture.originDir, "gc", "-q", "--prune=now");
+    assert.notEqual(
+      scratchGitResult(fixture.originDir, "cat-file", "-e", fixture.mainTip).status,
+      0,
+    );
+    if (clone === "full") {
+      initShallowClone(fixture, h.dir);
+      scratchGit(h.dir, "fetch", "-q", "origin", `${fixture.forkOid}:refs/heads/main`);
+    }
+    h.gh.respondWhen(
+      "PurrPullRequest",
+      prJson(fixture, { state: "MERGED", baseRefOid: fixture.mainTip }),
+    );
+    // GitHub cannot find the recorded base either.
+    h.gh.respondAlways("compare/", (request) => {
+      assert.ok(request.path.includes(`/compare/${fixture.mainTip}...`), request.path);
+      return { status: 404, body: { message: "Not Found" } };
+    });
+    const response = await fetch(`${h.prPath}/session`);
+    const session = await json<SessionPayload>(response);
+    assert.equal(response.status, 200, JSON.stringify(session));
+    assert.equal(session.base, fixture.forkOid);
+    assert.ok((session.headFiles?.length ?? 0) > 0);
+  });
+}

@@ -1882,26 +1882,31 @@ const fetchPullRequestFull = async (
           ),
         )) !== null);
   }
-  const mergeBase = baseFetched
-    ? await runner.tryRun(
-        inDir(
-          dir,
-          gitArgv({
-            options: ["merge-base"],
-            revs: [tipPresent ? baseTip! : "FETCH_HEAD", head],
-          }),
-        ),
-      )
-    : null;
+  const found = baseFetched
+    ? (
+        await runner.tryRun(
+          inDir(
+            dir,
+            gitArgv({
+              options: ["merge-base"],
+              revs: [tipPresent ? baseTip! : "FETCH_HEAD", head],
+            }),
+          ),
+        )
+      )?.trim()
+    : undefined;
+  // The tip GitHub named is lost, and the branch that stood in for it holds the PR already: to
+  // diff from there would show nothing.
+  const mergeBase = baseTip && !tipPresent && found === head ? undefined : found;
   const resolvedBase =
-    mergeBase?.trim() ||
+    mergeBase ||
     (await runner.run(
       inDir(dir, gitArgv({ options: ["rev-parse", "--verify"], revs: [firstParent] })),
     ));
   return {
     head,
     base: resolvedBase,
-    baseIsMergeBase: !!mergeBase?.trim(),
+    baseIsMergeBase: !!mergeBase,
     // Read off the clone, not assumed: this branch also serves a clone the USER
     // made shallow, which purr fetches plainly and never deepens — but whose
     // blame and file history must still be annotated at the boundary.
