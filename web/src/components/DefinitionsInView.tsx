@@ -1,7 +1,7 @@
 // Has the definitions of the functions on screen ready before any is
-// ⌘-clicked: once the pane is still, the blocks of lines its rows show are
-// asked for (`GET definitions`), one request at a time and behind everything
-// else the server does. Lines never shown are never asked for.
+// ⌘-clicked: once the pane is still, the blocks of lines its rows fall in are
+// asked for whole (`GET definitions`), one request at a time. A block with no
+// line shown is not asked for.
 import { useEffect, useId, useState, type ReactNode, type RefObject } from "react";
 
 import { cellLocationOf } from "../lib/cellLocation.ts";
