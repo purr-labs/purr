@@ -108,4 +108,32 @@ describe("useMarks with pending line writes", () => {
     act(() => addPending(fixtureRef, checkOf("src/widget.ts")));
     expect(seen.at(-1)).toBe(first);
   });
+
+  it("every table on screen reads one composed payload, however many places a write marks", () => {
+    resetUi({ pr: fixtureRef, routeSettled: true, scope: "head" });
+    const session = makeSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData<MarksPayload>(
+      marksKey(fixtureRef, "unbound", "head", "shown"),
+      makeMarks({}, { base: "base-sha", head: "head-sha" }),
+    );
+    const tables = [0, 1, 2].map(() =>
+      renderHook(() => useMarks("head").data, { wrapper: appClientWrapper }),
+    );
+    act(() =>
+      addPending(fixtureRef, {
+        scope: "head",
+        revs: scopeRevs(session, "head"),
+        headRevs: scopeRevs(session, "head"),
+        change: {
+          kind: "lines",
+          changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
+          marks: { base: "base-sha", head: "head-sha", mode: "shown" },
+        },
+      }),
+    );
+    const [first, ...others] = tables.map(({ result }) => result.current);
+    expect(first?.coverage["a.ts"]?.newLines).toEqual([2]);
+    for (const other of others) expect(other).toBe(first);
+  });
 });

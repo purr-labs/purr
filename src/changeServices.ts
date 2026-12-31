@@ -22,6 +22,7 @@ import {
   type NextCommitPayload,
   type PatchPayload,
   type RangeViewPayload,
+  type SameEditsPayload,
   type SearchResponse,
 } from "@purr/api-types";
 import type { FrameToken } from "./artifacts/frame.ts";
@@ -48,6 +49,7 @@ import type { ChangeRef } from "./providers/dispatch.ts";
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
 import { createRepoReads, type ServeRepoRead } from "./repoReads.ts";
 import * as review from "./review.ts";
+import { sameEditsFor, sideRangesOf } from "./sameEditService.ts";
 import type { Session } from "./review.ts";
 import {
   blobPayloadAt,
@@ -147,6 +149,17 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
       review.shapeFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
+      }),
+
+    "GET same-edits": ({ session }, url, body, scopes, opts): Promise<SameEditsPayload> =>
+      sameEditsFor(session, {
+        scope: scopeFor(session, scopes, "query.scope"),
+        path: requireRepoPath(url.searchParams.get("path")),
+        lines: url.searchParams.has("lines")
+          ? sideRangesOf(url.searchParams.get("lines") ?? "")
+          : null,
+        mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
+        signal: opts?.signal,
       }),
 
     // Many files' diffs in one request (the idle prefetch's batch): for each

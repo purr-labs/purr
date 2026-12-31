@@ -105,6 +105,10 @@ export const settleServerUndoWrite = (
   entry.transactionId = transactionId;
 };
 
+/** Whether an Undo now would take `entry` back: nothing undoable came after it, and it still can be. */
+export const isNewestUndo = (entry: ServerUndoStackEntry): boolean =>
+  stacks.get(entry.prKey)?.at(-1) === entry;
+
 /**
  * Withdraws `prKey`'s active Undo toast when it matches the optional filter
  * (`transactionId`, `clientId`, or `maxToken`), leaving newer Undo toasts alone.

@@ -9867,7 +9867,7 @@ describe("marks actions", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
-        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        if (typeof init?.body === "string") calls.push(JSON.parse(init.body));
         return Promise.resolve({
           ok: true,
           json: () =>
@@ -10006,7 +10006,7 @@ describe("marks actions", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
-        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        if (typeof init?.body === "string") calls.push(JSON.parse(init.body));
         return Promise.resolve({
           ok: true,
           json: () =>

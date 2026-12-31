@@ -499,6 +499,7 @@ export const CHANGE_ROUTES = {
   "GET diff": {},
   "GET patch": {},
   "GET shape": {},
+  "GET same-edits": {},
   "POST diff/bulk": {},
   "GET moves": {},
   "GET moves/compare": {},

@@ -56,6 +56,8 @@ import { parsePrApiPath } from "@purr/api-types";
 import { defaultSortDirection, EMPTY_FILE_FILTER } from "../lib/files.ts";
 import { scopeRevs, sinceScopeOf } from "../lib/scope.ts";
 import { markPrefetchedRangeScope } from "../lib/reviewDemand.ts";
+import type { EditSource } from "../lib/sameEdits.ts";
+import { captureWriteBinding } from "../api.ts";
 import { resetActionLatches } from "../actions.ts";
 import { resetReviewOwners } from "../lib/reviewOwners.ts";
 import { resetReviewQueue } from "../lib/reviewQueue.ts";
@@ -92,6 +94,22 @@ import { useUi, type UiState } from "../store.ts";
 import type { PrTab } from "../lib/prRef.ts";
 
 export { GITHUB_CAPABILITIES, makeAuth } from "./hosts.ts";
+
+/** A mark on `fixtureRef`'s All changes, whose edit may be in other places too. */
+export const makeEditSource = (overrides: Partial<EditSource> = {}): EditSource => ({
+  prKey: fixtureRef.locator,
+  binding: captureWriteBinding(fixtureRef.locator),
+  scope: "head",
+  snapshotId: "snap-1",
+  resolution: "head-identity",
+  revs: { left: "base-sha", right: "head-sha" },
+  mode: "shown",
+  path: "src/file.ts",
+  lines: null,
+  epoch: 1,
+  isMarked: true,
+  ...overrides,
+});
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
   const additions = overrides.additions ?? 0;
@@ -855,6 +873,7 @@ const initialUi = (): Partial<UiState> => ({
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
+  sameEdits: { newest: null, offer: null },
   searchMode: "diff",
   searchCtx: 3,
   searchToggles: { matchCase: false, wholeWord: false, regex: false },

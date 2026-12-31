@@ -112,6 +112,7 @@ import {
 import { EMPTY_ASK, type AskState } from "./lib/askDrafts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import type { SideRevs } from "./lib/rowRevs.ts";
+import type { EditSource, SameEditOffer, SameEdits } from "./lib/sameEdits.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous, type ServerOf } from "./lib/branchGroups.ts";
 import { severalHosts } from "./lib/hostRevisions.ts";
@@ -868,6 +869,8 @@ export interface UiState extends PrSnapshot {
   identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
   sinceNotice: { prKey: string; only: readonly string[] | null } | null;
+  /** The newest mark whose edit other places may have too, and the places on offer (`SameEditOffer`). */
+  sameEdits: SameEdits;
   /**
    * The first write's source confirmation (spec §13), or null: every write
    * refused with 409 `account-unconfirmed` awaits this ONE promise, and the
@@ -1350,6 +1353,7 @@ export const useUi = create<UiState>(() => ({
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
+  sameEdits: { newest: null, offer: null },
   pendingConfirmation: null,
   pendingIdentityQuestion: null,
   searchMode: initialSearchMode(),
@@ -3599,6 +3603,30 @@ export const showAllSince = (): void => {
 export const closeSinceNotice = (): void => {
   if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
 };
+
+/** Has the places with the same edit as `source` looked for, once it is marked. */
+export const seekSameEdits = (source: EditSource): void =>
+  useUi.setState(({ sameEdits }) => ({ sameEdits: { ...sameEdits, newest: source } }));
+
+/** The server took the mark `source`: nothing, if it is not looked for anymore. */
+export const noteSameEditsMarked = (source: EditSource): void => {
+  const { sameEdits } = useUi.getState();
+  if (sameEdits.newest !== source) return;
+  useUi.setState({ sameEdits: { ...sameEdits, newest: { ...source, isMarked: true } } });
+};
+
+/** Shows `found`, what the places of `source` make; null leaves an older mark's offer there is. */
+export const settleSameEdits = (source: EditSource, found: SameEditOffer | null): void => {
+  const { newest, offer } = useUi.getState().sameEdits;
+  if (source === newest) {
+    useUi.setState({ sameEdits: { newest: null, offer: found ?? offer } });
+  } else if (source === offer?.source) {
+    useUi.setState({ sameEdits: { newest, offer: found } });
+  }
+};
+
+export const dropSameEdits = (): void =>
+  useUi.setState({ sameEdits: { newest: null, offer: null } });
 
 /** The identity a source confirmation asks about: a PR tab's, by login; null for the active one. */
 export interface ConfirmIdentity {

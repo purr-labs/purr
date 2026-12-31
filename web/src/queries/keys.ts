@@ -144,6 +144,7 @@ export type KeyArea =
   | "moves-since-review"
   | "moves-since-review-compare"
   | "shape"
+  | "same-edits"
   | "diff-bulk"
   | "excerpt"
   | "linemap"
@@ -209,6 +210,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   "move-since-review-compare": "moves-since-review-compare",
   "moves-since-review-compare": "moves-since-review-compare",
   shape: "shape",
+  "same-edits": "same-edits",
   "diff-bulk": "diff-bulk",
   excerpt: "excerpt",
   linemap: "linemap",
@@ -368,6 +370,7 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
     case "range":
     case "marks":
     case "shape":
+    case "same-edits":
     case "diff-bulk":
     case "moves":
     case "annotations":
@@ -417,6 +420,7 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
     case "marks":
     case "diff":
     case "shape":
+    case "same-edits":
     case "diff-bulk":
     case "moves":
     case "move-compare":
@@ -1134,6 +1138,30 @@ export const shapePrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "shape", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "shape"] as const);
+
+/** `lines` is what the request names, null for the whole file; `revision` is the review's. */
+export const sameEditsKey = (
+  pr: PrLocated | string,
+  snapshotId: string,
+  scope: string,
+  path: string,
+  lines: string | null,
+  mode: WhitespaceMode,
+  resolution: string,
+  revision: number,
+) =>
+  [
+    "pr",
+    prKey(pr),
+    "same-edits",
+    snapshotId,
+    scope,
+    path,
+    lines,
+    mode,
+    resolution,
+    revision,
+  ] as const;
 
 export const bulkDiffKey = (
   pr: PrLocated | string,

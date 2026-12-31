@@ -49,6 +49,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET artifacts/:key/content": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
+  "GET same-edits": ["query.scope"],
   "GET search": ["query.scope"],
   "GET definition": ["query.scope"],
   "GET definitions": ["query.scope"],

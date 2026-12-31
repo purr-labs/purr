@@ -39,6 +39,7 @@ import type {
   ReviewedBulkResult,
   ReviewedResult,
   ReviewSummary,
+  SameEditPlace,
   SearchResult,
   SessionPayload,
   Side,
@@ -90,6 +91,7 @@ import {
   clearServerUndosOnCarryOver,
   dropClientUndosByTarget,
   getOfferedServerUndo,
+  isNewestUndo,
   offerClientUndoToast,
   offerServerUndoToast,
   popNextUndo,
@@ -174,6 +176,7 @@ import {
   scopeRevs,
   sessionHasCommit,
   sinceScopeOf,
+  viewResolutionOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
 import {
@@ -273,6 +276,13 @@ import {
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import {
+  isStillShown,
+  sameEditChanges,
+  settledRevisionOf,
+  type EditSource,
+  type SameEditOffer,
+} from "./lib/sameEdits.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
@@ -329,6 +339,9 @@ import {
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
+  dropSameEdits,
+  noteSameEditsMarked,
+  seekSameEdits,
   editDraftKey,
   effectiveContext,
   expandThread,
@@ -2260,8 +2273,15 @@ const setReviewedFor = (
     return Promise.resolve();
   }
   const scope = currentCommit();
+  const mode = modeOf(useUi.getState());
   // Whether the answer, rather than the click, may advance (spec §3.4).
   let advanceOnAnswer = false;
+
+  const { base, head } = scopeRevs(cached, scope);
+  const noteMarked =
+    reviewed && base !== null
+      ? offerSameEdits(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
+      : undefined;
 
   // Every check is sent: whether it has anything to write is the server's
   // to decide, and its answer names what a standing entry still blocks
@@ -2279,12 +2299,13 @@ const setReviewedFor = (
           commit: scope,
           reviewed,
           expectedHead,
-          mode: modeOf(useUi.getState()),
+          mode,
         },
         operation.binding,
       ),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
+      noteMarked?.(result);
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
       // cleared), while the reviewer is still on it.
@@ -2865,6 +2886,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     return Promise.resolve();
   }
   const scope = currentCommit();
+  const mode = modeOf(useUi.getState());
   return queueCheck(
     pr,
     cached,
@@ -2878,7 +2900,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
           commit: scope,
           reviewed,
           expectedHead,
-          mode: modeOf(useUi.getState()),
+          mode,
         },
         operation.binding,
       ),
@@ -4850,7 +4872,14 @@ export const batchSetMarks = async (
     scope?: string;
     expectedBase?: string;
     expectedHead?: string;
+    /** The whitespace setting the lines are of; the one on screen, unless named. */
+    mode?: WhitespaceMode;
     names?: { path: string }[];
+    /**
+     * Called with an answer that was taken as the PR's state, not one for versions the PR has
+     * left since. `offerUndo` offers its Undo, while that is the newest one of the PR on screen.
+     */
+    accepted?: (answer: MarkBatchResponse, offerUndo: (text: string) => void) => void;
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
@@ -4869,6 +4898,7 @@ export const batchSetMarks = async (
   // Require server-provided base and head revisions. When unavailable, do not attempt the write
   // or guess locally; surface as not-ready rather than attempting a doomed write.
   const isHeadScope = !scope || scope === "head";
+  const mode = options?.mode ?? modeOf(useUi.getState());
   const expectedBase =
     options?.expectedBase ?? prevMarks?.base ?? (isHeadScope ? session.base : undefined);
   const expectedHead =
@@ -4895,7 +4925,7 @@ export const batchSetMarks = async (
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
         ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
-        : { base: expectedBase, head: expectedHead, mode: modeOf(useUi.getState()) },
+        : { base: expectedBase, head: expectedHead, mode },
     },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
@@ -4914,7 +4944,7 @@ export const batchSetMarks = async (
           expectedBase,
           expectedHead,
           changes,
-          mode: modeOf(useUi.getState()),
+          mode,
           ...(options?.names ? { names: options.names } : {}),
         },
         operation.binding,
@@ -4963,11 +4993,19 @@ export const batchSetMarks = async (
             needAll(pr, at);
           }
         }
+        options?.accepted?.(res, (text) => {
+          if (!isActive(pr) || !isNewestUndo(stackEntry)) return;
+          offerUndo(pr, text, res.transactionId, { token: writeToken });
+        });
       } else {
         if (out.kind !== "committed") settleServerUndoWrite(stackEntry, null);
         landQueuedReviewWrite(pr, entry, out, identities, {
-          // Sent again only to the PR it was written to, while it is the one on screen.
-          again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
+          // Sent again only to the PR it was written to, while it is the one on screen, and for the
+          // same lines: those of its versions and its whitespace setting.
+          again: () =>
+            isActive(pr)
+              ? batchSetMarks(changes, { ...options, scope, expectedBase, expectedHead, mode })
+              : Promise.resolve(),
           refused: markFailed,
         });
       }
@@ -5004,17 +5042,37 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
   );
 
 /** Sends `changes`, pinned to `model`'s revisions and scope. */
-const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
+const writeOn = async (
+  model: ReviewModel,
+  changes: MarkChange[],
+  accepted?: (answer: MarkBatchResponse) => void,
+): Promise<void> => {
   if (changes.length === 0) return;
-  await batchSetMarks(
-    changes,
-    model.revs || model.scope
-      ? {
-          ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
-          ...(model.scope ? { scope: model.scope } : {}),
-        }
-      : undefined,
-  );
+  await batchSetMarks(changes, {
+    ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
+    ...(model.scope ? { scope: model.scope } : {}),
+    ...(accepted ? { accepted } : {}),
+  });
+};
+
+/** Sends a toggle of `model`'s rows; what it marked may be the same edit as in other places. */
+const writeToggle = async (
+  model: ReviewModel,
+  { on, changes }: ReturnType<typeof reviewWrite>,
+): Promise<void> => {
+  const { pr, scope } = useUi.getState();
+  const { path, revs } = model;
+  const noteMarked =
+    pr !== null && on && revs
+      ? offerSameEdits(pr, {
+          scope: model.scope ?? scope,
+          path,
+          lines: changes,
+          revs,
+          mode: modeOf(useUi.getState()),
+        })
+      : undefined;
+  await writeOn(model, changes, noteMarked);
 };
 
 /**
@@ -5065,8 +5123,10 @@ export const toggleLineMark = async (
   const span = model.lineSpan
     ? model.lineSpan(side, bounds)
     : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
-  const { changes } = reviewWrite(path, span.rows, { coverage: shownCoverage(model) }, span.bounds);
-  await writeOn(model, changes);
+  await writeToggle(
+    model,
+    reviewWrite(path, span.rows, { coverage: shownCoverage(model) }, span.bounds),
+  );
 };
 
 /**
@@ -5103,7 +5163,91 @@ export const toggleHunkMark = async (
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
   if (!model) return;
-  await writeOn(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }).changes);
+  await writeToggle(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }));
+};
+
+/**
+ * Has the other places with the same edit offered, for a mark that is made now: from here on, so
+ * that a view left before the mark lands offers nothing. The mark's answer goes to what it returns.
+ */
+const offerSameEdits = (
+  pr: PrLocated,
+  mark: Pick<EditSource, "scope" | "path" | "lines" | "revs" | "mode">,
+): ((answer: Pick<MarkBatchResponse, "transactionId" | "epoch">) => void) | undefined => {
+  const session = getSessionFor(pr);
+  const resolution = session === undefined ? "" : viewResolutionOf(session, mark.scope);
+  if (session === undefined || resolution === "") return undefined;
+  const source: EditSource = {
+    ...mark,
+    prKey: pr.locator,
+    binding: captureWriteBinding(pr.locator),
+    snapshotId: getNormalizedPin(pr),
+    resolution,
+    epoch: session.stamp.epoch,
+    isMarked: false,
+  };
+  seekSameEdits(source);
+  return ({ transactionId, epoch }) => {
+    if (transactionId !== "" && epoch === source.epoch) noteSameEditsMarked(source);
+  };
+};
+
+/**
+ * Marks every place of `offer`, the one its button was drawn from: one write, which one Undo
+ * takes back. Nothing is written while it is not what the page would offer now.
+ */
+export const markSameEdits = async (offer: SameEditOffer): Promise<void> => {
+  const state = useUi.getState();
+  const { pr } = state;
+  if (pr === null || state.sameEdits.offer !== offer) return;
+  const session = getSessionFor(pr);
+  const {
+    source,
+    answer: { revs, same },
+  } = offer;
+  if (!isStillShown(source, state, session)) return;
+  if (settledRevisionOf(session, pendingFor(pr)) !== offer.revision) return;
+  dropSameEdits();
+  try {
+    await batchSetMarks(sameEditChanges(same), {
+      scope: source.scope,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
+      mode: source.mode,
+      accepted: ({ transactionId }, showUndo) => {
+        if (transactionId === "") return;
+        showUndo(`Marked ${plural(same.length, "place", "places")} reviewed`);
+      },
+    });
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
+};
+
+/** Whether the folder on screen has a section for `path`: the filter may leave it out. */
+const isInFolderShown = (path: string): boolean => {
+  const { dir } = useUi.getState();
+  return dir !== null && underDir(path, dir) && currentVisible().some((file) => file.path === path);
+};
+
+/**
+ * Goes to a place with the same edit, at a line of it that is drawn; a file the open folder does
+ * not show is opened by itself. Settles once the line is on screen.
+ */
+export const goToSameEdit = async (
+  scope: string,
+  { path, at: { side, line } }: SameEditPlace,
+): Promise<void> => {
+  await jump(
+    () => ({
+      kind: "diff",
+      scope,
+      path,
+      target: { kind: "line", side, line },
+      folderMode: isInFolderShown(path) ? "keep" : "single-file",
+    }),
+    { waitForAck: true },
+  );
 };
 
 /**
