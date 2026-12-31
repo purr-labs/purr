@@ -131,6 +131,14 @@ describe("SinceMarker", () => {
     expect(rowClick).not.toHaveBeenCalled();
   });
 
+  it("opens what its place says instead of the notice", () => {
+    const onOpen = vi.fn();
+    renderWithData(<SinceMarker path="src/widget.ts" outstanding={2} onOpen={onOpen} />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(useUi.getState().sinceNotice).toBeNull();
+  });
+
   it("keeps Enter from reaching the row under it", () => {
     const rowKey = vi.fn();
     renderWithData(

@@ -28,6 +28,7 @@ interface SavedPanel {
   kind?: unknown;
   path: string | null;
   dir?: unknown;
+  stop?: unknown;
   rev?: unknown;
   line?: unknown;
   pinned?: unknown;
@@ -46,6 +47,7 @@ const toPanelState = (value: SavedPanel): PanelState => ({
   id: value.id,
   path: value.path,
   dir: typeof value.dir === "string" ? value.dir : null,
+  ...(typeof value.stop === "string" ? { stop: value.stop } : {}),
   ...(value.kind === "blob" ? { kind: "blob" as const } : {}),
   ...(typeof value.rev === "string" ? { rev: value.rev } : {}),
   ...(typeof value.line === "number" ? { line: value.line } : {}),

@@ -28,6 +28,12 @@
  */
 export const ROW_HEIGHT = 20;
 
+/**
+ * A hunk's `@@` row: a line, and its cells' padding and borders (`styles/diff-canvas.css`). The row
+ * for lines that are folded away in a stop is as tall.
+ */
+export const HUNK_HEAD_HEIGHT = 28;
+
 /** Per-hunk overhead: the `@@` header row plus surrounding context lines. */
 const HUNK_OVERHEAD_ROWS = 8;
 

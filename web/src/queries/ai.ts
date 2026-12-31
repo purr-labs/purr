@@ -83,8 +83,9 @@ import {
   aiStartKey,
   aiTurnKey,
   aiTurnsOfKey,
-  isAiPlacesKeyOf,
   isAiReadKey,
+  isAiViewKeyOf,
+  isAiWalkthroughKeyOf,
   isArea,
   keyPr,
   prKey,
@@ -291,6 +292,14 @@ const NO_CONVERSATIONS = {
   queryFn: (): Promise<AiConversationsPayload> => Promise.reject(new Error("no PR")),
 };
 
+/** Whether there can be a conversation: AI is set up, or something is saved from when it was. */
+export const useCanBeAsked = (): boolean => {
+  const chosen = useAiProvider().data;
+  return (
+    pageSecret() !== null && chosen !== undefined && (chosen.provider !== null || chosen.hasSaved)
+  );
+};
+
 /**
  * The conversations of `feature` in `ref`, the last used last, once its binding is known. Not
  * asked for while there can be none: AI is not set up, and nothing is saved from when it was.
@@ -300,11 +309,10 @@ export const useAiConversations = (
   ref: PrLocated | null,
   incarnation: string | null | undefined,
 ): UseQueryResult<AiConversationsPayload> => {
-  const chosen = useAiProvider().data;
-  const canBeAny = chosen !== undefined && (chosen.provider !== null || chosen.hasSaved);
+  const canBeAny = useCanBeAsked();
   return useQuery({
     ...(ref ? aiConversationsQuery({ ref, incarnation: incarnation ?? null }) : NO_CONVERSATIONS),
-    enabled: ref !== null && incarnation !== undefined && canBeAny && pageSecret() !== null,
+    enabled: ref !== null && incarnation !== undefined && canBeAny,
     select: ({ conversations }) => ({
       conversations: conversations.filter((one) => one.feature === feature),
     }),
@@ -346,7 +354,16 @@ const aiConversationQuery = (
 export const useAiConversation = (owner: AiOwner, id: string): UseQueryResult<AiConversation> =>
   useQuery(aiConversationQuery(owner, id));
 
-/** Reads a conversation again, and which there are. */
+/** Reads the walkthroughs of `ref` again. A first read under way would go on, with what was before. */
+const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
+  const walkthroughs: QueryFilters = {
+    predicate: ({ queryKey }) => isAiWalkthroughKeyOf(ref, queryKey),
+  };
+  await client.cancelQueries(walkthroughs);
+  await client.invalidateQueries(walkthroughs);
+};
+
+/** Reads a conversation again, which there are, and the walkthrough, which its end completes. */
 const refreshConversation = async (
   client: QueryClient,
   { ref, incarnation }: AiOwner,
@@ -355,6 +372,7 @@ const refreshConversation = async (
   await Promise.all([
     client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
     client.invalidateQueries({ queryKey: aiConversationKey(ref, incarnation, id), exact: true }),
+    rereadWalkthroughs(client, ref),
   ]);
 };
 
@@ -377,11 +395,17 @@ export const rereadAiConversations = async (locator?: string): Promise<void> => 
   await queryClient.invalidateQueries(shown);
 };
 
-/** Looks again for the places of `ref` in what its ranges show: one of them became another view. */
+/**
+ * Looks again for the places and walkthroughs of `ref` in what its ranges show: one of them became
+ * another view.
+ */
 export const rereadAiPlaces = (ref: PrLocated): Promise<void> =>
-  queryClient.invalidateQueries({ predicate: ({ queryKey }) => isAiPlacesKeyOf(ref, queryKey) });
+  queryClient.invalidateQueries({ predicate: ({ queryKey }) => isAiViewKeyOf(ref, queryKey) });
 
-/** A turn's records after `after`, reading the conversation again once it ends or is gone. */
+/**
+ * A turn's records after `after`, reading the walkthrough again with each result, and the
+ * conversation once it ends or is gone.
+ */
 async function* recordsAfter(
   client: QueryClient,
   owner: AiOwner,
@@ -393,6 +417,7 @@ async function* recordsAfter(
   try {
     for await (const record of apiNdjson<AiTurnRecord>(path, signal)) {
       yield record;
+      if (record.kind === "result") void rereadWalkthroughs(client, owner.ref);
       if (record.kind === "end") void refreshConversation(client, owner, conversation);
     }
   } catch (error) {

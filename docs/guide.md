@@ -420,7 +420,8 @@ with the merge box at the foot of it.
   each other and of that toggle; color-blind mode applies to all of them. The
   file filter matches path shards, not just names: `s c a`, `s/c/a`, and
   `s/comm/ac` all find `src/common/Actions.tsx` (shards match segments in
-  order; a single shard is a loose subsequence over the whole path).
+  order; a single shard is a loose subsequence over the whole path). `!test`
+  hides every path that contains `test`.
 - Commit rows show the subject; commits with a body get a GitHub-style `…`
   button that expands the full message inline (and the subject's tooltip
   carries it too). Each file, folder, and commit also carries its own

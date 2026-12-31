@@ -897,7 +897,12 @@ import {
   type SideRevs,
 } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
-import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
+import {
+  awaitRows,
+  publishReviewModel,
+  reviewModel,
+  subscribeReviewModels,
+} from "../lib/reviewModels.ts";
 import {
   effectiveCoverage,
   hunkProgress,
@@ -1015,7 +1020,7 @@ import {
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
-import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
+import { HUNK_HEAD_HEIGHT, OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   cachedMonoCharPx,
   charsPerLine,
@@ -1128,9 +1133,9 @@ import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
 import {
   activePanelPath,
   activatePanel,
+  activePanelStop,
   placeRows,
-  setLocation,
-  setActiveLocation,
+  setSection,
 } from "../lib/panels.ts";
 import { recordRender } from "../perfInstrumentation.ts";
 import {
@@ -1209,6 +1214,8 @@ import {
 } from "../lib/drafts.ts";
 import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
 import { sameDocument, type Place } from "../lib/visitList.ts";
+import { isShared } from "../lib/walkPart.ts";
+import { ElsewhereNote, FoldRow, useIsLit, useStopPart, WalkStopContext } from "./WalkStop.tsx";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -3885,15 +3892,16 @@ const PlaceItem = ({
 };
 
 /**
- * The scope and revisions the pane's heights belong to (`lib/blockHeights.ts`'s
- * `blockScope`): a file's diff in another scope, after a push or after a
- * rebase measures differently.
+ * The scope, the revisions and the stop the pane's heights belong to
+ * (`lib/blockHeights.ts`'s `blockScope`): a file's diff in another scope,
+ * after a push or after a rebase measures differently.
  */
 export const useBlockScope = (): string => {
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
   const revs = session ? scopeRevs(session, scope) : null;
-  return blockScope(scope, revs?.base, revs?.head);
+  const stop = useContext(WalkStopContext)?.stop.id;
+  return blockScope(scope, revs?.base, revs?.head, stop);
 };
 
 /**
@@ -4117,6 +4125,8 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride,
   showUnplaced = true,
   expandThreads = true,
+  isPlaceholder = false,
+  loading,
   children,
 }: {
   file: F;
@@ -4125,6 +4135,10 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride?: string;
   showUnplaced?: boolean;
   expandThreads?: boolean;
+  /** `file` is what was shown before, until the diff that is asked for comes. */
+  isPlaceholder?: boolean;
+  /** Shown for the rows in a stop whose lines are not known for them yet. */
+  loading?: ReactNode;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
@@ -4162,6 +4176,15 @@ const PlacementsProvider = <F extends PlacementFile>({
     scopeOverride,
     expandThreads,
   );
+  // Last: the threads and symbols above put their rows into the whole file.
+  const { at, part } = useStopPart(shown, {
+    path: filePath,
+    revs,
+    symbols: symbolMeta.splicedSymbols,
+    isPlaceholder,
+    isOtherScope: scopeOverride !== undefined,
+    panelId: useContext(PanelIdContext),
+  });
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
   const landing = useThreadLandingRequest(
@@ -4213,7 +4236,15 @@ const PlacementsProvider = <F extends PlacementFile>({
                     </PlaceBlock>
                   </>
                 )}
-                {typeof children === "function" ? children(shown) : children}
+                <WalkStopContext.Provider value={at}>
+                  {typeof children !== "function" ? (
+                    children
+                  ) : part === null ? (
+                    <ReplacedRows path={filePath}>{loading}</ReplacedRows>
+                  ) : (
+                    children(part)
+                  )}
+                </WalkStopContext.Provider>
               </SymbolMetaContext.Provider>
             </DependencyItemsContext.Provider>
           </AnnotationsContext.Provider>
@@ -4626,16 +4657,14 @@ export const openComposer = (
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
+        if (targetPath) panels = setSection(panels, panelId, targetPath);
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
       lineSelection = null;
     } else if (dir !== null && path !== null && activePanelPath(panels) !== path) {
       // As in `openNoteForm`: the press on the line moved `path` alone.
-      panels = setActiveLocation(panels, path, dir);
+      panels = setSection(panels, panels.active, path);
     }
 
     const target: ComposerTarget =
@@ -6006,7 +6035,7 @@ const changedLinesOf = (
   const linesOf = (type: "add" | "del"): AiLines | null => {
     const numbers = hunk.lines.flatMap((line) => {
       const number = type === "add" ? line.newNumber : line.oldNumber;
-      return line.type === type && number !== null ? [number] : [];
+      return line.type === type && isReviewLine(line) && number !== null ? [number] : [];
     });
     const [from] = numbers;
     const to = numbers.at(-1);
@@ -6015,6 +6044,24 @@ const changedLinesOf = (
   const [left, right] = [linesOf("del"), linesOf("add")];
   if (left === null && right === null) return null;
   return { ...(left ? { left } : {}), ...(right ? { right } : {}) };
+};
+
+/** The one row at the top of a hunk: its header, or for one without rows what it stands for. */
+const HunkHeadRow = ({
+  hunk,
+  columns,
+  path,
+}: {
+  hunk: DiffHunk;
+  columns: number;
+  path: string;
+}): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  return hunk.elsewhere ? (
+    <FoldRow fold={hunk.elsewhere} columns={columns} path={path} panelId={panelId} />
+  ) : (
+    <HunkHead hunk={hunk} columns={columns} path={path} />
+  );
 };
 
 const HunkHead = ({
@@ -6447,6 +6494,7 @@ const UnifiedRow = memo(function UnifiedRow({
   const tone = line.type === "del" ? "del" : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
   const moveFrame = MoveUI.useMoveFrameAttrs(line);
+  const isLit = useIsLit(line.oldNumber, line.newNumber);
 
   const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
     if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
@@ -6537,11 +6585,12 @@ const UnifiedRow = memo(function UnifiedRow({
     <>
       <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
-        className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
+        className={`${line.type}${line.elsewhere === undefined ? "" : " elsewhere"}${isLit ? " lit" : ""}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-slice-focus={sliceFocused ? "true" : undefined}
         data-fold-symbol-id={fold?.symbolId}
+        data-elsewhere={line.elsewhere}
         tabIndex={fold ? -1 : undefined}
         data-reviewed={isCovered ? "true" : undefined}
         data-pin={focused || flashed || hasFindCurrent(marksKey) || undefined}
@@ -6668,6 +6717,17 @@ const UnifiedRow = memo(function UnifiedRow({
               />
             )}
             <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
+            {line.elsewhere !== undefined &&
+              line.elsewhere !== prevLine?.elsewhere &&
+              number !== null && (
+                <ElsewhereNote
+                  id={line.elsewhere}
+                  path={path}
+                  side={side}
+                  line={number}
+                  panelId={panelId}
+                />
+              )}
           </div>
         </td>
       </tr>
@@ -6778,6 +6838,8 @@ export const RowChunk = ({
 }): ReactNode => {
   const recycler = useContext(ChunkRecyclerContext);
   const isTarget = targetAnchor ? keyInRanges(targetAnchor, ranges) : false;
+  // Of a hunk without rows the head is all there is: nothing to mount as it comes into sight.
+  const hasRows = ranges.leftMin <= ranges.leftMax || ranges.rightMin <= ranges.rightMax;
   // jsdom has no IntersectionObserver; everything mounts (tests see all rows). A display change
   // slices a file into new chunks: the ones the reader's rows are now in start out mounted, or
   // alignment would find none of those rows and leave the pane where it is.
@@ -6785,6 +6847,7 @@ export const RowChunk = ({
     () =>
       initiallyMounted ||
       isTarget ||
+      !hasRows ||
       typeof IntersectionObserver === "undefined" ||
       recycler.holdsPlace(path, ranges),
   );
@@ -6885,7 +6948,7 @@ export const RowChunk = ({
   if ((mustMount || isTarget) && !mounted) setMounted(true);
   useEffect(() => {
     const element = ref.current;
-    if (!element || typeof IntersectionObserver === "undefined") return undefined;
+    if (!hasRows || !element || typeof IntersectionObserver === "undefined") return undefined;
     const io = new IntersectionObserver(
       (entries) => {
         const entry = entries.at(-1);
@@ -6913,7 +6976,7 @@ export const RowChunk = ({
       observerRef.current = null;
       recycler.cancel(element);
     };
-  }, [recycler]);
+  }, [recycler, hasRows]);
   // The place keeper watches the chunk (placeholder or rows) for as long as
   // it is in the document: it corrects the scroll when the chunk changes
   // height above the reader, and records its latest height for recycling.
@@ -6933,7 +6996,7 @@ export const RowChunk = ({
   const measured = recycler.heightOf(id, heightLayout);
   const headDeduction = head
     ? measured !== undefined
-      ? (headHeightRef.current ?? ROW_HEIGHT)
+      ? (headHeightRef.current ?? HUNK_HEAD_HEIGHT)
       : ROW_HEIGHT
     : 0;
   return (
@@ -7110,7 +7173,9 @@ const UnifiedRows = memo(function UnifiedRows({
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHeadRow hunk={chunk.head} columns={totalCols} path={path} />
+                ) : null
               }
               render={() =>
                 chunk.rows.map((line, lineIndex) =>
@@ -7175,6 +7240,8 @@ const SplitCell = ({
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
+  const isLit = useIsLit(side === "LEFT" ? number : null, side === "RIGHT" ? number : null);
+  const otherClass = `${line.elsewhere === undefined ? "" : " elsewhere"}${isLit ? " lit" : ""}`;
   const moveFrame = MoveUI.useMoveFrameAttrs(line);
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const dependencyItemsMap = useContext(DependencyItemsContext);
@@ -7204,19 +7271,20 @@ const SplitCell = ({
         side={side}
         line={number}
         tone={tone}
-        className={`${moveClass}${isFolded || foldRow ? " symbol-fold-cell" : ""}`}
+        className={`${otherClass}${moveClass}${isFolded || foldRow ? " symbol-fold-cell" : ""}`}
         reviewed={isCovered}
         action={number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined}
         moveFrame={moveFrame}
       />
       <td
         data-code-cell
-        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}${
+        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${otherClass}${moveClass}${
           isFolded || foldRow ? " symbol-fold-cell" : ""
         }${fold ? " symbol-fold-marker-cell" : ""}${
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
         }${inDraftRange ? " draft-range" : ""}`}
         data-side={side}
+        data-elsewhere={line.elsewhere}
         data-reviewed={isCovered ? "true" : undefined}
         {...moveFrame}
         title={provenance}
@@ -7248,6 +7316,17 @@ const SplitCell = ({
             />
           )}
           <NoteChips notes={notes} dependencyItems={dependencyItems} />
+          {line.elsewhere !== undefined &&
+            line.elsewhere !== prevLine?.elsewhere &&
+            number !== null && (
+              <ElsewhereNote
+                id={line.elsewhere}
+                path={path}
+                side={side}
+                line={number}
+                panelId={panelId}
+              />
+            )}
         </div>
       </td>
     </>
@@ -7650,7 +7729,9 @@ const SplitRows = memo(function SplitRows({
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHeadRow hunk={chunk.head} columns={totalCols} path={path} />
+                ) : null
               }
               render={() =>
                 chunk.rows.map((pair, pairIndex) =>
@@ -8901,9 +8982,9 @@ const DiffFileContent = ({
   effective,
   blameGutter,
   blameGutterOpen,
-  markdownMode,
-  svgMode,
-  mermaidMode,
+  markdownMode: wantedMarkdownMode,
+  svgMode: wantedSvgMode,
+  mermaidMode: wantedMermaidMode,
   isPlaceholderData,
   targetAnchor,
   loading,
@@ -8968,12 +9049,20 @@ const DiffFileContent = ({
     setCombinedWrapRef,
   } = geometry;
 
+  // A stop's part of a file is lines: rendered, there is no telling whose is whose.
+  const walkStop = useContext(WalkStopContext);
+  const isPart = walkStop !== null && isShared(walkStop, path);
+  const markdownMode = isPart ? "raw" : wantedMarkdownMode;
+  const svgMode = isPart ? "raw" : wantedSvgMode;
+  const mermaidMode = isPart ? "raw" : wantedMermaidMode;
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
   const isSvg = isSvgFilename(filePath);
   const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
   const isMermaid = isMermaidFilename(filePath) && !activeFile.binary;
   const canToggleRaw =
-    (isSvg || isMarkdown || isMermaid) && (!activeFile.binary || activeFile.hunks.length > 0);
+    !isPart &&
+    (isSvg || isMarkdown || isMermaid) &&
+    (!activeFile.binary || activeFile.hunks.length > 0);
   const rawToggleOnChange = isMarkdown ? setMarkdownMode : isMermaid ? setMermaidMode : setSvgMode;
   const rawToggleLabel = isMarkdown
     ? "Markdown diff view"
@@ -9155,7 +9244,13 @@ const DiffFileContent = ({
   return (
     <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
-        <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
+        <PlacementsProvider
+          file={activeFile}
+          revs={diffRevs}
+          noteGroups={noteGroups}
+          isPlaceholder={isPlaceholderData}
+          loading={loading}
+        >
           {(shown) => {
             const diffTableWrap = (
               <div
@@ -9304,7 +9399,7 @@ const DiffFileContent = ({
               <DiffFileContext.Provider value={shown}>
                 <RowRevsContext.Provider value={rowIdentity}>
                   <RowModelHold
-                    document={`${scope} ${path}`}
+                    document={`${scope} ${path} ${walkStop?.stop.id ?? ""}`}
                     path={path}
                     hunks={shown.hunks}
                     onHeld={setHeldRow}
@@ -9628,6 +9723,13 @@ const hiddenMarkdownFile = (
     deletions: 0,
     whitespace: "hidden",
   };
+};
+
+/** `children` where rows were, until others take their place: nothing marks the file meanwhile. */
+const ReplacedRows = ({ path, children }: { path: string; children: ReactNode }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  useLayoutEffect(() => awaitRows(panelId, path), [panelId, path]);
+  return children;
 };
 
 /**
@@ -10083,11 +10185,14 @@ export const FileDiffBody = memo(function FileDiffBody({
         </PlaceBlock>
       </>
     );
-  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
+  // Rows were here, and none are now that could be read: `ReplacedRows` in place of them.
+  const inPlace = (instead: ReactNode): ReactNode =>
+    shownRows.current ? <ReplacedRows path={path}>{instead}</ReplacedRows> : instead;
+  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return inPlace(loading);
   const isSnapshotChanged = isSnapshotChangedError(diff.error);
   if (diff.isError && !diff.isPlaceholderData && !(isSnapshotChanged && file && diff.data)) {
     const isLocalCopyGone = diff.error instanceof ApiError && diff.error.code === "local-copy-gone";
-    return (
+    return inPlace(
       <PlacementsProvider file={bareFile} revs={rowRevs}>
         {banner}
         {moveStatusBanner}
@@ -10114,7 +10219,7 @@ export const FileDiffBody = memo(function FileDiffBody({
             </>
           )}
         </Notice>
-      </PlacementsProvider>
+      </PlacementsProvider>,
     );
   }
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
@@ -10500,6 +10605,7 @@ export const DiffTableWithMarks = ({
   // Every review write and the pane's hover strip read the rows and their
   // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
   const panelId = useContext(PanelIdContext);
+  const stop = useContext(WalkStopContext);
   const symbolMeta = useContext(SymbolMetaContext);
   const splicedSymbolIds = useMemo(
     () =>
@@ -10521,6 +10627,7 @@ export const DiffTableWithMarks = ({
         path: tablePath,
         scope,
         revs: revs ?? undefined,
+        stop,
         hunks: shown.hunks,
         coverage: effective,
         titlesNew,
@@ -10538,6 +10645,7 @@ export const DiffTableWithMarks = ({
       tablePath,
       scope,
       revs,
+      stop,
       shown.hunks,
       effective,
       titlesNew,
@@ -10740,6 +10848,11 @@ const DiffViewport = ({
   MoveUI.useMoveHoverPairing(container);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
+  /** The landing at a file's start that was asked for when what is shown changed. */
+  const startAsked = useRef<RevealRequest | null>(null);
+  /** It is done already: the sections of a page land before the pane, which must not scroll on. */
+  const hasLanded = (): boolean =>
+    startAsked.current !== null && useUi.getState().revealRequest !== startAsked.current;
 
   const restoredDocRef = useRef<string | null>(null);
   const findReadyRef = useRef(findReady);
@@ -10913,6 +11026,14 @@ const DiffViewport = ({
     [documentSlot, pane, active, reader, placeKeeper],
   );
 
+  useLayoutEffect(() => {
+    const { revealRequest } = useUi.getState();
+    startAsked.current =
+      revealRequest?.panelId === pane && revealRequest.scroll === "file-start"
+        ? revealRequest
+        : null;
+  }, [contentKey, hasContent, pane]);
+
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
@@ -10931,6 +11052,11 @@ const DiffViewport = ({
     // of the file it came from.
     setOpening(null);
     if (restorePending()) return;
+    if (container.current && hasLanded()) {
+      reader.onScroll(container.current.scrollTop);
+      noteRestored();
+      return;
+    }
     if (container.current) {
       const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
       placeKeeper.scrollPaneTo(remembered ?? 0);
@@ -10966,6 +11092,11 @@ const DiffViewport = ({
     if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
     if (restorePending()) return;
+    if (hasLanded()) {
+      reader.onScroll(container.current.scrollTop);
+      noteRestored();
+      return;
+    }
     const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
     if (remembered !== undefined) {
       placeKeeper.scrollPaneTo(remembered);
@@ -11182,6 +11313,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const dir = useUi((state) =>
     panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
   );
+  const stop = useUi((state) =>
+    panelId
+      ? state.panels.panels.find((panel) => panel.id === panelId)?.stop
+      : (activePanelStop(state.panels) ?? undefined),
+  );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const pane = panelId ?? "main";
 
@@ -11259,10 +11395,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const drawsHidden = drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode);
-  const viewedKey = dir === null ? path : `dir:${dir}`;
+  const viewedKey = stop !== undefined ? `stop:${stop}` : dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
-  const findDoc = docIdOf(pr, scope, path, dir);
+  const findDoc = docIdOf(pr, scope, path, dir, stop);
   const findReady =
     dir !== null
       ? session.data !== undefined &&
@@ -11277,7 +11413,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       if (consumedRestoreRef.current === restoreIntent.id) return;
       const { place } = restoreIntent;
       const state = useUi.getState();
-      if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
+      if (!state.pr || place.scope !== state.scope || place.dir !== dir || place.stop !== stop) {
+        return;
+      }
       if (dir === null && place.path !== path) return;
       const shown = queryClient.getQueryData(
         diffQuery(
@@ -11294,7 +11432,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       consumedRestoreRef.current = restoreIntent.id;
       paneApi(memKey)?.restore?.(restoreIntent);
     },
-    [dir, path, queryClient, session.data?.snapshotId],
+    [dir, stop, path, queryClient, session.data?.snapshotId],
   );
 
   const handleActivate = useCallback(() => {
@@ -11344,7 +11482,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
               <PlaceBlock>
                 <ScopeContextBanner scope={scope} />
               </PlaceBlock>
-              <FolderDiff dir={dir} active={active} panelId={panelId} />
+              <FolderDiff dir={dir} stop={stop} active={active} panelId={panelId} />
             </>
           );
         }

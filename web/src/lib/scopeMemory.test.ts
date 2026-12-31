@@ -463,3 +463,27 @@ describe("record: bounded, least-recently-left first", () => {
     expect(Object.keys(record(parsed!, "c3", at("c3.ts")))).toEqual(["head", "c1", "c2", "c3"]);
   });
 });
+
+describe("a stop of a walkthrough", () => {
+  const inStop = {
+    active: "p1",
+    panels: [{ id: "p1", path: "src/two.ts", dir: "", stop: "one" }],
+  };
+
+  it("comes back with its scope, after a reload too", () => {
+    const parsed = parseLocations(JSON.parse(JSON.stringify({ head: remember(inStop) })));
+    const { panels } = resolvePanels(
+      parsed!["head"],
+      layout([{ id: "p1", path: "src/one.ts" }]),
+      FILES,
+      "remembered",
+    );
+    expect(panels[0]).toMatchObject({ path: "src/two.ts", dir: "", stop: "one" });
+  });
+
+  it("is not kept where its file is not shown", () => {
+    const { panels } = resolvePanels(undefined, inStop, [FILES[0]!], "current");
+    expect(panels[0]).toMatchObject({ path: "src/one.ts", dir: null });
+    expect(panels[0]!.stop).toBeUndefined();
+  });
+});

@@ -15,8 +15,10 @@ import {
   toggleWrap,
   openFolderView,
 } from "../actions.ts";
+import { leavePathFor } from "../walk.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
+import { activePanelStop } from "../lib/panels.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { cachedSession, fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -416,6 +418,8 @@ export const JumpBar = (): ReactNode => {
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
   const dir = useUi((state) => state.dir);
+  const stop = useUi((state) => activePanelStop(state.panels));
+  const isStop = stop !== null;
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -447,13 +451,15 @@ export const JumpBar = (): ReactNode => {
 
   // Folder label & sibling folders
   const currentFolder =
-    dir !== null
-      ? folderViewLabel(dir)
-      : path
-        ? path.includes("/")
-          ? path.slice(0, path.lastIndexOf("/"))
-          : "/"
-        : "/";
+    stop !== null
+      ? "Walkthrough"
+      : dir !== null
+        ? folderViewLabel(dir)
+        : path
+          ? path.includes("/")
+            ? path.slice(0, path.lastIndexOf("/"))
+            : "/"
+          : "/";
 
   const allFolders = Array.from(
     new Set(
@@ -520,20 +526,22 @@ export const JumpBar = (): ReactNode => {
                   className={popoverLayerClass}
                 >
                   <Menu.Popup className={jbMenuPopupClass} role="menu">
-                    <Menu.Group>
-                      <Menu.GroupLabel>Folder</Menu.GroupLabel>
-                      <Menu.Item icon={<FolderIcon />} onClick={toggleFolderView}>
-                        {dir !== null
-                          ? "Back to single file"
-                          : "View this file's folder as document"}
-                      </Menu.Item>
-                    </Menu.Group>
-                    {allFolders.length > 0 && <Menu.Separator />}
+                    {!isStop && (
+                      <Menu.Group>
+                        <Menu.GroupLabel>Folder</Menu.GroupLabel>
+                        <Menu.Item icon={<FolderIcon />} onClick={toggleFolderView}>
+                          {dir !== null
+                            ? "Back to single file"
+                            : "View this file's folder as document"}
+                        </Menu.Item>
+                      </Menu.Group>
+                    )}
+                    {!isStop && allFolders.length > 0 && <Menu.Separator />}
                     {allFolders.map((fld) => (
                       <Menu.Item
                         key={fld}
                         className={(dir ?? currentFolder) === fld ? jbMenuCheckedClass : undefined}
-                        onClick={() => openFolderView(fld)}
+                        onClick={() => leavePathFor(() => openFolderView(fld))}
                       >
                         <span className={jbMenuCheckClass}>
                           {(dir ?? currentFolder) === fld ? CHECK_MARK : null}
@@ -598,8 +606,10 @@ export const JumpBar = (): ReactNode => {
                         key={entry.path}
                         className={entry.path === path ? jbMenuCheckedClass : undefined}
                         onClick={() => {
-                          readerChose();
-                          setActivePanelPath(entry.path);
+                          leavePathFor(() => {
+                            readerChose();
+                            setActivePanelPath(entry.path);
+                          });
                         }}
                       >
                         <span className={jbMenuCheckClass}>
@@ -619,7 +629,12 @@ export const JumpBar = (): ReactNode => {
           </Menu.Root>
           {path && <CopyFileMenu file={file} path={path} />}
           {path && (
-            <ChangedSymbolsMenu path={path} file={file} fallbackAnchorRef={fileTriggerRef} />
+            <ChangedSymbolsMenu
+              path={path}
+              file={file}
+              fallbackAnchorRef={fileTriggerRef}
+              {...(stop === null ? {} : { stop })}
+            />
           )}
           {dir === null && file?.status === "renamed" && (
             <span className={jbChipClass}>
@@ -689,18 +704,23 @@ export const JumpBar = (): ReactNode => {
             );
           })()}
           <Tooltip
-            content={withShortcut(
-              dir !== null
-                ? "Back to one file at a time"
-                : "View this file's folder as one document",
-              "pr.toggleFolderView",
-            )}
+            content={
+              isStop
+                ? "A stop already shows its files on one page"
+                : withShortcut(
+                    dir !== null
+                      ? "Back to one file at a time"
+                      : "View this file's folder as one document",
+                    "pr.toggleFolderView",
+                  )
+            }
           >
             <button
               type="button"
               className={jbActionBtnRecipe()}
               aria-pressed={dir !== null}
               aria-label="Folder view"
+              disabled={isStop}
               onClick={toggleFolderView}
             >
               Folder<span className={jbLongClass}>{" view"}</span>

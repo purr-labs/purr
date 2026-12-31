@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useState } from "react";
 import {
   keepPreviousData,
   matchQuery,
+  useQueries,
   useQuery,
   useQueryClient,
   type DefaultError,
@@ -422,6 +423,25 @@ export const useScopeDiff = (scope: string, path: string): UseQueryResult<DiffRe
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as any);
+};
+
+/**
+ * The snippets of `groups` as they are read, for what can be done only once their page has all of
+ * them. It reads nothing by itself that the page does not.
+ */
+export const useSnippetsRead = (
+  groups: readonly { since: string; viewPath: string | null }[],
+): (DiffResponse | undefined)[] => {
+  const pr = useUi((state) => state.pr);
+  const snapshotId = useSnapshotId(pr);
+  return useQueries({
+    queries: groups.flatMap(({ since, viewPath }) =>
+      pr === null || snapshotId === undefined || viewPath === null
+        ? []
+        : [{ ...diffSnippetQuery(pr, snapshotId, since, viewPath), enabled: false }],
+    ),
+    combine: (results) => results.map(({ data }) => data),
+  });
 };
 
 export const useDiffShapes = (

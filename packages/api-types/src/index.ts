@@ -324,9 +324,9 @@ export interface DiffHunk {
   expanded?: boolean;
   /**
    * Client-side only: a hunk without rows that stands for changed lines of other stops of a
-   * walkthrough: how many, the ids of those stops, and what to open it by.
+   * walkthrough: how many, the ids of those stops, what to open it by, and the rows it leaves out.
    */
-  elsewhere?: { lines: number; stops: string[]; key: string };
+  elsewhere?: { lines: number; stops: string[]; key: string; rows: readonly DiffLine[] };
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */
@@ -6033,6 +6033,8 @@ export interface WalkFile {
    * another kind of file, such as a link that is a picture now: all of that is this stop's.
    */
   isLineless?: true;
+  /** Of a `same` or `near` stop: how many of its places are in this file. */
+  places?: number;
   /**
    * Of the `outstanding` stop: what is still open in it, each with the reviews that saw it. The
    * file can be gone from the diff (`headPath` is null).

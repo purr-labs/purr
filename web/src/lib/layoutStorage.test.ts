@@ -63,4 +63,13 @@ describe("layoutStorage versioning", () => {
     expect(parsed?.version).toBe(2);
     expect(parsed?.panels[0]?.dir).toBeNull();
   });
+
+  it("keeps the stop of a walkthrough a panel shows, and only a name of one", () => {
+    const saved = (stop: unknown): unknown => ({
+      ...v2Layout,
+      panels: [{ id: "panel-1", path: "a.ts", dir: "", stop }],
+    });
+    expect(parseSavedLayout(saved("one"))?.panels[0]?.stop).toBe("one");
+    expect(parseSavedLayout(saved(3))?.panels[0]?.stop).toBeUndefined();
+  });
 });

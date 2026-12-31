@@ -71,13 +71,14 @@ export const layoutKey = (prefs: LayoutPrefs): string => withWidth(prefsKey(pref
  * What a block's height belongs to besides its file and span: the scope and
  * the revisions it compares. A file's diff in another scope (all changes
  * against one commit), after a push, or after a rebase onto a new base, is
- * another document with other heights.
+ * another document with other heights. So is the part of it one `stop` of a walkthrough shows.
  */
 export const blockScope = (
   scope: string,
   base: string | null | undefined,
   head: string | null | undefined,
-): string => `${scope}@${base ?? ""}..${head ?? ""}`;
+  stop?: string,
+): string => `${scope}@${base ?? ""}..${head ?? ""}${stop === undefined ? "" : `#${stop}`}`;
 
 /** A row chunk's identity: its scope, its file and its line span (`chunk.key`). */
 export const chunkId = (scope: string, path: string, span: string): string =>

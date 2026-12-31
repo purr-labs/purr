@@ -874,6 +874,8 @@ const initialUi = (): Partial<UiState> => ({
   identityMenuOpenFor: null,
   sinceNotice: null,
   sameEdits: { newest: null, offer: null },
+  walks: {},
+  guideBarHeight: 0,
   searchMode: "diff",
   searchCtx: 3,
   searchToggles: { matchCase: false, wholeWord: false, regex: false },
@@ -908,6 +910,7 @@ const initialUi = (): Partial<UiState> => ({
   // let one test's state leak into the next: a settings modal left open, or a
   // large diff another test had expanded still counting as loaded.
   loadedLargeDiffs: new Set(),
+  openedFolds: {},
   symbolView: {},
   // Review navigation's per-tab history and cursor, and its transient requests.
   visits: EMPTY_VISITS,

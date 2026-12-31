@@ -176,7 +176,8 @@ export interface HunkChunk<Row> {
  * each chunk's anchor ranges (for force-mount checks) and its cumulative
  * start row (for the initial-mount seed). Chunks never span hunks — huge
  * diffs have few hunks, and keeping the `@@` head row inside its hunk's
- * first chunk stays simple.
+ * first chunk stays simple. A hunk without rows, which only its head row
+ * shows, is a chunk too, keyed by its place among the hunks.
  */
 export const buildChunks = <Row>(
   rowsByHunk: readonly Row[][],
@@ -185,7 +186,8 @@ export const buildChunks = <Row>(
   const chunks: HunkChunk<Row>[] = [];
   let startRow = 0;
   rowsByHunk.forEach((hunkRows, hunkIndex) => {
-    chunkList(hunkRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
+    const slices = hunkRows.length === 0 ? [[]] : chunkList(hunkRows, CHUNK_ROWS);
+    slices.forEach((rows, chunkIndex) => {
       const ranges = chunkRanges(rows.map(anchorsOf));
       chunks.push({
         hunkIndex,
@@ -194,7 +196,10 @@ export const buildChunks = <Row>(
         startRow,
         hunkOffset: chunkIndex * CHUNK_ROWS,
         ranges,
-        key: `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
+        key:
+          rows.length === 0
+            ? `rowless:${String(hunkIndex)}`
+            : `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
       });
       startRow += rows.length + (chunkIndex === 0 ? 1 : 0);
     });

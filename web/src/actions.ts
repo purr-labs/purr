@@ -48,12 +48,12 @@ import type {
   WriteReceipt,
   SyncStatusPayload,
   UndoLocation,
+  WalkStop,
   UndoResult,
   UndoTop,
   UpdateBranchMethod,
   UpdateBranchResultPayload,
   RebaseStackResultPayload,
-  ChangedSinceReviewEntry,
   DiffHunk,
   DiffLine,
   DiffResponse,
@@ -106,6 +106,7 @@ import {
 import { nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
+  matchesPathQuery,
   directoryOf,
   fileInScope,
   filesInScope,
@@ -261,6 +262,7 @@ import {
   busy,
   CHANGE_STALE_TEXT,
   enqueue,
+  NotSentError,
   REOPENED_TEXT,
   sendReviewWrite,
   setWaitingForServer,
@@ -287,6 +289,7 @@ import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
   countsForReview,
+  isReviewLine,
   reviewWrite,
   type Coverage,
   type WriteBounds,
@@ -301,12 +304,34 @@ import { FULL_CONTEXT } from "./lib/diff.ts";
 import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
+import { isSameStop, stopFile, stopMarks, type ShownStop } from "./lib/walkPart.ts";
+import { stopsOf } from "./lib/walkPath.ts";
+import {
+  closingOf,
+  fileOfGroup,
+  isAmong,
+  isStillOpenIn,
+  openChanges,
+  readyDiff,
+  type OpenNext,
+  type SinceGroup,
+} from "./lib/stillOpen.ts";
+import {
+  filesOfStop,
+  isOnStop,
+  isShowingRowsOf,
+  isStopStillShown,
+  shownStop,
+} from "./shownStop.ts";
+import { bringOnPage, goToStop, goToUndone, isWalking, markStep } from "./walk.ts";
 import {
   activatePanel,
+  activePanelDir,
   activePanelPath,
+  activePanelStop,
+  leaveStops,
   panelAnchors,
-  setActiveLocation,
-  setLocation,
+  setSection,
   type PanelLayout,
   placeRowIn,
 } from "./lib/panels.ts";
@@ -355,6 +380,9 @@ import {
   closeFileComposer,
   openFileComposer,
   openSinceNotice,
+  askedNow,
+  isStillAt,
+  type AskedAt,
   openSplitPanel,
   openTab,
   openTabBackground,
@@ -366,7 +394,7 @@ import {
   setActivePanelLocation,
   setActivePanelPath,
   setCommitActiveSurface,
-  setPanelLocation,
+  setPanelSection,
   setInboxCursor,
   setInboxFilter,
   setInboxReplyOpen,
@@ -897,7 +925,13 @@ const currentVisible = (): FileView[] => {
   );
 };
 
+/** The files of the stop the active panel shows, in its order; null when it is on no stop. */
+const shownStopFiles = (at = shownStop()): FileView[] | null =>
+  isOnStop() ? filesOfStop(at) : null;
+
 const orderedVisible = (): FileView[] => {
+  const ofStop = shownStopFiles();
+  if (ofStop !== null) return ofStop;
   const state = useUi.getState();
   const { treeView, collapsedDirs, fileSort, fileSortDirection, groupByDirectory } = state;
   const compiled = compilePathFilter(state.filter);
@@ -922,9 +956,11 @@ const orderedVisible = (): FileView[] => {
  * filter, the same list j/k walk, but every file in it, so collapsed tree
  * directories and hidden reviewed files are included (reviewed files have
  * nothing to land on anyway, unless a queued write unmarks one), limited to
- * the open folder's root.
+ * the open folder's root, or the files of the open stop `at`.
  */
-export const navOrderFiles = (): FileView[] => {
+export const navOrderFiles = (at = shownStop()): FileView[] => {
+  const ofStop = shownStopFiles(at);
+  if (ofStop !== null) return ofStop;
   const state = useUi.getState();
   const { treeView, fileSort, fileSortDirection, groupByDirectory, dir } = state;
   const compiled = compilePathFilter(state.filter);
@@ -1022,10 +1058,22 @@ export const openPrFromText = (
     else openPr(result.ref);
   });
 
+/** Whether the document the active panel shows, of a folder or a stop, has a section for `path`. */
+const hasSection = (path: string): boolean => {
+  const { dir } = useUi.getState();
+  const at = shownStop();
+  // What is open since the last review can be in a file that is in the diff no more.
+  if (at?.stop.kind === "outstanding") return at.stop.files.some((file) => file.path === path);
+  const ofStop = shownStopFiles(at);
+  return ofStop === null
+    ? dir !== null && underDir(path, dir)
+    : ofStop.some((file) => file.path === path);
+};
+
 /**
  * Selects a file. In folder view, a file under the document's root just moves
  * the active SECTION (the document stays); a file outside it drops back to the
- * single-file view — the document has no section to land on.
+ * single-file view — the document has no section to land on. So it is in a stop.
  */
 const flushOpenDiffDrafts = (): void => {
   const { composer, fileComposerPath, replyTo } = useUi.getState();
@@ -1034,11 +1082,23 @@ const flushOpenDiffDrafts = (): void => {
   }
 };
 
+/** Closes the composer open in the diff, its text kept as a draft; false when there is none. */
+export const putAwayComposer = (): boolean => {
+  const { composer, fileComposerPath, replyTo } = useUi.getState();
+  if (composer === null && fileComposerPath === null && replyTo === null) return false;
+  flushActiveDrafts();
+  useUi.setState({ composer: null, fileComposerPath: null, replyTo: null });
+  return true;
+};
+
 export const selectFile = (path: string | null): void => {
   flushOpenDiffDrafts();
-  const { dir } = useUi.getState();
-  if (path !== null && dir !== null && underDir(path, dir)) setActivePanelLocation(path, dir);
-  else setActivePanelPath(path);
+  const { dir, panels } = useUi.getState();
+  if (path !== null && hasSection(path)) {
+    setActivePanelLocation(path, dir, activePanelStop(panels) ?? undefined);
+  } else {
+    setActivePanelPath(path);
+  }
   if (path) expandAncestors(path);
 };
 
@@ -1048,8 +1108,7 @@ export const selectFile = (path: string | null): void => {
  * the document scrolls by itself only on a change.
  */
 export const pickFile = (path: string): void => {
-  const { dir } = useUi.getState();
-  if (dir === null || !underDir(path, dir)) {
+  if (!hasSection(path)) {
     readerChose();
     selectFile(path);
     return;
@@ -1593,6 +1652,7 @@ const applyScopeMemory = (
  * is what closes it and drops the draft.
  */
 const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
+  const panels = leaveStops(state.panels);
   const composer = state.composer;
   const keepLine =
     composer !== null &&
@@ -1617,6 +1677,8 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
     lineSelection: null,
     focusLine: null,
     noteForm: null,
+    panels,
+    dir: activePanelDir(panels),
   };
 };
 
@@ -1872,6 +1934,10 @@ export const moveFile = (delta: number): void => {
     if (next) selectCommitFile(next.path);
     return;
   }
+  if (isWalking()) {
+    goToStop(delta > 0 ? 1 : -1);
+    return;
+  }
   const { dir } = state;
   const ordered = orderedVisible();
   const files = dir === null ? ordered : filesUnderDir(ordered, dir);
@@ -1931,7 +1997,10 @@ export const goToFileLine = (path: string, line: number | null): void => {
  */
 export const openFolderView = (dir: string): void => {
   flushOpenDiffDrafts();
-  const { path: current, focusLine, pr, panels } = useUi.getState();
+  const { path: open, focusLine, pr, panels, filter } = useUi.getState();
+  // From a stop, the file can be one that is gone, or that the filter hides: no section is its own.
+  const isThere = !isOnStop() || (fileEntry(open) !== null && matchesPathQuery(open!, filter));
+  const current = isThere ? open : null;
   const prKey = pr ? pr.locator : "none";
   const currentPanelId = panels.active;
   const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);
@@ -1953,6 +2022,22 @@ export const openFolderView = (dir: string): void => {
   if (targetFocusLine) {
     useUi.setState({ focusLine: targetFocusLine });
   }
+};
+
+/** Shows stop `id` of the walkthrough in the panel, at a line of one of its files or its start. */
+export const openStop = (
+  id: string,
+  { path, at = null }: { path: string; at?: { side: Side; line: number } | null },
+  panelId?: string,
+): void => {
+  bringOnPage(id, path);
+  void jump(() => ({
+    kind: "diff",
+    path,
+    stop: id,
+    ...(panelId === undefined ? {} : { panelId }),
+    target: at === null ? { kind: "file-start" } : { kind: "line", ...at },
+  }));
 };
 
 /** Leaves folder view, keeping the active section's file as the single file. */
@@ -1978,6 +2063,10 @@ export const closeFolderView = (): void => {
 /** Single-file ↔ folder view for the active panel (`f`, or the header button).
  * Entering folder view roots the document at the active file's directory. */
 export const toggleFolderView = (): void => {
+  if (isOnStop()) {
+    toast("A stop already shows its files on one page");
+    return;
+  }
   const { dir, path } = useUi.getState();
   if (dir !== null) closeFolderView();
   else openFolderView(path ? directoryOf(path) : "");
@@ -1996,7 +2085,7 @@ export const activateSection = (path: string, panelId?: string): void => {
   const id = panelId ?? state.panels.active;
   const panel = state.panels.panels.find((entry) => entry.id === id);
   if (!panel || panel.dir === null || panel.path === path) return;
-  setPanelLocation(id, path, panel.dir);
+  setPanelSection(id, path);
 };
 
 /* -------------------------------------------------------------- reviewed */
@@ -2263,7 +2352,13 @@ const setReviewedFor = (
   pr: PrLocated,
   path: string,
   reviewed: boolean,
-  advance: boolean,
+  // `asked` is null for what no panel was asked for: a stop that is on none, or several at once.
+  // `beforeSend` can throw `NotSentError`: a write can wait for others.
+  {
+    advance,
+    asked,
+    beforeSend,
+  }: { advance: boolean; asked: AskedAt | null; beforeSend?: (() => void) | undefined },
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
@@ -2279,7 +2374,7 @@ const setReviewedFor = (
 
   const { base, head } = scopeRevs(cached, scope);
   const noteMarked =
-    reviewed && base !== null
+    reviewed && base !== null && asked !== null && asked.stop === undefined
       ? offerSameEdits(pr, { scope, path, lines: null, revs: { left: base, right: head }, mode })
       : undefined;
 
@@ -2291,8 +2386,9 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead, operation) =>
-      post<ReviewedResult>(
+    (expectedHead, operation) => {
+      beforeSend?.();
+      return post<ReviewedResult>(
         withOperation(prUrl(pr, "/reviewed"), operation),
         {
           path,
@@ -2302,9 +2398,10 @@ const setReviewedFor = (
           mode,
         },
         operation.binding,
-      ),
+      );
+    },
     (result, writeToken) => {
-      landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
+      landedReviewed(pr, path, reviewed, result, asked, syncStatusUrl, writeToken);
       noteMarked?.(result);
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
@@ -2381,7 +2478,8 @@ const withRemovedLines = (marked: string, removedLines: number): string =>
  * When a standing entry still blocks files it checked, the toast says what
  * is left: in All changes the panel opens on them and the toast offers
  * Undo; elsewhere its Show opens it there. A check that wrote nothing
- * offers no Undo.
+ * offers no Undo. What was `asked` in a stop keeps its Undo wherever the reader went since, and the
+ * panel opens only where they were: from another place it would mark what is not of that stop.
  */
 const landedCheck = (
   pr: PrLocated,
@@ -2389,6 +2487,7 @@ const landedCheck = (
   remainder: string,
   blocked: readonly string[],
   transactionId: string,
+  asked: AskedAt | null,
   undoInfo?: OfferedUndoInfo,
 ): void => {
   if (blocked.length === 0) {
@@ -2396,9 +2495,12 @@ const landedCheck = (
     return;
   }
   const text = transactionId === "" ? remainder : `${marked}; ${remainder}`;
-  if (isActive(pr) && useUi.getState().scope === "head") {
+  const isInAll = useUi.getState().scope === "head";
+  if (isActive(pr) && (isInAll || asked === null || asked.stop !== undefined)) {
     offerUndo(pr, text, transactionId, undoInfo);
-    openSinceNotice(blocked);
+    if (isInAll && asked !== null && isStillAt(useUi.getState(), asked)) {
+      openSinceNotice(blocked, asked);
+    }
     return;
   }
   toast(text, {
@@ -2417,6 +2519,7 @@ const landedReviewed = (
   path: string,
   reviewed: boolean,
   result: ReviewedResult,
+  asked: AskedAt | null,
   syncStatusUrl: string,
   writeToken?: number,
 ): void => {
@@ -2436,6 +2539,7 @@ const landedReviewed = (
       remainder,
       blocked,
       result.transactionId,
+      asked,
       undoInfo,
     );
   } else {
@@ -2851,10 +2955,222 @@ export const undoLastReview = async (
 export const setReviewed = (
   path: string,
   reviewed: boolean,
-  { advance = false }: { advance?: boolean } = {},
+  {
+    advance = false,
+    panelId,
+    isAsSeen = false,
+  }: {
+    advance?: boolean;
+    panelId?: string | undefined;
+    /** Only while a check closes nothing that was not open when it was asked for. */
+    isAsSeen?: boolean;
+  } = {},
 ): Promise<void> => {
   flushActiveDrafts();
-  return setReviewedFor(activePr(), path, reviewed, advance);
+  const pr = activePr();
+  return setReviewedFor(pr, path, reviewed, {
+    advance,
+    asked: askedNow(panelId),
+    beforeSend: isAsSeen && reviewed ? closingOnly(pr, [path]) : undefined,
+  });
+};
+
+/**
+ * To be run right before a check of `paths` is sent, which is asked for now. A check closes all that
+ * is open in a file by then, so it is not sent when more is than was there to be seen.
+ */
+const closingOnly = (pr: PrLocated, paths: readonly string[]): (() => void) => {
+  const { scope } = useUi.getState();
+  const isOpenNow = (path: string): boolean => isStillOpenIn(getSessionFor(pr), path, scope);
+  const seen = closingOf(getSessionFor(pr), scope, paths);
+  const open = new Set(paths.filter(isOpenNow));
+  return () => {
+    const now = closingOf(getSessionFor(pr), scope, paths);
+    if (!isAmong(now, seen) || paths.some((path) => !open.has(path) && isOpenNow(path))) {
+      throw new NotSentError("Something else is still open there now. Look at it first");
+    }
+  };
+};
+
+/** Files of stops, by the stop each is in. */
+export interface StopFiles {
+  readonly stop: WalkStop;
+  readonly paths: readonly string[];
+}
+
+/** Whether `path` changed in more than its lines, or in none: only a check of the file marks that. */
+export const isLinelessIn = ({ files }: WalkStop, path: string): boolean =>
+  files.some((file) => file.path === path && file.isLineless === true);
+
+/**
+ * Whether a check of the file at `path` covers what the stops `its` have of it and nothing else: no
+ * lines of another stop, and nothing that is still open since the last review.
+ */
+const isWholeIn = (
+  { walk }: Pick<ShownStop, "walk">,
+  path: string,
+  its: readonly WalkStop[],
+  isOpen: boolean,
+): boolean => {
+  const owners = stopsOf(walk).flatMap((stop) => {
+    const file = stop.files.find((one) => one.path === path);
+    return file === undefined ? [] : [{ stop, file }];
+  });
+  const ofLines = owners.filter(({ file }) => file.open === undefined);
+  if (!ofLines.every(({ stop }) => its.some(({ id }) => id === stop.id))) return false;
+  // One that changed without lines can only be checked.
+  return (
+    ofLines.some(({ file }) => file.isLineless === true) ||
+    (!isOpen && ofLines.length === owners.length)
+  );
+};
+
+/** Whether each file of `items` that a panel has on its page is there with its own rows. */
+export const hasRowsOf = (
+  at: Pick<ShownStop, "walk" | "ws">,
+  items: readonly StopFiles[],
+): boolean =>
+  useUi
+    .getState()
+    .panels.panels.every(({ id, stop: shown }) =>
+      items.every(
+        ({ stop, paths }) =>
+          stop.id !== shown || paths.every((path) => isShowingRowsOf({ ...at, stop }, path, id)),
+      ),
+    );
+
+/** Says why nothing was marked: what is on the page is not all of it. */
+export const sayNotOnPage = (): void => toast("Not marked: these lines are not on the page yet");
+
+/**
+ * Marks (or unmarks) the lines that `items` have, all in one write that one undo takes back. A file
+ * whose lines are all among them is checked as a file: its name and its mode are reviewed with it.
+ * But not one with something open since the last review: a check would close that too, unseen. One
+ * that changed without lines can only be checked, so it has to be named in `withOpen` then.
+ * False, with nothing written, when `at` is not what is shown any more, or not yet: where a panel
+ * shows a stop of `items`, the rows there have to be its own. `what` names it all, for the notice.
+ */
+export const setStopFilesReviewed = (
+  at: Pick<ShownStop, "walk" | "ws">,
+  items: readonly StopFiles[],
+  reviewed: boolean,
+  {
+    what,
+    withOpen = [],
+    panelId,
+  }: { what: string; withOpen?: readonly string[] | undefined; panelId?: string | undefined },
+): boolean => {
+  if (!isStopStillShown(at)) return false;
+  if (!hasRowsOf(at, items)) {
+    sayNotOnPage();
+    return false;
+  }
+  const pr = activePr();
+  const { scope } = useUi.getState();
+  const session = getSessionFor(pr);
+  const byPath = new Map<string, WalkStop[]>();
+  for (const { stop, paths } of items) {
+    for (const path of paths) {
+      if (stopFile({ walk: at.walk, stop }, path) === null) continue;
+      byPath.set(path, [...(byPath.get(path) ?? []), stop]);
+    }
+  }
+  const whole: string[] = [];
+  const changes: MarkChange[] = [];
+  for (const [path, stops] of byPath) {
+    const lines = stops.flatMap((stop) => stopMarks({ walk: at.walk, stop }, path, reviewed));
+    const isLineless = stops.some((stop) => isLinelessIn(stop, path));
+    const isOpen = isStillOpenIn(session, path, scope);
+    if (reviewed && isLineless && isOpen && !withOpen.includes(path)) return false;
+    // Taken back line by line, the lines show it at once; without lines there is only the check.
+    const isAsFile = reviewed || lines.length === 0 || isLineless;
+    if (isAsFile && isWholeIn(at, path, stops, isOpen)) whole.push(path);
+    else changes.push(...lines);
+  }
+  const [only] = whole;
+  if (changes.length === 0 && only === undefined) return false;
+  const beforeSend = reviewed && only !== undefined ? closingOnly(pr, whole) : undefined;
+  flushActiveDrafts();
+  const here = askedNow(panelId);
+  // Of a stop that is not there, or of several: nothing opens by itself for it.
+  const asked = items.every(({ stop }) => stop.id === here.stop) ? here : null;
+  const written =
+    changes.length > 0
+      ? batchSetMarks(changes, {
+          expectedBase: at.walk.revs.left,
+          expectedHead: at.walk.revs.right,
+          mode: at.ws,
+          files: whole.map((path) => ({ path, reviewed })),
+          beforeSend,
+          accepted: ({ transactionId }, showUndo) => {
+            if (transactionId === "") return;
+            showUndo(`Marked ${what} ${reviewed ? "reviewed" : "unreviewed"}`);
+          },
+        }).catch((error: unknown) => failureToast("Mark failed", error))
+      : whole.length === 1 && only !== undefined
+        ? setReviewedFor(pr, only, reviewed, { advance: false, asked, beforeSend })
+        : bulkSetReviewedFor(pr, whole, reviewed, asked, beforeSend);
+  // A mark that fails says so itself.
+  written.catch(() => {});
+  return true;
+};
+
+/** The changed lines of `group` as its page reads them; undefined while they are not there. */
+export const openDiffNow = ({ since, viewPath }: SinceGroup): DiffResponse | undefined => {
+  const { pr } = useUi.getState();
+  const session = pr === null ? undefined : getSessionFor(pr);
+  if (pr === null || session === undefined || viewPath === null) return undefined;
+  const { queryKey } = diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath);
+  return readyDiff(queryClient.getQueryData(queryKey), session);
+};
+
+/**
+ * Marks the lines of `group` that are open since the last review, or those of them in `hunk`: these
+ * and none beside them, and nothing while they are not on the page.
+ */
+export const markOpenLines = async (group: SinceGroup, hunk?: DiffHunk): Promise<void> => {
+  const diff = openDiffNow(group);
+  const { viewPath } = group;
+  if (diff === undefined || viewPath === null) return;
+  const file = fileOfGroup(diff, group);
+  const changes = openChanges(
+    file?.path ?? file?.oldPath ?? viewPath,
+    hunk === undefined ? (file?.hunks ?? []) : [hunk],
+    group.viewRows,
+  );
+  if (changes.length === 0) {
+    toast("Couldn't find these lines any more");
+    return;
+  }
+  try {
+    await batchSetMarks(changes, {
+      scope: group.since,
+      expectedBase: diff.revs.left,
+      expectedHead: diff.revs.right,
+      accepted: ({ transactionId }, showUndo) => {
+        if (transactionId !== "") showUndo("Marked reviewed");
+      },
+    });
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
+};
+
+/** Marks `next` of what is open since the last review in the file a walkthrough calls `path`. */
+export const markOpen = async (
+  path: string,
+  next: Extract<OpenNext, { kind: "check" | "one" }>,
+): Promise<void> => {
+  const pr = activePr();
+  const beforeSend = closingOnly(pr, [path]);
+  flushActiveDrafts();
+  if (next.kind === "check") {
+    // The page is about what is open: no notice has more of it.
+    await setReviewedFor(pr, path, true, { advance: false, asked: null, beforeSend }).catch(
+      () => {},
+    );
+  } else if (next.item.kind === "name") await markRenameReviewed(next.item.headPath);
+  else await markOpenLines(next.item.group);
 };
 
 /**
@@ -2864,6 +3180,10 @@ export const setReviewed = (
 export const resetFileReview = (path: string): Promise<void> => setReviewed(path, false);
 
 export const toggleReviewed = (): void => {
+  if (isWalking()) {
+    markStep();
+    return;
+  }
   const { path } = useUi.getState();
   if (!path) return;
   const file = fileEntry(path);
@@ -2878,7 +3198,13 @@ export const toggleReviewed = (): void => {
  * Applies changes optimistically, and replaces with the server response.
  * Either direction offers Undo.
  */
-const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): Promise<void> => {
+const bulkSetReviewedFor = (
+  pr: PrLocated,
+  paths: string[],
+  reviewed: boolean,
+  asked: AskedAt | null = askedNow(),
+  beforeSend?: () => void,
+): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const cached = getSessionFor(pr);
   if (!cached) {
@@ -2892,8 +3218,9 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, operation) =>
-      post<ReviewedBulkResult>(
+    (expectedHead, operation) => {
+      beforeSend?.();
+      return post<ReviewedBulkResult>(
         withOperation(prUrl(pr, "/reviewed/bulk"), operation),
         {
           paths,
@@ -2903,7 +3230,8 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
           mode,
         },
         operation.binding,
-      ),
+      );
+    },
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
@@ -2925,6 +3253,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
             : `${blockedCount} of them still changed since your review`,
           result.blocked,
           result.transactionId,
+          asked,
           undoInfo,
         );
       } else {
@@ -4875,6 +5204,10 @@ export const batchSetMarks = async (
     /** The whitespace setting the lines are of; the one on screen, unless named. */
     mode?: WhitespaceMode;
     names?: { path: string }[];
+    /** Files to check whole in the same write. None of them may be in `changes` too. */
+    files?: { path: string; reviewed: boolean }[];
+    /** Run right before it is sent, which can be after others. Throws `NotSentError` to stop it. */
+    beforeSend?: (() => void) | undefined;
     /**
      * Called with an answer that was taken as the PR's state, not one for versions the PR has
      * left since. `offerUndo` offers its Undo, while that is the newest one of the PR on screen.
@@ -4883,9 +5216,8 @@ export const batchSetMarks = async (
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
-  if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
-    return undefined;
-  }
+  const { names = [], files = [] } = options ?? {};
+  if (!pr || changes.length + names.length + files.length === 0) return undefined;
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!session) return undefined;
   // A write names its own scope when it is not the view's: a changed-since-review snippet writes in `since:<oid>` from All changes.
@@ -4922,6 +5254,9 @@ export const batchSetMarks = async (
     change: {
       kind: "lines",
       changes: [...changes],
+      ...(files.length > 0
+        ? { verdicts: new Map(files.map(({ path, reviewed }) => [path, reviewed])) }
+        : {}),
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
         ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
@@ -4936,8 +5271,9 @@ export const batchSetMarks = async (
 
   const outcome = await enqueue<MarkBatchResponse>(pr, {
     intent: entry,
-    send: (operation) =>
-      post<MarkBatchResponse>(
+    send: (operation) => {
+      options?.beforeSend?.();
+      return post<MarkBatchResponse>(
         withOperation(prUrl(pr, "/marks/batch"), operation),
         {
           scope,
@@ -4945,10 +5281,12 @@ export const batchSetMarks = async (
           expectedHead,
           changes,
           mode,
-          ...(options?.names ? { names: options.names } : {}),
+          ...(options?.names ? { names } : {}),
+          ...(files.length > 0 ? { files } : {}),
         },
         operation.binding,
-      ),
+      );
+    },
     landed: (out) => {
       reviewWriteLanded(pr, writeToken);
       if (out.kind === "answered") {
@@ -5028,20 +5366,31 @@ export const batchSetMarks = async (
 const displayedModel = (panelId: string | undefined, path: string): ReviewModel | undefined =>
   reviewModel(panelId ?? useUi.getState().panels.active, path) ?? reviewModel(undefined, path);
 
+/** `displayedModel` to write by: none while the rows are not those of the stop shown now. */
+const writableModel = (panelId: string | undefined, path: string): ReviewModel | undefined => {
+  const model = displayedModel(panelId, path);
+  if (model === undefined) return undefined;
+  if (!model.stop) {
+    return isOnStop(panelId) && model.scope === useUi.getState().scope ? undefined : model;
+  }
+  const at = shownStop(panelId);
+  return at !== null && isSameStop(model.stop, at) ? model : undefined;
+};
+
 /** What `model`'s rows show as reviewed: its coverage, or nothing while that is unknown. */
 const shownCoverage = (model: ReviewModel): Coverage =>
   model.coverage.state === "ready" ? model.coverage.coverage : NO_COVERAGE;
 
-/** `model`'s rows on `side` with a number in `bounds`. */
+/** `model`'s rows on `side` with a number in `bounds`, those folded away between them too. */
 const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[] =>
   model.hunks.flatMap((hunk) =>
-    hunk.lines.filter((line) => {
+    (hunk.elsewhere?.rows ?? hunk.lines).filter((line) => {
       const n = side === "LEFT" ? line.oldNumber : line.newNumber;
       return n !== null && n >= bounds.start && n <= bounds.end;
     }),
   );
 
-/** Sends `changes`, pinned to `model`'s revisions and scope. */
+/** Sends `changes`, pinned to `model`'s revisions, scope and whitespace setting. */
 const writeOn = async (
   model: ReviewModel,
   changes: MarkChange[],
@@ -5051,6 +5400,7 @@ const writeOn = async (
   await batchSetMarks(changes, {
     ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
     ...(model.scope ? { scope: model.scope } : {}),
+    ...(model.stop ? { mode: model.stop.ws } : {}),
     ...(accepted ? { accepted } : {}),
   });
 };
@@ -5062,8 +5412,10 @@ const writeToggle = async (
 ): Promise<void> => {
   const { pr, scope } = useUi.getState();
   const { path, revs } = model;
+  // Not in a stop: the walkthrough has its own stops for edits that repeat, and those others are
+  // no part of this one.
   const noteMarked =
-    pr !== null && on && revs
+    pr !== null && on && revs && !model.stop
       ? offerSameEdits(pr, {
           scope: model.scope ?? scope,
           path,
@@ -5089,7 +5441,7 @@ export const toggleLineMark = async (
 ): Promise<void> => {
   flushActiveDrafts();
   if (!useUi.getState().pr) return;
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
 
   const { lineSelection } = useUi.getState();
   let start = line;
@@ -5144,7 +5496,7 @@ export const setRangeReviewed = async (
   panelId?: string,
   pinned?: { left: string; right: string },
 ): Promise<void> => {
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
   if (!model) return;
   if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
   const span = model.lineSpan
@@ -5161,7 +5513,7 @@ export const toggleHunkMark = async (
 ): Promise<void> => {
   flushActiveDrafts();
   if (!useUi.getState().pr) return;
-  const model = displayedModel(panelId, path);
+  const model = writableModel(panelId, path);
   if (!model) return;
   await writeToggle(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }));
 };
@@ -5251,14 +5603,14 @@ export const goToSameEdit = async (
 };
 
 /**
- * Marks one changed-since-review snippet hunk reviewed (spec §5.8): the hunk
+ * Marks changed-since-review snippet hunks reviewed (spec §5.8), in one write: the hunk
  * toggle of the since view, written from wherever the panel is. `since` is the
  * group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
  */
 export const markChangedSinceReviewed = async (
   since: string,
   path: string,
-  hunk: DiffHunk,
+  hunks: DiffHunk | readonly DiffHunk[],
   diff?: Pick<DiffResponse, "revs"> | null,
 ): Promise<void> => {
   const pr = useUi.getState().pr;
@@ -5267,7 +5619,9 @@ export const markChangedSinceReviewed = async (
   if (parsed?.kind !== "since") return;
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!session) return;
-  const { changes } = reviewWrite(path, hunk.lines, { intent: true });
+  const changes = [hunks]
+    .flat()
+    .flatMap(({ lines }) => reviewWrite(path, lines, { intent: true }).changes);
   if (changes.length === 0) return;
   const snapshotId = session.snapshotId ?? "unbound";
   const diffData =
@@ -5316,7 +5670,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     return;
   }
 
-  const model = displayedModel(undefined, path);
+  const model = writableModel(undefined, path);
   if (!model || model.hunks.length === 0) return;
 
   let targetHunk: DiffHunk | undefined;
@@ -5331,7 +5685,11 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
       ),
     );
   }
-  targetHunk ??= model.hunks[0];
+  // In a stop, the first with something of it: another stop's lines have hunks here too.
+  targetHunk ??= model.hunks.find(
+    ({ lines, elsewhere }) =>
+      elsewhere === undefined && (!model.stop || lines.some((line) => isReviewLine(line))),
+  );
   if (targetHunk) {
     await toggleHunkMark(path, targetHunk);
   }
@@ -5345,6 +5703,11 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
  */
 const jumpToUndoLocation = (pr: PrLocated, location: UndoLocation): void => {
   if (!isActive(pr)) return;
+  const { path, side, line } = location;
+  // Taken back from a stop, it is shown where it was marked: on the walkthrough's own page.
+  if (useUi.getState().scope === location.scope && isWalking()) {
+    if (goToUndone(path, side !== undefined && line !== undefined ? { side, line } : null)) return;
+  }
   void jump(() => ({
     kind: "diff",
     scope: location.scope,
@@ -5355,8 +5718,6 @@ const jumpToUndoLocation = (pr: PrLocated, location: UndoLocation): void => {
         : { kind: "file-start" },
   }));
 };
-
-type SinceGroup = ChangedSinceReviewEntry["groups"][number];
 
 /**
  * Opens a changed-since-review group in its since view (spec §5.8): the file
@@ -5884,14 +6245,12 @@ export const resumeLineDraft = (
         panels = activatePanel(panels, panelId);
         const panel = panels.panels.find((p) => p.id === panelId);
         if (panel) {
-          if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
-            panels = setLocation(panels, panelId, effectivePath, panel.dir);
-          }
+          if (effectivePath) panels = setSection(panels, panelId, effectivePath);
           path = effectivePath || panel.path;
           dir = panel.dir;
         }
       } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
-        panels = setActiveLocation(panels, effectivePath, state.dir);
+        panels = setSection(panels, panels.active, effectivePath);
         path = effectivePath;
       }
 
@@ -5938,14 +6297,12 @@ export const resumeLineDraft = (
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
-          panels = setLocation(panels, panelId, effectivePath, panel.dir);
-        }
+        if (effectivePath) panels = setSection(panels, panelId, effectivePath);
         path = effectivePath || panel.path;
         dir = panel.dir;
       }
     } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
-      panels = setActiveLocation(panels, effectivePath, state.dir);
+      panels = setSection(panels, panels.active, effectivePath);
       path = effectivePath;
     }
 
@@ -7271,7 +7628,7 @@ export const toggleFocusedHunkSymbol = (): void => {
       ),
     );
   }
-  targetHunk ??= model.hunks[0];
+  targetHunk ??= model.hunks.find(({ elsewhere }) => elsewhere === undefined);
   if (!targetHunk) return;
 
   const cachedSymbols = cachedActiveFileSymbols(state, path);

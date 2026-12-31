@@ -20,6 +20,7 @@ import {
   dropQueuedIntents,
   enqueue,
   isWaitingForServer,
+  NotSentError,
   OWNED_ELSEWHERE_TEXT,
   recoverNow,
   resetReviewQueue,
@@ -977,6 +978,29 @@ describe("reviewQueue", () => {
       expect(isWaitingForServer(pr)).toBe(false);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(ops).toHaveLength(4);
+    });
+
+    it("waits for nobody once a resend is not sent", async () => {
+      let sends = 0;
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sends += 1;
+          return Promise.reject(
+            sends === 1
+              ? new ApiError("stale", 503, "change_stale", undefined, undefined, {
+                  retryable: true,
+                })
+              : new NotSentError("Look at it first"),
+          );
+        },
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(isWaitingForServer(pr)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(p).resolves.toMatchObject({ kind: "refused", reason: "Look at it first" });
+      expect(isWaitingForServer(pr)).toBe(false);
     });
 
     it("a lookup answering unknown lands indeterminate and nothing is resent", async () => {

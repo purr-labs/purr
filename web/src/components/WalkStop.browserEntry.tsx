@@ -1,0 +1,297 @@
+// Test-only (WalkStop.browser.test.tsx builds it as the `purrStopTest` script): the real diff pane
+// over the data the test gives, which is all there is: nothing more is ever read.
+
+import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/react-query";
+import { Profiler, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+
+import { cycleContext, toggleView, toggleWrap } from "../actions.ts";
+import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
+import { queryClient } from "../queryClient.ts";
+import { setActivePanelLocation, useUi, type UiState } from "../store.ts";
+import { backToPlace, goToStep, walkViewNow } from "../walk.ts";
+import { DiffPane } from "./DiffPane.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { GuideBar } from "./walk/GuideBar.tsx";
+import { WalkHeader } from "./walk/WalkHeader.tsx";
+
+export const frames = async (count: number): Promise<void> => {
+  for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+};
+
+const showPage = async (
+  state: DehydratedState,
+  ui: Partial<UiState>,
+  { page, style }: { page: ReactNode; style: string },
+): Promise<void> => {
+  window.fetch = () => new Promise(() => {});
+  hydrate(queryClient, state);
+  useUi.setState(ui);
+  document.body.innerHTML = `<div style="${style}"></div>`;
+  createRoot(document.body.firstElementChild!).render(
+    <QueryClientProvider client={queryClient}>{page}</QueryClientProvider>,
+  );
+  await frames(10);
+};
+
+export const mount = (state: DehydratedState, ui: Partial<UiState>): Promise<void> =>
+  showPage(state, ui, {
+    page: <DiffPane panelId="main" />,
+    style: "display: flex; flex-direction: column; height: 600px",
+  });
+
+let commits = 0;
+const counted = (part: ReactNode): ReactNode => (
+  <Profiler id="walk" onRender={() => commits++}>
+    {part}
+  </Profiler>
+);
+
+/** The page of a walkthrough: the list, the header, the diff and the bar, as the app lays them out. */
+export const mountWalk = (state: DehydratedState, ui: Partial<UiState>): Promise<void> =>
+  showPage(state, ui, {
+    page: (
+      <>
+        {counted(<Sidebar />)}
+        <div style={{ flex: "1", minWidth: 0, display: "flex", flexDirection: "column" }}>
+          {counted(<WalkHeader panelId="main" />)}
+          <DiffPane panelId="main" />
+          {counted(<GuideBar />)}
+        </div>
+      </>
+    ),
+    style: "display: flex; height: 100vh",
+  });
+
+/**
+ * How often the list, the header and the bar were drawn while the page was scrolled `by` in one go
+ * of `turns` frames, and how often once it was at rest.
+ */
+export const drawnInScroll = async (
+  by: number,
+  turns: number,
+): Promise<{ during: number; after: number }> => {
+  const before = commits;
+  for (let turn = 0; turn < turns; turn++) {
+    pane().dispatchEvent(new WheelEvent("wheel", { deltaY: by / turns, bubbles: true }));
+    pane().scrollTop += by / turns;
+    await frames(1);
+  }
+  const during = commits - before;
+  await frames(60);
+  return { during, after: commits - before - during };
+};
+
+/** `drawnInScroll`, to where the section of `path` is the first thing on the page. */
+export const scrollToFile = (path: string): Promise<{ during: number; after: number }> => {
+  const section = [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].find(
+    ({ dataset }) => dataset.sectionPath === path,
+  )!;
+  return drawnInScroll(section.getBoundingClientRect().top - paneTop(), 10);
+};
+
+/** Clicks the row of the list that begins with `title`; the file and the scroll of the page after. */
+export const clickRow = async (title: string): Promise<{ path: string | null; top: number }> => {
+  [...document.querySelectorAll<HTMLElement>("[data-walk-row] button")]
+    .find(({ textContent }) => textContent.startsWith(title))!
+    .click();
+  await frames(30);
+  return { path: useUi.getState().path, top: pane().scrollTop };
+};
+
+const isInside = (one: HTMLElement | null, box: HTMLElement | null): boolean => {
+  if (one === null || box === null) return false;
+  const [its, view] = [one.getBoundingClientRect(), box.getBoundingClientRect()];
+  return its.height > 0 && its.top >= view.top - 0.5 && its.bottom <= view.bottom + 0.5;
+};
+const listOf = (): HTMLElement => document.querySelector<HTMLElement>("[data-walk-list]")!;
+
+/** What of the place of the reader is in sight, as it is: the titles, and the rows of the list. */
+export const inSight = (): { title: string | null; stopRow: boolean; fileRow: boolean } => {
+  const header = document.querySelector<HTMLElement>("[data-walk-header]");
+  const title = header?.querySelector("h3") ?? null;
+  const row = listOf().querySelector<HTMLElement>("[data-current]");
+  const stop = row?.closest("[data-walk-stop]")?.querySelector<HTMLElement>("[data-walk-row]");
+  return {
+    title: isInside(title, header) ? title!.textContent : null,
+    stopRow: isInside(stop ?? null, listOf()),
+    fileRow: isInside(row, listOf()),
+  };
+};
+
+/** Scrolls the list to its top, as a reader does; where it is once the page was drawn again. */
+export const scrollListAway = async (): Promise<number> => {
+  listOf().scrollTop = 0;
+  await frames(4);
+  useUi.setState({ filter: { ...useUi.getState().filter } });
+  await frames(12);
+  return listOf().scrollTop;
+};
+
+/** Goes to a file of `stop` on the path, the first unless another is asked for. */
+export const walkTo = async (stop: string, file = 0): Promise<void> => {
+  const steps = walkViewNow()!.steps.filter((one) => one.stop.id === stop);
+  const step = steps.at(file)!;
+  goToStep(step.id);
+  await frames(30);
+};
+
+/** Back to the place where the reader left the path, as Escape does. */
+export const comeBack = async (): Promise<void> => {
+  backToPlace();
+  await frames(30);
+};
+
+/** What the bar has, and which of its words are cut or outside of it. */
+export const bar = (): { text: string; height: number; cut: string[]; path: string | null } => {
+  const root = document.querySelector<HTMLElement>("[data-guide-bar]")!;
+  const box = root.getBoundingClientRect();
+  const cut = [...root.querySelectorAll<HTMLElement>("*")].filter((one) => {
+    const { left, right, top, bottom, width } = one.getBoundingClientRect();
+    if (width === 0 || one.textContent === "") return false;
+    return one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).display !== "inline"
+      ? true
+      : left < box.left - 0.5 ||
+          right > box.right + 0.5 ||
+          top < box.top - 0.5 ||
+          bottom > box.bottom + 0.5;
+  });
+  return {
+    text: root.innerText.replaceAll("\n", " "),
+    height: box.height,
+    cut: cut.map(({ textContent }) => textContent),
+    path: useUi.getState().path,
+  };
+};
+
+/** What a reader does to the page, by name. */
+const GESTURES = { x: cycleContext, split: toggleView, wrap: toggleWrap };
+
+export const press = async (name: keyof typeof GESTURES): Promise<void> => {
+  GESTURES[name]();
+  await frames(12);
+};
+
+export const setting = (): Pick<UiState, "context" | "view" | "wrap"> => {
+  const { context, view, wrap } = useUi.getState();
+  return { context, view, wrap };
+};
+
+/** Shows `path` on its own, or in a stop of the walkthrough. */
+export const go = async (path: string, stop?: string): Promise<void> => {
+  setActivePanelLocation(path, stop === undefined ? null : "", stop);
+  await frames(12);
+};
+
+const pane = (): HTMLElement => document.querySelector<HTMLElement>("[data-diff-root]")!;
+
+/** A line, by its file too: two files have the same numbers. No file for the one that is shown whole. */
+export interface Place {
+  path: string | null;
+  key: string;
+}
+
+const rowOf = ({ path, key }: Place): HTMLElement | null =>
+  queryLineElement(pane(), key, path)?.closest("tr") ?? null;
+
+const paneTop = (): number => pane().getBoundingClientRect().top;
+
+/** How far below the pane's top the row of `place` is; null when it has none, also a while later. */
+export const topOf = async (place: Place): Promise<number | null> => {
+  // Rows are mounted some frames after a page or a scroll that brings them near.
+  for (let turn = 0; turn < 60 && rowOf(place) === null; turn++) await frames(1);
+  const row = rowOf(place);
+  return row === null ? null : row.getBoundingClientRect().top - paneTop();
+};
+
+/** Scrolls to `below` the start of the section of `path`; how far the page went on from there. */
+export const goInto = async (path: string | null, below: number): Promise<number> => {
+  const section = [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].find(
+    ({ dataset }) => dataset.sectionPath === path,
+  );
+  if (section === undefined) pane().scrollTop = below;
+  else pane().scrollTop += section.getBoundingClientRect().top - paneTop() + below;
+  const from = pane().scrollTop;
+  await frames(40);
+  return pane().scrollTop - from;
+};
+
+/** Scrolls until the row of `place` is `top` below the pane's top, as far as the page goes. */
+export const scrollTo = async (place: Place, top: number): Promise<void> => {
+  // Down from the start of its file, a screen at a time, until the row is mounted.
+  if (rowOf(place) === null) await goInto(place.path, 0);
+  for (let turn = 0; turn < 40; turn++) {
+    const at = await topOf(place);
+    if (at !== null && Math.abs(at - top) < 0.5) return;
+    pane().scrollTop += at === null ? pane().clientHeight : at - top;
+    await frames(6);
+  }
+};
+
+/** The first line a reader sees, and where it is. */
+export const first = async (): Promise<(Place & { top: number }) | null> => {
+  const [anchor] = captureContextAnchors(pane(), null).anchors;
+  if (anchor === undefined) return null;
+  const place = { path: anchor.sectionPath, key: anchor.key };
+  return { ...place, top: (await topOf(place))! };
+};
+
+/** Presses the Show nearest to the row of `place` on that side of it, if it is on screen. */
+export const show = async (where: "above" | "below", place: Place): Promise<boolean> => {
+  const row = rowOf(place)!;
+  const { top: rowTop } = row.getBoundingClientRect();
+  const { top: paneStart, bottom: paneEnd } = pane().getBoundingClientRect();
+  const folds = [
+    ...row.closest("table")!.querySelectorAll<HTMLElement>("[data-elsewhere-fold]"),
+  ].filter((each) => {
+    const { top, bottom } = each.getBoundingClientRect();
+    return bottom > paneStart && top < paneEnd && (where === "above" ? top < rowTop : top > rowTop);
+  });
+  const fold = where === "above" ? folds.at(-1) : folds[0];
+  const button = [...(fold?.querySelectorAll("button") ?? [])].find(({ textContent }) =>
+    textContent.startsWith("Show"),
+  );
+  button?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  button?.click();
+  await frames(12);
+  return button !== undefined;
+};
+
+/** The heights there are of the rows that begin a hunk, and of those that fold lines away. */
+export const headHeights = (): { heads: number[]; folds: number[] } => {
+  const heights = (rows: string): number[] => [
+    ...new Set([...pane().querySelectorAll(rows)].map((row) => row.getBoundingClientRect().height)),
+  ];
+  return { heads: heights("[data-hunk-head]"), folds: heights("[data-elsewhere-fold]") };
+};
+
+/** Where the parts of the first head of a file are, by their words, and what of them is cut. */
+export const headParts = (): {
+  name: { left: number; top: number; bottom: number };
+  tick: { left: number; right: number; top: number; bottom: number; words: string; isCut: boolean };
+  head: { right: number; bottom: number };
+  under: number;
+} => {
+  const head = pane().querySelector<HTMLElement>("[data-section-head]")!;
+  const box = (one: Element) => {
+    const { left, right, top, bottom } = one.getBoundingClientRect();
+    return { left, right, top, bottom };
+  };
+  const tick = head.querySelector("label")!;
+  return {
+    name: box(head.querySelector("[data-section-path-title]")!),
+    tick: {
+      ...box(tick),
+      words: tick.innerText,
+      isCut: tick.scrollWidth > tick.clientWidth + 1 || tick.scrollHeight > tick.clientHeight + 1,
+    },
+    head: box(head),
+    under: head.closest("section")!.querySelector("[data-also-open]")!.getBoundingClientRect().top,
+  };
+};
+
+/** Folds the first file, or shows it again. */
+export const foldFirst = async (): Promise<void> => {
+  pane().querySelector<HTMLElement>("[data-section-head] button")!.click();
+  await frames(12);
+};

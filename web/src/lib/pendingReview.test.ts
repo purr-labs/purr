@@ -92,6 +92,26 @@ describe("applyPendingReview", () => {
     const pushed = { ...s, head: "newer-head" };
     expect(applyPendingReview(pushed, [entry])).toBe(pushed);
   });
+  it("a line write that checks files whole shows both, in its own view", () => {
+    const s = session();
+    const entry: PendingReview = {
+      scope: "head",
+      revs: at(s),
+      headRevs: at(s),
+      change: {
+        kind: "lines",
+        changes: [{ path: "b.ts", side: "RIGHT", start: 1, end: 1, on: false }],
+        verdicts: new Map([["a.ts", true]]),
+        marks: { base: "base-sha", head: "head-sha", mode: "shown" },
+      },
+    };
+    const out = applyPendingReview(s, [entry]);
+    expect(file(out, "a.ts")).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
+    expect(file(out, "b.ts").reviewed).toBe(false);
+    expect(file(out, "c.ts")).toBe(file(s, "c.ts"));
+    const pushed = { ...s, head: "newer-head" };
+    expect(applyPendingReview(pushed, [entry])).toBe(pushed);
+  });
   it("a line write over many files is read once, and each file gets its own part", () => {
     const paths = Array.from({ length: 100 }, (_, index) => `src/${String(index)}.ts`);
     const s = makeSession({

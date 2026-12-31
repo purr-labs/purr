@@ -198,7 +198,8 @@ const computeOneSided = (target: OneSidedTarget): OneSided | null => {
     let hasAdd = false;
     let hasDel = false;
     for (const hunk of target.hunks) {
-      for (const line of hunk.lines) {
+      // What a stop of a walkthrough leaves out counts too: the file is of one shape in all of them.
+      for (const line of hunk.elsewhere?.rows ?? hunk.lines) {
         if (line.type === "context") return null;
         if (line.type === "add") hasAdd = true;
         else if (line.type === "del") hasDel = true;

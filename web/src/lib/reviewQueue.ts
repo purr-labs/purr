@@ -53,6 +53,9 @@ export const withOperation = (
 /** What a write that could not be settled says, in place of a failure's "X failed: …". */
 export class WriteNotSettledError extends Error {}
 
+/** Thrown by a write's `send` that finds it is not to be sent any more: nothing is. */
+export class NotSentError extends Error {}
+
 /** The change's state was moved and could not be read again in three tries. */
 export const CHANGE_STALE_TEXT = "Couldn't read the change again; try again";
 /** A write whose PR another owner took over meanwhile: offered again, never resent. */
@@ -312,7 +315,10 @@ const attemptWrite = async <R>(
       if (err instanceof QueueReset || err instanceof Rebound) throw err;
       stillCurrent();
       // The server's offline refusal: nothing was sent.
-      if (err instanceof OfflineError) return { kind: "refused", reason: err.message, error: err };
+      if (err instanceof OfflineError || err instanceof NotSentError) {
+        if (staleResends > 0) setWaitingForServer(pr, false);
+        return { kind: "refused", reason: err.message, error: err };
+      }
       // Network failure, abort, non-JSON body: an unknown outcome.
       if (!(err instanceof ApiError)) return lookupOperation(pr, op, epoch);
       const code = isWriteRefusalCode(err.code) ? err.code : undefined;

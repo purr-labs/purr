@@ -29,6 +29,9 @@ export interface PanelState {
   /** Folder-view root ("" = whole scope) — the panel renders every file under
    * it as one document. Null is the ordinary single-file view. */
   readonly dir: string | null;
+  /** The stop of a walkthrough this shows: a document of the stop's files, each cut to the lines
+   * that are the stop's. `dir` is "" then. Absent for whole files. */
+  readonly stop?: string;
   /** Revision to inspect for blob panels. */
   readonly rev?: string | null;
   /** Optional line number to scroll to / highlight in blob panels. */
@@ -71,27 +74,54 @@ export const activePanelPath = (layout: PanelLayout): string | null =>
 export const activePanelDir = (layout: PanelLayout): string | null =>
   layout.panels.find((panel) => panel.id === layout.active)?.dir ?? null;
 
+/** The stop the active panel shows, if it shows one. */
+export const activePanelStop = (layout: PanelLayout): string | null =>
+  layout.panels.find((panel) => panel.id === layout.active)?.stop ?? null;
+
 /** Points ONE panel (by id) at a location: a file, and single-file vs folder
- * view. Unknown ids are a no-op — the layout is returned unchanged. */
+ * view, or a stop's. Unknown ids are a no-op — the layout is returned unchanged. */
 export const setLocation = (
   layout: PanelLayout,
   id: string,
   path: string | null,
   dir: string | null,
+  stop?: string,
 ): PanelLayout =>
   layout.panels.some((panel) => panel.id === id)
     ? {
         ...layout,
-        panels: layout.panels.map((panel) => (panel.id === id ? { ...panel, path, dir } : panel)),
+        panels: layout.panels.map((panel) =>
+          panel.id === id ? { ...panel, path, dir, stop } : panel,
+        ),
       }
     : layout;
 
-/** Points the active panel at a location: a file, and single-file vs folder view. */
+/** Points the active panel at a location: a file, and single-file vs folder view, or a stop's. */
 export const setActiveLocation = (
   layout: PanelLayout,
   path: string | null,
   dir: string | null,
-): PanelLayout => setLocation(layout, layout.active, path, dir);
+  stop?: string,
+): PanelLayout => setLocation(layout, layout.active, path, dir, stop);
+
+/** Leaves every stop for its current file alone: a walkthrough is of one scope. */
+export const leaveStops = (layout: PanelLayout): PanelLayout =>
+  layout.panels.some((panel) => panel.stop !== undefined)
+    ? {
+        ...layout,
+        panels: layout.panels.map((panel) =>
+          panel.stop === undefined ? panel : { ...panel, dir: null, stop: undefined },
+        ),
+      }
+    : layout;
+
+/** Makes `path` the current file of the document panel `id` shows; a panel of one file stays. */
+export const setSection = (layout: PanelLayout, id: string, path: string): PanelLayout => {
+  const panel = layout.panels.find((entry) => entry.id === id);
+  return panel === undefined || panel.dir === null || panel.path === path
+    ? layout
+    : setLocation(layout, id, path, panel.dir, panel.stop);
+};
 
 /** Points the active panel at `path` in SINGLE-FILE view — the plain file switch. */
 export const setActivePath = (layout: PanelLayout, path: string | null): PanelLayout =>

@@ -376,7 +376,7 @@ export const SHORTCUTS = {
     chords: [{ key: "j" }],
     help: {
       section: "Navigation",
-      description: "next / previous file",
+      description: "next / previous file, or stop in a walkthrough",
       order: 10,
     },
   },
@@ -386,7 +386,7 @@ export const SHORTCUTS = {
     help: {
       section: "Navigation",
       pairAfter: "pr.nextFile",
-      description: "next / previous file",
+      description: "next / previous file, or stop in a walkthrough",
       order: 11,
     },
   },
@@ -477,7 +477,7 @@ export const SHORTCUTS = {
     chords: [{ key: "n" }],
     help: {
       section: "Review navigation",
-      description: "next / previous unreviewed change — continues into the next file",
+      description: "next / previous unreviewed change — continues into the next file, or stop",
       order: 10,
     },
   },
@@ -488,7 +488,7 @@ export const SHORTCUTS = {
       section: "Review navigation",
       pairAfter: "pr.nextUnreviewed",
       contextSuffix: "in the diff",
-      description: "next / previous unreviewed change — continues into the next file",
+      description: "next / previous unreviewed change — continues into the next file, or stop",
       order: 11,
     },
   },
@@ -514,13 +514,25 @@ export const SHORTCUTS = {
     },
   },
 
+  // Bound only where the reader left the path of a walkthrough, and after everything else that
+  // Escape closes: the app's Escape ladder runs it last.
+  "pr.backToPlace": {
+    scope: "pr",
+    chords: [{ key: "Escape" }],
+    help: {
+      section: "Review navigation",
+      description: "back to your place in the walkthrough, once nothing is open to close",
+      order: 22,
+    },
+  },
+
   // Files & diff
   "pr.toggleReviewed": {
     scope: "diff",
     chords: [{ key: "r" }],
     help: {
       section: "Files & diff",
-      description: "toggle reviewed",
+      description: "toggle reviewed; in a walkthrough, mark the file and go on",
       order: 10,
     },
   },
@@ -557,7 +569,7 @@ export const SHORTCUTS = {
     chords: [{ key: "f" }],
     help: {
       section: "Files & diff",
-      description: "single file / folder document view",
+      description: "single file / folder document view (off on a stop, a page of files already)",
       order: 50,
     },
   },
@@ -1072,6 +1084,7 @@ export const shortcutText = (id: ShortcutId, platform?: string): string =>
 export type KeybarContext =
   | "browse"
   | "diff"
+  | "walk"
   | "diffSelection"
   | "commit"
   | "inbox"
@@ -1128,6 +1141,19 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "pr.nextScope", pairId: "pr.prevScope", label: "Step commits" },
     { id: "pr.definitionPeek", label: "Peek definition" },
     { id: "pr.toggleInbox", label: "Inbox" },
+    { id: "global.commands", label: "Commands" },
+  ],
+  walk: [
+    {
+      id: "pr.toggleReviewed",
+      label: "Mark file and go on",
+      subId: "pr.toggleHunkReviewed",
+      subLabel: "hunk",
+    },
+    { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next stop" },
+    { id: "pr.nextUnreviewed", pairId: "pr.prevUnreviewed", label: "Next unreviewed" },
+    { id: "pr.goBack", pairId: "pr.goForward", label: "Back / forward" },
+    { id: "pr.definitionPeek", label: "Peek definition" },
     { id: "global.commands", label: "Commands" },
   ],
   diffSelection: [

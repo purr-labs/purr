@@ -4,15 +4,18 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
+  activePanelStop,
   captureContextAnchors,
   closePanel,
   initialLayout,
+  leaveStops,
   newPanelId,
   claimPanelId,
   openBlobSplit,
   openSplit,
   setActiveLocation,
   setActivePath,
+  setSection,
 } from "./panels.ts";
 
 describe("panel layout", () => {
@@ -360,5 +363,34 @@ describe("captureContextAnchors: the thread the reader is in", () => {
       { key: "RIGHT:2", top: 150 },
     ]);
     expect(captureContextAnchors(container, null).thread).toBeUndefined();
+  });
+});
+
+describe("a stop of a walkthrough", () => {
+  const layout = openSplit(setActiveLocation(initialLayout("a.ts"), "a.ts", "", "one"), "b.ts");
+  const [first] = layout.panels;
+
+  it("is one panel's, and goes when the panel shows a file or a folder", () => {
+    const at = activatePanel(layout, first!.id);
+    expect(activePanelStop(layout)).toBeNull();
+    expect(activePanelStop(at)).toBe("one");
+    expect(activePanelStop(setActiveLocation(at, "a.ts", "src"))).toBeNull();
+    expect(activePanelStop(setActivePath(at, "c.ts"))).toBeNull();
+  });
+
+  it("stays while another of its files becomes the current one", () => {
+    const next = setSection(layout, first!.id, "c.ts");
+    expect(next.panels[0]).toMatchObject({ path: "c.ts", dir: "", stop: "one" });
+    expect(setSection(next, first!.id, "c.ts")).toBe(next);
+    expect(setSection(layout, layout.active, "c.ts")).toBe(layout);
+  });
+
+  it("is left in every panel for the file it is at", () => {
+    const left = leaveStops(layout);
+    expect(left.panels.map(({ path, dir, stop }) => [path, dir, stop])).toEqual([
+      ["a.ts", null, undefined],
+      ["b.ts", null, undefined],
+    ]);
+    expect(leaveStops(left)).toBe(left);
   });
 });

@@ -4,7 +4,7 @@ import { queryClient } from "./queryClient.ts";
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
-import type { DiffHunk, FileView, Side } from "@purr/api-types";
+import type { DiffHunk, FileView, Side, Walkthrough, WalkStop } from "@purr/api-types";
 
 import {
   expandAncestors,
@@ -16,7 +16,7 @@ import {
   selectFile,
   switchScope,
 } from "./actions.ts";
-import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { compilePathFilter, filesInScope } from "./lib/files.ts";
 import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
   commitStep,
@@ -31,7 +31,13 @@ import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
-import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
+import {
+  nextTarget,
+  type FileData,
+  type NavFile,
+  type NavResult,
+  type Position,
+} from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
   fileData,
@@ -56,6 +62,12 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
+import { isOnStop, isStopStillShown, pathsOfStop, shownStop } from "./shownStop.ts";
+import { stopById } from "./lib/walkPath.ts";
+import { walkthroughNow } from "./queries/walkthrough.ts";
+import { bringOnPage, openBeyond, openHere } from "./walk.ts";
+import { leavingFrom, noteJump } from "./walkPlace.ts";
+import { isDoneIn, isShared, type ShownStop } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
@@ -127,6 +139,7 @@ const inputs = (): NavInputs | null => {
     hideWhitespace: state.hideWhitespace,
     view: state.view,
     markdownDiffMode: state.markdownDiffMode,
+    stop: shownStop(),
   };
 };
 
@@ -146,7 +159,7 @@ const toNavFile = (
 
 /** The view's files in navigation order, with each one's facts. */
 const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
-  const files = navOrderFiles();
+  const files = navOrderFiles(i.stop);
   // Files a pending line write in this view touches: their rows decide
   // (spec §2.2). A pending file check is already in `reviewed`, composed on
   // read with the session.
@@ -156,7 +169,20 @@ const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
     ),
   );
   const loaded = useUi.getState().loadedLargeDiffs;
-  return { files, nav: files.map((file) => toNavFile(file, queued, loaded)) };
+  const { stop } = i;
+  const nav = files.map((file) => {
+    const facts = toNavFile(file, queued, loaded);
+    // The server's verdict is about the whole file: of one that other stops share, what is left
+    // may be all theirs.
+    return stop && isShared(stop, file.path)
+      ? {
+          ...facts,
+          reviewed: isDoneIn(stop, file, composedMarks(i.pr, i.scope)),
+          outstanding: false,
+        }
+      : facts;
+  });
+  return { files, nav };
 };
 
 /**
@@ -216,15 +242,14 @@ export type NavTarget =
   | { kind: "thread"; path: string; threadId: string }
   | { kind: "file"; path: string };
 
+const targetOfKey = (key: string): { side: Side; line: number } => {
+  const [side, line] = key.split(":");
+  return { side: side === "LEFT" ? "LEFT" : "RIGHT", line: Number(line) };
+};
+
 const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTarget => {
   if (result.kind === "file") return { kind: "file", path: result.path };
-  const [side, line] = result.key.split(":");
-  return {
-    kind: "line",
-    path: result.path,
-    side: side === "LEFT" ? "LEFT" : "RIGHT",
-    line: Number(line),
-  };
+  return { kind: "line", path: result.path, ...targetOfKey(result.key) };
 };
 
 /**
@@ -374,7 +399,9 @@ export type JumpDestination =
       target:
         | { kind: "line"; side: Side; line: number }
         | { kind: "thread"; id: string }
-        | { kind: "file-start" };
+        | { kind: "file-start" }
+        /** The page of `stop` itself: nothing of its files need be on it. */
+        | { kind: "page" };
       /**
        * The review thread this jump shows, when it is one: only the PR review
        * shows threads, so a jump from a commit tab returns there first.
@@ -382,6 +409,8 @@ export type JumpDestination =
       thread?: string;
       /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
       widenContext?: boolean;
+      /** The stop of a walkthrough to show the file in; else the panel keeps what it shows. */
+      stop?: string;
       /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
       folderMode?: "keep" | "single-file";
       /** Open a new split panel beside the active one and land in it. */
@@ -415,7 +444,12 @@ export type JumpDestination =
  */
 export const jump = (
   resolve: () => JumpDestination | null | Promise<JumpDestination | null>,
-  options: { record?: boolean; waitForAck?: boolean } = {},
+  options: {
+    record?: boolean;
+    waitForAck?: boolean;
+    /** It goes along the path of a walkthrough: else it leaves that, and the place is kept. */
+    isOnPath?: boolean;
+  } = {},
 ): Promise<void> => {
   const initState = useUi.getState();
   const startPr = initState.pr;
@@ -424,6 +458,9 @@ export const jump = (
     (options.record ?? true) && startPr !== null && initState.activeCommit === null;
   const departure = shouldRecord ? capturePlace() : null;
   const tx = beginNav("jump", { record: shouldRecord, departure });
+  const left = options.isOnPath
+    ? null
+    : leavingFrom(departure ?? (isOnStop() ? capturePlace() : null));
 
   const apply = (dest: JumpDestination | null): void => {
     if (!isCurrent(tx)) return;
@@ -486,6 +523,7 @@ export const jump = (
         endNav(tx, "failed");
         return;
       }
+      if (!options.isOnPath) noteJump(left, false);
       landing = Promise.resolve("ok");
     } else {
       let targetPanelId = dest.panelId ?? useUi.getState().panels.active;
@@ -502,6 +540,10 @@ export const jump = (
         } else {
           targetPanelId = dest.panelId ?? useUi.getState().panels.active;
         }
+        if (dest.stop !== undefined) {
+          if (useUi.getState().panels.active !== targetPanelId) setActivePanel(targetPanelId);
+          setActivePanelLocation(dest.path, "", dest.stop);
+        }
       });
       const navTarget: NavTarget =
         dest.target.kind === "line"
@@ -509,12 +551,18 @@ export const jump = (
           : dest.target.kind === "thread"
             ? { kind: "thread", path: dest.path, threadId: dest.target.id }
             : { kind: "file", path: dest.path };
-      landing = landOn(tx, navTarget, targetPanelId, {
-        folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
-        setCursor: false,
-        loadGated: dest.loadGated ?? true,
-        afterSelect: dest.afterSelect,
-      });
+      landing =
+        dest.target.kind === "page"
+          ? Promise.resolve("ok")
+          : landOn(tx, navTarget, targetPanelId, {
+              folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
+              setCursor: false,
+              loadGated: dest.loadGated ?? true,
+              afterSelect: dest.afterSelect,
+            });
+      if (!options.isOnPath) {
+        noteJump(left, dest.target.kind === "file-start" || dest.target.kind === "page");
+      }
     }
     void landing.then((outcome) => {
       const currentPr = useUi.getState().pr;
@@ -549,10 +597,55 @@ const NONE_TOASTS = {
   reviewed: "Everything in this view is reviewed",
   "not-shown": "No unreviewed changes are shown",
   only: "This is the only unreviewed change",
+  closed: "What is left of this group is not shown",
 } as const;
 
 /** At most this many restarts when the data under a navigation changes (spec §3.3). */
 const MAX_RESTARTS = 2;
+
+const WRAPPED_TOASTS = {
+  1: "Wrapped to the first unreviewed change",
+  [-1]: "Wrapped to the last unreviewed change",
+} as const;
+
+/**
+ * On into another stop of the walkthrough, at its first unreviewed change (its last for `p`); null
+ * when no other has one.
+ */
+const stepBeyond = async (
+  tx: NavTx,
+  from: ShownStop,
+  direction: 1 | -1,
+): Promise<NavOutcome | null> => {
+  const beyond = openBeyond(from.stop, direction);
+  if (beyond === null) return null;
+  const { path } = beyond;
+  const file = filesInScope(getSessionNow()!, useUi.getState().scope).find(
+    (one) => one.path === path,
+  );
+  // What is left closed for its size is opened by the reader, at its head. What is still open since
+  // the last review is no row of the file.
+  const isClosed =
+    file === undefined ||
+    beyond.stop.kind === "outstanding" ||
+    isGated(file, useUi.getState().loadedLargeDiffs);
+  const targets = isClosed ? [] : ((await rowsIn(from.walk, beyond.stop, path))?.targets ?? []);
+  if (!isCurrent(tx)) return "cancelled";
+  if (!isStopStillShown(from)) {
+    toast(FAILED_TOAST);
+    return "failed";
+  }
+  if (beyond.isWrapped) toast(WRAPPED_TOASTS[direction]);
+  navMutate(beyond.enter);
+  // A row of The rest shows no file until the reader looks.
+  if (pathsOfStop({ walk: from.walk, stop: beyond.stop }).length === 0) return "landed";
+  const key = direction === 1 ? targets[0] : targets.at(-1);
+  const target: NavTarget =
+    key === undefined ? { kind: "file", path } : { kind: "line", path, ...targetOfKey(key) };
+  const outcome = await landOn(tx, target, activePanelId());
+  if (outcome === "ok") return "landed";
+  return outcome === "cancelled" ? "cancelled" : "failed";
+};
 
 /** One step of `n` / `p`: find the target over ready data, then land on it. */
 const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
@@ -562,7 +655,10 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
   for (;;) {
     const scope = await readyScope(i);
     if (!isCurrent(tx)) return "cancelled";
-    if (scope !== "ready") {
+    // Files and lines are of one answer, the one there is once the scope is ready.
+    i.stop = shownStop();
+    if (i.stop !== null) i.hideWhitespace = i.stop.ws === "hidden";
+    if (scope !== "ready" || (i.stop === null && isOnStop())) {
       toast(FAILED_TOAST);
       return "failed";
     }
@@ -572,6 +668,11 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     let result: NavResult | null = null;
     let restart = false;
     for (;;) {
+      if (i.stop?.stop.kind === "outstanding") {
+        // Each file there is a step of its own (`openBeyond`).
+        result = { kind: "none", reason: openHere() === null ? "reviewed" : "only" };
+        break;
+      }
       const { files, nav } = navFiles(i);
       const byPath = new Map(files.map((file) => [file.path, file]));
       // Where the walk starts is read once per pass: a capture measures the pane.
@@ -620,17 +721,23 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
       continue;
     }
     if (!result) return "failed";
+    if (i.stop !== null && (result.kind === "none" || result.wrapped)) {
+      const beyond = await stepBeyond(tx, i.stop, direction);
+      if (beyond !== null) return beyond;
+    }
     if (result.kind === "none") {
-      toast(NONE_TOASTS[result.reason]);
-      return "failed";
+      const here = i.stop === null ? null : openHere();
+      if (here === null || (result.reason === "only" && !here.isClosed)) {
+        toast(NONE_TOASTS[result.reason]);
+        return "failed";
+      }
+      // What is left is here, where no line of it is shown: the reader is taken to the start of it.
+      toast(NONE_TOASTS[here.isClosed ? "closed" : "not-shown"]);
+      if (here.path === null) return "landed";
+      const landed = await landOn(tx, { kind: "file", path: here.path }, activePanelId());
+      return landed === "ok" ? "landed" : landed;
     }
-    if (result.wrapped) {
-      toast(
-        direction === 1
-          ? "Wrapped to the first unreviewed change"
-          : "Wrapped to the last unreviewed change",
-      );
-    }
+    if (result.wrapped) toast(WRAPPED_TOASTS[direction]);
     const outcome = await landOn(tx, targetOf(result), activePanelId());
     if (outcome === "ok") return "landed";
     return outcome === "cancelled" ? "cancelled" : "failed";
@@ -700,7 +807,8 @@ export const navigateHunk = (path: string, hunk: DiffHunk, panelId: string): Pro
 
 // ------------------------------------------------------------- Back / Forward
 
-type Validity = "ok" | "gone-scope" | "gone-file" | "failed";
+/** `hidden`: the filter takes its file out, and nothing else is in the way. */
+type Validity = "ok" | "gone-scope" | "gone-file" | "hidden" | "failed";
 
 /** Whether a Place can still be restored (spec §2.7): its view still in the PR, its file still in that view. */
 const placeValid = async (place: Place): Promise<Validity> => {
@@ -726,8 +834,19 @@ const placeValid = async (place: Place): Promise<Validity> => {
   }
   const composed = getSessionNow();
   if (!composed) return "failed";
-  const files = visibleFiles(filesInScope(composed, place.scope), useUi.getState().filter, false);
-  return files.some((file) => file.path === place.path) ? "ok" : "gone-file";
+  const { test } = compilePathFilter(useUi.getState().filter);
+  const walk = place.stop === undefined ? null : walkthroughNow(place.scope);
+  const stop = walk === null || place.stop === undefined ? null : stopById(walk, place.stop);
+  // The page of a stop with no file on it is there while the filter shows one of them.
+  if (place.kind === "page" && stop !== null) {
+    return stop.files.some((file) => test(file.path)) ? "ok" : "hidden";
+  }
+  // What is open since the last review can be in a file that is in the diff no more.
+  const isThere =
+    filesInScope(composed, place.scope).some((file) => file.path === place.path) ||
+    (stop?.kind === "outstanding" && stop.files.some((file) => file.path === place.path));
+  if (!isThere) return "gone-file";
+  return test(place.path) ? "ok" : "hidden";
 };
 
 /** Puts the reader back at `place` (switching view and panel first), acknowledged by the pane. */
@@ -761,9 +880,17 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     if (place.contextOverride !== undefined) {
       useUi.setState({ contextOverride: place.contextOverride });
     }
-    if (place.dir !== null) setActivePanelLocation(place.path, place.dir);
+    if (place.dir !== null) setActivePanelLocation(place.path, place.dir, place.stop);
     else setActivePanelPath(place.path);
+    // Of a group that was closed since, or of which another file stands for all now.
+    if (place.stop !== undefined && place.kind !== "page") bringOnPage(place.stop, place.path);
   });
+  if (place.kind === "page") {
+    const at = shownStop();
+    const [first] = at === null ? [] : pathsOfStop(at);
+    // The reader can have opened the group since: then its page begins with a file.
+    return first === undefined ? "ok" : landOn(tx, { kind: "file", path: first }, panelId);
+  }
   if (place.kind === "file-start") return landOn(tx, { kind: "file", path: place.path }, panelId);
   const now = useUi.getState();
   const i: NavInputs = {
@@ -773,6 +900,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     hideWhitespace: now.hideWhitespace,
     view: now.view,
     markdownDiffMode: now.markdownDiffMode,
+    stop: shownStop(),
   };
   const file = filesInScope(getSessionNow()!, place.scope).find((f) => f.path === place.path);
   if (!file || (await readyFile(i, file)) === "failed") {
@@ -821,6 +949,69 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
   return landOn(tx, { kind: "file", path: place.path }, panelId);
 };
 
+/**
+ * Puts the reader back at a place that was kept for them; it is no step of the history. `begin`
+ * runs once it is known to be there. `hidden` is for the caller to say; the others are said.
+ */
+export const returnTo = async (
+  place: Place,
+  begin?: () => void,
+): Promise<AckOutcome | "gone" | "hidden"> => {
+  const tx = beginNav("history", { record: false, departure: null });
+  const validity = await placeValid(place);
+  if (!isCurrent(tx)) return "cancelled";
+  if (validity !== "ok") {
+    endNav(tx, "failed");
+    if (validity === "hidden") return "hidden";
+    if (validity === "failed") {
+      toast(FAILED_TOAST);
+      return "failed";
+    }
+    toast("The place you left is no longer in this pull request");
+    return "gone";
+  }
+  begin?.();
+  const outcome = await restorePlace(tx, place);
+  endNav(tx, outcome === "ok" ? "landed" : outcome);
+  return outcome;
+};
+
+/** What the rows of `path` in `stop` are, once its diff is there; null when it does not come. */
+const rowsIn = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+): Promise<Extract<FileData, { state: "ready" }> | null> => {
+  const i = inputs();
+  const file = filesInScope(getSessionNow()!, useUi.getState().scope).find(
+    (one) => one.path === path,
+  );
+  if (i === null || file === undefined) return null;
+  i.stop = { walk, stop, ws: i.hideWhitespace ? "hidden" : "shown" };
+  if ((await readyFile(i, file)) === "failed") return null;
+  const data = fileData(i, file);
+  return data.state === "ready" ? data : null;
+};
+
+/** The first change of `path` in `stop` that is not reviewed. */
+export const firstUnreviewed = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+): Promise<{ side: Side; line: number } | null> => {
+  const first = (await rowsIn(walk, stop, path))?.targets[0];
+  return first === undefined ? null : targetOfKey(first);
+};
+
+/** Whether a line has a row in what `stop` shows of `path`, with the lines around there are now. */
+export const isLineDrawn = async (
+  walk: Walkthrough,
+  stop: WalkStop,
+  path: string,
+  { side, line }: { side: Side; line: number },
+): Promise<boolean> =>
+  (await rowsIn(walk, stop, path))?.rows.includes(`${side}:${String(line)}`) ?? false;
+
 /** Back (-1) / Forward (+1) through the tab's visit list (spec §2.7). */
 const stepHistory = async (by: -1 | 1): Promise<void> => {
   for (let tries = 0; tries <= VISIT_CAP; tries++) {
@@ -829,10 +1020,11 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
     const to = stepTarget(visits, by, current);
     if (to === null) return;
     const tx = beginNav("history", { record: false, departure: current });
+    const left = leavingFrom(current);
     const place = visits.stack[to]!;
     const validity = await placeValid(place);
     if (!isCurrent(tx)) return;
-    if (validity === "gone-scope" || validity === "gone-file") {
+    if (validity === "gone-scope" || validity === "gone-file" || validity === "hidden") {
       useUi.setState((s) => ({ visits: dropAt(s.visits, to) }));
       toast(
         validity === "gone-scope"
@@ -849,6 +1041,7 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
     }
     const outcome = await restorePlace(tx, place);
     if (outcome === "ok" && isCurrent(tx)) {
+      noteJump(left, true);
       // The entry left now holds where the reader really was, so the way
       // back (or forward) returns there.
       useUi.setState((s) => ({

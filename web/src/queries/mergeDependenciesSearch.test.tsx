@@ -24,6 +24,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { aiPlacesQuery } from "./ai.ts";
+import { walkthroughQuery } from "./walkthrough.ts";
 import { createProductionHarness } from "../test/productionHarness.tsx";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
 import { defineQuery } from "./define.ts";
@@ -370,6 +371,14 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         def: dependencyChangesQuery(fixtureRef, "snap-1", "head", "c1", "c2"),
       },
       {
+        name: "walkthroughQuery",
+        route: "GET ai/walkthrough",
+        def: walkthroughQuery(
+          { ref: fixtureRef, incarnation: null },
+          { snapshotId: "snap-1", scope: "head", ws: "shown" },
+        ),
+      },
+      {
         name: "patchQuery",
         route: "GET patch",
         def: patchQuery(fixtureRef, "snap-1", "head", "src/file.ts"),
@@ -428,7 +437,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       coveredRoutes.add("GET raw");
       // Starts a conversation: a mutation, so no query definition names it.
       coveredRoutes.add("POST ai/conversations");
-      coveredRoutes.add("GET ai/walkthrough");
+      // No page asks for it yet.
+      coveredRoutes.add("GET same-edits");
 
       for (const route of SNAPSHOT_BINDING_ROUTES) {
         expect(coveredRoutes.has(route), `missing binding route in coverage: ${route}`).toBe(true);

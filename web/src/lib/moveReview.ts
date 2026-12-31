@@ -7,10 +7,12 @@ import type {
   Side,
 } from "@purr/api-types";
 import * as actions from "../actions.ts";
+import { isOfShownStop } from "../shownStop.ts";
 import { filesInScope } from "./files.ts";
 import { getMoveGroup } from "./movedCode.ts";
 import { fileCoverage, toggleOn } from "./reviewProgress.ts";
 import type { SessionWithRanges } from "./scope.ts";
+import type { ShownStop } from "./walkPart.ts";
 
 export interface SideCoverageInfo {
   path: string;
@@ -296,6 +298,8 @@ export const markBothSidesReviewed = async (options: {
   expectedBase?: string;
   expectedHead?: string;
   allMoves?: readonly CodeMove[];
+  /** The stop of a walkthrough the comparison was opened from: only its lines are marked. */
+  at?: ShownStop | null;
 }): Promise<MarkBatchResponse | undefined> => {
   const coverage = deriveMoveCoverage(
     options.move,
@@ -308,9 +312,12 @@ export const markBothSidesReviewed = async (options: {
   const nextOn = toggleOn(coverage.totalCovered, coverage.totalLines);
   const changes = createBothSidesMarkChanges(coverage, options.move, nextOn, options.allMoves);
   if (changes.length === 0) return undefined;
+  const { at = null, expectedBase = "", expectedHead = "" } = options;
+  if (!isOfShownStop(at, changes, { left: expectedBase, right: expectedHead })) return undefined;
 
   return actions.batchSetMarks(changes, {
     expectedBase: options.expectedBase,
     expectedHead: options.expectedHead,
+    ...(at === null ? {} : { mode: at.ws }),
   });
 };

@@ -121,6 +121,7 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
+  activePanelStop,
   cleanPanelMemory,
   closePanel,
   copyPanelScrollMemory,
@@ -135,7 +136,7 @@ import {
   panelAnchors,
   setActiveLocation,
   setActivePath,
-  setLocation,
+  setSection,
   type PanelLayout,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
@@ -159,6 +160,7 @@ import {
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
+import { freshWalk, type WalkState } from "./lib/walkState.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -403,6 +405,13 @@ export interface PrSnapshot {
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
   symbolView: Readonly<Record<string, SymbolFileViewState>>;
+  /**
+   * What the reader opened of other stops' lines in a stop of a walkthrough: the folds
+   * (`DiffHunk.elsewhere`) by the file and stop they are in (`foldsKey` in lib/walkPart.ts).
+   */
+  openedFolds: Readonly<Record<string, readonly string[]>>;
+  /** Where the reader is in the walkthrough of each scope. Session only: marks keep what is done. */
+  walks: Readonly<Record<string, WalkState>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -533,6 +542,8 @@ export const freshSnapshot = (): PrSnapshot => {
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
     symbolView: {},
+    openedFolds: {},
+    walks: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -579,6 +590,8 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
   symbolView: state.symbolView,
+  openedFolds: state.openedFolds,
+  walks: state.walks,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -868,7 +881,11 @@ export interface UiState extends PrSnapshot {
    */
   identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
-  sinceNotice: { prKey: string; only: readonly string[] | null } | null;
+  sinceNotice: {
+    prKey: string;
+    only: readonly string[] | null;
+    from?: SinceNoticeStop;
+  } | null;
   /** The newest mark whose edit other places may have too, and the places on offer (`SameEditOffer`). */
   sameEdits: SameEdits;
   /**
@@ -910,6 +927,8 @@ export interface UiState extends PrSnapshot {
   imageZoom: ImageZoomMode;
   /** Whether the bottom context keybar is visible; persisted globally, default true. */
   showKeybar: boolean;
+  /** How high the bar of a walkthrough is, in px; 0 while there is none. Never persisted. */
+  guideBarHeight: number;
   /** Whether contextual workflow hints and the first-run Guide pill are visible; persisted globally, default true. */
   showDiscoveryHints: boolean;
   /** Feature discovery hints the user has explicitly dismissed; persisted globally. */
@@ -1369,6 +1388,7 @@ export const useUi = create<UiState>(() => ({
   imageDiffMode: initialImageDiffMode(),
   imageZoom: initialImageZoom(),
   showKeybar: saved.showKeybar ?? true,
+  guideBarHeight: 0,
   showDiscoveryHints: saved.showDiscoveryHints ?? true,
   dismissedHints: saved.dismissedHints ?? [],
   guideSeen: saved.guideSeen ?? false,
@@ -2599,18 +2619,29 @@ export const effectiveContext = (state: UiState): number => state.contextOverrid
 
 /* ------------------------------------------------------------ panels */
 
+/**
+ * The selected lines, for as long as the active panel shows the file they are of and the stop: the
+ * same lines are others' in another stop, or a part of what they span is folded away there.
+ */
+const selectionIn = (state: UiState, panels: PanelLayout): LineSelection | null =>
+  activePanelPath(panels) === state.path &&
+  activePanelStop(panels) === activePanelStop(state.panels)
+    ? state.lineSelection
+    : null;
+
 /** Points the active panel at `path` in single-file view, resetting line focus and the composer. */
 export const setActivePanelPath = (path: string | null): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
+    const panels = setActivePath(state.panels, path);
     return {
-      panels: setActivePath(state.panels, path),
+      panels,
       path,
       dir: null,
       focusLine: isSamePath ? state.focusLine : null,
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSamePath ? state.lineSelection : null,
+      lineSelection: selectionIn(state, panels),
       noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
@@ -2618,43 +2649,48 @@ export const setActivePanelPath = (path: string | null): void => {
 
 /**
  * Points the active panel at a full location: `path` plus the folder-view
- * root (`dir` non-null keeps/enters folder view; null is single-file view).
+ * root (`dir` non-null keeps/enters folder view; null is single-file view),
+ * or the stop of a walkthrough (`dir` is "" then).
  * Used by folder-view section switches, where `path` moves between sections
  * WITHOUT leaving the document.
  */
-export const setActivePanelLocation = (path: string | null, dir: string | null): void => {
+export const setActivePanelLocation = (
+  path: string | null,
+  dir: string | null,
+  stop?: string,
+): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
+    const panels = setActiveLocation(state.panels, path, dir, stop);
     return {
-      panels: setActiveLocation(state.panels, path, dir),
+      panels,
       path,
       dir,
       focusLine: isSamePath ? state.focusLine : null,
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSamePath ? state.lineSelection : null,
+      lineSelection: selectionIn(state, panels),
       noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
 };
 
 /**
- * Points ONE panel (by id) at a location. Only when that panel IS the active
+ * Makes `path` the current file of the document ONE panel (by id) shows. Only when that panel IS the active
  * one do the top-level mirrors (`path`/`dir`) and the per-line UI state
  * (focus, composer, selection, note form) follow — a section click in an
  * INACTIVE folder-view panel must not touch the active panel's state (Dockview
  * activates on focus, which fires after mousedown, so at mousedown time the
  * OLD panel is still active).
  */
-export const setPanelLocation = (id: string, path: string | null, dir: string | null): void => {
+export const setPanelSection = (id: string, path: string): void => {
   useUi.setState((state) => {
-    const panels = setLocation(state.panels, id, path, dir);
+    const panels = setSection(state.panels, id, path);
     if (panels === state.panels) return state;
     if (state.panels.active !== id) return { panels };
     return {
       panels,
       path,
-      dir,
       focusLine: null,
       composer: null,
       fileComposerPath: null,
@@ -2898,7 +2934,7 @@ export const closePanelById = (id: string): void => {
       focusLine: nextFocusLine,
       composer: isSameActive || isSamePath ? state.composer : null,
       fileComposerPath: isSameActive || isSamePath ? state.fileComposerPath : null,
-      lineSelection: isSameActive || isSamePath ? state.lineSelection : null,
+      lineSelection: isSameActive ? state.lineSelection : selectionIn(state, panels),
       noteForm: isSameActive || isSamePath ? state.noteForm : null,
     };
   });
@@ -3126,9 +3162,7 @@ export const openFileComposer = (path: string, panelId?: string): void => {
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (panel.dir !== null && panel.path !== path) {
-          panels = setLocation(panels, panelId, path, panel.dir);
-        }
+        panels = setSection(panels, panelId, path);
         currentPath = path;
         dir = panel.dir;
       }
@@ -3203,9 +3237,7 @@ export const beginLineSelection = (
       panels = activatePanel(panels, panelId!);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (panel.dir !== null && panel.path !== path) {
-          panels = setLocation(panels, panelId!, path, panel.dir);
-        }
+        panels = setSection(panels, panelId!, path);
         currentPath = path;
         dir = panel.dir;
       }
@@ -3273,9 +3305,7 @@ export const focusOn = (side: Side, line: number, targetPath?: string, panelId?:
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
+        if (targetPath) panels = setSection(panels, panelId, targetPath);
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
@@ -3584,11 +3614,43 @@ export const setIdentityMenuOpenFor = (prKey: string | null): void =>
     state.identityMenuOpenFor === prKey ? state : { identityMenuOpenFor: prKey },
   );
 
-/** Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head paths'. */
-export const openSinceNotice = (only: readonly string[] | null = null): void => {
-  const pr = useUi.getState().pr;
+/** The stop of a walkthrough the changed-since-review panel was opened from, and the panel showing it. */
+export interface SinceNoticeStop {
+  readonly stop: string;
+  readonly panelId: string;
+}
+
+/** Where something was asked for: a panel, and the stop it was on, if any. */
+export interface AskedAt {
+  readonly panelId: string;
+  readonly stop: string | undefined;
+}
+
+/** What is asked for now is asked from here: the active panel, unless one is named. */
+export const askedNow = (panelId?: string): AskedAt => {
+  const { active, panels } = useUi.getState().panels;
+  const id = panelId ?? active;
+  return { panelId: id, stop: panels.find((panel) => panel.id === id)?.stop };
+};
+
+/** Whether the panel something was asked from is still there, on the stop, or off one, it was. */
+export const isStillAt = ({ panels }: UiState, { stop, panelId }: AskedAt): boolean =>
+  panels.panels.some((panel) => panel.id === panelId && panel.stop === stop);
+
+/**
+ * Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head
+ * paths'. Asked for from a stop, it marks nothing of other stops.
+ */
+export const openSinceNotice = (
+  only: readonly string[] | null = null,
+  { panelId, stop }: Partial<AskedAt> = {},
+): void => {
+  const { pr } = useUi.getState();
   if (!pr) return;
-  useUi.setState({ sinceNotice: { prKey: pr.locator, only } });
+  const from = stop === undefined || panelId === undefined ? undefined : { stop, panelId };
+  useUi.setState({
+    sinceNotice: { prKey: pr.locator, only, ...(from === undefined ? {} : { from }) },
+  });
 };
 
 /** Shows every entry in the open changed-since-review panel. */
@@ -3948,16 +4010,14 @@ export const openNoteForm = (
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
+        if (targetPath) panels = setSection(panels, panelId, targetPath);
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
     } else if (dir !== null && path !== null && activePanelPath(panels) !== path) {
       // A press on a line of another file of the folder moves `path` alone (`beginLineSelection`),
       // and a form shows only in the file its panel is on.
-      panels = setActiveLocation(panels, path, dir);
+      panels = setSection(panels, panels.active, path);
     }
 
     return {
@@ -4610,6 +4670,32 @@ export const toggleSymbolFold = (
         [path]: next,
       },
     };
+  });
+};
+
+/** Shows the changed lines of other stops that `fold` stands for, in the file and stop `at` names. */
+export const openFold = (at: string, fold: string): void => {
+  useUi.setState(({ openedFolds }) => {
+    const opened = openedFolds[at] ?? [];
+    return opened.includes(fold)
+      ? {}
+      : { openedFolds: { ...openedFolds, [at]: [...opened, fold] } };
+  });
+};
+
+/**
+ * Changes where the reader is in the walkthrough of `scope`, which `conversation` wrote. What is
+ * known of another conversation's is forgotten: its steps are not this one's.
+ */
+export const patchWalk = (
+  scope: string,
+  conversation: string,
+  patch: Partial<Omit<WalkState, "conversation">>,
+): void => {
+  useUi.setState(({ walks }) => {
+    const known = walks[scope];
+    const before = known?.conversation === conversation ? known : freshWalk(conversation);
+    return { walks: { ...walks, [scope]: { ...before, ...patch } } };
   });
 };
 

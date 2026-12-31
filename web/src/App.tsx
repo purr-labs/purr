@@ -28,6 +28,7 @@ import {
   openPr,
   pruneScopeMemory,
   switchScope,
+  putAwayComposer,
   toggleFolderView,
   toggleReviewed,
   toggleCurrentHunkReviewed,
@@ -62,6 +63,8 @@ import { Help } from "./components/Help.tsx";
 import { ImageLightbox } from "./components/ImageLightbox.tsx";
 import { Keybar } from "./components/Keybar.tsx";
 import { Landing } from "./components/Landing.tsx";
+import { backToPlace, hasKeptPlace } from "./walk.ts";
+import { GuideBar } from "./components/walk/GuideBar.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
@@ -107,6 +110,7 @@ import { SameEditOffer } from "./components/SameEditOffer.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
+import { activePanelStop } from "./lib/panels.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
@@ -713,7 +717,9 @@ const useFileBoot = (): void => {
       groupByDirectory,
       path: restored,
       dir: restoredDir,
+      panels,
     } = useUi.getState();
+    const restoredStop = activePanelStop(panels);
     // A fetched-scope deep link (`commit=a..b`, `commit=since:abc`) boots once
     // its view has loaded (`useRangeScope`
     // fetches it; the merge re-fires this effect), so the hash's `file=` and
@@ -742,7 +748,9 @@ const useFileBoot = (): void => {
         inDir.find((file) => !file.reviewed)?.path ??
         inDir[0]?.path ??
         null;
-      setActivePanelLocation(path, dir);
+      // The hash has no word for a stop: its page is all files there.
+      const stop = dir === "" && restoredDir === "" ? restoredStop : null;
+      setActivePanelLocation(path, dir, stop ?? undefined);
       useUi.setState({ booted: true });
       if (path) expandAncestors(path);
       return;
@@ -981,6 +989,11 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         return;
       }
       // 8. PR Inspector sub-tabs (Inbox / Notes / Rabbit Hole -> Conversation) and remaining panel flags.
+      const isClosing =
+        (ui.inspector.open && ui.inspector.tab !== "convo") ||
+        ui.drawerOpen ||
+        ui.notesPanelOpen ||
+        ui.inboxOpen;
       if (ui.inspector.open && ui.inspector.tab !== "convo") {
         setInspectorTab("convo");
       }
@@ -989,6 +1002,11 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         notesPanelOpen: false,
         inboxOpen: false,
       });
+      // 9. Nothing was open: back to the place where the reader left the path of a walkthrough.
+      if (!isClosing && !hasBlockingOverlay(gate) && hasKeptPlace()) {
+        event.preventDefault();
+        if (!putAwayComposer()) backToPlace();
+      }
       return;
     }
 
@@ -1801,6 +1819,7 @@ const AppView = (): ReactNode => {
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
         <PrDock key={pr.locator} prKey={pr.locator} />
+        <GuideBar />
         <BottomDock />
       </section>
       {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the

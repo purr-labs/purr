@@ -3,7 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { css } from "styled-system/css";
 
 import { useSession } from "../queries.ts";
-import { openSinceNotice } from "../store.ts";
+import { askedNow, openSinceNotice } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const sinceMarkerClass = css({
@@ -43,9 +43,15 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 export const SinceMarker = ({
   path,
   outstanding,
+  panelId,
+  onOpen = () => openSinceNotice([path], askedNow(panelId)),
 }: {
   path: string;
   outstanding: number;
+  /** The panel it is in; the active one, unless named. */
+  panelId?: string;
+  /** Shows what changed; the notice above the files does, unless the marker is somewhere else. */
+  onOpen?: () => void;
 }): ReactNode => {
   if (outstanding <= 0) return null;
   const session = useSession().data;
@@ -77,7 +83,7 @@ export const SinceMarker = ({
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
-          openSinceNotice([path]);
+          onOpen();
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.stopPropagation();

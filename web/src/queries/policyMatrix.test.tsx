@@ -99,6 +99,7 @@ import { aiOptionsQuery, aiPlacesQuery, aiTurnQuery } from "./ai.ts";
 import { storageQuery } from "./storage.ts";
 import { usageQuery } from "./usage.ts";
 import { userProfileQuery } from "./userProfile.ts";
+import { walkthroughQuery } from "./walkthrough.ts";
 
 // oxlint-disable-next-line typescript/no-explicit-any
 type AnyQueryDef = BaseQueryDef<any, any, any, any>;
@@ -413,6 +414,13 @@ const entries: PolicyEntry[] = [
       places: [],
       how: "exact",
     }),
+  },
+  {
+    name: "walkthroughQuery",
+    def: walkthroughQuery(
+      { ref: fixtureRef, incarnation: null },
+      { snapshotId: "snap-1", scope: "head", ws: "shown" },
+    ),
   },
   {
     name: "aiOptionsQuery",

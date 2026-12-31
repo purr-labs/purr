@@ -42,6 +42,8 @@ import { useMarks } from "../queries/marks.ts";
 import { extractSessionContext, SessionContext, useSession } from "../queries/session.ts";
 import { useFileSymbols } from "../queries/symbols.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
+import { symbolsIn, type StopView } from "../lib/walkPart.ts";
+import { useDocumentStop } from "../shownStop.ts";
 import { useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -533,13 +535,12 @@ export interface ChangedSymbolsMenuProps {
   file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
   /** Visible element to anchor the popover to when the `x changed` trigger is hidden in narrow viewports. */
   fallbackAnchorRef?: React.RefObject<HTMLElement | null>;
+  /** The stop of a walkthrough the file is shown in: only its lines are counted and gone to. */
+  stop?: string;
 }
 
-export const ChangedSymbolsMenu = ({
-  path,
-  file,
-  fallbackAnchorRef,
-}: ChangedSymbolsMenuProps): ReactNode => {
+export const ChangedSymbolsMenu = ({ stop, ...props }: ChangedSymbolsMenuProps): ReactNode => {
+  const { path, file } = props;
   if (
     path === "" ||
     Boolean(file?.generated) ||
@@ -549,20 +550,36 @@ export const ChangedSymbolsMenu = ({
   ) {
     return null;
   }
-  return <ChangedSymbolsMenuActive path={path} file={file} fallbackAnchorRef={fallbackAnchorRef} />;
+  return stop === undefined ? (
+    <ChangedSymbolsMenuActive {...props} at={null} />
+  ) : (
+    <ChangedSymbolsMenuInStop {...props} stop={stop} />
+  );
+};
+
+const ChangedSymbolsMenuInStop = ({
+  stop,
+  ...props
+}: Omit<ChangedSymbolsMenuProps, "stop"> & { stop: string }): ReactNode => {
+  const { at } = useDocumentStop(stop);
+  return at?.isCurrent === true ? <ChangedSymbolsMenuActive {...props} at={at} /> : null;
 };
 
 const ChangedSymbolsMenuActive = ({
   path,
   file,
   fallbackAnchorRef,
-}: ChangedSymbolsMenuProps): ReactNode => {
+  at,
+}: Omit<ChangedSymbolsMenuProps, "stop"> & { at: StopView | null }): ReactNode => {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const symbolsQueryResult = useFileSymbols(path);
   const payload = symbolsQueryResult.data;
-  const changed = payload?.changed ?? EMPTY_CHANGED_SYMBOLS;
+  const changed = useMemo(() => {
+    const all = payload?.changed ?? EMPTY_CHANGED_SYMBOLS;
+    return at === null ? all : symbolsIn(at, path, all);
+  }, [payload, at, path]);
   const hasChanged = changed.length > 0;
   const leafCount = useMemo(() => (changed.length > 0 ? changedLeafCount(changed) : 0), [changed]);
 
@@ -628,6 +645,7 @@ const ChangedSymbolsMenuActive = ({
             path={path}
             file={file}
             payload={payload}
+            changed={changed}
             triggerRef={triggerRef}
             fallbackAnchorRef={fallbackAnchorRef}
             onClose={() => setOpen(false)}
@@ -642,6 +660,7 @@ const ChangedSymbolsOpenPopup = ({
   path,
   file,
   payload,
+  changed,
   triggerRef,
   fallbackAnchorRef,
   onClose,
@@ -649,6 +668,8 @@ const ChangedSymbolsOpenPopup = ({
   path: string;
   file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
   payload: FileSymbolsPayload;
+  /** Those of `payload` to list, with the lines of them that are shown as changed. */
+  changed: readonly ChangedSymbol[];
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   fallbackAnchorRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -671,7 +692,6 @@ const ChangedSymbolsOpenPopup = ({
     setAnchor(resolvePopoverAnchor(triggerRef.current, fallbackAnchorRef?.current ?? null));
   }, [triggerRef, fallbackAnchorRef]);
 
-  const changed = payload.changed;
   const { data: marks } = useMarks(scope, { enabled: true, session });
   const unchanged = useMemo(
     () => unchangedSymbols(payload.oldOutline, payload.newOutline, payload.changed),

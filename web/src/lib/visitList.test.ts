@@ -264,4 +264,16 @@ describe("stepping", () => {
     expect(afterBack.stack.map((p) => p.path)).toEqual(["src/a.ts", "src/b.ts"]);
     expect(stepTarget(afterBack, 1, updatedDraftPlace)).toBe(1);
   });
+
+  it("tells a file in one stop of a walkthrough from the same file in another, and from all of it", () => {
+    const whole = { ...fileStart("src/a.ts"), dir: "" };
+    const one = { ...whole, stop: "one" };
+    const two = { ...whole, stop: "two" };
+    expect(sameDocument(one, { ...one })).toBe(true);
+    expect(samePlace(one, { ...one })).toBe(true);
+    for (const other of [two, whole]) {
+      expect(sameDocument(one, other)).toBe(false);
+      expect(samePlace(one, other)).toBe(false);
+    }
+  });
 });

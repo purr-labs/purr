@@ -163,6 +163,7 @@ Mode defaults live in `web/src/styles/tokens.css` and each family's values in `w
 
 ### Hierarchy
 
+- **Heading** (600 weight, 16px): the title of a walkthrough's part and of its stop, the only words meant to be read before the diff.
 - **Title** (590 weight, 13px, 1.4 line-height): PR capsule title, sheet headers, and modal titles.
 - **Body** (400 weight, 13px, 1.45 line-height): Markdown prose in PR descriptions, review threads, and primary list labels (65–75ch comfortable measure in prose cards).
 - **Caption** (510 weight, 12px, 1.4 line-height): Toolbar controls, segmented items, buttons, file breadcrumbs, and secondary metadata.

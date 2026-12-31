@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { css } from "styled-system/css";
 
-import { dismissToast, useUi } from "../store.ts";
+import { dismissToast, useUi, type UiState } from "../store.ts";
 
 const toastClass = css({
   position: "fixed",
@@ -33,6 +33,10 @@ const toastActionClass = css({
   cursor: "pointer",
 });
 
+/** Clear of the bar of a walkthrough, and of the hints below it. */
+const aboveGuideBar = ({ guideBarHeight }: UiState): number | undefined =>
+  guideBarHeight === 0 ? undefined : guideBarHeight + 42;
+
 /**
  * Portaled to <body>: `#root` is an isolated stacking context and sheets
  * portal out of it, so a toast inside the app's tree would paint under any
@@ -40,10 +44,11 @@ const toastActionClass = css({
  */
 export const Toast = (): ReactNode => {
   const current = useUi((state) => state.toast);
+  const bottom = useUi(aboveGuideBar);
   if (current === null) return null;
   const { message, action } = current;
   return createPortal(
-    <div className={toastClass} role="status">
+    <div className={toastClass} style={{ bottom }} role="status">
       {message}
       {action && (
         <button

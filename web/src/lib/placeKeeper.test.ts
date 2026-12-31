@@ -436,6 +436,19 @@ describe("createPlaceKeeper: a section body's placeholder", () => {
     expect(context.scroller.scrollTop).toBe(0);
   });
 
+  it.each([
+    ["only the placeholder leaving is reported", false],
+    ["the body is reported too", true],
+  ])("blocks that come with content of the placeholder's height move nothing: %s", (_, isTold) => {
+    const context = setup();
+    const { body } = sectionWithBody(context, -300);
+    const stand = context.fill(body);
+    const own = body.getBoundingClientRect();
+    const content = context.block({ top: own.top, height: own.height }, { into: body });
+    context.resize(stand, ...(isTold ? [body] : []), content);
+    expect(context.scroller.scrollTop).toBe(0);
+  });
+
   it("records a block's latest height at its layout, and never a placeholder's", () => {
     const context = setup();
     const { section, body } = sectionWithBody(context, 2000);

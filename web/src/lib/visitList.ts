@@ -8,6 +8,8 @@ export interface PlaceLocation {
   scope: string;
   panelId: string;
   dir: string | null;
+  /** The stop of a walkthrough, when it was a stop's document. */
+  stop?: string;
   path: string;
 }
 
@@ -29,7 +31,7 @@ export type RestoreAnchor =
       covered?: boolean;
     };
 
-/** A reading position inside a loaded diff, a file's start, or a pinned blob snapshot. */
+/** A reading position inside a loaded diff, a start, or a pinned blob snapshot. */
 export type Place =
   | (PlaceLocation & {
       kind: "anchored";
@@ -40,6 +42,11 @@ export type Place =
     })
   | (PlaceLocation & {
       kind: "file-start";
+      contextOverride?: number | null;
+    })
+  | (PlaceLocation & {
+      /** The page of a stop with none of its files on it, as of a closed group. */
+      kind: "page";
       contextOverride?: number | null;
     })
   | {
@@ -101,7 +108,7 @@ export const sameDocument = (a: Place, b: Place): boolean => {
   if (a.kind === "blob" || b.kind === "blob") {
     return a.kind === "blob" && b.kind === "blob" && a.path === b.path && a.rev === b.rev;
   }
-  return a.scope === b.scope && a.dir === b.dir && a.path === b.path;
+  return a.scope === b.scope && a.dir === b.dir && a.stop === b.stop && a.path === b.path;
 };
 
 /** The same place: location and kind, and for a reading position its revisions and anchor. */
@@ -121,6 +128,7 @@ export const samePlace = (a: Place, b: Place): boolean => {
     a.scope !== b.scope ||
     a.panelId !== b.panelId ||
     a.dir !== b.dir ||
+    a.stop !== b.stop ||
     a.path !== b.path
   ) {
     return false;

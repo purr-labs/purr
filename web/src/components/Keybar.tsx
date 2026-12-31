@@ -20,10 +20,12 @@ import {
   setShowKeybar,
   useUi,
 } from "../store.ts";
+import { useIsWalking, useWalkView } from "../walk.ts";
 
 const CONTEXT_LABELS: Readonly<Record<KeybarContext, string>> = {
   browse: "Dashboard",
   diff: "Diff",
+  walk: "Walkthrough",
   diffSelection: "Selection",
   commit: "Commit",
   inbox: "Inbox",
@@ -199,6 +201,8 @@ export const Keybar = (): ReactNode => {
   const lineSelection = useUi((state) => state.lineSelection);
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const signedOut = useSignedOutHost() !== null;
+  const hasWalk = useWalkView() !== null;
+  const isWalking = useIsWalking() && hasWalk;
 
   const [inboxFocused, setInboxFocused] = useState(false);
   const [rabbitHoleFocused, setRabbitHoleFocused] = useState(false);
@@ -250,7 +254,9 @@ export const Keybar = (): ReactNode => {
               ? "inbox"
               : lineSelection !== null
                 ? "diffSelection"
-                : "diff";
+                : isWalking
+                  ? "walk"
+                  : "diff";
 
   const items = keybarItems(context);
   const helpChord = shortcutText("global.help");

@@ -18,6 +18,8 @@ import {
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
 import { runExplain } from "../ask.ts";
+import { isOnStop } from "../shownStop.ts";
+import { backToPlace, hasKeptPlace } from "../walk.ts";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
 import { isAiReady } from "../queries/ai.ts";
 import { prKey } from "../queries/keys.ts";
@@ -384,12 +386,12 @@ export const COMMAND_HANDLERS = {
   },
   "pr.nextFile": {
     title: "Next file",
-    keywords: ["next", "file", "down"],
+    keywords: ["next", "file", "down", "stop", "walkthrough"],
     run: () => moveFile(1),
   },
   "pr.prevFile": {
     title: "Previous file",
-    keywords: ["previous", "prev", "file", "up"],
+    keywords: ["previous", "prev", "file", "up", "stop", "walkthrough"],
     run: () => moveFile(-1),
   },
   "pr.nextScope": {
@@ -422,6 +424,12 @@ export const COMMAND_HANDLERS = {
     keywords: ["forward", "history", "navigation"],
     run: () => goForward(),
   },
+  "pr.backToPlace": {
+    title: "Back to your place in the walkthrough",
+    keywords: ["walkthrough", "path", "back", "place"],
+    listed: hasKeptPlace,
+    run: backToPlace,
+  },
   "pr.toggleReviewed": {
     title: "Toggle file reviewed",
     keywords: ["reviewed", "viewed", "mark", "check"],
@@ -445,6 +453,8 @@ export const COMMAND_HANDLERS = {
   "pr.toggleFolderView": {
     title: "Toggle folder document view",
     keywords: ["folder", "document", "all files", "single"],
+    // A stop of a walkthrough is a page of files already.
+    listed: () => !isOnStop(),
     run: toggleFolderView,
   },
   "pr.toggleBlameGutter": {

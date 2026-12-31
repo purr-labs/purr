@@ -7,6 +7,7 @@
 import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
 
 import type { DraftPlacements } from "./drafts.ts";
+import type { ShownStop } from "./walkPart.ts";
 import type { Coverage, effectiveCoverage, WriteBounds } from "./reviewProgress.ts";
 
 export interface RenderedFindModel {
@@ -41,6 +42,8 @@ export interface ReviewModel {
   scope?: string;
   /** The revisions the rows come from; writes pin them. */
   revs: { left: string; right: string } | undefined;
+  /** The stop of a walkthrough the rows are a part for; none for a whole file. */
+  stop?: ShownStop | null;
   /** The rows as displayed, spliced context included. */
   hunks: readonly DiffHunk[];
   /** The rows' coverage, or `mismatch` while the marks are for other revisions. */
@@ -117,6 +120,25 @@ export const publishReviewModel = (
 /** The model of the table at `path` in `panelId`, if one is displayed. */
 export const reviewModel = (panelId: string | undefined, path: string): ReviewModel | undefined =>
   models.get(keyOf(panelId, path));
+
+const replaced = new Map<string, number>();
+
+/** Says that the rows of `path` in `panelId` went and others are read; the call says they came. */
+export const awaitRows = (panelId: string | undefined, path: string): (() => void) => {
+  const key = keyOf(panelId, path);
+  const count = (by: 1 | -1): void => {
+    const next = (replaced.get(key) ?? 0) + by;
+    if (next === 0) replaced.delete(key);
+    else replaced.set(key, next);
+    listeners.forEach((listener) => listener());
+  };
+  count(1);
+  return () => count(-1);
+};
+
+/** Whether the table at `path` in `panelId` is without rows because others are to take their place. */
+export const isAwaitingRows = (panelId: string | undefined, path: string): boolean =>
+  replaced.has(keyOf(panelId, path));
 
 export const subscribeReviewModels = (listener: () => void): (() => void) => {
   listeners.add(listener);

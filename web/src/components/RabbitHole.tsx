@@ -78,6 +78,7 @@ import {
   Tooltip,
   type SegmentedOption,
 } from "@/ui";
+import { isOfShownStop, isOnStop, shownStop } from "../shownStop.ts";
 import { addCommentAt, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
@@ -3334,6 +3335,20 @@ const RabbitHoleExplorerBody = ({
         end: span.end,
         on,
       }));
+      // From a stop of a walkthrough, no key marks lines of another one.
+      const at = shownStop();
+      if (
+        isOnStop() &&
+        (at === null ||
+          marksPayload === undefined ||
+          !isOfShownStop(at, changes, {
+            left: marksPayload.base,
+            right: marksPayload.head,
+          }))
+      ) {
+        toast("These lines are not all in this stop. Open the file to mark them");
+        return;
+      }
       void batchSetMarks(changes, {
         scope: seed.scope,
         ...(marksPayload

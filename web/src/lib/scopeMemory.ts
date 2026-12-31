@@ -16,10 +16,11 @@ import type { FileView } from "@purr/api-types";
 import { underDir } from "./folderView.ts";
 import type { PanelLayout } from "./panels.ts";
 
-/** One panel's contents: its file, and its folder-view root (null = single file). */
+/** One panel's contents: its file, its folder-view root (null = single file), and its stop. */
 export interface PanelLocation {
   readonly path: string | null;
   readonly dir: string | null;
+  readonly stop?: string;
 }
 
 /** Where one scope was left: the panel contents at the moment we left it. */
@@ -76,7 +77,10 @@ export const record = (
 export const remember = (layout: PanelLayout): ScopeLocation => ({
   active: layout.active,
   panels: Object.fromEntries(
-    layout.panels.map((panel) => [panel.id, { path: panel.path, dir: panel.dir }]),
+    layout.panels.map(({ id, path, dir, stop }) => [
+      id,
+      { path, dir, ...(stop === undefined ? {} : { stop }) },
+    ]),
   ),
 });
 
@@ -107,12 +111,14 @@ const firstPick = (files: readonly FileView[]): string | null =>
  * one that keeps `dir` from silently collapsing to a single file.
  */
 const applicable = (location: PanelLocation, files: readonly FileView[]): PanelLocation | null => {
-  const { path, dir } = location;
+  const { path, dir, stop } = location;
   const visible = path !== null && files.some((file) => file.path === path);
   if (dir === null) return visible ? { path, dir: null } : null;
+  // Without its file there is no telling whether the walkthrough still has the stop.
+  if (stop !== undefined && !visible) return null;
   const inDir = files.filter((file) => underDir(file.path, dir));
   if (inDir.length === 0) return null;
-  if (visible && path !== null && underDir(path, dir)) return { path, dir };
+  if (visible && path !== null && underDir(path, dir)) return { path, dir, stop };
   return { path: firstPick(inDir), dir };
 };
 
@@ -141,14 +147,14 @@ export const resolvePanels = (
   const panels = layout.panels.map((panel) => {
     if (panel.pinned || panel.kind === "blob") return panel;
     const memory = remembered?.panels[panel.id];
-    const current: PanelLocation = { path: panel.path, dir: panel.dir };
+    const current: PanelLocation = panel;
     const order = prefer === "current" ? [current, memory] : [memory, current];
     const resolved =
       order.reduce<PanelLocation | null>(
         (found, candidate) => found ?? (candidate ? applicable(candidate, files) : null),
         null,
       ) ?? fallback;
-    return { ...panel, path: resolved.path, dir: resolved.dir };
+    return { ...panel, path: resolved.path, dir: resolved.dir, stop: resolved.stop };
   });
   const active =
     prefer === "remembered" && remembered && panels.some((panel) => panel.id === remembered.active)
@@ -213,7 +219,8 @@ export const parseLocations = (
       const dir = "dir" in panel ? panel.dir : null;
       if (path !== null && typeof path !== "string") continue;
       if (dir !== null && typeof dir !== "string") continue;
-      panels[id] = { path, dir };
+      const stop = "stop" in panel && typeof panel.stop === "string" ? panel.stop : undefined;
+      panels[id] = { path, dir, ...(stop === undefined ? {} : { stop }) };
     }
     if (Object.keys(panels).length > 0) out[scope] = { active: entry.active, panels };
   }

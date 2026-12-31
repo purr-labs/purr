@@ -31,10 +31,10 @@ export const countsForReview = (file: { nothingToReview?: true }): boolean =>
 
 /**
  * Whether `line` is a line to review: an addition or deletion, the only rows
- * a mark can cover.
+ * a mark can cover. In a stop of a walkthrough another stop's is none.
  */
 export const isReviewLine = (line: DiffLine | null): line is DiffLine =>
-  line !== null && (line.type === "add" || line.type === "del");
+  line !== null && (line.type === "add" || line.type === "del") && line.elsewhere === undefined;
 
 const reviewNumbers = (hunks: readonly DiffHunk[], type: "add" | "del"): Set<number> => {
   const out = new Set<number>();
@@ -215,6 +215,18 @@ export interface WriteBounds {
   end: number;
 }
 
+/** `span` without the numbers `taken`, as the stretches between them. */
+export const stretches = ({ start, end }: WriteBounds, taken: readonly number[]): WriteBounds[] => {
+  const out: WriteBounds[] = [];
+  let from = start;
+  for (const number of taken.filter((n) => n >= start && n <= end).toSorted((a, b) => a - b)) {
+    if (number > from) out.push({ start: from, end: number - 1 });
+    from = number + 1;
+  }
+  if (from <= end) out.push({ start: from, end });
+  return out;
+};
+
 /**
  * The review write a gesture makes. It spans the gesture's bounds per side,
  * as marks always have (the server clips a span to the lines it changed,
@@ -222,7 +234,8 @@ export interface WriteBounds {
  * selection, else the first to last line to review in `rows` (a hunk). Marked
  * or unmarked by an explicit `intent`, or by the toggle rule (`toggleOn`) over
  * `rows`' lines to review under a known `coverage`. A side with nothing to
- * span writes nothing.
+ * span writes nothing. Rows of another stop of a walkthrough
+ * (`DiffLine.elsewhere`) split the span: it is never over one of them.
  */
 export const reviewWrite = (
   path: string,
@@ -244,7 +257,12 @@ export const reviewWrite = (
       bounds[side] ??
       (own.length > 0 ? { start: Math.min(...own), end: Math.max(...own) } : undefined);
     if (!span) continue;
-    changes.push({ path, side, start: span.start, end: span.end, on });
+    const others = rows
+      .filter((l) => l.type === type && l.elsewhere !== undefined)
+      .map((l) => numberOf(l)!);
+    for (const { start, end } of stretches(span, others)) {
+      changes.push({ path, side, start, end, on });
+    }
   }
   return { on, changes };
 };

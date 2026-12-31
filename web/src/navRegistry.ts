@@ -8,6 +8,7 @@ import type { CapturedContext } from "./lib/panels.ts";
 import { pinPlace, recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
 import type { NavTx } from "./navTransaction.ts";
 import { diffQuery, sessionQuery } from "./queries.ts";
+import { pathsOfStop, shownStop } from "./shownStop.ts";
 import { effectiveContext, useUi, type RestoreIntent } from "./store.ts";
 
 import type { PrTab } from "./lib/prRef.ts";
@@ -66,12 +67,17 @@ export const capturePlace = (): Place | null => {
       line: liveBlob ? liveBlob.line : (activePanel.line ?? null),
     };
   }
+  const at = shownStop(panelId);
+  if (at !== null && path !== null && pathsOfStop(at).length === 0) {
+    const { contextOverride } = state;
+    return { scope, panelId, dir, stop: at.stop.id, path, kind: "page", contextOverride };
+  }
   const context = key ? (paneApi(key)?.capture?.() ?? null) : null;
   const anchor = context ? restoreAnchor(context) : null;
   const effectivePath =
     dir !== null ? (anchor?.sectionPath ?? context?.visibleSectionPath ?? path) : path;
   if (!effectivePath) return null;
-  const location = { scope, panelId, dir, path: effectivePath };
+  const location = { scope, panelId, dir, stop: activePanel?.stop, path: effectivePath };
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const diff = queryClient.getQueryData(

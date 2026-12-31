@@ -1,6 +1,7 @@
 // A signature of a file's code-row model (DiffPane's `RowModelHold` holds the
 // reader's place when it changes): each hunk's starts and row count, and each
-// row's kind, number and text length (each side's, where they differ). Two independent 32-bit FNV-1a hashes
+// row's kind, number and text length (each side's, where they differ); a folded hunk has no rows
+// but is one itself. Two independent 32-bit FNV-1a hashes
 // folded byte by byte over those integers, with plain integer math — no
 // per-row strings or arrays, so a 50k-line file costs no allocation beyond
 // the one short result.
@@ -30,6 +31,7 @@ export const rowModelSignature = (hunks: readonly DiffHunk[]): string => {
     fold(hunk.oldStart);
     fold(hunk.newStart);
     fold(hunk.lines.length);
+    fold(hunk.elsewhere?.lines ?? 0);
     for (const line of hunk.lines) {
       fold(KINDS[line.type] ?? 0);
       fold(line.newNumber ?? -1);
