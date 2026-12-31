@@ -298,6 +298,16 @@ export const pushPrCommits = (
   return { headOid, prCommits: [...fixture.prCommits, ...added] };
 };
 
+/** Merges the PR into the origin's `main` with a merge commit, and returns that commit. */
+export const mergePr = (fixture: ScratchRemote): string => {
+  scratchGit(fixture.workDir, "checkout", "-q", "main");
+  scratchGit(fixture.workDir, "merge", "-q", "--no-ff", "-m", "merge the pr", fixture.headOid);
+  const merged = scratchGit(fixture.workDir, "rev-parse", "HEAD");
+  scratchGit(fixture.workDir, "push", "-q", "origin", `${merged}:refs/heads/main`);
+  scratchGit(fixture.workDir, "checkout", "-q", "pr");
+  return merged;
+};
+
 /** Adds a SECOND PR (its own branch off `main`) to the same origin. */
 export const addSecondPr = (
   fixture: ScratchRemote,
@@ -379,6 +389,9 @@ export interface PrJsonOverrides {
    * merge base; defaults to the fixture's published `main`.
    */
   baseRefOid?: string | null;
+  /** The base branch's tip now; defaults to the fixture's published `main`. */
+  baseTip?: string;
+  state?: string;
 }
 
 /**
@@ -400,12 +413,12 @@ export const flatPrJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = 
     url: `https://github.com/${fixture.owner}/${fixture.repo}/pull/${number}`,
     author: { login: "scratch" },
     baseRefName: "main",
-    baseTip: fixture.mainTip,
+    baseTip: overrides.baseTip ?? fixture.mainTip,
     ...(baseRefOid === null ? {} : { baseRefOid }),
     headRefName: "pr",
     headRefOid,
     isDraft: false,
-    state: "OPEN",
+    state: overrides.state ?? "OPEN",
     additions: 1,
     deletions: 0,
     changedFiles: 1,

@@ -91,6 +91,7 @@ export interface RawPullRequest {
     name?: string | null;
   } | null;
   baseRefName?: string;
+  baseRefOid?: string;
   baseRef?: { target?: { oid?: string } | null } | null;
   headRefName?: string;
   headRefOid?: string;
@@ -275,6 +276,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
         }
       }
       baseRefName
+      baseRefOid
       baseRef { target { oid } }
       headRefName
       headRefOid
@@ -1031,7 +1033,9 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
     url: pr.url ?? "",
     author: mapGhAuthor(pr.author),
     baseRefName: pr.baseRefName ?? "",
-    baseTip: pr.baseRef?.target?.oid ?? null,
+    // A branch the pull request was merged into holds its commits, so its tip now is no base to
+    // diff from. `baseRefOid` stays at the last tip GitHub recorded while it was open.
+    baseTip: (pr.state === "MERGED" ? pr.baseRefOid : pr.baseRef?.target?.oid) ?? null,
     headRefName: pr.headRefName ?? "",
     headRefOid: pr.headRefOid ?? "",
     isDraft: Boolean(pr.isDraft),

@@ -261,7 +261,7 @@ export interface Change {
   state: ChangeState;
   /** The branch the change merges into. */
   baseBranch: string;
-  /** The base branch's tip as the provider last saw it, when it says. */
+  /** The base branch's tip as the provider last saw it, for a merged change while it was open, when it says. */
   baseTip?: string | null;
   /** The branch the change is built on. */
   headBranch: string;
@@ -314,7 +314,7 @@ export type NewComment = CommentAnchor & { readonly body: string };
 export type NewLineComment = Extract<NewComment, { subjectType: "LINE" }>;
 
 /** The change's head and base branch, as `diffBase` reads them. */
-export type DiffEnds = Pick<Change, "baseBranch" | "head">;
+export type DiffEnds = Pick<Change, "baseBranch" | "baseTip" | "head">;
 
 /**
  * A comment on a line the change's diff does not show, refused by the provider: every adapter
@@ -537,7 +537,8 @@ export interface ChangeOperations {
   /** Reads the change's facts. */
   open(): Promise<Change>;
   /**
-   * The commit the change's diff starts from (the merge base of `head` and `baseBranch`), or
+   * The commit the change's diff starts from (the merge base of `head` and `baseTip`, or
+   * `baseBranch` when the tip is not known), or
    * null when the provider cannot say; the caller then falls back to the first commit's parent.
    */
   diffBase(ends: DiffEnds): Promise<string | null>;

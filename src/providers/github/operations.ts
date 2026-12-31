@@ -489,7 +489,7 @@ export const githubChangeOperations = (
   return {
     capabilities,
     open: async () => changeOf(await read(), capabilities),
-    diffBase: (ends) => gh.mergeBaseFor(bound.repo, ends.baseBranch, ends.head),
+    diffBase: (ends) => gh.mergeBaseFor(bound.repo, ends.baseTip ?? ends.baseBranch, ends.head),
     threads: async () =>
       narrowReviewThreads(
         await gh.listReviewThreads(bound.repo, bound.number, capabilities),

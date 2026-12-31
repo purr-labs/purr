@@ -591,7 +591,7 @@ const fetchFromGitHub = async (
           gh,
           { repo, number: change.number, id: change.id },
           deps.capabilities,
-        ).diffBase({ baseBranch: change.baseBranch, head: change.head })
+        ).diffBase(change)
     : null;
   const logPrefix = deps.logPrefix?.() ?? "";
   return git.fetchPullRequest(

@@ -18,6 +18,7 @@ export interface RawPrInput {
   author?: { login: string; id?: string; name?: string; is_bot?: boolean; url?: string } | null;
   baseRefName?: string;
   baseTip?: string | null;
+  baseRefOid?: string;
   headRefName?: string;
   headRefOid?: string;
   isDraft?: boolean;
@@ -107,6 +108,7 @@ export const rawPr = (
 
   if ("baseRefName" in input) pr.baseRefName = input.baseRefName;
   if ("baseTip" in input) pr.baseRef = input.baseTip ? { target: { oid: input.baseTip } } : null;
+  if ("baseRefOid" in input) pr.baseRefOid = input.baseRefOid;
   if ("headRefName" in input) pr.headRefName = input.headRefName;
   if ("headRefOid" in input) pr.headRefOid = input.headRefOid;
   if ("isDraft" in input) pr.isDraft = input.isDraft;
