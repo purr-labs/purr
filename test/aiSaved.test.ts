@@ -303,7 +303,8 @@ void test("a head that does not say it, or says it as another purr read it, is m
         ],
       );
     }
-    assert.deepEqual(asked, ["done", "cut"], by);
+    // The disk says which file comes first.
+    assert.deepEqual([asked.length, new Set(asked)], [2, new Set(["done", "cut"])], by);
   }
 });
 
