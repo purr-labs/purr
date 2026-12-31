@@ -1,7 +1,12 @@
 import { prApiPath } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { useContext, useMemo } from "react";
-import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQuery,
+  type DefaultError,
+  type Query,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type {
   MoveComparisonResponse,
   MovedSinceReviewPayload,
@@ -12,6 +17,7 @@ import type {
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { formatScope, parseScope } from "../lib/scope.ts";
+import { modeOf } from "../lib/whitespaceMode.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
 import { useUi } from "../store.ts";
@@ -24,6 +30,7 @@ import {
   movedSinceReviewComparisonKey,
   movedSinceReviewDisabledKey,
   movedSinceReviewKey,
+  movedSinceReviewPrefix,
   movesDisabledKey,
   movesKey,
   repoMoveComparisonKey,
@@ -118,16 +125,21 @@ export const moveComparisonQuery = (
 export const movedSinceReviewQuery = (
   ref: PrLocated,
   snapshotId: string,
+  ws: WhitespaceMode = "shown",
 ): QueryDef<MovedSinceReviewPayload, DefaultError, ReturnType<typeof movedSinceReviewKey>> =>
   defineQuery({
     class: "resolution",
     account: "local",
     route: "GET moves/since-review",
     snapshotId,
-    queryKey: movedSinceReviewKey(ref, snapshotId),
+    queryKey: movedSinceReviewKey(ref, snapshotId, ws),
     retry: movesRetry,
     queryFn: (): Promise<MovedSinceReviewPayload> =>
-      snapshotApi<MovedSinceReviewPayload>(ref, `${prApiPath(ref)}/moves/since-review`, snapshotId),
+      snapshotApi<MovedSinceReviewPayload>(
+        ref,
+        `${prApiPath(ref)}/moves/since-review${ws === "hidden" ? "?ws=hide" : ""}`,
+        snapshotId,
+      ),
   });
 
 export const movedSinceReviewComparisonQuery = (
@@ -159,10 +171,18 @@ export const invalidateMovedSinceReview = (ref: PrLocated, snapshotId?: string):
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const sid = snapshotId ?? session?.snapshotId ?? (session ? "unbound" : undefined);
   if (!sid) return;
-  void queryClient.invalidateQueries({
-    queryKey: movedSinceReviewQuery(ref, sid).queryKey,
-    exact: true,
-  });
+  void queryClient.invalidateQueries({ queryKey: movedSinceReviewPrefix(ref, sid) });
+};
+
+/** Reads again, in either whitespace setting, what was read already. */
+export const rereadMovedSinceReview = (ref: PrLocated, snapshotId: string): void => {
+  const read = {
+    queryKey: movedSinceReviewPrefix(ref, snapshotId),
+    predicate: ({ state }: Query) => state.data !== undefined,
+  };
+  if (queryClient.getQueryCache().findAll(read).length > 0) {
+    void queryClient.invalidateQueries(read);
+  }
 };
 
 export const repoMovesQuery = (
@@ -379,6 +399,7 @@ export const useMovedSinceReview = (
   const currentPr = useUi((state) => state.pr);
   const pr = ref !== undefined ? ref : currentPr;
   const booted = useUi((state) => state.booted);
+  const ws = useUi((state) => modeOf(state));
   const isEnabled = options.enabled ?? true;
   const snapshotOptions = useMemo(() => ({ enabled: isEnabled }), [isEnabled]);
   const snapshotId = useSnapshotId(pr, snapshotOptions);
@@ -388,7 +409,7 @@ export const useMovedSinceReview = (
     () =>
       hasIdentity
         ? {
-            ...movedSinceReviewQuery(pr, snapshotId),
+            ...movedSinceReviewQuery(pr, snapshotId, ws),
             enabled: isEnabled,
           }
         : {
@@ -397,7 +418,7 @@ export const useMovedSinceReview = (
               Promise.reject(new Error("no since-review query")),
             enabled: false,
           },
-    [pr?.locator, snapshotId, isEnabled, hasIdentity],
+    [pr?.locator, snapshotId, ws, isEnabled, hasIdentity],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);

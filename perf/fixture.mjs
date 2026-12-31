@@ -17,6 +17,11 @@ export const ARTIFACT_LOG = "Build log";
 export const ARTIFACT_HTML = "Coverage report";
 export const ARTIFACT_SUMMARY = "Review summary";
 
+/** The stops of #42's saved walkthrough: all of the folder in one, then a stop for every two files. */
+export const WALK_FOLDER_STOP = "The folder follows the engine";
+export const walkStepStop = (n) => `Step ${n} of the engine`;
+export const WALK_STEPS = 20;
+
 const WORDS = [
   "widget",
   "purr",
@@ -423,6 +428,102 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   };
 }
 
+/** The changed lines of a file as a walkthrough saves them, of `git diff -U0`. */
+const changedLines = (clone, base, head, file) => {
+  const lines = { before: [], after: [] };
+  const add = (ranges, start, count) => {
+    if (count > 0) ranges.push({ start, end: start + count - 1 });
+  };
+  for (const [, from, removed = "1", to, added = "1"] of git(
+    clone,
+    "diff",
+    "-U0",
+    base,
+    head,
+    "--",
+    file,
+  ).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    add(lines.before, Number(from), Number(removed));
+    add(lines.after, Number(to), Number(added));
+  }
+  return lines;
+};
+
+/** #42's walkthrough, as `src/ai/saved.ts` keeps one that was asked for before. */
+const walkthroughOf = ({ clone, base, head, files }) => {
+  const modules = files.map((file) => file.path).filter((file) => file.startsWith(`${APP_DIR}/`));
+  const stepped = modules.slice(0, WALK_STEPS * 2);
+  const stop = (title, paths) => ({
+    type: "add_stop",
+    data: {
+      part: 1,
+      stops: [
+        {
+          kind: "story",
+          title,
+          files: paths.map((file) => {
+            const lines = changedLines(clone, base, head, file);
+            const [first] = lines.after;
+            const at = { path: file, side: "after", from: first.start, to: first.end };
+            return { path: file, lines, look: at, sentence: { say: "The names follow.", at } };
+          }),
+        },
+      ],
+    },
+  });
+  const saved = [
+    {
+      type: "add_part",
+      data: { part: 1, title: "The engine is reworked", problem: "It rendered twice." },
+    },
+    stop(WALK_FOLDER_STOP, modules.slice(WALK_STEPS * 2)),
+    ...Array.from({ length: WALK_STEPS }, (_, n) =>
+      stop(walkStepStop(n + 1), stepped.slice(n * 2, n * 2 + 2)),
+    ),
+  ];
+  const turn = "00000000-0000-4000-8000-000000000002";
+  const answerer = { provider: "claude", model: null, effort: null };
+  return {
+    owner: { change: "github:github.com:octo/smoke#42", account: "U_octocat" },
+    conversation: {
+      version: 1,
+      id: "00000000-0000-4000-8000-000000000001",
+      feature: "walkthrough",
+      subject: null,
+      view: { snapshotId: "earlier", resolution: "earlier", scope: null },
+      sides: { before: base, after: head },
+      instructions: "",
+      answerer,
+      over: null,
+      seen: turn,
+      usedAt: Date.now(),
+      turns: [
+        {
+          id: turn,
+          starts: [],
+          asked: "",
+          question: null,
+          subject: null,
+          prompt: "",
+          answeredBy: { ...answerer, name: "Claude Code", modelName: null, effortName: null },
+          outcome: "done",
+          records: [
+            ...saved.map(({ type, data }, index) => ({
+              seq: index + 1,
+              kind: "result",
+              id: `${type}-${index + 1}`,
+              type,
+              version: 1,
+              data,
+            })),
+            { seq: saved.length + 1, kind: "end", outcome: "done" },
+          ],
+        },
+      ],
+    },
+  };
+};
+
 /**
  * Builds the fixture under `dir` and serves it with the purr at `root`
  * (a checkout whose `web/dist` is built) on `port`, against the fake `gh`
@@ -487,6 +588,7 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
     artifacts[42] = artifactsFor([fixture.head]);
   }
   fs.writeFileSync(path.join(dir, "artifacts.json"), JSON.stringify(artifacts));
+  fs.writeFileSync(path.join(dir, "walkthrough.json"), JSON.stringify(walkthroughOf(fixture)));
   for (const prNum of [42, ARTIFACT_PR]) {
     fs.writeFileSync(
       path.join(stateDir, `octo__smoke__${prNum}.json`),
@@ -544,8 +646,11 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  // An older purr, measured as the base, tells none.
+  const secretFile = path.join(dir, "page-secret");
   return {
     url,
+    pageSecret: fs.existsSync(secretFile) ? fs.readFileSync(secretFile, "utf8") : null,
     stop: async () => {
       proc.kill("SIGTERM");
       await new Promise((resolve) => proc.once("exit", resolve));

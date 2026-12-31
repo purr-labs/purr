@@ -4,6 +4,8 @@ import { z } from "zod";
 import type { ArtifactContext, Excerpt, MatchSpan, SearchQuerySpec } from "@purr/search-query";
 import type { UsageReport } from "@purr/usage-wire";
 
+export * from "./walkthroughLine.ts";
+
 /** User-selectable color-scheme mode (`system` defers to the OS). */
 export type ThemePref = "light" | "dark" | "system";
 
@@ -5639,8 +5641,8 @@ export interface MovedSinceReview {
   /** New place, in head. */
   target: { path: string; startLine: number; endLine: number };
   /**
-   * The target's lines All changes shows as changed (RIGHT), as intervals, and the All-changes
-   * revisions they were read at. Empty when All changes shows none of them.
+   * The target's lines All changes shows as changed (RIGHT) in the whitespace setting asked for,
+   * as intervals, and the All-changes revisions they were read at. Empty when All changes shows none of them.
    */
   changed: [number, number][];
   allChanges: { base: string; head: string };
@@ -5753,7 +5755,13 @@ export interface MarkBatchRequest {
   changes: MarkChange[];
   files?: { path: string; reviewed: boolean }[];
   names?: { path: string }[];
+  /** The reader's whitespace setting. */
   mode: WhitespaceMode;
+  /**
+   * The setting that the lines of `changes` were read with, where that is another one than `mode`:
+   * what a push did to reviewed lines is always shown whole. Only for `changes` alone.
+   */
+  linesMode?: WhitespaceMode;
 }
 
 /** The POST .../marks convenience request body. */
@@ -6060,6 +6068,8 @@ export interface WalkStop {
   id: string;
   kind: WalkStopKind;
   title: string;
+  /** The conversation it is in wrote it, after a push: no reader of what was there has it. */
+  isNew?: true;
   /** Of a `rest` stop: the rule that put it there. */
   rule?: string;
   files: WalkFile[];
@@ -6139,10 +6149,14 @@ export interface WalkPart {
  * without lines, is in one stop.
  */
 export interface Walkthrough {
-  /** The conversation it was written in. */
+  /** The conversation it was written in, or since a push, what is new was. */
   conversation: string;
+  /** The conversation it began in: its name for as long as it is written on. */
+  id: string;
   /** More of it is being written: what is Unplaced now can still get a stop. */
   isWriting?: true;
+  /** It was gone on with in a way that cannot be shown here: nothing more can be asked of it. */
+  isOlder?: true;
   /** The versions its lines are of. */
   revs: { left: string; right: string };
   parts: WalkPart[];
@@ -6156,7 +6170,7 @@ export interface Walkthrough {
 
 /**
  * `GET ai/walkthrough?scope=&ws=&of=`: the walkthrough last asked for that has something to show, or
- * the one of the conversation `of`, for as long as that is there.
+ * the one whose `id` is `of`, for as long as that is there.
  */
 export interface WalkthroughPayload {
   /** The versions of the view. */
@@ -6279,17 +6293,39 @@ export interface AiConversationSummary extends AiView {
   usedAt: number;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
+  /** Its last turn, which `last` and `isNew` are of. */
+  turn: string;
   /** The turn in progress, if any. */
   running: string | null;
+  /**
+   * Whether there is something in it to go to, in the versions it is about. Missing only while it
+   * runs, and for a feature that does not tell.
+   */
+  hasContent?: boolean;
 }
 
-/** `GET ai/conversations`: the change's conversations, the least recently used first. */
+/**
+ * A conversation that is there and could not be read now, with what stays true of it whatever was
+ * written since: how it goes, when it was used and what is in it are not known.
+ */
+export type AiUnreadConversation = Pick<AiConversationSummary, "id" | "feature" | "scope">;
+
+/** `GET ai/conversations`: the change's conversations, as far as each could be read. */
 export interface AiConversationsPayload {
+  /** Those that are known as they are now, the least recently used first. */
   conversations: AiConversationSummary[];
+  /**
+   * The others. While one of a feature and scope is here, what there is of these is not known:
+   * nothing is to be begun, chosen or deleted by this list. Read again, it can have them all.
+   */
+  unread: AiUnreadConversation[];
 }
 
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
-export interface AiConversation extends Omit<AiConversationSummary, "running"> {
+export interface AiConversation extends Omit<
+  AiConversationSummary,
+  "running" | "turn" | "hasContent"
+> {
   turns: AiTurn[];
   /**
    * Whether the last answer can go on (`AiGoOnBody`): a limit stopped it, or it ended early in any
@@ -6630,6 +6666,8 @@ export type AiRefusalCode =
   | "ai-turn-limit"
   /** The lines asked about are not in this version of the change as they were. */
   | "ai-lines-moved"
+  /** Reading the commits of the change failed, and only a refresh reads them again. */
+  | "ai-commits-unread"
   /** Its answer would have no room left in the turn. */
   | "ai-question-too-long"
   /** Too many turns run at once. */

@@ -64,6 +64,9 @@ export const contextOf = (
     about,
     signal: new AbortController().signal,
     find,
+    carried: async () => {
+      throw new Error("Nothing is carried over here");
+    },
     follow: async (places) => allFound(await find(places)),
   };
 };

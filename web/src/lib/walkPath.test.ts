@@ -5,6 +5,7 @@ import { makeWalkthrough, walkFile, walkPart, walkStop } from "../test/walkFixtu
 import {
   guideOf,
   nextStep,
+  onwardFrom,
   ownerOf,
   progressOf,
   stepsOf,
@@ -89,6 +90,17 @@ describe("the path", () => {
   it("ends once every step is done", () => {
     expect(nextStep(steps, a.id, ALL, new Set([a2.id]))).toBeNull();
     expect(nextStep([], null, () => false, NONE)).toBeNull();
+  });
+
+  it("waits for what is being written before it comes back to what was skipped", () => {
+    const isDone = ({ id }: WalkStep): boolean => id !== a.id && id !== a2.id;
+    const skipped = new Set([a.id]);
+    const writing = { isWriting: true as const };
+    expect(onwardFrom(writing, steps, a.id, isDone, skipped)).toBe(a2);
+    expect(onwardFrom(writing, steps, a2.id, ({ id }) => id !== a.id, skipped)).toBe("wait");
+    expect(onwardFrom({}, steps, a2.id, ({ id }) => id !== a.id, skipped)).toBe(a);
+    expect(onwardFrom(writing, steps, a.id, ALL, NONE)).toBe("wait");
+    expect(onwardFrom({}, steps, a.id, ALL, NONE)).toBe("end");
   });
 
   it("leaves out files that are not shown, and stops without any", () => {

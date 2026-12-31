@@ -23,6 +23,7 @@ import {
   type AiChosenPayload,
   type AiConversation,
   type AiConversationsPayload,
+  type AiUnreadConversation,
   type AiConversationSummary,
   type AiDeletedPayload,
   type AiFollowed,
@@ -70,7 +71,7 @@ import {
 import { viewStateOf } from "../lib/aiPlaces.ts";
 import { sentAs } from "../lib/askDrafts.ts";
 import { pageSecret } from "../lib/pageSecret.ts";
-import { HEAD_SCOPE, viewResolutionOf } from "../lib/scope.ts";
+import { HEAD_SCOPE, sameScope, viewResolutionOf } from "../lib/scope.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef, type StreamDef } from "./define.ts";
 import {
@@ -285,7 +286,15 @@ const aiConversationsQuery = (
     class: "live",
     account: "viewer",
     queryKey: aiConversationsKey(owner.ref, owner.incarnation),
-    queryFn: ({ signal }) => api<AiConversationsPayload>(conversationsPath(owner.ref), { signal }),
+    queryFn: async ({ signal }) => {
+      const cache = queryClient.getMutationCache();
+      const mutationKey = aiStartKey(owner.ref, owner.incarnation);
+      const begun = cache.findAll({ mutationKey, exact: true, status: "success" });
+      const read = await api<AiConversationsPayload>(conversationsPath(owner.ref), { signal });
+      // What began before this was asked is in the answer, or gone (`isListed`).
+      for (const one of begun) cache.remove(one);
+      return read;
+    },
   });
 
 // oxlint-disable-next-line purr/query-definitions -- the observer of no PR: never fetches
@@ -316,8 +325,9 @@ export const useAiConversations = (
   return useQuery({
     ...(ref ? aiConversationsQuery({ ref, incarnation: incarnation ?? null }) : NO_CONVERSATIONS),
     enabled: ref !== null && incarnation !== undefined && canBeAny,
-    select: ({ conversations }) => ({
+    select: ({ conversations, unread }) => ({
       conversations: conversations.filter((one) => one.feature === feature),
+      unread: unread.filter((one) => one.feature === feature),
     }),
   });
 };
@@ -354,8 +364,21 @@ const aiConversationQuery = (
       api<AiConversation>(`${conversationsPath(owner.ref)}/${id}`, { signal }),
   });
 
-export const useAiConversation = (owner: AiOwner, id: string): UseQueryResult<AiConversation> =>
-  useQuery(aiConversationQuery(owner, id));
+// oxlint-disable-next-line purr/query-definitions -- the observer of no conversation: never fetches
+const NO_CONVERSATION = {
+  queryKey: aiConversationKey({ locator: "none" }, null, "none"),
+  subscribed: false,
+  queryFn: (): Promise<AiConversation> => Promise.reject(new Error("no conversation")),
+};
+
+export const useAiConversation = (
+  owner: AiOwner | null,
+  id: string | null,
+): UseQueryResult<AiConversation> =>
+  useQuery({
+    ...(owner === null || id === null ? NO_CONVERSATION : aiConversationQuery(owner, id)),
+    enabled: owner !== null && id !== null,
+  });
 
 /** Reads the walkthroughs of `ref` again. A first read under way would go on, with what was before. */
 export const rereadWalkthroughs = async (client: QueryClient, ref: PrLocated): Promise<void> => {
@@ -437,6 +460,10 @@ export const isConversationGone = (error: Error | null): boolean =>
 /** Whether purr itself said no, and so did nothing; any other failure can have come after it did. */
 export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
+
+/** Whether purr stopped reading the commits of the change, which only a refresh begins again. */
+export const isCommitsUnread = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-commits-unread";
 
 /** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
 export const aiErrorText = (error: Error): string => {
@@ -723,6 +750,10 @@ export const usePlacesNow = (
 
 /* ------------------------------------------------------------------ writes */
 
+/** The conversations of `owner` as read by now, the last used last. */
+export const aiConversationsNow = (owner: AiOwner): readonly AiConversationSummary[] =>
+  queryClient.getQueryData(aiConversationsQuery(owner).queryKey)?.conversations ?? [];
+
 /** What was not even sent, and why, in words for the reader. */
 export class NotAskedError extends Error {}
 
@@ -746,7 +777,7 @@ export interface AiReply {
   draft?: string;
 }
 
-/** A start or a reply under way, or that failed: one that got its answer is not kept. */
+/** A start or a reply under way, or that failed: one that got its answer is kept until it is listed. */
 interface Asked {
   body: { start: string };
 }
@@ -756,10 +787,14 @@ export const isSpent = (error: unknown): boolean =>
   error instanceof ApiError &&
   (error.code === "ai-conversation-gone" || error.code === "ai-start-reused");
 
-/** Sends `asked`. One that fails is kept, for whoever shows how it goes to say so. */
+/**
+ * Sends `asked`. One that fails is kept, for whoever shows how it goes to say so, and so is one that
+ * began and is not `isListed`: nothing else knows of it.
+ */
 const sendAsked = async <A extends Asked>(
   options: MutationOptions<AiStarted, Error, A> & { mutationKey: readonly unknown[] },
   asked: A,
+  isListed: () => boolean = () => true,
 ): Promise<AiStarted> => {
   const cache = queryClient.getMutationCache();
   const question = sentAs(null, asked.body);
@@ -776,7 +811,7 @@ const sendAsked = async <A extends Asked>(
     gcTime: Number.POSITIVE_INFINITY,
   });
   const started = await mutation.execute(asked);
-  cache.remove(mutation);
+  if (isListed()) cache.remove(mutation);
   return started;
 };
 
@@ -798,18 +833,24 @@ const startMutation = ({
     // A conversation it joined is the last used by now, whether or not the list can be read.
     queryClient.setQueryData<AiConversationsPayload>(list.queryKey, (read) => {
       const joined = read?.conversations.find(({ id }) => id === conversation);
-      if (read === undefined || joined === undefined) return read;
-      return { conversations: [...read.conversations.filter((one) => one !== joined), joined] };
+      if (read === undefined || joined === undefined) return undefined;
+      const others = read.conversations.filter((one) => one !== joined);
+      return { ...read, conversations: [...others, joined] };
     });
     const read = queryClient.invalidateQueries(list);
-    // Nothing but the list shows that one: until it is read, it is still being asked for.
-    if (from === "walkthrough") await read;
+    // Nothing but these shows that one: until they are read, it is still being asked for.
+    if (from === "walkthrough") await Promise.all([read, rereadWalkthroughs(queryClient, ref)]);
   },
 });
 
 /** Starts a conversation; the answer says which. How it goes is `useLastAsked`. */
 export const startAiConversation = (start: AiStart): Promise<AiStarted> =>
-  sendAsked(startMutation(start.owner), start);
+  sendAsked(startMutation(start.owner), start, () => {
+    if (start.from !== "walkthrough") return true;
+    const { ref, incarnation } = start.owner;
+    const list = queryClient.getQueryState(aiConversationsKey(ref, incarnation));
+    return list?.status === "success" && !list.isInvalidated;
+  });
 
 /** Asks a question in a conversation; done once its turn is there to follow. */
 export const replyToAi = (reply: AiReply): Promise<AiStarted> => {
@@ -825,24 +866,50 @@ export const replyToAi = (reply: AiReply): Promise<AiStarted> => {
   );
 };
 
+/** Whether it was refused while something else is being written. */
+export const isTurnRunning = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-turn-running";
+
 /** Whether a start was refused because the page showed another view than the one served by now. */
 export const isViewChanged = (error: Error | null): boolean =>
   isSnapshotChangedError(error) || (error instanceof ApiError && error.code === "ai-view-changed");
 
-/** Forgets the starts from `from` that failed. */
-export const dismissAiStart = (owner: AiOwner, from: AiStart["from"]): void => {
+/** Forgets what failed of what `mutationKey` names, as far as `isOne` is true of it. */
+const dismissAsked = (
+  mutationKey: readonly unknown[],
+  isOne: (asked: AiStart | AiReply) => boolean,
+): void => {
   const cache = queryClient.getMutationCache();
-  const mutationKey = aiStartKey(owner.ref, owner.incarnation);
   for (const mutation of cache.findAll({ mutationKey, exact: true, status: "error" })) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
-    if ((mutation.state.variables as AiStart | undefined)?.from === from) cache.remove(mutation);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's key says what it is of
+    const asked = mutation.state.variables as AiStart | AiReply | undefined;
+    if (asked !== undefined && isOne(asked)) cache.remove(mutation);
   }
 };
+
+/** Forgets the starts from `from`, of those that `isOne` is true of, that failed. */
+export const dismissAiStart = (
+  owner: AiOwner,
+  from: AiStart["from"],
+  isOne: (start: AiStart) => boolean = () => true,
+): void =>
+  dismissAsked(
+    aiStartKey(owner.ref, owner.incarnation),
+    (asked) => "from" in asked && asked.from === from && isOne(asked),
+  );
+
+const isGoOn = ({ body }: AiStart | AiReply): boolean => "goOn" in body;
+
+/** Forgets that `conversation` could not go on. */
+export const dismissAiGoOn = ({ ref, incarnation }: AiOwner, conversation: string): void =>
+  dismissAsked(aiReplyKey(ref, incarnation, conversation), isGoOn);
 
 export interface AskedState<A> {
   asked: A;
   /** Why it was not answered; null while it is under way. */
   error: Error | null;
+  /** What it began, while no list has that. */
+  started: AiStarted | null;
 }
 
 const useLastAsked = <A extends Asked>(
@@ -851,13 +918,32 @@ const useLastAsked = <A extends Asked>(
 ): AskedState<A> | null =>
   useMutationState({
     filters: { mutationKey, exact: true },
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's key says what it is of
-    select: ({ state }) => ({ asked: state.variables as A | undefined, error: state.error }),
+    select: ({ state }) => ({
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's key says what it is of
+      asked: state.variables as A | undefined,
+      error: state.error,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+      started: (state.data as AiStarted | undefined) ?? null,
+    }),
   }).findLast((one): one is AskedState<A> => one.asked !== undefined && isOne(one.asked)) ?? null;
 
-/** The last start from `from` that is under way or failed. */
-export const useLastAiStart = (owner: AiOwner, from: AiStart["from"]): AskedState<AiStart> | null =>
-  useLastAsked<AiStart>(aiStartKey(owner.ref, owner.incarnation), (start) => start.from === from);
+/** The last start from `from`, of those that `isOne` is true of, that is under way or failed. */
+export const useLastAiStart = (
+  owner: AiOwner,
+  from: AiStart["from"],
+  isOne: (start: AiStart) => boolean = () => true,
+): AskedState<AiStart> | null =>
+  useLastAsked<AiStart>(
+    aiStartKey(owner.ref, owner.incarnation),
+    (start) => start.from === from && isOne(start),
+  );
+
+/** The same of having the last turn of `conversation` go on. */
+export const useLastAiGoOn = (
+  { ref, incarnation }: AiOwner,
+  conversation: string,
+): AskedState<AiReply> | null =>
+  useLastAsked<AiReply>(aiReplyKey(ref, incarnation, conversation), isGoOn);
 
 /** The same of what was asked in the box of `conversation`, or in a new question's without one. */
 export const useLastAskedIn = (
@@ -909,42 +995,20 @@ export const useSeenAi = ({
 const forget = async (
   client: QueryClient,
   { ref, incarnation }: AiOwner,
-  isGone: (one: AiConversationSummary) => boolean,
+  isGone: (one: AiUnreadConversation) => boolean,
 ): Promise<void> => {
   const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
   // One being read may be from before.
   await client.cancelQueries(list);
   client.setQueryData<AiConversationsPayload>(
     list.queryKey,
-    (read) => read && { conversations: read.conversations.filter((one) => !isGone(one)) },
+    (read) =>
+      read && {
+        conversations: read.conversations.filter((one) => !isGone(one)),
+        unread: read.unread.filter((one) => !isGone(one)),
+      },
   );
   void client.invalidateQueries(list);
-};
-
-/** Deletes conversations of the change, one after the other, stopping what runs in them. */
-export const useDeleteAiConversations = (
-  owner: AiOwner,
-): UseMutationResult<unknown, Error, readonly string[]> => {
-  const client = useQueryClient();
-  return useMutation({
-    networkMode: "always",
-    mutationFn: async (ids) => {
-      for (const id of ids) {
-        await send(
-          "DELETE",
-          `${conversationsPath(owner.ref)}/${id}`,
-          {},
-          captureWriteBinding(prKey(owner.ref)),
-        );
-      }
-    },
-    onSuccess: async (_, deleted) => {
-      await forget(client, owner, ({ id }) => deleted.includes(id));
-      await rereadWalkthroughs(client, owner.ref);
-    },
-    // Some of them can be gone.
-    onError: () => void rereadAiConversations(prKey(owner.ref)),
-  });
 };
 
 /** Deletes a conversation of the change, stopping what runs in it. */
@@ -965,22 +1029,34 @@ export const useDeleteAiConversation = (
   });
 };
 
-/** Deletes all of `feature` that the change has. */
+/** Deletes all of `feature` that the change has, or only those of `scope`; also what is just begun. */
 export const useDeleteAllAi = (
   owner: AiOwner,
   feature: string,
+  scope: string | null = null,
 ): UseMutationResult<unknown, Error, void> => {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",
-    mutationFn: () =>
-      send(
+    mutationFn: () => {
+      const of = new URLSearchParams({ feature, ...(scope === null ? {} : { scope }) });
+      return send(
         "DELETE",
-        `${conversationsPath(owner.ref)}?feature=${encodeURIComponent(feature)}`,
+        `${conversationsPath(owner.ref)}?${of.toString()}`,
         {},
         captureWriteBinding(prKey(owner.ref)),
-      ),
-    onSuccess: () => forget(client, owner, (one) => one.feature === feature),
+      );
+    },
+    onSuccess: async () => {
+      await forget(
+        client,
+        owner,
+        (one) => one.feature === feature && (scope === null || sameScope(one.scope, scope)),
+      );
+      await rereadWalkthroughs(client, owner.ref);
+    },
+    // Some of them can be gone.
+    onError: () => void rereadAiConversations(prKey(owner.ref)),
   });
 };
 

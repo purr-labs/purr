@@ -2,6 +2,7 @@
 // over the data the test gives, which is all there is: nothing more is ever read.
 
 import type { MarkChange } from "@purr/api-types";
+import { walkNow } from "../shownStop.ts";
 import { hydrate, QueryClientProvider, type DehydratedState } from "@tanstack/react-query";
 import { Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,6 +18,8 @@ import { Sidebar } from "./Sidebar.tsx";
 import { GuideBar } from "./walk/GuideBar.tsx";
 import { BesideArea } from "./walk/WalkBeside.tsx";
 import { WalkHeader } from "./walk/WalkHeader.tsx";
+import { WalkNotice } from "./walk/WalkNotice.tsx";
+import { WalkProvider } from "./walk/WalkProvider.tsx";
 
 export const frames = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -41,6 +44,14 @@ export const marked = (): MarkChange[] =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own requests
   sent.flatMap((body) => (JSON.parse(body) as { changes?: MarkChange[] }).changes ?? []);
 
+/** The files that were sent to be checked whole. */
+export const checked = (): string[] =>
+  sent.flatMap((body) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the page's own requests
+    const { path, reviewed } = JSON.parse(body) as { path?: string; reviewed?: boolean };
+    return path !== undefined && reviewed === true ? [path] : [];
+  });
+
 const showPage = async (
   state: DehydratedState,
   ui: Partial<UiState>,
@@ -54,7 +65,9 @@ const showPage = async (
   useUi.setState(ui);
   document.body.innerHTML = `<div style="${style}"></div>`;
   createRoot(document.body.firstElementChild!).render(
-    <QueryClientProvider client={queryClient}>{page}</QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>
+      <WalkProvider>{page}</WalkProvider>
+    </QueryClientProvider>,
   );
   await frames(10);
 };
@@ -101,6 +114,7 @@ export const mountWalk = (
           </div>
           {counted(<GuideBar />)}
         </div>
+        <WalkNotice />
       </>
     ),
     style: "display: flex; height: 100vh",
@@ -177,6 +191,47 @@ export const learn = async (state: DehydratedState): Promise<void> => {
   await frames(30);
 };
 
+/** Where a reader is, by all that says so, and how far down the pane the row of a line is. */
+export interface Painted {
+  /** The files on the page. */
+  files: string[];
+  path: string | null;
+  bar: string;
+  here: string | null;
+  top: number | null;
+}
+
+/** `learn`, with each different thing that was painted meanwhile; `row` is the one to look at. */
+export const paintedWhile = async (state: DehydratedState, row: Place): Promise<Painted[]> => {
+  const painted: Painted[] = [];
+  const look = (): void => {
+    const now: Painted = {
+      files: [...pane().querySelectorAll<HTMLElement>("[data-section-path]")].map(
+        ({ dataset }) => dataset.sectionPath!,
+      ),
+      path: useUi.getState().path,
+      bar: bar().text,
+      here: pictureNow().here?.words ?? null,
+      top: (rowOf(row)?.getBoundingClientRect().top ?? NaN) - paneTop(),
+    };
+    if (JSON.stringify(now) !== JSON.stringify(painted.at(-1))) painted.push(now);
+  };
+  hydrate(queryClient, state);
+  for (let turn = 0; turn < 60; turn++) {
+    await frames(1);
+    // The last thing before a frame is painted: it is told after every observer there was.
+    await new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        look();
+        resolve();
+      });
+      observer.observe(pane());
+    });
+  }
+  return painted;
+};
+
 /** Scrolls the list of stops to `top`; where it is then. */
 export const scrollList = async (top: number): Promise<number> => {
   const list = listOf();
@@ -191,6 +246,10 @@ export const listed = (): { title: string; top: number }[] =>
     title: row.innerText.split("\n")[0]!,
     top: row.getBoundingClientRect().top,
   }));
+
+/** What the notice says; null without one. */
+export const noticed = (): string | null =>
+  document.querySelector<HTMLElement>("[data-walk-notice]")?.innerText ?? null;
 
 /** Goes to a file of `stop` on the path, the first unless another is asked for. */
 export const walkTo = async (stop: string, file = 0): Promise<void> => {
@@ -249,7 +308,8 @@ export const setting = (): Pick<UiState, "context" | "view" | "wrap"> => {
 
 /** Shows `path` on its own, or in a stop of the walkthrough. */
 export const go = async (path: string, stop?: string): Promise<void> => {
-  setActivePanelLocation(path, stop === undefined ? null : "", stop);
+  const at = stop === undefined ? undefined : { walk: walkNow()!.id, id: stop };
+  setActivePanelLocation(path, at === undefined ? null : "", at);
   await frames(12);
 };
 
@@ -536,24 +596,42 @@ const isReached = (one: Element): boolean => {
   return hit !== null && one.contains(hit);
 };
 
-/** Whether the row of `place` can be seen, with nothing over it. */
-export const isRowSeen = (place: Place): boolean => {
-  const row = rowOf(place);
-  return row !== null && isReached(row.lastElementChild!);
+/** Whether `row` is what is seen at `heights`. A row of long lines is wider than the pane. */
+const isSeenAt = (row: HTMLElement, heights: readonly number[]): boolean => {
+  const { left, width } = pane().getBoundingClientRect();
+  return heights.every((y) => {
+    const hit = document.elementFromPoint(left + width / 2, y);
+    return hit !== null && row.contains(hit);
+  });
 };
 
-/** How many rows of code can be seen whole, with nothing over any part of them. */
-export const wholeRows = (): number =>
+/** Whether the middle of the row of `place` can be seen, with nothing over it. */
+export const isRowSeen = (place: Place): boolean => {
+  const row = rowOf(place);
+  if (row === null) return false;
+  const { top, height } = row.getBoundingClientRect();
+  return isSeenAt(row, [top + height / 2]);
+};
+
+const rowsSeen = (): HTMLElement[] =>
   [...pane().querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]")].filter(
     (row) => {
-      const { left, width, top, bottom } = row.getBoundingClientRect();
+      const { top, bottom } = row.getBoundingClientRect();
       // Under a header that ends within a pixel, a row is hit up to a pixel higher than it says.
-      return [top + 1, bottom - 2].every((y) => {
-        const hit = document.elementFromPoint(left + width / 2, y);
-        return hit !== null && row.contains(hit);
-      });
+      return isSeenAt(row, [top + 1, bottom - 2]);
     },
-  ).length;
+  );
+
+/** How many rows of code can be seen whole, with nothing over any part of them. */
+export const wholeRows = (): number => rowsSeen().length;
+
+/** The first line that can be seen whole: under the heads there are lines too. */
+export const firstSeen = (): Place => {
+  const row = rowsSeen()[0]!;
+  const path = row.closest<HTMLElement>("[data-section-path]")?.dataset.sectionPath ?? null;
+  const { rightKey, leftKey } = row.dataset;
+  return { path, key: (rightKey ?? leftKey)! };
+};
 
 /** How much of the height of the pane is code that can be seen, in pixels. */
 export const codeSeen = (): number => {

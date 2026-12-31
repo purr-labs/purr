@@ -1,23 +1,23 @@
 // The place a reader left the path of a walkthrough at, kept to the line until they are back.
 import { stopOfPanel, walkNow } from "./shownStop.ts";
 import { patchWalk, useUi } from "./store.ts";
-import { stepId, stopById } from "./lib/walkPath.ts";
+import { stepId, stopAt } from "./lib/walkPath.ts";
 import { walkStateIn } from "./lib/walkState.ts";
 import type { Place } from "./lib/visitList.ts";
 
 /** The step the reader is at in the active panel (`WalkStep.id`); null when it shows no stop. */
 export const stepHere = (): string | null => {
-  const id = stopOfPanel();
+  const at = stopOfPanel();
   const { path } = useUi.getState();
-  const walk = id === undefined ? null : walkNow();
-  const stop = walk === null || id === undefined ? null : stopById(walk, id);
+  const stop = at === undefined ? null : stopAt(walkNow(), at);
   return stop === null || path === null ? null : stepId(stop, path);
 };
 
 /** Where a jump starts from, while the reader is on a stop. */
 export interface Leaving {
   readonly scope: string;
-  readonly conversation: string;
+  /** `Walkthrough.id`. */
+  readonly walk: string;
   readonly step: string;
   readonly at: Place;
 }
@@ -28,7 +28,7 @@ export const leavingFrom = (at: Place | null): Leaving | null => {
   const walk = step === null ? null : walkNow();
   return at === null || step === null || walk === null
     ? null
-    : { scope: useUi.getState().scope, conversation: walk.conversation, step, at };
+    : { scope: useUi.getState().scope, walk: walk.id, step, at };
 };
 
 /**
@@ -40,19 +40,19 @@ export const noteJump = (left: Leaving | null, isStart: boolean): void => {
   const { scope } = useUi.getState();
   const walk = walkNow();
   const here = stepHere();
-  const state = walk === null ? null : walkStateIn(useUi.getState(), scope, walk.conversation);
+  const state = walk === null ? null : walkStateIn(useUi.getState(), scope, walk.id);
   if (walk !== null && state !== null) {
-    if (state.isAtEnd) patchWalk(scope, walk.conversation, { isAtEnd: false });
+    if (state.isAtEnd) patchWalk(scope, walk.id, { isAtEnd: false });
     if (state.place !== null && state.place.step === here && isStart) {
-      patchWalk(scope, walk.conversation, { place: null });
+      patchWalk(scope, walk.id, { place: null });
       return;
     }
   }
   if (left === null) return;
-  const before = walkStateIn(useUi.getState(), left.scope, left.conversation);
+  const before = walkStateIn(useUi.getState(), left.scope, left.walk);
   if (before !== null && before.place !== null) return;
   if (left.scope === scope && left.step === here && isStart) return;
-  patchWalk(left.scope, left.conversation, {
+  patchWalk(left.scope, left.walk, {
     mode: "walk",
     path: before?.path ?? left.step,
     place: { step: left.step, at: left.at },

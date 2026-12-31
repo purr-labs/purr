@@ -1,7 +1,7 @@
 // Back/Forward history of navigation jumps: pure rules over a per-tab list,
 // modelled on the blame pane's visits (components/BlobPane.tsx).
 
-import { placeRows, type CapturedContext } from "./panels.ts";
+import { isSameStopRef, placeRows, type CapturedContext, type StopRef } from "./panels.ts";
 
 /** Where a place is: which view, which panel, which document, which file. */
 export interface PlaceLocation {
@@ -9,7 +9,7 @@ export interface PlaceLocation {
   panelId: string;
   dir: string | null;
   /** The stop of a walkthrough, when it was a stop's document. */
-  stop?: string;
+  stop?: StopRef;
   path: string;
 }
 
@@ -96,6 +96,39 @@ export const restoreAnchor = (c: CapturedContext): RestoreAnchor | null => {
   };
 };
 
+/** What `place` says of the file at `path`, for a pane that shows no other: that one has no sections. */
+const aloneIn = (
+  { focusLine, focusedSectionPath, thread, covered, anchors, ...place }: CapturedContext,
+  path: string,
+): CapturedContext => {
+  const { nextSection: _, visibleSectionPath: __, sectionOffsetTop: ___, ...rest } = place;
+  const isIts = ({ sectionPath }: { sectionPath: string | null }): boolean => sectionPath === path;
+  const isFocused = focusedSectionPath === path;
+  const alone = <T extends object>(one: T): T & { sectionPath: null } => ({
+    ...one,
+    sectionPath: null,
+  });
+  return {
+    ...rest,
+    focusLine: isFocused ? focusLine : null,
+    focusedInView: isFocused && place.focusedInView,
+    focusedSectionPath: null,
+    ...(thread && isIts(thread) ? { thread: alone(thread) } : {}),
+    ...(covered && isIts(covered) ? { covered: alone(covered) } : {}),
+    anchors: anchors.filter(isIts).map(alone),
+  };
+};
+
+/** `at`, which is in a stop, as the same line of its file alone. */
+export const asFile = (at: Exclude<Place, { kind: "blob" }>): Exclude<Place, { kind: "blob" }> => {
+  const { scope, panelId, path, contextOverride = null } = at;
+  const context = at.kind === "anchored" ? aloneIn(at.context, path) : null;
+  const anchor = context === null ? null : restoreAnchor(context);
+  return at.kind !== "anchored" || context === null || anchor === null
+    ? { kind: "file-start", scope, panelId, path, contextOverride, dir: null }
+    : { ...at, dir: null, stop: undefined, context, anchor };
+};
+
 const sameAnchor = (a: RestoreAnchor, b: RestoreAnchor): boolean => {
   if (a.kind !== b.kind || a.sectionPath !== b.sectionPath) return false;
   if (a.kind === "thread" && b.kind === "thread") return a.id === b.id;
@@ -108,7 +141,9 @@ export const sameDocument = (a: Place, b: Place): boolean => {
   if (a.kind === "blob" || b.kind === "blob") {
     return a.kind === "blob" && b.kind === "blob" && a.path === b.path && a.rev === b.rev;
   }
-  return a.scope === b.scope && a.dir === b.dir && a.stop === b.stop && a.path === b.path;
+  return (
+    a.scope === b.scope && a.dir === b.dir && isSameStopRef(a.stop, b.stop) && a.path === b.path
+  );
 };
 
 /** The same place: location and kind, and for a reading position its revisions and anchor. */
@@ -128,7 +163,7 @@ export const samePlace = (a: Place, b: Place): boolean => {
     a.scope !== b.scope ||
     a.panelId !== b.panelId ||
     a.dir !== b.dir ||
-    a.stop !== b.stop ||
+    !isSameStopRef(a.stop, b.stop) ||
     a.path !== b.path
   ) {
     return false;

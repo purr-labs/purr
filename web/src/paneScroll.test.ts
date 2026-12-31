@@ -103,6 +103,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls:
       "a list of its caller (search results, a walkthrough, lines over its page), to keep its row visible",
   },
+  "components/walk/KeepRow.tsx": {
+    writes: 1,
+    scrolls: "the list of a walkthrough, holding the reader's row while rows come above it",
+  },
   "components/SearchPreviewPane.tsx": {
     writes: 1,
     scrolls: "the search preview's own scroller, to centre the match",

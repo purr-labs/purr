@@ -17,6 +17,7 @@ import {
   marksKey,
   movedSinceReviewComparisonKey,
   movedSinceReviewKey,
+  movedSinceReviewPrefix,
   movesKey,
   sessionKey,
 } from "../queries.ts";
@@ -435,8 +436,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         pending: false,
         incomplete: false,
       };
-      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
-      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound", "hidden"), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound", "hidden"), payload);
 
       client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
@@ -789,7 +790,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
       client.setQueryData(sessionKey(fixtureRef), session);
 
-      const markSpy = vi.spyOn(actions, "markChangedSinceReviewed").mockResolvedValue(undefined);
+      const markSpy = vi.spyOn(actions, "markOldPlaceReviewed").mockResolvedValue(undefined);
 
       render(
         <QueryClientProvider client={client}>
@@ -805,7 +806,11 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       fireEvent.click(markBtn);
 
       await waitFor(() => {
-        expect(markSpy).toHaveBeenCalled();
+        expect(markSpy).toHaveBeenCalledWith(
+          entry.groups[0],
+          Array.from({ length: 10 }, (_, i) => ({ side: "LEFT", start: i + 1, end: i + 1 })),
+          witness.comparison.head,
+        );
       });
     });
 
@@ -880,6 +885,11 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         sourceLines: ["a"],
         targetLines: ["a"],
       });
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
+      });
       client.setQueryData(sessionKey(fixtureRef), makeSession());
 
       render(
@@ -895,6 +905,36 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         expect(checkbox).toBeTruthy();
         expect(checkbox.hasAttribute("disabled")).toBe(true);
       });
+    });
+
+    it("offers nothing where All changes shows no change with whitespace hidden", async () => {
+      const client = testClient();
+      const witness = makeWitness({ id: "w-ws", changed: [[20, 25]] });
+      client.setQueryData(
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
+        comparisonResponse,
+      );
+      const moves = (changed: [number, number][]) => ({
+        moves: [{ ...witness, changed }],
+        pending: false,
+        incomplete: false,
+      });
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), moves([[20, 25]]));
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound", "hidden"), moves([]));
+      client.setQueryData(sessionKey(fixtureRef), makeSession());
+
+      render(
+        <QueryClientProvider client={client}>
+          <MoveComparison witness={witness} onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      const tick = await screen.findByRole<HTMLInputElement>("checkbox", {
+        name: "Mark new place reviewed",
+      });
+      expect(tick.disabled).toBe(false);
+      act(() => useUi.setState({ hideWhitespace: true }));
+      expect(tick.disabled).toBe(true);
+      expect(tick.getAttribute("aria-label")).toBe("Nothing to review here in All changes");
     });
 
     it("sends head write for changed pinned to allChanges revisions", async () => {
@@ -917,6 +957,11 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         },
         sourceLines: ["a"],
         targetLines: ["a"],
+      });
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
       });
       // Session has different head from allChanges to verify M2
       const session = makeSession({
@@ -959,12 +1004,133 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
           [{ path: "src/dest.ts", side: "RIGHT", start: 20, end: 25, on: true }],
           {
             scope: "head",
+            mode: "shown",
             expectedBase: "all-changes-base",
             expectedHead: "all-changes-head",
           },
         );
       });
       expect(undoSpy).toHaveBeenCalledWith(fixtureRef, "Marked reviewed", "tx-123");
+    });
+
+    describe("while something of it is not read", () => {
+      const witness = makeWitness({
+        id: "w-part",
+        source: { path: "src/old.ts", startLine: 1, endLine: 10 },
+        changed: [[20, 25]],
+      });
+      const answer: MovedSinceReviewPayload = {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
+      };
+      const group = {
+        since: `since:${R}`,
+        path: "src/old.ts",
+        viewPath: "src/old.ts",
+        rows: [{ side: "LEFT" as const, start: 1, end: 10 }],
+        viewRows: [{ side: "LEFT" as const, start: 1, end: 10 }],
+      };
+
+      /** Renders the comparison over a server that answers `respond`, with what `seed` puts there. */
+      const show = (respond: () => Promise<Response>, seed: (client: QueryClient) => void) => {
+        vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+        const client = testClient();
+        const entry: ChangedSinceReviewEntry = {
+          path: "src/old.ts",
+          headPath: null,
+          status: "removed",
+          lines: 10,
+          groups: [group],
+        };
+        const { summary } = makeSession();
+        client.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({ summary: { ...summary, changedSinceReview: [entry] } }),
+        );
+        seed(client);
+        const writes = {
+          batch: vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined),
+          old: vi.spyOn(actions, "markOldPlaceReviewed").mockResolvedValue(undefined),
+        };
+        render(
+          <QueryClientProvider client={client}>
+            <MoveComparison witness={witness} onClose={vi.fn()} />
+          </QueryClientProvider>,
+        );
+        return writes;
+      };
+      const never = () => new Promise<Response>(() => {});
+      const refuse = () =>
+        Promise.resolve(new Response(JSON.stringify({ error: "no" }), { status: 400 }));
+      const seedComparison = (client: QueryClient): void => {
+        client.setQueryData(
+          movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
+          comparisonResponse,
+        );
+      };
+      const seedAnswer = (client: QueryClient): void => {
+        client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), answer);
+      };
+
+      it.each([
+        ["is still read", never, "Still reading what All changes has here"],
+        ["cannot be read", refuse, "Couldn't read what All changes has here"],
+      ])(
+        "marks no line of the other whitespace setting while its own %s",
+        async (_, respond, why) => {
+          const { batch } = show(respond, (client) => {
+            seedComparison(client);
+            seedAnswer(client);
+          });
+          const tick = await screen.findByRole<HTMLInputElement>("checkbox", {
+            name: "Mark new place reviewed",
+          });
+          act(() => useUi.setState({ hideWhitespace: true }));
+          await waitFor(() => expect(tick.getAttribute("aria-label")).toBe(why));
+          expect(tick.disabled).toBe(true);
+          fireEvent.click(tick);
+          expect(batch).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        [true, "Still reading what All changes has here"],
+        [false, "Couldn't read what All changes has here"],
+      ])("marks nothing where the answer has no such move (pending: %s)", async (pending, why) => {
+        const { batch } = show(never, (client) => {
+          seedComparison(client);
+          client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+            ...answer,
+            moves: [],
+            pending,
+          });
+        });
+        const tick = await screen.findByRole<HTMLInputElement>("checkbox", { name: why });
+        expect(tick.disabled).toBe(true);
+        fireEvent.click(tick);
+        expect(batch).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["is still read", never, "Loading comparison"],
+        ["cannot be read", refuse, "Comparison is stale"],
+      ])("marks neither place while the comparison %s", async (_, respond, status) => {
+        const { batch, old } = show(respond, seedAnswer);
+        await screen.findByText(status, { exact: false });
+        const tick = screen.getByRole<HTMLInputElement>("checkbox", {
+          name: "There is no comparison to look at yet",
+        });
+        const mark = screen.getByRole<HTMLButtonElement>("button", { name: "Mark reviewed" });
+        expect([tick.disabled, mark.disabled]).toEqual([true, true]);
+        fireEvent.click(tick);
+        fireEvent.click(mark);
+        expect(batch).not.toHaveBeenCalled();
+        expect(old).not.toHaveBeenCalled();
+        expect(screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled).toBe(
+          false,
+        );
+      });
     });
   });
 
@@ -1188,8 +1354,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         expect(onClose).toHaveBeenCalled();
       });
       expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: movedSinceReviewKey(fixtureRef, "unbound"),
-        exact: true,
+        queryKey: movedSinceReviewPrefix(fixtureRef, "unbound"),
       });
     });
   });

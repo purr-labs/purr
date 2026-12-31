@@ -12,6 +12,8 @@ import type {
 import { baseName, namesApart } from "./fileName.ts";
 import { fileCoverage, symbolProgress } from "./reviewProgress.ts";
 
+import type { StopRef } from "./panels.ts";
+
 /** What one press of the main button marks: a file of a stop, or all of a group. */
 export interface WalkStep {
   id: string;
@@ -61,6 +63,19 @@ export const stopsOf = (walk: Walkthrough): WalkStop[] => placedStops(walk).map(
 export const stopById = (walk: Walkthrough, id: string): WalkStop | null =>
   placedStops(walk).find(({ stop }) => stop.id === id)?.stop ?? null;
 
+/** The name of `stop` outside of its walkthrough. */
+export const refOf = (walk: Pick<Walkthrough, "id">, { id }: Pick<WalkStop, "id">): StopRef => ({
+  walk: walk.id,
+  id,
+});
+
+/**
+ * The stop that `at` names in `walk`, for whoever goes back to one: null when it is of another
+ * walkthrough, which can have a stop of the same name, or is there no more.
+ */
+export const stopAt = (walk: Walkthrough | null, at: StopRef | undefined): WalkStop | null =>
+  walk === null || at === undefined || at.walk !== walk.id ? null : stopById(walk, at.id);
+
 /** The part `id` is a stop of; null for purr's own stops, which are of none. */
 export const partOfStop = (walk: Walkthrough, id: string): WalkPart | null =>
   placedStops(walk).find(({ stop }) => stop.id === id)?.part ?? null;
@@ -75,12 +90,23 @@ export const stopNumber = (walk: Walkthrough, id: string): number | null => {
 export const stepId = (stop: WalkStop, path: string): string =>
   isGroup(stop) ? stop.id : `${stop.id}\0${path}`;
 
+/** How many places `file` has, as the server counted them. */
+export const placesIn = ({ places = 1 }: WalkFile): number => places;
+
+/** `stop` with only `files` of it, and the number of places that are in those. */
+export const withOnly = (stop: WalkStop, files: readonly WalkFile[]): WalkStop => {
+  if (files.length === stop.files.length) return stop;
+  const only = { ...stop, files: [...files] };
+  if (stop.places === undefined) return only;
+  return { ...only, places: files.reduce((sum, file) => sum + placesIn(file), 0) };
+};
+
 export const stepsOf = (walk: Walkthrough, isShown: (path: string) => boolean): WalkStep[] =>
   placedStops(walk).flatMap(({ stop: whole, part }): WalkStep[] => {
     if (isYetToBePlaced(walk, whole.id)) return [];
     const files = whole.files.filter(({ path }) => isShown(path));
     if (files.length === 0) return [];
-    const stop = files.length === whole.files.length ? whole : { ...whole, files };
+    const stop = withOnly(whole, files);
     if (isGroup(stop)) return [{ id: stop.id, stop, part, path: null }];
     return files.map(({ path }) => ({ id: stepId(stop, path), stop, part, path }));
   });
@@ -159,9 +185,28 @@ export const nameIn = (walk: Walkthrough, path: string): string => {
   return names.get(path) ?? baseName(path);
 };
 
+/** Where the path leads from a step: to another one, to what is still to be written, or to the end. */
+export type Onward = WalkStep | "wait" | "end";
+
+/**
+ * The one answer to what comes next, for the words of the guide, for whoever goes on, and for the end
+ * page. While more is written, `skipped` work is not offered again: what comes then is new.
+ */
+export const onwardFrom = (
+  { isWriting }: Pick<Walkthrough, "isWriting">,
+  steps: readonly WalkStep[],
+  at: string | null,
+  isDone: (step: WalkStep) => boolean,
+  skipped: ReadonlySet<string>,
+): Onward => {
+  const next = nextStep(steps, at, isDone, skipped);
+  if (isWriting === true && (next === null || skipped.has(next.id))) return "wait";
+  return next ?? "end";
+};
+
 const markText = ({ stop, path }: WalkStep, walk: Walkthrough): string => {
   if (path !== null) return `Mark ${nameIn(walk, path)} reviewed`;
-  // A filter hides files, so the number of all places would be more than is marked.
+  // A filter hides files: what is marked then is not all of them.
   const isWhole = stopById(walk, stop.id)?.files.length === stop.files.length;
   if (stop.places !== undefined && stop.places > 1 && isWhole) {
     return `Mark all ${String(stop.places)} places reviewed`;
@@ -198,17 +243,16 @@ export const guideOf = (
   skipped: ReadonlySet<string>,
 ): WalkGuide => {
   const index = steps.findIndex(({ id }) => id === at.id);
-  const next = nextStep(steps, at.id, (step) => step.id === at.id || isDone(step), skipped);
-  const isWriting = walk.isWriting === true;
-  let leads: string | null = isWriting ? "Next: the stop that is being written" : null;
-  if (next !== null && !(isWriting && skipped.has(next.id))) {
+  const next = onwardFrom(walk, steps, at.id, (step) => step.id === at.id || isDone(step), skipped);
+  let leads: string | null = next === "wait" ? "Next: the stop that is being written" : null;
+  if (typeof next === "object") {
     const name = nameFrom(next, at, walk);
     if (skipped.has(next.id)) leads = `Next: ${name}, which you skipped`;
     else if (steps.indexOf(next) < index) leads = `Next: back to ${name}`;
     else leads = `Next: ${name}`;
   }
   return {
-    position: `${String(index + 1)} of ${String(steps.length)}${isWriting ? " so far" : ""}`,
+    position: `${String(index + 1)} of ${String(steps.length)}${walk.isWriting === true ? " so far" : ""}`,
     mark: isDone(at) ? null : markText(at, walk),
     next: leads,
   };

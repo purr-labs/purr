@@ -8,6 +8,7 @@ import {
   captureContextAnchors,
   closePanel,
   initialLayout,
+  isSameStopRef,
   leaveStops,
   newPanelId,
   claimPanelId,
@@ -367,7 +368,8 @@ describe("captureContextAnchors: the thread the reader is in", () => {
 });
 
 describe("a stop of a walkthrough", () => {
-  const layout = openSplit(setActiveLocation(initialLayout("a.ts"), "a.ts", "", "one"), "b.ts");
+  const ONE = { walk: "c1", id: "one" };
+  const layout = openSplit(setActiveLocation(initialLayout("a.ts"), "a.ts", "", ONE), "b.ts");
   const [first] = layout.panels;
 
   it("is one panel's, and goes when the panel shows a file or a folder", () => {
@@ -380,9 +382,18 @@ describe("a stop of a walkthrough", () => {
 
   it("stays while another of its files becomes the current one", () => {
     const next = setSection(layout, first!.id, "c.ts");
-    expect(next.panels[0]).toMatchObject({ path: "c.ts", dir: "", stop: "one" });
+    expect(next.panels[0]).toMatchObject({ path: "c.ts", dir: "", stop: ONE });
     expect(setSection(next, first!.id, "c.ts")).toBe(next);
     expect(setSection(layout, layout.active, "c.ts")).toBe(layout);
+  });
+
+  it("is not that of another walkthrough with the same name", () => {
+    const at = activatePanel(layout, first!.id);
+    expect(isSameStopRef(at.panels[0]!.stop, { ...ONE })).toBe(true);
+    expect(isSameStopRef(at.panels[0]!.stop, { ...ONE, walk: "c2" })).toBe(false);
+    expect(setActiveLocation(at, "c.ts", "", { ...ONE }).panels[0]!.stop).toBe(ONE);
+    const other = { ...ONE, walk: "c2" };
+    expect(setActiveLocation(at, "a.ts", "", other).panels[0]!.stop).toBe(other);
   });
 
   it("is left in every panel for the file it is at", () => {

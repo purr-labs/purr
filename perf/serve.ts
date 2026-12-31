@@ -11,6 +11,8 @@ import { createGitHubContext } from "../src/github.ts";
 import { formatLaunchLine } from "../src/cliLines.ts";
 import { slotOf } from "../src/hostSource.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
+import { createSavedConversations } from "../src/ai/saved.ts";
+import { pageSecretOf } from "../src/server.ts";
 import type { LocalProviders } from "../src/providers/dispatch.ts";
 
 const { values } = parseArgs({
@@ -153,6 +155,20 @@ const context = createGitHubContext({
   ...(appIdentity ? { secrets: smokeKeychain(appIdentity) } : {}),
 });
 
+// The benchmark only (`bootFixture` writes the file): a walkthrough somebody asked for before, saved
+// as purr saves one. No model is set up, and none is asked.
+const walkthroughFile = path.join(resolvedDir, "walkthrough.json");
+if (fs.existsSync(walkthroughFile)) {
+  const { owner, conversation } = JSON.parse(fs.readFileSync(walkthroughFile, "utf8"));
+  createSavedConversations({
+    exclusively: async (_change, use) => {
+      await use();
+      return true;
+    },
+    setDown: () => true,
+  }).write(owner, conversation);
+}
+
 let initial = {
   owner: "octo",
   repo: "smoke",
@@ -184,6 +200,9 @@ const { server, address, opened, stopBackground } = await launchWeb({
   port,
   ...(providers ? { providers } : {}),
 });
+
+// What a page needs to be one that purr opened: only such a page sees the walkthrough.
+fs.writeFileSync(path.join(resolvedDir, "page-secret"), pageSecretOf(server), { mode: 0o600 });
 
 const shutdown = createShutdown(server, stopBackground);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {

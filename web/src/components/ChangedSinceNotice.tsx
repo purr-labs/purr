@@ -11,6 +11,7 @@ import type {
   ChangedSinceReviewEntry,
   DiffFile,
   DiffHunk,
+  DiffLine,
   DiffResponse,
   MovedSinceReview,
   SessionPayload,
@@ -288,18 +289,17 @@ const isFileOfStop = (at: ShownStop | null, path: string): boolean =>
     filesOfStop(at).some((file) => file.path === path));
 
 /**
- * Whether the changes of `hunk`, up to the head `right`, are all lines of `at`. A removed one never
+ * Whether the changes among `lines`, up to the head `right`, are all lines of `at`. A removed one never
  * is: it was in an older version, which no stop is of. Nor is one that is no change of the PR, put
  * back as it was: no stop shows it as something to review.
  */
-const isHunkOfStop = (
+const isChangeOfStop = (
   at: ShownStop | null,
   path: string,
-  { lines }: DiffHunk,
-  right: string | undefined,
+  lines: readonly DiffLine[],
+  right: string,
 ): boolean => {
   if (at === null) return true;
-  if (right === undefined) return false;
   const changed = lines.filter((line) => isReviewLine(line));
   const added = changed.flatMap(({ type, newNumber: line }) =>
     type === "add" && line !== null
@@ -648,6 +648,7 @@ const SinceEntry = ({
           key={`${group.since}:${group.viewPath ?? ""}`}
           isPage={isPage}
           group={group}
+          headPath={entry.headPath}
           commits={commits}
           witnesses={witnesses}
           onCompareWitness={onCompareWitness}
@@ -660,12 +661,15 @@ const SinceEntry = ({
 const SinceGroup = ({
   isPage,
   group,
+  headPath,
   commits,
   witnesses,
   onCompareWitness,
 }: {
   isPage: boolean;
   group: SinceGroupPayload;
+  /** The file's name now, which can be another than the one it was reviewed under. */
+  headPath: string | null;
   commits: Commits;
   witnesses: readonly MovedSinceReview[];
   onCompareWitness: (witness: MovedSinceReview) => void;
@@ -703,43 +707,46 @@ const SinceGroup = ({
     </div>
   ) : null;
 
-  if (viewPath === null && isPage) {
-    const { side, start } = group.rows.find((row) => row.side === "LEFT") ?? group.rows[0]!;
-    return (
-      <section className={classes.group} aria-label={`Reviewed at ${short}`}>
-        <span>
-          Reviewed at <code>{short}</code>
-        </span>
-        {movedRow}
-        <div className={classes.note}>
-          The lines you reviewed are gone, and no diff of today shows them
-        </div>
-        <div>
-          <Button
-            size="sm"
-            onClick={() =>
-              viewFileAtCommit(
-                group.path,
-                side === "LEFT" ? oid : (at?.walk.revs.right ?? oid),
-                start,
-              )
-            }
-          >
-            {side === "LEFT" ? "Open the file as you reviewed it" : "Open the file as it is now"}
-          </Button>
-        </div>
-      </section>
-    );
-  }
-
   if (viewPath === null) {
+    // Gone lines are opened as they were reviewed, restored ones as they are now.
+    const { side, start } = group.rows.find((row) => row.side === "LEFT") ?? group.rows[0]!;
+    const openPath = side === "LEFT" ? group.path : (headPath ?? group.path);
+    if (isPage) {
+      return (
+        <section className={classes.group} aria-label={`Reviewed at ${short}`}>
+          <span>
+            Reviewed at <code>{short}</code>
+          </span>
+          {movedRow}
+          <div className={classes.note}>
+            {side === "LEFT"
+              ? "The lines you reviewed are gone, and no diff of today shows them"
+              : "Lines you reviewed as removed are back, and no diff of today shows them"}
+          </div>
+          <div>
+            <Button
+              size="sm"
+              onClick={() =>
+                viewFileAtCommit(
+                  openPath,
+                  side === "LEFT" ? oid : (at?.walk.revs.right ?? oid),
+                  start,
+                )
+              }
+            >
+              {side === "LEFT" ? "Open the file as you reviewed it" : "Open the file as it is now"}
+            </Button>
+          </div>
+        </section>
+      );
+    }
     return (
       <section className={classes.group} aria-label={`Reviewed at ${short}`}>
         <div className={classes.groupHead}>
           <span>
             Reviewed at <code>{short}</code>
           </span>
-          <Button variant="ghost" onClick={() => openChangedSince(group, group.path)}>
+          <Button variant="ghost" onClick={() => openChangedSince(group, openPath)}>
             Open
           </Button>
         </div>
@@ -835,7 +842,7 @@ const PageExcerpts = ({
 }): ReactNode => {
   const view = useWalkView()?.view ?? null;
   const whole = useUi((state) =>
-    view === null ? undefined : walkStateIn(state, view.scope, view.walk.conversation)?.whole,
+    view === null ? undefined : walkStateIn(state, view.scope, view.walk.id)?.whole,
   );
   const excerpts = excerptsOf(diff, group, whole ?? []);
   const isDrawn = view !== null;
@@ -901,7 +908,7 @@ const SinceSnippet = ({
   since: string;
   path: string;
   file: DiffFile | null;
-  revs: DiffResponse["revs"] | null;
+  revs: DiffResponse["revs"];
   session: SessionWithRanges | undefined;
   hunk: DiffHunk;
   rows: SinceRows;
@@ -912,7 +919,8 @@ const SinceSnippet = ({
   const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
   const hidden = hunk.lines.length - lines.length;
   const at = useContext(WalkStopContext);
-  const canMark = (): boolean => isHunkOfStop(at, path, hunk, revs?.right);
+  // Of what is shown: the lines left after a mark are shown next.
+  const canMark = (): boolean => isChangeOfStop(at, path, lines, revs.right);
   const isMarkable = canMark();
   return (
     <div className={classes.snippet}>
@@ -936,7 +944,7 @@ const SinceSnippet = ({
           disabled={!isMarkable}
           title={isMarkable ? undefined : NOT_OF_STOP}
           onClick={() => {
-            if (canMark()) void markChangedSinceReviewed(since, path, hunk);
+            if (canMark()) void markChangedSinceReviewed(since, path, lines, revs);
           }}
         >
           Mark reviewed

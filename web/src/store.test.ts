@@ -1139,6 +1139,13 @@ describe("durable comment collapse", () => {
     expect(useUi.getState().collapsedThreads).toEqual({ T1: false });
   });
 
+  it("a tab opens with what its reader knows of walkthroughs that ended", () => {
+    const walkKnown = ["ended:c1:t1"];
+    persistPr(prA, { walkKnown });
+    openTab(prA);
+    expect(useUi.getState().walkKnown).toEqual(walkKnown);
+  });
+
   it("a PR with nothing saved starts open with no overrides", () => {
     openTab(prA);
     expect(useUi.getState().commentsMode).toBe("open");

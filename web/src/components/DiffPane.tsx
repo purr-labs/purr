@@ -1137,7 +1137,8 @@ import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
 import {
   activePanelPath,
   activatePanel,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
   placeRows,
   setSection,
 } from "../lib/panels.ts";
@@ -1179,6 +1180,7 @@ import {
   diffQuery,
   prKey,
 } from "../queries.ts";
+import { settingsBefore } from "../queries/diff.ts";
 import { useCapability } from "../queries/session.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
 import { paneApi } from "../navRegistry.ts";
@@ -1219,7 +1221,14 @@ import {
 import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
 import { sameDocument, type Place } from "../lib/visitList.ts";
 import { isShared } from "../lib/walkPart.ts";
-import { ElsewhereNote, FoldRow, useIsLit, useStopPart, WalkStopContext } from "./WalkStop.tsx";
+import {
+  AskedWithContext,
+  ElsewhereNote,
+  FoldRow,
+  useIsLit,
+  useStopPart,
+  WalkStopContext,
+} from "./WalkStop.tsx";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -4129,8 +4138,7 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride,
   showUnplaced = true,
   expandThreads = true,
-  isPlaceholder = false,
-  loading,
+  loading = DEFAULT_DIFF_LOADING,
   children,
 }: {
   file: F;
@@ -4139,9 +4147,7 @@ const PlacementsProvider = <F extends PlacementFile>({
   scopeOverride?: string;
   showUnplaced?: boolean;
   expandThreads?: boolean;
-  /** `file` is what was shown before, until the diff that is asked for comes. */
-  isPlaceholder?: boolean;
-  /** Shown for the rows in a stop whose lines are not known for them yet. */
+  /** Shown for the file, as rows or rendered, while a stop's lines are not known for it. */
   loading?: ReactNode;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
@@ -4185,10 +4191,20 @@ const PlacementsProvider = <F extends PlacementFile>({
     path: filePath,
     revs,
     symbols: symbolMeta.splicedSymbols,
-    isPlaceholder,
     isOtherScope: scopeOverride !== undefined,
     panelId: useContext(PanelIdContext),
   });
+  // The rows come back in the place of what stood for them, which may be of another height.
+  // `RowModelHold` went with the rows, so it takes these for the first there are.
+  const reader = useContext(ReaderPlaceContext);
+  const rowsAre = useRef<"none" | "shown" | "replaced">("none");
+  const hasRows = part !== null;
+  useLayoutEffect(() => {
+    if (hasRows) {
+      if (rowsAre.current === "replaced") reader?.rowsChanged();
+      rowsAre.current = "shown";
+    } else if (rowsAre.current === "shown") rowsAre.current = "replaced";
+  }, [hasRows, reader]);
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
   const landing = useThreadLandingRequest(
@@ -4241,12 +4257,12 @@ const PlacementsProvider = <F extends PlacementFile>({
                   </>
                 )}
                 <WalkStopContext.Provider value={at}>
-                  {typeof children !== "function" ? (
-                    children
-                  ) : part === null ? (
+                  {part === null && file.hunks !== undefined ? (
                     <ReplacedRows path={filePath}>{loading}</ReplacedRows>
+                  ) : typeof children === "function" ? (
+                    part !== null && children(part)
                   ) : (
-                    children(part)
+                    children
                   )}
                 </WalkStopContext.Provider>
               </SymbolMetaContext.Provider>
@@ -8992,6 +9008,7 @@ const DiffFileContent = ({
   isPlaceholderData,
   targetAnchor,
   loading,
+  hadRows = false,
   session,
   noteGroups,
   marksPayload,
@@ -9023,6 +9040,8 @@ const DiffFileContent = ({
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
+  /** Rows of the file were shown here before, also ones that are gone since. */
+  hadRows?: boolean;
   session?: SessionWithRanges;
   noteGroups: Map<string, NotePayload[]>;
   marksPayload?: MarksPayload;
@@ -9096,6 +9115,7 @@ const DiffFileContent = ({
                 path={path}
                 targetAnchor={targetAnchor ?? null}
                 loading={loading ?? DEFAULT_DIFF_LOADING}
+                hadRows={hadRows}
                 noteGroups={noteGroups}
                 marksPayload={marksPayload}
                 splitRatio={splitRatio}
@@ -9183,6 +9203,7 @@ const DiffFileContent = ({
               path={path}
               targetAnchor={targetAnchor ?? null}
               loading={loading ?? DEFAULT_DIFF_LOADING}
+              hadRows={hadRows}
               noteGroups={noteGroups}
               marksPayload={marksPayload}
               splitRatio={splitRatio}
@@ -9252,7 +9273,6 @@ const DiffFileContent = ({
           file={activeFile}
           revs={diffRevs}
           noteGroups={noteGroups}
-          isPlaceholder={isPlaceholderData}
           loading={loading}
         >
           {(shown) => {
@@ -9730,7 +9750,13 @@ const hiddenMarkdownFile = (
 };
 
 /** `children` where rows were, until others take their place: nothing marks the file meanwhile. */
-const ReplacedRows = ({ path, children }: { path: string; children: ReactNode }): ReactNode => {
+export const ReplacedRows = ({
+  path,
+  children,
+}: {
+  path: string;
+  children: ReactNode;
+}): ReactNode => {
   const panelId = useContext(PanelIdContext);
   useLayoutEffect(() => awaitRows(panelId, path), [panelId, path]);
   return children;
@@ -9777,7 +9803,9 @@ export const FileDiffBody = memo(function FileDiffBody({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path, session);
   const snapshotId = session?.snapshotId ?? "unbound";
-  const diff = useDiff(gate.collapsed ? null : path, snapshotId);
+  // Only a stop cuts its rows, and goes by what they were asked with.
+  const saysSettings = useContext(WalkStopContext) !== null;
+  const diff = useDiff(gate.collapsed ? null : path, snapshotId, { saysSettings });
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
@@ -10243,6 +10271,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                   path={path}
                   targetAnchor={targetAnchor ?? null}
                   loading={loading ?? DEFAULT_DIFF_LOADING}
+                  hadRows={shownRows.current}
                   noteGroups={noteGroups}
                   marksPayload={marksPayload}
                   splitRatio={splitRatio}
@@ -10314,37 +10343,40 @@ export const FileDiffBody = memo(function FileDiffBody({
     ) : null;
 
   return (
-    <DiffFileContent
-      path={path}
-      activeFile={activeFile}
-      diffRevs={diffRevs}
-      rowIdentity={rowIdentity}
-      leftCommit={leftCommit}
-      diffSource={diffSource}
-      scope={scope}
-      view={view}
-      wrap={wrap}
-      oneSided={oneSided}
-      effective={effective}
-      blameGutter={blameGutter}
-      blameGutterOpen={blameGutterOpen}
-      markdownMode={markdownMode}
-      svgMode={svgMode}
-      mermaidMode={mermaidMode}
-      isPlaceholderData={diff.isPlaceholderData}
-      targetAnchor={targetAnchor}
-      loading={loading}
-      session={session}
-      noteGroups={noteGroups}
-      marksPayload={marksPayload}
-      moveContextValue={moveContextValue}
-      banner={banner}
-      blameNote={blameNote}
-      moveStatusBanner={moveStatusBanner}
-      fileThreads={fileThreads}
-      afterTable={afterTable}
-      geometry={geometry}
-    />
+    <AskedWithContext value={settingsBefore(diff.data)}>
+      <DiffFileContent
+        path={path}
+        activeFile={activeFile}
+        diffRevs={diffRevs}
+        rowIdentity={rowIdentity}
+        leftCommit={leftCommit}
+        diffSource={diffSource}
+        scope={scope}
+        view={view}
+        wrap={wrap}
+        oneSided={oneSided}
+        effective={effective}
+        blameGutter={blameGutter}
+        blameGutterOpen={blameGutterOpen}
+        markdownMode={markdownMode}
+        svgMode={svgMode}
+        mermaidMode={mermaidMode}
+        isPlaceholderData={diff.isPlaceholderData}
+        targetAnchor={targetAnchor}
+        loading={loading}
+        hadRows={shownRows.current}
+        session={session}
+        noteGroups={noteGroups}
+        marksPayload={marksPayload}
+        moveContextValue={moveContextValue}
+        banner={banner}
+        blameNote={blameNote}
+        moveStatusBanner={moveStatusBanner}
+        fileThreads={fileThreads}
+        afterTable={afterTable}
+        geometry={geometry}
+      />
+    </AskedWithContext>
   );
 });
 
@@ -11338,7 +11370,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const stop = useUi((state) =>
     panelId
       ? state.panels.panels.find((panel) => panel.id === panelId)?.stop
-      : (activePanelStop(state.panels) ?? undefined),
+      : activePanelStopRef(state.panels),
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const pane = panelId ?? "main";
@@ -11417,10 +11449,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const drawsHidden = drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode);
-  const viewedKey = stop !== undefined ? `stop:${stop}` : dir === null ? path : `dir:${dir}`;
+  const viewedKey = stop !== undefined ? `stop:${stop.id}` : dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
-  const findDoc = docIdOf(pr, scope, path, dir, stop);
+  const findDoc = docIdOf(pr, scope, path, dir, stop?.id);
   const findReady =
     dir !== null
       ? session.data !== undefined &&
@@ -11435,9 +11467,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       if (consumedRestoreRef.current === restoreIntent.id) return;
       const { place } = restoreIntent;
       const state = useUi.getState();
-      if (!state.pr || place.scope !== state.scope || place.dir !== dir || place.stop !== stop) {
-        return;
-      }
+      if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
+      if (!isSameStopRef(place.stop, stop)) return;
       if (dir === null && place.path !== path) return;
       const shown = queryClient.getQueryData(
         diffQuery(

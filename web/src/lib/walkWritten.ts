@@ -9,12 +9,13 @@ const linesOf = (stops: readonly WalkStop[]): number =>
 
 /**
  * Its stops, and how much of the change they have, in percent. What purr sets aside by its own rules
- * is not counted: nothing has to be written about it. Never 100 while a line has no stop.
+ * is not counted: nothing has to be written about it. What a push added is. Never 100 while a line
+ * has no stop.
  */
 export const writtenOf = ({ parts, last }: Walkthrough): { stops: number; percent: number } => {
   const stops = parts.flatMap((part) => part.stops);
   const placed = linesOf(stops);
-  const left = linesOf(last.filter(({ kind }) => kind === "unplaced"));
+  const left = linesOf(last.filter(({ kind }) => kind === "unplaced" || kind === "new"));
   return {
     stops: stops.length,
     percent: left === 0 ? 100 : Math.floor((placed / (placed + left)) * 100),

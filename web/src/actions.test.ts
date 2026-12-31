@@ -1,8 +1,10 @@
 import { fileFilter } from "./lib/files.ts";
+import { removedInView } from "./lib/stillOpen.ts";
+import { moveDiffFile } from "./test/moveFixtures.tsx";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
 import { createElement, type ReactElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 
@@ -19,12 +21,13 @@ import type {
   ReviewPayload,
   SessionPayload,
   DiffHunk,
+  DiffLine,
   MarkBatchResponse,
   MarksPayload,
   SearchResult,
   UndoResult,
 } from "@purr/api-types";
-import { prApiPath } from "@purr/api-types";
+import { BINDING_INCARNATION_HEADER, prApiPath } from "@purr/api-types";
 
 import {
   uploadAttachment,
@@ -41,6 +44,7 @@ import {
   bulkSetReviewed,
   batchSetMarks,
   markChangedSinceReviewed,
+  markOldPlaceReviewed,
   markRenameReviewed,
   bumpReviewWriteGenForTests,
   openChangedSince,
@@ -561,6 +565,31 @@ describe("refresh in tree mode", () => {
       await refresh();
       expect(useUi.getState().path).toBe("src/a.ts");
       expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // What is read of the change under its account (its images, its AI) is cached by it.
+  it("keeps the incarnation the new session was answered under", async () => {
+    resetUi({ scope: "head", path: "src/a.ts" });
+    const session = makeSession({ headFiles: [makeFile("src/a.ts")] });
+    seedSession(queryClient, fixtureRef, session);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          headers: new Headers({ [BINDING_INCARNATION_HEADER]: "inc-7" }),
+          json: () => Promise.resolve(url.includes("/review") ? emptyReview : session),
+        }),
+      ),
+    );
+    try {
+      await refresh();
+      expect(queryClient.getQueryData(sessionKey(fixtureRef))).toMatchObject({
+        incarnation: "inc-7",
+      });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -10495,7 +10524,10 @@ describe("marks actions", () => {
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
 
-      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+        left: "aaaa11",
+        right: "head-sha",
+      });
 
       const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
       const body = call?.[1]?.body;
@@ -10508,6 +10540,7 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
         mode: "shown",
+        linesMode: "shown",
       });
       // The panel writes from All changes and stays there.
       expect(useUi.getState().scope).toBe("head");
@@ -10537,16 +10570,21 @@ describe("marks actions", () => {
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
 
+      // A push was read while the lines were still on screen.
+      seedSession(queryClient, fixtureRef, { ...session, head: "newer-head" });
       queryClient.setQueryData(
         diffKey(fixtureRef, "unbound", SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
         {
           files: [],
           whitespaceOnly: false,
-          revs: { left: "replayed-base-T", right: "head-sha" },
+          revs: { left: "newer-base", right: "newer-head" },
         },
       );
 
-      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+        left: "replayed-base-T",
+        right: "head-sha",
+      });
 
       const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
       const body = call?.[1]?.body;
@@ -10559,14 +10597,129 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
         mode: "shown",
+        linesMode: "shown",
       });
+    });
+
+    it("marks of an old place only the lines that moved, at the head they were compared with", async () => {
+      const spy = fakeFetchSpy({});
+      vi.stubGlobal("fetch", spy);
+      const gone = [2, 3, 4, 20, 21];
+      // Another base than the one reviewed: the view numbers the lines ten further.
+      const group = {
+        since: SINCE,
+        path: "src/widget.ts",
+        viewPath: "src/widget.ts",
+        rows: [
+          { side: "LEFT" as const, start: 2, end: 4 },
+          { side: "LEFT" as const, start: 20, end: 21 },
+        ],
+        viewRows: [
+          { side: "LEFT" as const, start: 12, end: 14 },
+          { side: "LEFT" as const, start: 30, end: 31 },
+        ],
+      };
+      const lines: DiffLine[] = [
+        ...gone.map((line) => ({
+          type: "del" as const,
+          oldNumber: line + 10,
+          newNumber: null,
+          text: "x",
+        })),
+        { type: "add", oldNumber: null, newNumber: 12, text: "beside them" },
+      ];
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
+        {
+          files: [
+            {
+              ...moveDiffFile,
+              path: "src/widget.ts",
+              oldPath: "src/widget.ts",
+              hunks: [{ header: "@@", oldStart: 12, newStart: 12, lines }],
+            },
+          ],
+          whitespaceOnly: false,
+          revs: { left: "replayed-base-T", right: "newer-head" },
+        },
+      );
+
+      const rows = removedInView(group, { startLine: 20, endLine: 24 });
+      expect(rows).not.toBeNull();
+      await markOldPlaceReviewed(group, rows!, "compared-head");
+
+      const body = spy.mock.calls.find(([url]) => url.includes("/marks/batch"))?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toMatchObject({
+        scope: SINCE,
+        expectedBase: "replayed-base-T",
+        expectedHead: "compared-head",
+        changes: [{ path: "src/widget.ts", side: "LEFT", start: 30, end: 31, on: true }],
+        linesMode: "shown",
+      });
+      // One of its lines is not in the view: which of the others is which cannot be told.
+      expect(
+        removedInView({ ...group, viewRows: [group.viewRows[1]!] }, { startLine: 20, endLine: 24 }),
+      ).toBeNull();
+    });
+
+    it.each([
+      ["another change is on screen", "tab"],
+      ["the change acts as another account", "account"],
+    ])("marks nothing of an old place once %s by the time its lines are read", async (_, moved) => {
+      const other = { ...fixtureRef, number: 99, locator: "L99" };
+      onTestFinished(installPrScope());
+      for (const ref of [fixtureRef, other]) {
+        queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
+        queryClient.setQueryData(sessionKey(ref), makeSession());
+      }
+      const read = Promise.withResolvers<unknown>();
+      const spy = vi.fn<FakeFetch>((url) =>
+        url.includes("/diff")
+          ? Promise.resolve({ ok: true, json: () => read.promise })
+          : Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+      );
+      vi.stubGlobal("fetch", spy);
+      const rows = [{ side: "LEFT" as const, start: 1, end: 1 }];
+      const group = { since: SINCE, path: "src/widget.ts", viewPath: "src/widget.ts", rows };
+
+      const marked = markOldPlaceReviewed({ ...group, viewRows: rows }, rows, "head-sha");
+      if (moved === "tab") useUi.setState({ pr: other });
+      else queryClient.setQueryData(actingKey(fixtureRef), actingAnswerAs("u-b", "rev-b"));
+      read.resolve({
+        files: [
+          {
+            ...moveDiffFile,
+            path: "src/widget.ts",
+            oldPath: "src/widget.ts",
+            hunks: [
+              {
+                header: "@@",
+                oldStart: 1,
+                newStart: 1,
+                lines: [{ type: "del", oldNumber: 1, newNumber: null, text: "x" }],
+              },
+            ],
+          },
+        ],
+        whitespaceOnly: false,
+        revs: { left: "base-sha", right: "head-sha" },
+      });
+      await marked;
+
+      expect(spy.mock.calls.filter(([url]) => url.includes("/marks/batch"))).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(
+        "Nothing was marked: you switched change or account meanwhile",
+      );
     });
 
     it("a failed Mark reviewed toasts and leaves no marks standing for a scope nothing had loaded", async () => {
       vi.stubGlobal("fetch", fakeFetchSpy({}));
 
       await expect(
-        markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk),
+        markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk.lines, {
+          left: "aaaa11",
+          right: "head-sha",
+        }),
       ).resolves.toBeUndefined();
 
       expect(useUi.getState().toast?.message).toBe("Mark failed: request failed");

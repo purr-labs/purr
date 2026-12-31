@@ -9,7 +9,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-import type { Mark, ReviewSummary } from "@purr/api-types";
+import type { ChangedSinceReviewEntry, Mark, ReviewSummary, WhitespaceMode } from "@purr/api-types";
 import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { flakyBlobRead, flakyCatFile, flakyGit } from "./helpers/flakyGit.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
@@ -23,6 +23,7 @@ import { parseScope } from "@purr/scope";
 import { applyReviewWrite, undoReviewWrite } from "../src/reviewWrites.ts";
 import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
 import type { ReviewState } from "../src/state.ts";
+import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -1439,4 +1440,76 @@ void test("a reviewed change elsewhere in the file does not hide a removal the b
     "transfer(); authorize(actor); help1 help2 help3",
   );
   assert.deepEqual(rows, [right(2)]);
+});
+
+type Rows = ChangedSinceReviewEntry["groups"][number]["viewRows"];
+
+/** Marks what the first group of `s` names, as its page does: the lines the shown diff has of it. */
+const markFirstGroup = async (
+  s: Session,
+  mode: WhitespaceMode,
+  only: (rows: Rows) => Rows = (rows) => rows,
+): Promise<string> => {
+  const group = (await signalOf(s)).entries[0]!.groups[0]!;
+  await resolve(s, group.since);
+  const { response } = await applyReviewWrite(s, {
+    scope: group.since,
+    expectedHead: s.head,
+    changes: only(group.viewRows).map((row) => ({ path: group.viewPath!, ...row, on: true })),
+    mode,
+    linesMode: "shown",
+  });
+  return response.transactionId;
+};
+
+void test("reviewed lines that a push only indented can be marked with whitespace hidden", async (t) => {
+  const pr = setup(t, "purr-csr-hidden-mark-");
+  const base = pr.commit({ f: "1\n2\n" }, "base");
+  const a = pr.commit({ f: "1\nX\n2\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "1\n    X\n2\n" });
+  const s = pr.at([base, a, b]);
+  await setWhitespaceMode("hidden");
+  t.after(() => setWhitespaceMode("shown"));
+
+  assert.deepEqual((await signalOf(s)).entries[0]?.groups[0]?.viewRows, [left(2)]);
+  assert.notEqual(await markFirstGroup(s, "hidden"), "");
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("a group names for its view only lines that view has as changed", async (t) => {
+  // f moves to h and is then written anew, so All changes has a removal and a new file. The lines
+  // that live on in h are back for a review of the removal, and no push since then changed them.
+  const pr = setup(t, "purr-csr-view-rows-");
+  const lines = (name: string): string => Array.from({ length: 12 }, (_, i) => name + i).join("\n");
+  const base = pr.commit({ f: `k1\n${lines("old")}\nk2\n` }, "base");
+  const a = pr.commit({ f: null, h: `k1\n${lines("old")}\nk2\n` });
+  const b = pr.commit({ h: `k1\n${lines("new")}\nk2\n` });
+  await pr.check(pr.at([base, a, b]), "f");
+  const c = pr.commit({ h: `k1\n${lines("new")}\nk2\nz\n` });
+  const group = (await signalOf(pr.at([base, a, b, c]))).entries[0]?.groups[0];
+  assert.deepEqual(group?.rows, [right(1), right(14)]);
+  assert.deepEqual(group?.viewRows, []);
+  assert.equal(group?.viewPath, null);
+});
+
+void test("a mark of the first lines of a long change leaves the others open", async (t) => {
+  // The notice shows 80 lines of a change at a time, and marks those.
+  const pr = setup(t, "purr-csr-long-");
+  const block = (indent: string): string =>
+    Array.from({ length: 100 }, (_, i) => `${indent}call${i}();\n`).join("");
+  const base = pr.commit({ f: "1\n2\n" }, "base");
+  const a = pr.commit({ f: `1\n${block("")}2\n` });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: `1\n${block("    ")}2\n` });
+  const s = pr.at([base, a, b]);
+  await setWhitespaceMode("hidden");
+  t.after(() => setWhitespaceMode("shown"));
+
+  await markFirstGroup(s, "hidden", () => [{ side: "LEFT", start: 2, end: 78 }]);
+  assert.deepEqual((await signalOf(s)).entries[0]?.groups[0]?.viewRows, [
+    { side: "LEFT", start: 79, end: 101 },
+  ]);
+  assert.notEqual(await markFirstGroup(s, "hidden"), "");
+  assert.deepEqual((await signalOf(s)).entries, []);
 });

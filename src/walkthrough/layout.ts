@@ -10,10 +10,11 @@ import type {
   Walkthrough,
 } from "@purr/api-types";
 import type { DiffFileInput } from "../marks.ts";
-import type { Edit } from "../sameEdit.ts";
-import { claimLines, leftIn, takenIn, type Claim, type ClaimedFile, type Taken } from "./claims.ts";
-import { editsIn, filesWith, placesOf, seenOf, toldOf } from "./group.ts";
+import { claimLines, leftIn, takenIn, type Claim, type Taken } from "./claims.ts";
+import { filesWith, seenOf, toldOf } from "./group.ts";
+import { cutByNews, type ChangedThen } from "./push.ts";
 import { REST_WORDS, type RestRow } from "./rest.ts";
+import { settle, type Settled } from "./settle.ts";
 
 /** What is said of a part. Its stops and pictures can be there before its words are. */
 export interface PartSaid {
@@ -38,6 +39,10 @@ export interface LayoutInput {
   rest: readonly RestRow[];
   /** `ChangedSinceReview.entries`; empty for a view that is not all changes. */
   outstanding: readonly ChangedSinceReviewEntry[];
+  /** After a push: what was changed when the walkthrough was written. */
+  changedThen?: ReadonlyMap<string, ChangedThen> | null;
+  /** The conversation it is in, which what a push brought since is named after. */
+  conversation: string;
 }
 
 /** The name each file has on both sides, by its path in the walkthrough. */
@@ -55,7 +60,7 @@ const namesIn = (files: readonly DiffFileInput[]): Names => {
   );
 };
 
-/** Whether a line of `look` is one of the `lines` a stop has of the file at `path`. */
+/** Whether a line of the place is one of the `lines` a stop has of the file at `path`. */
 const isIn = (
   { path: at, side, from, to }: WalkPlace,
   { path, lines }: Pick<WalkFile, "path" | "lines">,
@@ -64,60 +69,31 @@ const isIn = (
   names.get(path)?.[side].has(at) === true &&
   lines[side].some(({ start, end }) => start <= to && from <= end);
 
-/** `claim` with each of its files once: that is one step for the reader. */
-const withFilesOnce = (claim: Claim): Claim => ({
-  ...claim,
-  files: [...Map.groupBy(claim.files, ({ path }) => path).values()].map((all) => ({
-    ...all.reduceRight((later, earlier) => ({ ...later, ...earlier })),
-    lines: {
-      before: all.flatMap(({ lines }) => lines.before),
-      after: all.flatMap(({ lines }) => lines.after),
-    },
-  })),
-});
-
-/** What a claim has of the diff with nothing hidden. */
-interface Settled {
-  claim: Claim;
-  /** With the lines it has, without those it has nothing of. */
-  files: ClaimedFile[];
-  /** Of a `same` or `near` stop. */
-  places: Edit[];
-}
-
-/**
- * Who has what, in the order the claims were saved. This is worked out before anything is hidden:
- * what hidden whitespace leaves of an edit can look like another one.
- */
-const settle = (shown: readonly DiffFileInput[], claims: readonly Claim[]): Settled[] => {
-  const taken = takenIn(shown);
-  const editsAt = editsIn(shown);
-  return claims.map((saved) => {
-    const claim = withFilesOnce(saved);
-    const places = claim.kind === "story" ? [] : placesOf(taken, editsAt, claim);
-    const wanted = claim.kind === "story" ? claim.files : filesWith(claim.files, places);
-    const files = wanted.flatMap((file) => {
-      const got = claimLines(taken, { path: file.path, lines: file.lines, by: claim.title });
-      return "problem" in got ? [] : [{ ...file, lines: got.lines }];
-    });
-    return { claim, files, places };
-  });
-};
-
 /** What the reader sees of a stop: the lines it has that are on screen; null for none. */
 const stopOf = (onScreen: Taken, names: Names, settled: Settled): WalkStop | null => {
   const { claim } = settled;
-  const { id, title, kind } = claim;
+  const { id, title, kind, isNew } = claim;
   const places = seenOf(onScreen, settled.places);
   const its = kind === "story" ? settled.files : filesWith(settled.files, places);
-  const files = its.flatMap(({ look, ...file }): WalkFile[] => {
+  const placesIn = Map.groupBy(places, ({ path }) => path);
+  const files = its.flatMap(({ look, test, hasOnlyLines, ...file }): WalkFile[] => {
+    if (hasOnlyLines && onScreen.get(file.path)?.whole !== undefined) return [];
     const got = claimLines(onScreen, { path: file.path, lines: file.lines, by: title });
     if ("problem" in got) return [];
     const one = { ...file, ...got };
-    return [look && isIn(look, one, names) ? { ...one, look } : one];
+    return [
+      {
+        ...one,
+        ...(kind === "story" ? {} : { places: placesIn.get(file.path)?.length ?? 0 }),
+        ...(look && isIn(look, one, names) ? { look } : {}),
+        // A test is shown beside the change it tests.
+        ...(test && isIn(test.change, one, names) ? { test } : {}),
+      },
+    ];
   });
   if (files.length === 0) return null;
-  return { id, title, kind, ...(kind === "story" ? {} : toldOf(claim, places)), files };
+  const news = isNew ? { isNew } : {};
+  return { id, title, kind, ...news, ...(kind === "story" ? {} : toldOf(claim, places)), files };
 };
 
 /** What is open since the last review, with the files that are in the diff no more after the others. */
@@ -156,17 +132,24 @@ export const layOut = ({
   parts,
   rest,
   outstanding,
+  changedThen = null,
+  conversation,
 }: LayoutInput): Pick<Walkthrough, "parts" | "last"> => {
   const onScreen = takenIn(files);
   const names = namesIn(files);
   const stops = new Map<number, WalkStop[]>();
-  for (const settled of settle(shown, claims)) {
-    const stop = stopOf(onScreen, names, settled);
-    const { part } = settled.claim;
+  for (const one of settle(shown, claims).settled) {
+    const stop = stopOf(onScreen, names, one);
+    const { part } = one.claim;
     if (stop !== null) stops.set(part, [...(stops.get(part) ?? []), stop]);
   }
   const kinds = new Map(rest.flatMap(({ kind, paths }) => paths.map((path) => [path, kind])));
   const left = Map.groupBy(leftIn(onScreen), ({ path }) => kinds.get(path) ?? "unplaced");
+  const cut = (left.get("unplaced") ?? []).map((file) =>
+    changedThen === null
+      ? { known: [file], added: [] }
+      : cutByNews(file, changedThen, onScreen.get(file.path)?.isOne === true),
+  );
   const last: WalkStop[] = [
     {
       id: "outstanding",
@@ -175,10 +158,17 @@ export const layOut = ({
       files: openIn(onScreen, outstanding),
     },
     {
+      // All that came since that wrote its stops: what comes after the next one is another stop.
+      id: `new-${conversation}`,
+      kind: "new",
+      title: "New since this walkthrough",
+      files: cut.flatMap(({ added }) => added),
+    },
+    {
       id: "unplaced",
       kind: "unplaced",
       title: "Unplaced changes",
-      files: left.get("unplaced") ?? [],
+      files: cut.flatMap(({ known }) => known),
     },
     ...rest.map(({ kind }) => ({
       id: `rest-${kind}`,

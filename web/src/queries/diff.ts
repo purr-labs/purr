@@ -36,6 +36,8 @@ import {
   diffDisabledKey,
   diffKey,
   diffKeyPath,
+  diffSettingsOf,
+  type DiffSettings,
   diffPrefix,
   excerptDisabledKey,
   excerptKey,
@@ -339,16 +341,40 @@ export const fetchBulkDiff = async (
   return null;
 };
 
+/** The diff from before, and what it was asked with. */
+interface DiffBefore extends DiffResponse {
+  readonly askedWith: DiffSettings;
+}
+
+const isBefore = (data: DiffResponse): data is DiffBefore => "askedWith" in data;
+
+/**
+ * `keepPreviousData`, that says what the diff was asked with. The settings since then say nothing
+ * of it: reads come and fail between renders, and its rows can be drawn anew meanwhile.
+ */
+const previousWithSettings = (
+  previous: DiffResponse | undefined,
+  // Only a diff has data here: `diffDisabledKey` is never read.
+  query: { queryKey: ReturnType<typeof diffKey> } | undefined,
+): DiffBefore | undefined =>
+  previous && query && { ...previous, askedWith: diffSettingsOf(query.queryKey) };
+
+/** What `data` was asked with, where that is not what is set now (`useDiff`, `saysSettings`). */
+export const settingsBefore = (data: DiffResponse | undefined): DiffSettings | null =>
+  data !== undefined && isBefore(data) ? data.askedWith : null;
+
+/** With `saysSettings`, `settingsBefore` tells what the diff from before was asked with. */
 export const useDiff = (
   path: string | null,
   snapshotIdProp?: string,
-  overrides?: { scope?: string; context?: number },
+  overrides?: { scope?: string; context?: number; saysSettings?: boolean },
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const uiScope = useUi((state) => state.scope);
   const uiContext = useUi(effectiveContext);
   const scope = overrides?.scope ?? uiScope;
   const context = overrides?.context ?? uiContext;
+  const placeholderData = overrides?.saysSettings ? previousWithSettings : keepPreviousData;
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const snapshotIdFromHook = useSnapshotId(snapshotIdProp !== undefined ? null : pr);
@@ -362,15 +388,15 @@ export const useDiff = (
         ? {
             ...diffQuery(pr, snapshotId, scope, path, context, hideWhitespace),
             enabled: true,
-            placeholderData: keepPreviousData,
+            placeholderData,
           }
         : {
             queryKey: diffDisabledKey(snapshotId, scope, path, context, hideWhitespace),
             queryFn: (): Promise<DiffResponse> => Promise.reject(new Error("no file open")),
             enabled: false,
-            placeholderData: keepPreviousData,
+            placeholderData,
           },
-    [pr?.locator, snapshotId, scope, path, context, hideWhitespace, isEnabled],
+    [pr?.locator, snapshotId, scope, path, context, hideWhitespace, isEnabled, placeholderData],
   );
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

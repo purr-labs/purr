@@ -7,7 +7,13 @@ import { z } from "zod";
 import { defineResult } from "../ai/features/feature.ts";
 import { placeProblem } from "../ai/places.ts";
 import type { RepoSides } from "../ai/tools/repo.ts";
-import { answered, refused, type ResultRecord, type ToolAnswer } from "../ai/tools/tool.ts";
+import {
+  answered,
+  isCarried,
+  refused,
+  type ResultRecord,
+  type ToolAnswer,
+} from "../ai/tools/tool.ts";
 import { mapBounded } from "../mapBounded.ts";
 import { mergeIntervals } from "../marks.ts";
 import { compareEdit, editsOf, MAX_SWAPS, swapList, swapsOf, type Edit } from "../sameEdit.ts";
@@ -30,12 +36,12 @@ import {
   leftText,
   nameOn,
   piecesOf,
-  takenBy,
   type Piece,
   type PiecedChange,
   type PiecedFile,
 } from "./pieces.ts";
 import { SAVED, savedIn, type SavedPicture, type SavedStop, type SavedStops } from "./saved.ts";
+import { settledIn } from "./settle.ts";
 
 /** Plain words. A little more than the instructions ask for is taken, and more is refused. */
 const words = (most: number, what: string) =>
@@ -44,7 +50,8 @@ const words = (most: number, what: string) =>
     .max(most * 20)
     .refine((text) => text.split(/\s+/).length <= most, `At most ${String(most)} words: ${what}.`);
 
-const part = z.int().min(1).max(20);
+const MOST_PARTS = 20;
+const part = z.int().min(1).max(MOST_PARTS);
 
 /** The most files, and pieces, that one stop names. */
 const MAX_FILES = 300;
@@ -284,6 +291,27 @@ const MAX_STOP_CHARS = 200_000;
 
 type Settle = (saved: readonly ResultRecord[]) => ToolAnswer;
 
+/** What there was before a push, when a walkthrough is gone on with. */
+const partsBefore = (saved: readonly ResultRecord[]) => {
+  const { claims, parts } = savedIn(saved.filter(isCarried));
+  const numbers = new Set(claims.map((claim) => claim.part));
+  return { numbers, last: Math.max(0, ...numbers), parts };
+};
+
+/**
+ * What is wrong with adding to part `of`: the reader has begun with the parts there were, so none
+ * comes before or between them.
+ */
+const partProblem = (saved: readonly ResultRecord[], of: number): string | null => {
+  const { numbers, last } = partsBefore(saved);
+  if (of > last || numbers.has(of)) return null;
+  const free =
+    last < MOST_PARTS
+      ? `a number after ${String(last)} for a new one`
+      : "the one it fits best, as there is no number left for a new one";
+  return `There is no part ${String(of)}, and it would come before parts the reader has. Use the number of a part there is, or ${free}.`;
+};
+
 interface StopIn {
   part: number;
   title: string;
@@ -317,8 +345,7 @@ const settleFiles = async (
     ...(await placeProblems(repo, named, signal)),
   ];
   return (saved) => {
-    const { claims } = savedIn(saved);
-    const taken = takenBy(change, claims);
+    const { claims, taken } = settledIn(change.files, saved);
     const problems = [...wrong];
     const got: SavedStop["files"][number][] = [];
     for (const { wanted } of each) {
@@ -466,8 +493,7 @@ const settleSwaps = async (
   }
   const list = swapList(swaps);
   return (saved) => {
-    const { claims } = savedIn(saved);
-    const taken = takenBy(change, claims);
+    const { claims, taken } = settledIn(change.files, saved);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
     const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
     if (allSame.length < LEAST_SAME) {
@@ -549,6 +575,18 @@ const addPart = defineResult({
     title: words(12, "the title of a part"),
     problem: words(45, "the problem"),
   }),
+  settle: async (data) => (saved) => {
+    const problem = partProblem(saved, data.part);
+    if (problem !== null) return refusedFor([problem]);
+    // The reader has read them, and may have gone through its stops.
+    return partsBefore(saved).parts.some(
+      ({ part: of, title }) => of === data.part && title !== null,
+    )
+      ? refusedFor([
+          `Part ${String(data.part)} was there before the push, and keeps its title and problem. Add stops to it as it is, or use a number that no part has.`,
+        ])
+      : { ...answered(""), data };
+  },
 });
 
 const addStop = defineResult({
@@ -560,27 +598,43 @@ const addStop = defineResult({
     "places, give swaps in place of files: purr finds every place that no stop has yet, compares " +
     "each, and puts those that are not quite the same edit in a stop of their own.",
   data: stopIn,
-  settle: async ({ files, swaps, ...stop }, repo, signal) =>
-    swaps === undefined
-      ? await settleFiles(stop, files ?? [], repo, signal)
-      : await settleSwaps(stop, swaps, repo, signal),
+  settle: async ({ files, swaps, ...stop }, repo, signal) => {
+    const settle =
+      swaps === undefined
+        ? await settleFiles(stop, files ?? [], repo, signal)
+        : await settleSwaps(stop, swaps, repo, signal);
+    return (saved) => {
+      const problem = partProblem(saved, stop.part);
+      return problem === null ? settle(saved) : refusedFor([problem]);
+    };
+  },
 });
 
 const addPicture = defineResult({
   type: "add_picture",
   version: SAVED.add_picture.version,
   description:
-    "Add the picture of a part, when it has one. One of the same kind replaces the part's earlier one.",
+    "Add the picture of a part, when it has one. One of the same kind replaces the part's earlier " +
+    "one, unless that is from before a push: the reader knows it, so it stays.",
   data: z.strictObject({ part, picture: pictureIn }),
   settle: async ({ part: of, picture }, repo, signal) => {
     const change = await piecesOf(repo, signal);
     const opened = openersIn(picture).flatMap(({ at = [] }) => at);
     const wrong = [...pictureProblems(picture), ...(await placeProblems(repo, opened, signal))];
     return (saved) => {
-      const stops = savedIn(saved).claims.filter((claim) => claim.part === of);
+      const stops = settledIn(change.files, saved).claims.filter((claim) => claim.part === of);
       const [first] = stops;
       if (first === undefined) {
         return refusedFor([`Part ${String(of)} has no stop yet. Save its stops first.`]);
+      }
+      const isKnown = partsBefore(saved).parts.some(
+        ({ part: number, pictures }) =>
+          number === of && pictures.some((one) => one.name === nameOf(picture)),
+      );
+      if (isKnown) {
+        return refusedFor([
+          `Part ${String(of)} had this picture before the push, and keeps it. Go on without another.`,
+        ]);
       }
       const problems = [...wrong];
       const isIn = (stop: Claim): boolean =>

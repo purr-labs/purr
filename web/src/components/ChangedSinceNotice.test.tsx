@@ -89,6 +89,8 @@ const entryFor = (path: string, headPath: string | null = path): ChangedSinceRev
   ],
 });
 
+const REVS = { left: "aaaa11", right: "head-sha" };
+
 const listedHunk: DiffHunk = {
   header: "@@ -10,5 +10,3 @@",
   oldStart: 10,
@@ -138,7 +140,7 @@ const renderNotice = (
       {
         files: [file],
         whitespaceOnly: false,
-        revs: { left: "aaaa11", right: "head-sha" },
+        revs: REVS,
         base: "aaaa11",
         head: "head-sha",
       },
@@ -237,7 +239,7 @@ describe("ChangedSinceNotice", () => {
     await openPanel("1 changed since review");
 
     fireEvent.click(await screen.findByRole("button", { name: "Mark reviewed" }));
-    expect(markSpy).toHaveBeenCalledWith(SINCE, "src/widget.ts", listedHunk);
+    expect(markSpy).toHaveBeenCalledWith(SINCE, "src/widget.ts", listedHunk.lines, REVS);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openSpy).toHaveBeenCalledWith(entry.groups[0], "src/widget.ts");
@@ -254,7 +256,7 @@ describe("ChangedSinceNotice", () => {
 
     expect(dialog.textContent).toContain("src/old.ts → src/new.ts");
     fireEvent.click(await screen.findByRole("button", { name: "Mark reviewed" }));
-    expect(markSpy).toHaveBeenCalledWith(SINCE, "src/new.ts", listedHunk);
+    expect(markSpy).toHaveBeenCalledWith(SINCE, "src/new.ts", listedHunk.lines, REVS);
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openSpy).toHaveBeenCalledWith(entry.groups[0], "src/new.ts");
   });
@@ -392,7 +394,25 @@ describe("ChangedSinceNotice", () => {
     expect(fixtureRef.locator).not.toBe("other");
   });
 
-  it("a long hunk shows 80 lines and says how many more Open shows", async () => {
+  it("opens restored lines that no view shows under the name the file has now", async () => {
+    const [group] = entryFor("src/old.ts").groups;
+    const restored = {
+      ...group!,
+      viewPath: null,
+      rows: [{ side: "RIGHT" as const, start: 1, end: 1 }],
+      viewRows: [],
+    };
+    const openSpy = vi.spyOn(actions, "openChangedSince").mockImplementation(() => {});
+    renderNotice(withSignal([{ ...entryFor("src/old.ts", "src/new.ts"), groups: [restored] }]));
+    await openPanel("1 changed since review");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openSpy).toHaveBeenCalledWith(restored, "src/new.ts");
+  });
+
+  it("a long hunk shows 80 lines, marks only those, and says how many more Open shows", async () => {
+    const markSpy = vi.spyOn(actions, "markChangedSinceReviewed").mockResolvedValue(undefined);
+
     const lines: DiffLine[] = Array.from({ length: 200 }, (_, index) => ({
       type: "del",
       oldNumber: index + 1,
@@ -420,7 +440,8 @@ describe("ChangedSinceNotice", () => {
     await screen.findByText("line 20");
     expect(dialog.querySelectorAll("tr")).toHaveLength(80);
     expect(dialog.textContent).toContain("120 more lines in this change; Open shows them");
-    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }));
+    expect(markSpy).toHaveBeenCalledWith(SINCE, "src/widget.ts", lines.slice(16, 96), REVS);
   });
 
   it("a snippet that fails to load says so and keeps Open", async () => {

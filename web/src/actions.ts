@@ -75,6 +75,7 @@ import { isCancelledError } from "@tanstack/react-query";
 import {
   ApiError,
   api,
+  apiContent,
   captureWriteBinding,
   isCloneBusyError,
   isOfflineError,
@@ -305,7 +306,7 @@ import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import { isSameStop, stopFile, stopMarks, type ShownStop } from "./lib/walkPart.ts";
-import { stopsOf } from "./lib/walkPath.ts";
+import { refOf, stopsOf } from "./lib/walkPath.ts";
 import {
   closingOf,
   fileOfGroup,
@@ -319,20 +320,25 @@ import {
 import {
   filesOfStop,
   isOnStop,
+  isPageCovered,
   isShowingRowsOf,
   isStopStillShown,
   shownStop,
+  NOT_IN_STOP,
+  stopNow,
 } from "./shownStop.ts";
 import { bringOnPage, goToStop, goToUndone, isWalking, markStep } from "./walk.ts";
 import {
   activatePanel,
   activePanelDir,
   activePanelPath,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
   leaveStops,
   panelAnchors,
   setSection,
   type PanelLayout,
+  type StopRef,
   placeRowIn,
 } from "./lib/panels.ts";
 import {
@@ -1095,7 +1101,7 @@ export const selectFile = (path: string | null): void => {
   flushOpenDiffDrafts();
   const { dir, panels } = useUi.getState();
   if (path !== null && hasSection(path)) {
-    setActivePanelLocation(path, dir, activePanelStop(panels) ?? undefined);
+    setActivePanelLocation(path, dir, activePanelStopRef(panels));
   } else {
     setActivePanelPath(path);
   }
@@ -1606,12 +1612,15 @@ const applyScopeMemory = (
   { keepActivePanel = false }: { keepActivePanel?: boolean } = {},
 ): void => {
   const state = useUi.getState();
-  const resolved = resolvePanels(
-    state.locations[state.scope],
-    state.panels,
-    currentVisible(),
-    prefer,
+  const { scope } = state;
+  const kept = resolvePanels(state.locations[scope], state.panels, currentVisible(), prefer);
+  const resolved = leaveStops(
+    kept,
+    ({ id, path, stop }) =>
+      !(keepActivePanel && id === state.panels.active) &&
+      stopNow({ scope, path, stop }) === undefined,
   );
+  if (resolved !== kept) toast(NOT_IN_STOP);
   if (keepActivePanel) {
     // An explicit jump or restore already claimed the active panel: resolve
     // only inactive split panels from scope memory, inside `navMutate` so the
@@ -2024,17 +2033,17 @@ export const openFolderView = (dir: string): void => {
   }
 };
 
-/** Shows stop `id` of the walkthrough in the panel, at a line of one of its files or its start. */
+/** Shows `stop` of a walkthrough in the panel, at a line of one of its files or its start. */
 export const openStop = (
-  id: string,
+  stop: StopRef,
   { path, at = null }: { path: string; at?: { side: Side; line: number } | null },
   panelId?: string,
 ): void => {
-  bringOnPage(id, path);
+  bringOnPage(stop.id, path);
   void jump(() => ({
     kind: "diff",
     path,
-    stop: id,
+    stop,
     ...(panelId === undefined ? {} : { panelId }),
     target: at === null ? { kind: "file-start" } : { kind: "line", ...at },
   }));
@@ -3035,7 +3044,8 @@ export const hasRowsOf = (
     .panels.panels.every(({ id, stop: shown }) =>
       items.every(
         ({ stop, paths }) =>
-          stop.id !== shown || paths.every((path) => isShowingRowsOf({ ...at, stop }, path, id)),
+          !isSameStopRef(refOf(at.walk, stop), shown) ||
+          paths.every((path) => isShowingRowsOf({ ...at, stop }, path, id)),
       ),
     );
 
@@ -3093,7 +3103,9 @@ export const setStopFilesReviewed = (
   flushActiveDrafts();
   const here = askedNow(panelId);
   // Of a stop that is not there, or of several: nothing opens by itself for it.
-  const asked = items.every(({ stop }) => stop.id === here.stop) ? here : null;
+  const asked = items.every(({ stop }) => isSameStopRef(refOf(at.walk, stop), here.stop))
+    ? here
+    : null;
   const written =
     changes.length > 0
       ? batchSetMarks(changes, {
@@ -3138,15 +3150,59 @@ export const markOpenLines = async (group: SinceGroup, hunk?: DiffHunk): Promise
     hunk === undefined ? (file?.hunks ?? []) : [hunk],
     group.viewRows,
   );
+  await writeOpenLines(group.since, changes, diff.revs);
+};
+
+/**
+ * Marks `rows`, lines of `group` that are gone from their old place, reviewed: those alone, for they
+ * are what a comparison with the new place at `head` shows.
+ */
+export const markOldPlaceReviewed = async (
+  group: SinceGroup,
+  rows: SinceGroup["viewRows"],
+  head: string,
+): Promise<void> => {
+  const { pr } = useUi.getState();
+  const session = pr === null ? undefined : getSessionFor(pr);
+  const { since, viewPath } = group;
+  if (pr === null || session === undefined || viewPath === null) return;
+  const query = diffSnippetQuery(pr, session.snapshotId ?? "unbound", since, viewPath);
+  const gesture = beginWriteGesture(pr);
+  let diff: DiffResponse;
+  let binding: WriteBinding;
+  try {
+    diff = await queryClient.fetchQuery({ ...query, staleTime: Infinity });
+    binding = await gesture;
+  } catch (error) {
+    failureToast("Mark failed", error);
+    return;
+  }
+  // The write goes to the PR on screen, as who it acts as: by now that can be another one.
+  if (!isActive(pr) || !binding.current()) {
+    toast("Nothing was marked: you switched change or account meanwhile");
+    return;
+  }
+  const file = fileOfGroup(diff, group);
+  const changes = openChanges(file?.path ?? file?.oldPath ?? viewPath, file?.hunks ?? [], rows);
+  await writeOpenLines(since, changes, { left: diff.revs.left, right: head });
+};
+
+const writeOpenLines = async (
+  scope: string,
+  changes: MarkChange[],
+  revs: DiffResponse["revs"],
+): Promise<void> => {
   if (changes.length === 0) {
     toast("Couldn't find these lines any more");
     return;
   }
   try {
     await batchSetMarks(changes, {
-      scope: group.since,
-      expectedBase: diff.revs.left,
-      expectedHead: diff.revs.right,
+      scope,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
+      // The lines of a group are shown whole, whatever the setting is (`diffSnippetQuery`).
+      linesMode: "shown",
       accepted: ({ transactionId }, showUndo) => {
         if (transactionId !== "") showUndo("Marked reviewed");
       },
@@ -5203,6 +5259,8 @@ export const batchSetMarks = async (
     expectedHead?: string;
     /** The whitespace setting the lines are of; the one on screen, unless named. */
     mode?: WhitespaceMode;
+    /** The setting they were read with, where that is not the reader's. */
+    linesMode?: WhitespaceMode;
     names?: { path: string }[];
     /** Files to check whole in the same write. None of them may be in `changes` too. */
     files?: { path: string; reviewed: boolean }[];
@@ -5281,6 +5339,7 @@ export const batchSetMarks = async (
           expectedHead,
           changes,
           mode,
+          ...(options?.linesMode ? { linesMode: options.linesMode } : {}),
           ...(options?.names ? { names } : {}),
           ...(files.length > 0 ? { files } : {}),
         },
@@ -5603,36 +5662,27 @@ export const goToSameEdit = async (
 };
 
 /**
- * Marks changed-since-review snippet hunks reviewed (spec §5.8), in one write: the hunk
- * toggle of the since view, written from wherever the panel is. `since` is the
- * group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
+ * Marks the changed lines of a changed-since-review snippet reviewed (spec §5.8), in one write
+ * from wherever the panel is: `lines` are those it shows, drawn from the diff at `revs`. `since` is
+ * the group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
  */
 export const markChangedSinceReviewed = async (
   since: string,
   path: string,
-  hunks: DiffHunk | readonly DiffHunk[],
-  diff?: Pick<DiffResponse, "revs"> | null,
+  lines: readonly DiffLine[],
+  revs: DiffResponse["revs"],
 ): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
-  const parsed = parseScope(since);
-  if (parsed?.kind !== "since") return;
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
-  if (!session) return;
-  const changes = [hunks]
-    .flat()
-    .flatMap(({ lines }) => reviewWrite(path, lines, { intent: true }).changes);
+  const { changes } = reviewWrite(path, lines, { intent: true });
   if (changes.length === 0) return;
-  const snapshotId = session.snapshotId ?? "unbound";
-  const diffData =
-    diff ?? queryClient.getQueryData(diffSnippetQuery(pr, snapshotId, since, path).queryKey);
-  const expectedBase = diffData ? diffData.revs.left : parsed.oid;
-  const expectedHead = diffData ? diffData.revs.right : session.head;
   try {
     const res = await batchSetMarks(changes, {
       scope: since,
-      expectedBase,
-      expectedHead,
+      expectedBase: revs.left,
+      expectedHead: revs.right,
+      // The snippet has them whole, whatever the setting is (`diffSnippetQuery`).
+      linesMode: "shown",
     });
     if (res?.transactionId) offerUndo(pr, "Marked reviewed", res.transactionId);
   } catch (error) {
@@ -5662,8 +5712,14 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, focusLine, lineSelection } = useUi.getState();
+  const ui = useUi.getState();
+  const { pr, path, focusLine, lineSelection } = ui;
   if (!pr || !path) return;
+  // The command palette opens over anything, so it can ask for this while the lines are covered.
+  if (isPageCovered(ui)) {
+    sayNotOnPage();
+    return;
+  }
 
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head, false);
@@ -7193,7 +7249,7 @@ export const refreshPr = async (
   let refreshed: SessionPayload | undefined;
   try {
     refreshed = await runSessionRefresh(client, pr, () =>
-      post<SessionPayload>(prUrl(pr, "/refresh")),
+      apiContent<SessionPayload>(prUrl(pr, "/refresh"), { method: "POST" }),
     );
   } catch (error) {
     // `clone_busy` is neither offline nor a failure: nothing was attempted,

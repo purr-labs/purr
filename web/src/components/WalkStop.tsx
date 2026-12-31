@@ -18,12 +18,16 @@ import { Button } from "../ui/index.ts";
 import { foldAt, foldsKey, isOfRevs, partIn, stopFile, type StopView } from "../lib/walkPart.ts";
 import { lightOf } from "../lib/walkState.ts";
 import { modeOf } from "../lib/whitespaceMode.ts";
+import type { DiffSettings } from "../queries/keys.ts";
 import type { DocumentStop } from "../shownStop.ts";
 import { isYetToBePlaced, stopById, stopNumber } from "../lib/walkPath.ts";
 import { effectiveContext, openFold, useUi } from "../store.ts";
 
 /** The stop the rows or the document around are of; null where files are shown whole. */
 export const WalkStopContext = createContext<DocumentStop | null>(null);
+
+/** What the rows of the file around were asked with, while they are those from before; else null. */
+export const AskedWithContext = createContext<DiffSettings | null>(null);
 
 /** The lines of a file to look at first, or that the reader asked to see; null for none. */
 export const WalkLookContext = createContext<WalkPlace | null>(null);
@@ -65,15 +69,12 @@ export const useStopPart = <F extends Partial<Pick<DiffFile, "hunks">>>(
     path,
     revs,
     symbols,
-    isPlaceholder,
     isOtherScope,
     panelId,
   }: {
     path: string;
     revs: { left: string; right: string } | null;
     symbols: readonly OutlineSymbol[] | undefined;
-    /** The rows are those before a change of the context or the whitespace setting. */
-    isPlaceholder: boolean;
     /** The rows are of another view than the document's, quoted in it. */
     isOtherScope: boolean;
     panelId: string | undefined;
@@ -86,9 +87,9 @@ export const useStopPart = <F extends Partial<Pick<DiffFile, "hunks">>>(
   );
   const wantedContext = useUi(effectiveContext);
   const wantedWs = useUi(modeOf);
-  const rowsFor = useRef({ context: wantedContext, ws: wantedWs });
-  if (!isPlaceholder) rowsFor.current = { context: wantedContext, ws: wantedWs };
-  const { context, ws } = rowsFor.current;
+  const askedWith = useContext(AskedWithContext);
+  const context = askedWith?.context ?? wantedContext;
+  const ws = askedWith === null ? wantedWs : modeOf(askedWith);
   const isOfRows = at === null || (revs !== null && isOfRevs(at, revs));
   const isKnown = isOfRows && (at === null || at.ws === ws);
   const part = useMemo(() => {
@@ -162,7 +163,7 @@ const StopLink = ({
       title={stopById(walk, id)?.title}
       onClick={(event) => {
         event.stopPropagation();
-        openStop(id, { path, at: { side, line } }, panelId);
+        openStop({ walk: walk.id, id }, { path, at: { side, line } }, panelId);
       }}
     >
       stop {number}

@@ -181,7 +181,7 @@ describe("the list of questions", () => {
     act(() => explain({ places: [RETRY] }));
     await screen.findByText("Claude Code is answering…");
     fireEvent.click(button("Back to questions"));
-    await act(async () => list.resolve(Response.json({ conversations: [] })));
+    await act(async () => list.resolve(Response.json({ conversations: [], unread: [] })));
     expect((await rows()).map((one) => one.textContent)).toEqual([
       "Explainansweringsrc/retry.ts:40",
     ]);
@@ -339,7 +339,7 @@ describe("a new answer", () => {
     // Not known yet, nothing is taken away.
     expect(tab()?.getAttribute("aria-selected")).toBe("true");
     having({ question: "one" });
-    await act(async () => list.resolve(Response.json({ conversations: [] })));
+    await act(async () => list.resolve(Response.json({ conversations: [], unread: [] })));
     await waitFor(() => expect(tab()).toBeNull());
     const conversation = screen.getByRole("tab", { name: /^Conversation/ });
     expect(conversation.getAttribute("aria-selected")).toBe("true");

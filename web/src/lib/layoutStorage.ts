@@ -11,7 +11,7 @@
 
 import type { SerializedDockview } from "dockview";
 
-import { claimPanelId, type PanelLayout, type PanelState } from "./panels.ts";
+import { claimPanelId, parseShown, type PanelLayout, type PanelState } from "./panels.ts";
 
 export interface SavedLayout {
   version?: 2;
@@ -46,8 +46,7 @@ const isSavedPanel = (value: unknown): value is SavedPanel =>
 const toPanelState = (value: SavedPanel): PanelState => ({
   id: value.id,
   path: value.path,
-  dir: typeof value.dir === "string" ? value.dir : null,
-  ...(typeof value.stop === "string" ? { stop: value.stop } : {}),
+  ...parseShown(typeof value.dir === "string" ? value.dir : null, value.stop),
   ...(value.kind === "blob" ? { kind: "blob" as const } : {}),
   ...(typeof value.rev === "string" ? { rev: value.rev } : {}),
   ...(typeof value.line === "number" ? { line: value.line } : {}),

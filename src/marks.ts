@@ -295,36 +295,55 @@ export const mapLine = (hunks: readonly LineMapHunk[], line: number): number | n
   return line + delta;
 };
 
+/** `mapLine` for lines that only increase, which walks the hunks once for all of them. */
+const lineCursor = (hunks: readonly LineMapHunk[]) => {
+  let [delta, i] = [0, 0];
+  return {
+    /** Where `line` is; null for one that is gone. */
+    at: (line: number): number | null => {
+      let hunk = hunks[i];
+      while (hunk) {
+        const isPassed =
+          hunk.fromCount === 0 ? line > hunk.fromStart : line >= hunk.fromStart + hunk.fromCount;
+        if (!isPassed) break;
+        delta += hunk.toCount - hunk.fromCount;
+        hunk = hunks[(i += 1)];
+      }
+      return hunk && hunk.fromCount > 0 && line >= hunk.fromStart ? null : line + delta;
+    },
+    /** The first line after those that are gone, of which the last one asked for is one. */
+    afterGone: (): number => hunks[i]!.fromStart + hunks[i]!.fromCount,
+  };
+};
+
+/** `mapLine` of each of `lines`, which only increase. */
+export const mapLines = (
+  hunks: readonly LineMapHunk[],
+  lines: readonly number[],
+): Map<number, number | null> => {
+  const cursor = lineCursor(hunks);
+  return new Map(lines.map((line) => [line, cursor.at(line)]));
+};
+
 /**
  * Visits every line of an inclusive `range` that survives into the other
- * blob, with the line it maps to — `mapLine` for each line, but walking the
- * hunks once: lines only increase, so each hunk is passed at most once and a
- * removed region is skipped whole.
+ * blob, with the line it maps to; a removed region is skipped whole.
  */
 export const walkRange = (
   hunks: readonly LineMapHunk[],
   range: readonly [number, number],
   visit: (line: number, mapped: number) => void,
 ): void => {
-  let delta = 0;
-  let i = 0;
+  const cursor = lineCursor(hunks);
   let line = range[0];
   while (line <= range[1]) {
-    while (i < hunks.length) {
-      const hunk = hunks[i]!;
-      const passed =
-        hunk.fromCount === 0 ? line > hunk.fromStart : line >= hunk.fromStart + hunk.fromCount;
-      if (!passed) break;
-      delta += hunk.toCount - hunk.fromCount;
-      i++;
+    const mapped = cursor.at(line);
+    if (mapped === null) {
+      line = cursor.afterGone();
+    } else {
+      visit(line, mapped);
+      line++;
     }
-    const hunk = hunks[i];
-    if (hunk && hunk.fromCount > 0 && line >= hunk.fromStart) {
-      line = hunk.fromStart + hunk.fromCount;
-      continue;
-    }
-    visit(line, line + delta);
-    line++;
   }
 };
 
@@ -360,13 +379,19 @@ export const unmappedIntervals = (
 
 /** Line maps git is still computing, per key: concurrent readers share one call. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: line map in-flight map
-const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload>>>();
+const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload | null>>>();
 /** `check-attr` lookups git is still answering, per path. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: check-attr in-flight map
-const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean>>>();
+const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean | null>>>();
 
-/** Whether a `diff` attribute forces `path` to be diffed as text; cached per session, shared in flight. */
-export const checkAttrForcesText = async (session: Session, path: string): Promise<boolean> => {
+/**
+ * Whether a `diff` attribute forces `path` to be diffed as text; cached per session, shared in
+ * flight. Null when git failed, which is not kept.
+ */
+export const checkAttrForcesText = async (
+  session: Session,
+  path: string,
+): Promise<boolean | null> => {
   if (!session.dir) return false;
   const scope = sessionScopeOf(session);
   const cache = marksCachesOf(scope).diffAttrForcesTextCache;
@@ -374,14 +399,14 @@ export const checkAttrForcesText = async (session: Session, path: string): Promi
   if (forced !== undefined) return forced;
   let inFlight = inFlightAttrs.get(session);
   if (!inFlight) {
-    inFlight = new Map<string, Promise<boolean>>();
+    inFlight = new Map<string, Promise<boolean | null>>();
     inFlightAttrs.set(session, inFlight);
   }
   const pending = inFlight.get(path);
   if (pending) return pending;
   const promise = (async () => {
-    const value = await git.diffAttrForcesText(path, session.dir);
-    cache.put(session, path, { kind: "ok", value });
+    const value = await git.diffAttrForcesTextChecked(path, session.dir);
+    if (value !== null) cache.put(session, path, { kind: "ok", value });
     return value;
   })().finally(() => {
     inFlight.delete(path);
@@ -416,18 +441,28 @@ export const peekBlobLineMap = (
     : undefined;
 };
 
-/**
- * The line map between two blobs, cached per session and shared in flight. An
- * `absent` answer is kept only for the history generation it was read at.
- */
+/** `getBlobLineMapChecked`, with no line of either blob known in the other when git failed. */
 export const getBlobLineMap = async (
   session: Session,
   fromBlob: string,
   toBlob: string,
   path?: string,
   customLineMap?: (from: string, to: string) => LineMapPayload,
-): Promise<LineMapPayload> => {
-  if (customLineMap) return customLineMap(fromBlob, toBlob);
+): Promise<LineMapPayload> =>
+  customLineMap?.(fromBlob, toBlob) ??
+  (await getBlobLineMapChecked(session, fromBlob, toBlob, path)) ?? { status: "absent", hunks: [] };
+
+/**
+ * The line map between two blobs, cached per session and shared in flight. An
+ * `absent` answer is kept only for the history generation it was read at. Null
+ * when git failed, which is not kept: the next reader asks again.
+ */
+export const getBlobLineMapChecked = async (
+  session: Session,
+  fromBlob: string,
+  toBlob: string,
+  path?: string,
+): Promise<LineMapPayload | null> => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
 
@@ -448,17 +483,24 @@ export const getBlobLineMap = async (
 
   let inFlight = inFlightLineMaps.get(session);
   if (!inFlight) {
-    inFlight = new Map<string, Promise<LineMapPayload>>();
+    inFlight = new Map<string, Promise<LineMapPayload | null>>();
     inFlightLineMaps.set(session, inFlight);
   }
   const inFlightKey = `${gen}\x1f${fromBlob}\x1f${toBlob}\x1f${p}`;
   const pending = inFlight.get(inFlightKey);
   if (pending) return pending;
 
-  let promise: Promise<LineMapPayload>;
+  let promise: Promise<LineMapPayload | null>;
   promise = (async () => {
     const forcedText = path ? await checkAttrForcesText(session, path) : false;
-    const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
+    const result = await git.lineMapBlobsChecked(
+      fromBlob,
+      toBlob,
+      session.dir,
+      forcedText ?? false,
+    );
+    // Without the attribute, a blob that git takes for a binary one can still be text.
+    if (result === null || (forcedText === null && result.status === "absent")) return null;
     const currentGen = historyGeneration(session);
     if (currentGen === gen || result.status !== "absent") {
       cache.put(session, key, {
@@ -1335,12 +1377,19 @@ export const projectMarks = async (
   commitOrRange: ScopeArg,
   mode: WhitespaceMode,
   options?: ProjectMarksOptions,
-): Promise<Map<string, ProjectedFile>> => {
+): Promise<Map<string, ProjectedFile>> =>
+  (await projectMarksLoad(session, commitOrRange, mode, options)).files;
+
+/** `projectMarks`; `isWhole` is false when git failed, so that marks can be missing from it. */
+export const projectMarksLoad = async (
+  session: Session,
+  commitOrRange: ScopeArg,
+  mode: WhitespaceMode,
+  options?: ProjectMarksOptions,
+): Promise<{ files: Map<string, ProjectedFile>; isWhole: boolean }> => {
   const marksRef = session.state.marks;
   const marks = marksRef ?? [];
-  if (marks.length === 0) {
-    return new Map();
-  }
+  if (marks.length === 0) return { files: new Map(), isWhole: true };
 
   const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
   const revs = await scopeRevs(session, commitOrRange);
@@ -1357,7 +1406,7 @@ export const projectMarks = async (
       cached.marksRef === session.state.marks &&
       (cached.historyGeneration ?? cached.generation) === gen
     ) {
-      return cached.result;
+      return { files: cached.result, isWhole: true };
     }
   }
 
@@ -1369,6 +1418,7 @@ export const projectMarks = async (
   const inc = options?.incarnations ?? (await sessionIncarnations(session));
 
   const result = new Map<string, ProjectedFile>();
+  let isWhole = load.cached;
 
   /**
    * The line map from a record's blob to the target's: none needed for the
@@ -1379,14 +1429,16 @@ export const projectMarks = async (
     markBlob: string,
     targetBlob: string,
     path: string,
-  ): LineMapPayload | Promise<LineMapPayload> | null => {
+  ): LineMapPayload | Promise<LineMapPayload | null> | null => {
     if (markBlob === targetBlob) return SAME_LINE_MAP;
     if (markBlob === ABSENT_BLOB || targetBlob === ABSENT_BLOB) return null;
     if (options?.lineMapFn) return options.lineMapFn(markBlob, targetBlob);
-    return (
-      peekBlobLineMap(session, markBlob, targetBlob, path) ??
-      getBlobLineMap(session, markBlob, targetBlob, path)
-    );
+    const asked = async (): Promise<LineMapPayload | null> => {
+      const map = await getBlobLineMapChecked(session, markBlob, targetBlob, path);
+      if (map === null) isWhole = false;
+      return map;
+    };
+    return peekBlobLineMap(session, markBlob, targetBlob, path) ?? asked();
   };
 
   /** Adds `range`'s lines that land on `changed` in the target blob, owned by `owner`. */
@@ -1441,18 +1493,17 @@ export const projectMarks = async (
     }
   }
 
-  // A projection over a load that was not cached (a failed lookup) is not
-  // cached either, so the next read retries instead of keeping its gaps. It
+  // A projection that a failed lookup left gaps in is not cached, so the next read retries instead of keeping its gaps. It
   // is keyed by the marks it read: a write that landed while it ran makes
   // the entry miss rather than serve a stale projection as current.
-  if (cacheable && load.cached && cache && historyGeneration(session) === gen) {
+  if (cacheable && isWhole && cache && historyGeneration(session) === gen) {
     cache.put(session, scopeKey, {
       kind: "ok",
       value: { marksRef, historyGeneration: gen, generation: gen, result },
     });
   }
 
-  return result;
+  return { files: result, isWhole };
 };
 
 /** One side of a projection as sorted lines and each line's sorted owners, in parallel. */

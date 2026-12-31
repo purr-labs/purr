@@ -248,6 +248,12 @@ export const useSnapshotId = (
   options?: { enabled?: boolean },
 ): string | undefined => useSessionSelect(pr, selectSnapshotId, options?.enabled ?? true);
 
+const selectCommitsLoading = ({ commitsLoading }: SessionPayload): boolean => commitsLoading;
+
+/** Whether commits of `pr` are still being read. Observes the session without fetching it. */
+export const useCommitsLoading = (pr: PrLocated | null): boolean =>
+  useSessionSelect(pr, selectCommitsLoading, false) ?? false;
+
 /**
  * The repository `pr`'s session opened at, the only one its scoped repository routes answer for.
  * After a rename or transfer that is not `pr.repoPath`, which keeps the name in the locator. Until

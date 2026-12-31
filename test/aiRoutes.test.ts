@@ -120,6 +120,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       scope: null,
       revs: { left: page.session.base, right: page.session.head },
       over: null,
+      turn: reply.turn,
       running: reply.turn,
     },
   ]);
@@ -472,7 +473,7 @@ void test("a start with lines from before a push is refused when that code chang
   const page = await show();
   await refusedAs(await page.askAbout(onRight(2, s.base.oid, s.head.oid)), 409, "ai-lines-moved");
   assert.equal(ai.opened.length, 0);
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [], unread: [] });
 });
 
 void test("a follow-up's lines are found in the version its conversation is about", async (t) => {
@@ -585,7 +586,7 @@ void test("lines are looked for in the view shown, and only for a page of purr's
 void test("a server with no provider set up says so, and has no conversations", async (t) => {
   const s = await startWith(t, "purr-ai-none-", {});
   const page = await pageOf(s.pr, s.server);
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [], unread: [] });
   await refusedAs(await page.send("POST", page.at, page.asking()), 404, "ai-unknown-feature");
 });
 
@@ -617,7 +618,7 @@ void test("a PR moved to another identity shows it none of the first one's, whic
   await eventually(() => ai.closed === 1, "the model let go");
   answerBuildAs(s.gh, s.ref.number, s.head.oid, hubot.login);
   const other = await pageOf(s.pr, s.server);
-  assert.deepEqual(await ok(await other.send("GET", "")), { conversations: [] });
+  assert.deepEqual(await ok(await other.send("GET", "")), { conversations: [], unread: [] });
   const { conversation, turn } = started;
   const gone = async (response: Promise<Response>) =>
     await refusedAs(await response, 404, "ai-conversation-gone");
@@ -771,7 +772,7 @@ void test("a local change's conversation needs no account, and goes with its own
   const before = await fetch(`${path}/ai/conversations`, {
     headers: { [PAGE_SECRET_HEADER]: pageSecretOf(server) },
   });
-  assert.deepEqual(await ok(before), { conversations: [] });
+  assert.deepEqual(await ok(before), { conversations: [], unread: [] });
 
   const page = await pageOf(path, server);
   assert.equal(page.headers["X-Purr-Account"], undefined);
@@ -823,7 +824,11 @@ void test("a local change's conversation needs no account, and goes with its own
   await reading.promise;
   await owners.release(localKey(LOCATOR));
   // By then, when another purr may have it, all is saved.
-  const files = createSavedConversations({ exclusively: async () => false, setDown: () => true });
+  const files = createSavedConversations({
+    features: [],
+    exclusively: async () => false,
+    setDown: () => true,
+  });
   const [kept] = files.list({ change: LOCATOR, account: null });
   assert.deepEqual(kept?.last, { turn: reply.turn, outcome: "stopped" });
   await eventually(() => ai.closed === 1, "the model let go");

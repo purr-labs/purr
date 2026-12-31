@@ -1,4 +1,5 @@
 // Walkthroughs for tests: parts of stops of files, each named by its lines.
+import type { StopRef } from "../lib/panels.ts";
 import type {
   WalkFile,
   WalkPart,
@@ -43,6 +44,7 @@ export const makeWalkthrough = (
   over: Partial<Walkthrough> = {},
 ): Walkthrough => ({
   conversation: "c1",
+  id: "c1",
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
   parts,
   last: [],
@@ -50,6 +52,9 @@ export const makeWalkthrough = (
   push: null,
   ...over,
 });
+
+/** The stop `id` as a panel or a place names it, in the walkthrough `makeWalkthrough` makes. */
+export const atStop = (id: string, walk = "c1"): StopRef => ({ walk, id });
 
 export const walkPayload = (walkthrough: Walkthrough): WalkthroughPayload => ({
   revs: walkthrough.revs,

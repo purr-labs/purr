@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Mark, MovedSinceReview, MovedSinceReviewPayload } from "@purr/api-types";
+import type {
+  Mark,
+  MovedSinceReview,
+  MovedSinceReviewPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
 import { fileIncarnation, recordIdentity, sessionIncarnations } from "./incarnations.ts";
@@ -28,7 +33,8 @@ export interface MovedSinceReviewPayloadEntry {
   head: string;
   generation: number;
   anchorIdentities: readonly unknown[];
-  payload: MovedSinceReviewPayload;
+  /** By the setting All changes was read in, for the lines it shows as changed. */
+  payloads: Partial<Record<WhitespaceMode, MovedSinceReviewPayload>>;
 }
 
 interface MovedSinceReviewCaches {
@@ -99,10 +105,14 @@ const blobsFor = async (
  * - Filters for exact, ungrouped, whole-line moves intersecting reviewed lines.
  * - Deduplicates by target occurrence: newest R wins, then larger reviewed mask.
  * - Memoizes derived payload per session by marks, head, generation, and anchor identities.
+ *
+ * `mode` is the reader's whitespace setting: a target's changed lines are those All changes shows
+ * them, which are what they can mark there.
  */
 export const movedSinceReview = async (
   session: Session,
   moveService: MoveService,
+  mode: WhitespaceMode = "shown",
 ): Promise<MovedSinceReviewPayload> => {
   const marks = session.state?.marks ?? [];
   if (marks.length === 0 || !session.dir) {
@@ -226,17 +236,19 @@ export const movedSinceReview = async (
 
   const scope = review.sessionScopeOf(session);
   const caches = movedSinceReviewCachesOf(scope);
-  const hit = caches.payloadCache.peek(session)?.value;
-  if (
-    hit &&
-    hit.marks === marks &&
-    hit.head === session.head &&
-    hit.generation === gen &&
-    hit.anchorIdentities.length === currentAnchorIdentities.length &&
-    hit.anchorIdentities.every((id, idx) => id === currentAnchorIdentities[idx])
-  ) {
-    return hit.payload;
-  }
+  const currentPayloads = (): MovedSinceReviewPayloadEntry["payloads"] => {
+    const hit = caches.payloadCache.peek(session)?.value;
+    return hit &&
+      hit.marks === marks &&
+      hit.head === session.head &&
+      hit.generation === gen &&
+      hit.anchorIdentities.length === currentAnchorIdentities.length &&
+      hit.anchorIdentities.every((id, idx) => id === currentAnchorIdentities[idx])
+      ? hit.payloads
+      : {};
+  };
+  const known = currentPayloads()[mode];
+  if (known) return known;
 
   let pending = false;
   const witnesses: MovedSinceReview[] = [];
@@ -246,7 +258,7 @@ export const movedSinceReview = async (
   const { files: headDiffFiles, cached: headDiffRead } = await scopeDiffLoad(
     session,
     headRevs,
-    "shown",
+    mode,
   );
   if (!headDiffRead) incomplete = true;
 
@@ -405,7 +417,7 @@ export const movedSinceReview = async (
       head: session.head,
       generation: gen,
       anchorIdentities: currentAnchorIdentities,
-      payload,
+      payloads: { ...currentPayloads(), [mode]: payload },
     },
   });
 

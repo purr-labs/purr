@@ -7,15 +7,16 @@ import { test, type TestContext } from "node:test";
 
 import type { AiTurn, AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
 
-import { resultsIn } from "../src/ai/conversations.ts";
+import { resultsIn } from "../src/ai/tools/tool.ts";
 import { walkthrough } from "../src/ai/features/walkthrough.ts";
 import type { RepoSides } from "../src/ai/tools/repo.ts";
 import type { ToolAnswer } from "../src/ai/tools/tool.ts";
 import { rawDiffOrNull } from "../src/git.ts";
 import { changedLinesOf } from "../src/marks.ts";
 import { shownDiffFiles } from "../src/shownDiff.ts";
+import { takenIn } from "../src/walkthrough/claims.ts";
 import { layOut } from "../src/walkthrough/layout.ts";
-import { piecesOf, takenBy, wholeChange } from "../src/walkthrough/pieces.ts";
+import { piecesOf, wholeChange } from "../src/walkthrough/pieces.ts";
 import { restOf } from "../src/walkthrough/rest.ts";
 import { claimed, wantedIn } from "../src/walkthrough/results.ts";
 import { savedIn } from "../src/walkthrough/saved.ts";
@@ -65,7 +66,14 @@ const laidOut = async (
   );
   const rest = await restOf({ base: repo.before, dir: repo.dir }, files);
   const { claims, parts: said } = savedIn(resultsIn(turns));
-  const { parts, last } = layOut({ files, claims, parts: said, rest, outstanding: [] });
+  const { parts, last } = layOut({
+    files,
+    claims,
+    parts: said,
+    rest,
+    outstanding: [],
+    conversation: "c1",
+  });
   return { parts, stops: [...parts.flatMap(({ stops }) => stops), ...last] };
 };
 
@@ -851,7 +859,7 @@ void test("a piece that is named a thousand times is gone through as if it was n
     wanted?.pieces.map(({ lines }) => lines),
     [{ before: [], after: [{ start: 1, end: size - 1 }] }],
   );
-  const lines = takenBy(change, []);
+  const lines = takenIn(change.files);
   const owners = lines.get("big.ts")!.after;
   let looks = 0;
   const get = owners.get.bind(owners);

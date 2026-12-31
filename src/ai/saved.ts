@@ -26,12 +26,20 @@ import {
 import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-import type { AiAnsweredBy, AiOutcome, AiTurnRecord, AiView } from "@purr/api-types";
+import type {
+  AiAnsweredBy,
+  AiOutcome,
+  AiTurnRecord,
+  AiUnreadConversation,
+  AiView,
+} from "@purr/api-types";
 import { z } from "zod";
 
 import { defaultDiskCacheDeps, writeFileAtomic, type DiskCacheDeps } from "../diskCache.ts";
 import { stateDir } from "../hostStorage.ts";
 import { tryLock } from "../prLock.ts";
+import type { Feature, FeatureContent } from "./features/feature.ts";
+import { resultsIn } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** Whose a conversation is. */
@@ -80,8 +88,25 @@ export interface SavedHead extends Omit<SavedConversation, "turns" | "instructio
   answeredBy: AiAnsweredBy;
   last: { turn: string; outcome: AiOutcome | null };
   starts: string[];
+  /**
+   * Whether there is something in it to go to, as its feature read it then (`FeatureContent.by`).
+   * Missing for a feature that does not tell.
+   */
+  content?: { by: string; isThere: boolean } | undefined;
   /** The state of the conversation's file that this was made from. */
   of: string;
+}
+
+export interface SavedList {
+  /** The least recently used first. */
+  heads: SavedHead[];
+  /**
+   * Those whose file does not open now, and whose head is not of that file as it is. That is no
+   * head, so nothing is decided by when one was used or how it ended.
+   */
+  unread: AiUnreadConversation[];
+  /** The ids of those that do not open now and have no head either: of any feature and scope. */
+  unknown: string[];
 }
 
 /** What a start id began. */
@@ -103,7 +128,9 @@ export interface SavedLeft {
 export interface SavedConversations {
   /** Whether there is any, whoever's and of whichever change. */
   hasAny: () => boolean;
-  /** The least recently used first, without those that do not open or are damaged. */
+  /** All of an owner, without those that are damaged. */
+  listAll: (owner: SavedOwner) => SavedList;
+  /** Its `heads`. */
   list: (owner: SavedOwner) => SavedHead[];
   /** Null when there is none, or none that can be read; throws when its file does not open. */
   read: (owner: SavedOwner, id: string) => SavedConversation | null;
@@ -260,6 +287,7 @@ const headFile: z.ZodType<SavedHead> = z.object({
   answeredBy,
   last: z.object({ turn: text, outcome: outcome.nullable() }),
   starts: z.array(text),
+  content: z.object({ by: text, isThere: z.boolean() }).optional(),
   of: text,
 });
 
@@ -350,12 +378,17 @@ const settled = (turn: SavedTurn): SavedTurn => {
   return { ...turn, outcome: how, records: [...turn.records, end] };
 };
 
-const headOf = (conversation: SavedConversation, of: string): SavedHead | null => {
+const headOf = (
+  conversation: SavedConversation,
+  of: string,
+  content: FeatureContent | undefined,
+): SavedHead | null => {
   const { version, id, feature, subject, view, sides, answerer, over, seen, usedAt, turns } =
     conversation;
   const [first] = turns;
   const last = turns.at(-1);
   if (first === undefined || last === undefined) return null;
+  const how = settled(last).outcome ?? "cut";
   return {
     version,
     id,
@@ -369,8 +402,9 @@ const headOf = (conversation: SavedConversation, of: string): SavedHead | null =
     usedAt,
     question: first.question,
     answeredBy: last.answeredBy,
-    last: { turn: last.id, outcome: settled(last).outcome },
+    last: { turn: last.id, outcome: how },
     starts: turns.flatMap(({ starts }) => starts),
+    ...(content && { content: { by: content.by, isThere: content.isIn(resultsIn(turns), how) } }),
     of,
   };
 };
@@ -382,14 +416,19 @@ const stateOf = (path: string): string | null => {
 };
 
 /** Not a refusal: the page may ask the same again, and must with the same start id. */
-const unreadable = (): Error =>
+export const unreadable = (): Error =>
   new Error("purr could not read a saved AI conversation, so nothing was asked. Try again.");
 
 const removeFile = (path: string): void => rmSync(path, { force: true });
 
+const byUse = (one: { usedAt: number }, other: { usedAt: number }): number =>
+  one.usedAt - other.usedAt;
+
 export const createSavedConversations = (options: {
   dir?: string;
   now?: () => number;
+  /** Those whose conversations these are: some tell whether there is something in one. */
+  features: readonly Pick<Feature, "id" | "content">[];
   /** Runs `use` while no other purr has `change`; false, without running it, when one has. */
   exclusively: (change: string, use: () => Promise<void>) => Promise<boolean>;
   /**
@@ -399,7 +438,7 @@ export const createSavedConversations = (options: {
   setDown: (change: string) => boolean;
   limits?: SavedLimits;
 }): SavedConversations => {
-  const { now = Date.now, exclusively, setDown, limits = LIMITS } = options;
+  const { now = Date.now, features, exclusively, setDown, limits = LIMITS } = options;
   const dir = options.dir ?? join(stateDir(), "ai", "conversations");
 
   const folderOf = (change: string): string => join(dir, digest(change));
@@ -418,9 +457,17 @@ export const createSavedConversations = (options: {
       return name === `${id}${FULL}` && ID.test(id) ? [id] : [];
     });
 
-  /** The heads in one account's folder. One that is not its conversation's is made again. */
-  const headsIn = (folder: string): SavedHead[] => {
+  const contentOf = (feature: string): FeatureContent | undefined =>
+    features.find(({ id }) => id === feature)?.content;
+
+  /**
+   * What is in one account's folder. A head that is not of its conversation's file as it is, or does
+   * not say what its feature would, is made again; what it says is not known when it cannot be.
+   */
+  const headsIn = (folder: string): SavedList => {
     const heads: SavedHead[] = [];
+    const unread: AiUnreadConversation[] = [];
+    const unknown: string[] = [];
     const names = entriesOf(folder).map(({ name }) => name);
     const has = new Set(names);
     for (const name of names) {
@@ -438,19 +485,27 @@ export const createSavedConversations = (options: {
       if (name !== `${id}${FULL}` || !ID.test(id)) continue;
       const of = stateOf(path);
       if (of === null) continue;
-      const head = readJson(join(folder, `${id}${HEAD}`), headFile);
-      if (head !== null && head !== "later" && head.id === id && head.of === of) {
+      const read = readJson(join(folder, `${id}${HEAD}`), headFile);
+      const head = read === "later" || read?.id !== id ? null : read;
+      if (head?.of === of && head.content?.by === contentOf(head.feature)?.by) {
         heads.push(head);
         continue;
       }
-      const conversation = tryReadIn(folder, id);
+      let conversation: SavedConversation | "later" | null;
+      try {
+        conversation = readIn(folder, id);
+      } catch {
+        if (head === null) unknown.push(id);
+        else unread.push({ id, feature: head.feature, scope: head.view.scope });
+        continue;
+      }
       if (conversation === null || conversation === "later") continue;
-      const made = headOf(conversation, of);
+      const made = headOf(conversation, of, contentOf(conversation.feature));
       if (made === null) continue;
       heads.push(made);
       writeHead(folder, id, () => made);
     }
-    return heads;
+    return { heads: heads.toSorted(byUse), unread, unknown };
   };
 
   const readIn = (folder: string, id: string): SavedConversation | "later" | null => {
@@ -523,9 +578,6 @@ export const createSavedConversations = (options: {
       .map(({ name }) => join(folder, name));
 
   const changeFolders = (): string[] => accountFoldersIn(dir);
-
-  const byUse = (one: { usedAt: number }, other: { usedAt: number }): number =>
-    one.usedAt - other.usedAt;
 
   /** Runs `use` with `marks.lock`; `use` waits for nothing. */
   const withMarks = async <T>(use: () => T): Promise<T> => {
@@ -673,7 +725,8 @@ export const createSavedConversations = (options: {
       changeFolders().some((folder) =>
         accountFoldersIn(folder).some((ofAccount) => idsIn(ofAccount).length > 0),
       ),
-    list: (owner) => headsIn(accountFolder(owner)).toSorted(byUse),
+    listAll: (owner) => headsIn(accountFolder(owner)),
+    list: (owner) => headsIn(accountFolder(owner)).heads,
     read: (owner, id) => {
       const conversation = ID.test(id) ? readIn(accountFolder(owner), id) : null;
       if (conversation === null || conversation === "later") return null;
@@ -697,11 +750,16 @@ export const createSavedConversations = (options: {
         writeJson(join(changeFolder, MARK), { change: owner.change, closedAt: null });
       }
       writeJson(path, conversation);
-      writeHead(folder, id, () => headOf(conversation, stateOf(path) ?? ""));
+      writeHead(folder, id, () =>
+        headOf(conversation, stateOf(path) ?? "", contentOf(conversation.feature)),
+      );
     },
     trim: (change, mayGo) => {
+      // One that could not be read counts for nothing here, and stays.
       const all = accountFoldersIn(folderOf(change))
-        .flatMap((folder) => headsIn(folder).map(({ id, usedAt }) => ({ folder, id, usedAt })))
+        .flatMap((folder) =>
+          headsIn(folder).heads.map(({ id, usedAt }) => ({ folder, id, usedAt })),
+        )
         .toSorted(byUse);
       let tooMany = all.length - limits.perChange;
       for (const { folder, id } of all) {

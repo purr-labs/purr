@@ -493,6 +493,20 @@ void test("asMarkBatchBody accepts well-formed batch request", () => {
   assert.equal(parsed.changes.length, 2);
 });
 
+void test("asMarkBatchBody takes the setting that lines were read with, for lines alone", () => {
+  const body = {
+    expectedBase: "b",
+    expectedHead: "h",
+    mode: "hidden",
+    linesMode: "shown",
+    changes: [{ path: "a.ts", side: "LEFT", start: 1, end: 1, on: true }],
+  };
+  assert.equal(asMarkBatchBody(body).linesMode, "shown");
+  assert.throws(() => asMarkBatchBody({ ...body, linesMode: "both" }), /mode must be/);
+  const files = [{ path: "a.ts", reviewed: true }];
+  assert.throws(() => asMarkBatchBody({ ...body, files }), /linesMode is for changes alone/);
+});
+
 void test("asMarkBatchBody allows overlapping same-value changes (idempotent)", () => {
   const parsed = asMarkBatchBody({
     expectedBase: SHA,

@@ -9,6 +9,18 @@ export const TOOL_SERVER_NAME = "purr";
 /** Data a conversation saved, under its id. */
 export type ResultRecord = Extract<AiTurnRecord, { kind: "result" }>;
 
+export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
+  turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
+
+/**
+ * The type of what a conversation begins with, of an earlier one: all it had saved, as that stands
+ * now. No model said it here, so it is no part of an answer.
+ */
+export const CARRIED = "carried";
+
+export const isCarried = (record: AiTurnRecord): boolean =>
+  record.kind === "result" && record.type === CARRIED;
+
 /** What a call answers the model. `refused`: it asked for something wrong, and `text` says what. */
 export interface ToolAnswer {
   text: string;

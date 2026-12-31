@@ -1,12 +1,15 @@
 import type {
+  BlobPayload,
   ChangedSinceReviewEntry,
   ChangedSymbol,
   CodeMove,
   DiffHunk,
+  DiffResponse,
   MarkChange,
   MarksPayload,
   MovedSinceReview,
   OutlineSymbol,
+  SessionPayload,
   WalkFile,
   Walkthrough,
   WalkthroughPayload,
@@ -42,10 +45,13 @@ import {
   marksKey,
   movedSinceReviewKey,
   notesKey,
+  prBlobQuery,
   reviewKey,
+  sessionKey,
   SNIPPET_CONTEXT,
 } from "../queries.ts";
 import {
+  aiProviderKey,
   aiWalkthroughKey,
   moveComparisonKey,
   movedSinceReviewComparisonKey,
@@ -66,7 +72,7 @@ import {
   toggleExpandedSymbol,
   useUi,
 } from "../store.ts";
-import { openedByPurr } from "../test/aiFixtures.ts";
+import { CLAUDE, openedByPurr } from "../test/aiFixtures.ts";
 import { diffOf, fileRows, hunksAt } from "../test/diffRows.ts";
 import {
   emptyMarks,
@@ -82,6 +88,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import {
+  atStop,
   makeWalkthrough,
   walkFile,
   walkPart,
@@ -89,6 +96,7 @@ import {
   walkStop,
 } from "../test/walkFixtures.ts";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
+import { WalkProvider } from "./walk/WalkProvider.tsx";
 import { itemsOf, openSteps, setItemsReviewed, walkSpotNow, walkViewNow } from "../walk.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { JumpBar } from "./JumpBar.tsx";
@@ -172,7 +180,7 @@ const session = makeSession({
 
 const stopPanel = (stop: string, path = SHARED): PanelLayout => ({
   active: "main",
-  panels: [{ id: "main", path, dir: "", stop }],
+  panels: [{ id: "main", path, dir: "", stop: atStop(stop) }],
 });
 
 /** Every write of marks, and what the server's marks are after them. */
@@ -252,7 +260,9 @@ const show = (stop: string, over: Parameters<typeof resetUi>[0] = {}): void => {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <DiffPane panelId="main" />
+      <WalkProvider>
+        <DiffPane panelId="main" />
+      </WalkProvider>
     </QueryClientProvider>,
   );
 };
@@ -403,7 +413,7 @@ describe("a stop in the real diff", () => {
     fireEvent.click(within(section()).getAllByRole("button", { name: "stop 2" })[0]!);
     await settled();
     const { panels, focusLine } = useUi.getState();
-    expect(panels.panels[0]).toMatchObject({ stop: "two", dir: "", path: SHARED });
+    expect(panels.panels[0]).toMatchObject({ stop: atStop("two"), dir: "", path: SHARED });
     expect(focusLine).toBe("LEFT:13");
     expect(rowsOf()).toContain("+22");
     expect(document.querySelector(`[data-section-path="${WHOLE}"]`)).toBeNull();
@@ -413,7 +423,7 @@ describe("a stop in the real diff", () => {
     show("one");
     act(() => goToFileLine(SHARED, 22));
     await settled();
-    expect(useUi.getState().panels.panels[0]).toMatchObject({ stop: "one", path: SHARED });
+    expect(useUi.getState().panels.panels[0]).toMatchObject({ stop: atStop("one"), path: SHARED });
     expect(useUi.getState().focusLine).toBe("RIGHT:22");
     expect(rowsOf()).toContain("~+22");
   });
@@ -629,7 +639,7 @@ describe("getting around in a stop", () => {
       // The stop has no more: on into the next one, at the first line it has left.
       [SHARED, "LEFT:13"],
     ]);
-    expect(useUi.getState().panels.panels[0]?.stop).toBe("two");
+    expect(useUi.getState().panels.panels[0]?.stop).toEqual(atStop("two"));
   });
 
   it("finds words in the rows it shows, not in those folded away", () => {
@@ -723,6 +733,57 @@ const holdNext = (part: string): ((answer?: Response) => void) => {
   return held.resolve;
 };
 
+const DOC = "src/widget.md";
+
+const blobKeyOf = (rev: string, snapshot = "snap-1") =>
+  prBlobQuery(fixtureRef, snapshot, DOC, rev).queryKey;
+
+const blobInfo = (rev: string, size: number) => ({
+  owner: "octo",
+  repo: "purr",
+  rev,
+  oid: `blob-${rev}`,
+  path: DOC,
+  size,
+});
+
+/** The text of `DOC` at `rev`, without the lines that are only on the other side. */
+const seedBlob = (rev: string, gone: "add" | "del", snapshot?: string): void => {
+  const lines = fileRows(RUNS, "shown").flatMap(({ type, text }) => (type === gone ? [] : [text]));
+  const content = lines.join("\n");
+  const blob: BlobPayload = {
+    ...blobInfo(rev, content.length),
+    content,
+    lines,
+    totalLines: lines.length,
+    binary: false,
+  };
+  queryClient.setQueryData(blobKeyOf(rev, snapshot), blob);
+};
+
+/** One more file, of the first stop alone and so shown rendered, with the lines of `RUNS`. */
+const seedDoc = (): void => {
+  const more = makeFile(DOC, { additions: 14, deletions: 4 });
+  seedSession(queryClient, fixtureRef, { ...session, headFiles: [...session.headFiles, more] });
+  for (const ws of ["shown", "hidden"] as const) {
+    const rows = fileRows(RUNS, ws);
+    const changed = (type: "add" | "del"): [number, number][] =>
+      rows.flatMap((row) => {
+        const line = type === "add" ? row.newNumber : row.oldNumber;
+        return row.type === type && line !== null ? [[line, line]] : [];
+      });
+    const doc = walkFile(DOC, changed("add"), changed("del"));
+    const walk = makeWalkthrough([walkPart("p", [walkStop("one", [doc])])], { revs: REVS });
+    queryClient.setQueryData(walkKey(ws), walkPayload(walk));
+    queryClient.setQueryData(
+      diffKeyFor(DOC, ws),
+      diffOf(DOC, hunksAt(rows, 3), ws === "hidden" ? { whitespace: "hidden" } : {}),
+    );
+  }
+  seedBlob(REVS.left, "add");
+  seedBlob(REVS.right, "del");
+};
+
 describe("nothing is marked but what is shown now", () => {
   const OLDER = { ...REVS, right: "older-sha" };
 
@@ -749,7 +810,12 @@ describe("nothing is marked but what is shown now", () => {
   });
 
   const byR = (): void => act(() => toggleReviewed());
-  const byTick = (): void => void fireEvent.click(sectionTick(SHARED));
+  const byTick = (): void => {
+    fireEvent.click(sectionTick(SHARED));
+  };
+  const byDocTick = (): void => {
+    fireEvent.click(sectionTick(DOC));
+  };
 
   it.each([
     ["the walkthrough", "r", walkKey("shown"), byR],
@@ -779,6 +845,169 @@ describe("nothing is marked but what is shown now", () => {
       await settled();
       expect(covered()).toEqual(linesOf("one", "shown"));
       expect(asked).toEqual([{ mode: "shown" }]);
+    },
+  );
+
+  /** Until what is being read for `queryKey` is there: also before anything is drawn by it. */
+  const arrivalOf = async (queryKey: readonly unknown[]): Promise<void> => {
+    await queryClient.getQueryCache().find({ queryKey, exact: true })!.promise;
+    expect(queryClient.getQueryData(queryKey)).toBeDefined();
+  };
+
+  it.each([
+    ["r", byR],
+    ["the tick", byTick],
+  ] as const)(
+    "marks nothing by %s while a diff that was refused is read again",
+    async (_, mark) => {
+      const key = diffKeyFor(SHARED, "shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", { hideWhitespace: true });
+      const refuse = holdNext("/diff?");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      const retry = await within(section()).findByRole("button", { name: "Retry" });
+      holdNext("/diff?");
+      fireEvent.click(retry);
+      await settled();
+      // The rows from before have no line 30 to tick, and 23 is still there in them.
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rowsOf()).toContain("+30"));
+      mark();
+      await settled();
+      expect(covered()).toEqual(linesOf("one", "shown"));
+    },
+  );
+
+  it.each([
+    ["r", byR],
+    ["the tick", byDocTick],
+  ] as const)(
+    "marks nothing by %s in a rendered file whose diff was refused and is read again",
+    async (_, mark) => {
+      seedDoc();
+      const key = diffKeyFor(DOC, "shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", {
+        hideWhitespace: true,
+        markdownDiffMode: "rendered",
+        path: DOC,
+        panels: stopPanel("one", DOC),
+      });
+      const rendered = (): Element | null => section(DOC).querySelector("[data-md-rendered]");
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      const refuse = holdNext("/diff?");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      const retry = await within(section(DOC)).findByRole("button", { name: "Retry" });
+      holdNext("/diff?");
+      fireEvent.click(retry);
+      await settled();
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      mark();
+      await waitFor(() => expect(asked).toHaveLength(1));
+      expect(asked[0]).toMatchObject({ mode: "shown" });
+    },
+  );
+
+  it("marks nothing by a diff that came just before the setting was changed back", async () => {
+    const keys = [diffKeyFor(SHARED, "shown"), diffKeyFor(SHARED, "hidden")] as const;
+    const [shown, hidden] = keys.map((key) => queryClient.getQueryData(key));
+    for (const queryKey of keys) queryClient.removeQueries({ queryKey, exact: true });
+    show("one");
+    await settled();
+    const answerHidden = holdNext("/diff?");
+    act(() => useUi.setState({ hideWhitespace: true }));
+    // Nothing is drawn between the two.
+    await act(async () => {
+      answerHidden(Response.json(hidden));
+      await arrivalOf(keys[1]);
+      useUi.setState({ hideWhitespace: false });
+    });
+    await settled();
+    byR();
+    await settled();
+    expect([writes, asked]).toEqual([[], []]);
+    act(() => void queryClient.setQueryData(keys[0], shown));
+    await waitFor(() => expect(rowsOf()).toContain("+30"));
+  });
+
+  it("draws no line by an answer that came just before the setting was changed back", async () => {
+    const [shown, hidden] = [walkKey("shown"), walkKey("hidden")].map((key) => {
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      return { key, answer };
+    });
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    show("one");
+    await settled();
+    const answerHidden = holdNext("/ai/walkthrough?ws=hide");
+    act(() => useUi.setState({ hideWhitespace: true }));
+    await settled();
+    // Nothing is drawn between the two.
+    await act(async () => {
+      answerHidden(Response.json(hidden!.answer));
+      await arrivalOf(hidden!.key);
+      useUi.setState({ hideWhitespace: false });
+    });
+    await settled();
+    expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
+    act(() => void queryClient.setQueryData(shown!.key, shown!.answer));
+    await waitFor(() => expect(rowsOf()).toContain("+30"));
+  });
+
+  /** Leaves the first stop, and comes back to it once white space counts and that is not read. */
+  const comesBack = {
+    "at once": async (): Promise<void> => {
+      act(() => useUi.setState({ hideWhitespace: false }));
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+    },
+    "by a second try": async (): Promise<void> => {
+      queryClient.setQueryData(aiProviderKey(), CLAUDE);
+      const refuse = holdNext("/ai/walkthrough");
+      act(() => useUi.setState({ hideWhitespace: false }));
+      refuse(Response.json({ error: "no" }, { status: 400 }));
+      await settled();
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    },
+    "from a commit": async (): Promise<void> => {
+      act(() => setActivePanelLocation(SHARED, "", atStop("one")));
+      act(() => switchScope("c1oid0000000000"));
+      act(() => useUi.setState({ hideWhitespace: false }));
+      await settled();
+      act(() => {
+        switchScope("head");
+        setActivePanelLocation(SHARED, "", atStop("one"));
+      });
+    },
+  };
+
+  it.each(Object.entries(comesBack))(
+    "draws no line of a stop come back to %s by a walkthrough of another setting",
+    async (_, comeBack) => {
+      const key = walkKey("shown");
+      const answer = queryClient.getQueryData(key);
+      queryClient.removeQueries({ queryKey: key, exact: true });
+      show("one", { hideWhitespace: true });
+      act(() => setActivePanelLocation(SHARED, ""));
+      await comeBack();
+      await settled();
+      // Line 30 is this stop's own once white space counts, and in none by the one from before.
+      expect(document.querySelectorAll("tr[data-elsewhere], [data-right-key]")).toHaveLength(0);
+      act(() => void queryClient.setQueryData(key, answer));
+      await waitFor(() => expect(rowsOf()).toContain("+30"));
     },
   );
 
@@ -859,6 +1088,75 @@ describe("nothing is marked but what is shown now", () => {
     );
     await waitFor(() => expect(rowsOf()).toContain("+11"));
     expect(sectionTick(SHARED).disabled).toBe(false);
+  });
+
+  it.each([
+    ["r", "is read", byR],
+    ["the tick", "is read", byDocTick],
+    ["r", "could not be read", byR],
+    ["the tick", "could not be read", byDocTick],
+    ["r", "is too large", byR],
+    ["the tick", "is too large", byDocTick],
+  ])(
+    "marks nothing by %s after a push while the text of a rendered file %s",
+    async (_, how, mark) => {
+      seedDoc();
+      show("one", { markdownDiffMode: "rendered", path: DOC, panels: stopPanel("one", DOC) });
+      const rendered = (): Element | null => section(DOC).querySelector("[data-md-rendered]");
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      const revs = { left: REVS.left, right: "head-2" };
+      const old = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const pushed = makeSession({ ...old, snapshotId: "snap-2", head: revs.right });
+      const answer = holdNext(`rev=${revs.right}`);
+      act(() => {
+        const { walkthrough } = queryClient.getQueryData<WalkthroughPayload>(walkKey("shown"))!;
+        queryClient.setQueryData(
+          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown"),
+          walkPayload({ ...walkthrough!, revs }),
+        );
+        const newMarks = { ...NO_MARKS, head: revs.right };
+        queryClient.setQueryData(marksKey(fixtureRef, "snap-2", "head", "shown"), newMarks);
+        seedBlob(REVS.left, "add", "snap-2");
+        const diff = queryClient.getQueryData<DiffResponse>(diffKeyFor(DOC, "shown"))!;
+        const key = diffKey(fixtureRef, "snap-2", "head", DOC, 3, false);
+        queryClient.setQueryData(key, { ...diff, revs });
+        seedSession(queryClient, fixtureRef, pushed);
+      });
+      await settled();
+      if (how === "could not be read") {
+        answer(Response.json({ error: "git failed" }, { status: 400 }));
+        await within(section(DOC)).findByRole("button", { name: "Retry" });
+      }
+      if (how === "is too large") {
+        answer(Response.json({ ...blobInfo(revs.right, 6_000_000), tooLarge: true }));
+        await within(section(DOC)).findByText(/^Too large to render here/);
+      }
+      expect(rendered()).toBeNull();
+      expect(sectionTick(DOC).disabled).toBe(true);
+      mark();
+      await settled();
+      expect([writes, asked]).toEqual([[], []]);
+
+      act(() => seedBlob(revs.right, "del", "snap-2"));
+      await waitFor(() => expect(rendered()).not.toBeNull());
+      expect(sectionTick(DOC).disabled).toBe(false);
+    },
+  );
+
+  it("lets a rendered file be marked before its first text is there, also by a second try", async () => {
+    seedDoc();
+    queryClient.removeQueries({ queryKey: blobKeyOf(REVS.right), exact: true });
+    const refuse = holdNext(`rev=${REVS.right}`);
+    show("one", { markdownDiffMode: "rendered", path: DOC, panels: stopPanel("one", DOC) });
+    await settled();
+    expect(sectionTick(DOC).disabled).toBe(false);
+    refuse(Response.json({ error: "no" }, { status: 400 }));
+    const retry = await within(section(DOC)).findByRole("button", { name: "Retry" });
+    expect(sectionTick(DOC).disabled).toBe(false);
+    holdNext(`rev=${REVS.right}`);
+    fireEvent.click(retry);
+    await settled();
+    expect(sectionTick(DOC).disabled).toBe(false);
   });
 
   it("marks a file that is folded away, whose rows nobody waits for", async () => {
@@ -944,9 +1242,18 @@ describe("a file check that something still blocks", () => {
     [
       "comes back to it",
       () => useUi.setState({ panels: stopPanel("one", WHOLE), path: WHOLE }),
-      { stop: "one", panelId: "main" },
+      { stop: atStop("one"), panelId: "main" },
     ],
     ["is at another stop", () => {}, null],
+    [
+      "is at the stop of another walkthrough with that name",
+      () => {
+        const { panels, active } = stopPanel("one", WHOLE);
+        const at = { ...panels[0]!, stop: atStop("one", "c2") };
+        useUi.setState({ panels: { active, panels: [at] }, path: WHOLE });
+      },
+      null,
+    ],
     ["goes to the files", () => setActivePanelLocation(SHARED, ""), null],
     ["goes to a commit", () => switchScope("c1oid0000000000"), null],
   ])("opens the notice for its stop, when the reader %s", async (_, leave, from) => {
@@ -1105,9 +1412,16 @@ describe("a comparison of moved lines opened from a stop", () => {
     const stop: DocumentStop = { walk, stop: stopById(walk, "one")!, ws: "shown", isCurrent: true };
     render(
       <QueryClientProvider client={queryClient}>
-        <WalkStopContext.Provider value={isInStop ? stop : null}>
-          <MoveComparison move={move} expectedBase={left} expectedHead={right} onClose={() => {}} />
-        </WalkStopContext.Provider>
+        <WalkProvider>
+          <WalkStopContext.Provider value={isInStop ? stop : null}>
+            <MoveComparison
+              move={move}
+              expectedBase={left}
+              expectedHead={right}
+              onClose={() => {}}
+            />
+          </WalkStopContext.Provider>
+        </WalkProvider>
       </QueryClientProvider>,
     );
   };
@@ -1285,7 +1599,7 @@ describe("going from one stop to another in the same file", () => {
 
   it.each([
     ["by the panel", () => useUi.setState({ panels: stopPanel("two") })],
-    ["by a link", () => setActivePanelLocation(SHARED, "", "two")],
+    ["by a link", () => setActivePanelLocation(SHARED, "", atStop("two"))],
   ])("marks nothing by a drag that began in the stop before, left %s", async (_, leave) => {
     show("one");
     act(() =>
@@ -1463,7 +1777,9 @@ describe("the menu of changed symbols in a stop", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <JumpBar />
+        <WalkProvider>
+          <JumpBar />
+        </WalkProvider>
       </QueryClientProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Changed symbols" }));
@@ -1560,7 +1876,9 @@ describe("what changed since a review, opened from a stop", () => {
     show("one");
     render(
       <QueryClientProvider client={queryClient}>
-        <ChangedSinceNotice />
+        <WalkProvider>
+          <ChangedSinceNotice />
+        </WalkProvider>
       </QueryClientProvider>,
     );
   };

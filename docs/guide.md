@@ -582,6 +582,15 @@ written, and what comes later never moves what you read. **Stop** ends the
 writing and keeps the stops there are, and **Continue** goes on from there. A
 commit or a range of commits has a walkthrough of its own.
 
+A part can have a picture. It shows where the change goes, step by step or from
+one place to the next, and marks where you are in it. Click something in the
+picture to open its code.
+
+You stay in the walkthrough you are in until you choose another, also when a new
+one is written beside it. After a push, purr says how many lines are new, and
+which explanations are from before it. **Walk me through what's new** adds stops
+for the new lines after those you have, and keeps your place.
+
 It is off until you set it up in Settings → AI, with one of:
 
 - **An agent you have installed:** Claude Code, Codex, GitHub Copilot,

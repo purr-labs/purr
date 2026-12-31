@@ -204,18 +204,13 @@ const StopHeader = ({
 
 /** What the stops on the page are for, above the code while the reader is in them. */
 export const WalkHeader = ({ panelId }: { panelId: string }): ReactNode => {
-  const stop = useUi((state) => state.panels.panels.find(({ id }) => id === panelId)?.stop);
+  const stop = useUi((state) => state.panels.panels.find(({ id }) => id === panelId)?.stop?.id);
   return stop === undefined ? null : <HeaderOf stop={stop} panelId={panelId} />;
 };
 
 const HeaderOf = ({ stop, panelId }: { stop: string; panelId: string }): ReactNode => {
   const walk = useWalkView();
   return walk === null ? null : (
-    <Header
-      key={`${walk.view.walk.conversation}\0${stop}`}
-      view={walk.view}
-      stop={stop}
-      panelId={panelId}
-    />
+    <Header key={`${walk.view.walk.id}\0${stop}`} view={walk.view} stop={stop} panelId={panelId} />
   );
 };

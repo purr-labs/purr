@@ -57,7 +57,7 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
-import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
+import { queryLineElement, SECTION_HEAD_ATTRIBUTE, type StopRef } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePress } from "../lib/usePress.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
@@ -81,7 +81,7 @@ import {
   ReviewContext,
 } from "../queries.ts";
 import { useAiProvider } from "../queries/ai.ts";
-import { walkOf } from "../queries/walkthrough.ts";
+import { useCommitsLoading, useRoutedPr } from "../queries/session.ts";
 import {
   isStopOpened,
   pathsOnPage,
@@ -90,7 +90,6 @@ import {
   type DocumentStop,
 } from "../shownStop.ts";
 import {
-  backToPath,
   isSaid,
   openSteps,
   saidOfFile,
@@ -100,6 +99,7 @@ import {
   whyOff,
   type WalkView,
 } from "../walk.ts";
+import { retryOf } from "../walkWriting.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -133,6 +133,7 @@ import {
 } from "./walk/WalkPane.tsx";
 import { InPicture, useIsPictured, useIsSpokenOf } from "./walk/StopPicture.tsx";
 import { useLinesSeen } from "./walk/useLinesSeen.ts";
+import { GoneStop } from "./walk/GoneStop.tsx";
 import { usePathFollower } from "./walk/usePathFollower.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -1276,7 +1277,7 @@ export const FolderDiff = memo(function FolderDiff({
 }: {
   dir: string;
   /** The stop of a walkthrough to show in place of a folder. */
-  stop?: string;
+  stop?: StopRef;
   active: boolean;
   panelId?: string;
 }): ReactNode {
@@ -1298,39 +1299,42 @@ const FolderDocument = (props: ComponentProps<typeof FolderDiffInner>): ReactNod
 
 /** The files of one stop as a document, each cut to the lines that are the stop's. */
 const StopDocument = ({
-  stop: id,
+  stop: wanted,
   ...props
-}: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
-  const { at, read } = useDocumentStop(id);
+}: ComponentProps<typeof FolderDiffInner> & { stop: StopRef }): ReactNode => {
+  const { at, walk, read } = useDocumentStop(wanted);
+  const view = useWalkView()?.view ?? null;
   const { isPending, isFetching, isError, error, refetch } = read;
   const provider = useAiProvider();
-  if (at === null && isPending && (isFetching || provider.isPending)) {
+  const isWaiting = useCommitsLoading(useRoutedPr());
+  if (at === null && isPending && (isFetching || isWaiting || provider.isPending)) {
     return (
       <EmptyState>
-        <KrakenLoadingLine text="Loading…" />
+        <KrakenLoadingLine text={isWaiting ? "The change is still loading…" : "Loading…"} />
       </EmptyState>
     );
   }
   if (at === null && isError) {
+    const { label, onClick } = retryOf(error, () => void refetch());
     return (
       <EmptyState>
         Couldn't load the walkthrough: {error.message}
-        <Button size="sm" onClick={() => void refetch()}>
-          Retry
+        <Button size="sm" onClick={onClick}>
+          {label}
         </Button>
       </EmptyState>
     );
   }
   if (at === null) {
-    const walk = walkOf(read.data);
-    const isThere = walk !== null && stopsOf(walk).length > 0;
-    return (
+    return view !== null && walk !== null && stopsOf(walk).length > 0 ? (
+      <StopPage panelId={props.panelId}>
+        <GoneStop view={view} />
+      </StopPage>
+    ) : (
       <EmptyState>
-        {isThere
-          ? "This stop is not in the walkthrough any more"
-          : "There is no walkthrough here any more"}
-        <Button size="sm" onClick={isThere ? backToPath : () => openFolderView("")}>
-          {isThere ? "Back to the walkthrough" : "Show all files"}
+        There is no walkthrough here any more
+        <Button size="sm" onClick={() => openFolderView("")}>
+          Show all files
         </Button>
       </EmptyState>
     );

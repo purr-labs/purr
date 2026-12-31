@@ -1,25 +1,24 @@
 // Says once that a walkthrough has its first stop, or that it did not get one, wherever the reader
 // is by then. It takes no focus and goes nowhere by itself.
+import type { AiConversationSummary } from "@purr/api-types";
 import { X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { cva } from "styled-system/css";
 
-import { Button, IconButton, Text } from "@/ui";
+import { IconButton, Text } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
-import { useAiConversation, useSeenAi, type AiOwner } from "../../queries/ai.ts";
+import { turnKey } from "../../lib/walkKnown.ts";
+import type { Notice } from "../../lib/walkTelling.ts";
+import { useSeenAi, type AiOwner } from "../../queries/ai.ts";
 import { useUi } from "../../store.ts";
 import {
-  closeNotice,
-  goToFirstStop,
-  showWriting,
-  useHasEntered,
-  useIsOtherShown,
-  useSidebarMode,
-  useWalkAsk,
+  perform,
+  useStayInWalk,
+  useTelling,
+  useUntoldEnds,
   useWalkOwner,
-  useWriting,
-  type Writing,
 } from "../../walkWriting.ts";
+import { OfferButton } from "./OfferButton.tsx";
 
 const noticeRecipe = cva({
   base: {
@@ -54,28 +53,20 @@ const noticeRecipe = cva({
   },
 });
 
-/** Tells purr that the reader knows how it ended. */
-const Seen = ({ owner, id }: { owner: AiOwner; id: string }): ReactNode => {
-  const { data } = useAiConversation(owner, id);
+/** Tells purr that the reader knows how that turn ended: once, and again at the next load if need be. */
+const Seen = ({
+  owner,
+  its: { id, turn },
+}: {
+  owner: AiOwner;
+  its: AiConversationSummary;
+}): ReactNode => {
   const { mutate } = useSeenAi(owner);
-  const turn = data?.isNew === true ? data.turns.at(-1)?.id : undefined;
-  useEffect(() => {
-    if (turn !== undefined) mutate({ conversation: id, turn });
-  }, [mutate, id, turn]);
+  useEffect(() => mutate({ conversation: id, turn }), [mutate, id, turn]);
   return null;
 };
 
-const Panel = ({
-  words,
-  action,
-  onAction,
-  onClose,
-}: {
-  words: string;
-  action: string;
-  onAction: () => void;
-  onClose: () => void;
-}): ReactNode => {
+const Panel = ({ notice: { words, offer, close } }: { notice: Notice }): ReactNode => {
   const guideBar = useUi((state) => state.guideBarHeight);
   const edge = useUi(({ sameEdits }) => (sameEdits.offer === null ? "bottom" : "top"));
   return (
@@ -90,65 +81,38 @@ const Panel = ({
       <Text role="status" weight="medium">
         {words}
       </Text>
-      <Button variant="primary" onClick={onAction}>
-        {action}
-      </Button>
+      {offer !== null && <OfferButton offer={offer} isMain />}
       <IconButton
         variant="ghost"
         size="xs"
         icon={<X size={14} aria-hidden="true" />}
         aria-label="Close"
-        onClick={onClose}
+        onClick={() => perform(close)}
       />
     </section>
   );
 };
 
-const NoticeOf = ({
-  owner,
-  writing,
-}: {
-  owner: AiOwner;
-  writing: Extract<Writing, { kind: "writing" | "early" | "done" }>;
-}): ReactNode => {
-  const { its, hasStop, kind } = writing;
-  const isEntered = useHasEntered(its.id);
-  const isClosed = useWalkAsk().closed === its.id;
-  const isOther = useIsOtherShown(its.id);
-  const mode = useSidebarMode();
-  // Under the switch it says why, and what can be done.
-  const isSaid = kind === "early" && !hasStop && mode === "walk";
-  if (isEntered || isClosed || isSaid) return its.isNew ? <Seen owner={owner} id={its.id} /> : null;
-  // One that ended before, and was seen then, is news to nobody.
-  if (kind !== "writing" && !its.isNew) return null;
-  if (hasStop) {
-    const [whole, first] = isOther
-      ? ["The new walkthrough is ready", "Stop 1 of the new walkthrough is ready"]
-      : ["Your walkthrough is ready", "Stop 1 is ready"];
-    return (
-      <Panel
-        words={kind === "done" ? whole : first}
-        action="Go to stop 1"
-        onAction={() => goToFirstStop(its.id)}
-        onClose={() => closeNotice(its.id)}
-      />
-    );
-  }
-  return kind === "early" ? (
-    <Panel
-      words={`The ${isOther ? "new " : ""}walkthrough could not be written`}
-      action="See why"
-      onAction={showWriting}
-      onClose={() => closeNotice(its.id)}
-    />
-  ) : null;
-};
-
-/** Follows what is being written of the view on screen, whichever list the sidebar has. */
+/**
+ * What the reader is to be told of the walkthroughs of the view on screen, whichever list the
+ * sidebar has: one thing at a time.
+ */
 export const WalkNotice = (): ReactNode => {
+  useStayInWalk();
   const owner = useWalkOwner();
-  const writing = useWriting();
-  return owner !== null && "its" in writing ? (
-    <NoticeOf key={writing.its.id} owner={owner} writing={writing} />
-  ) : null;
+  const untold = useUntoldEnds();
+  const { notice, byItself } = useTelling();
+  useEffect(() => {
+    // Once done, it is not among them any more.
+    for (const act of byItself) perform(act);
+  });
+  if (owner === null) return null;
+  return (
+    <>
+      {untold.map((its) => (
+        <Seen key={turnKey(its)} owner={owner} its={its} />
+      ))}
+      {notice !== null && <Panel key={notice.key} notice={notice} />}
+    </>
+  );
 };

@@ -182,7 +182,13 @@ it("keeps the page of a stop while the lines without white space are read, and n
   const { result } = renderHook(() => useWalkthrough(), { wrapper });
   expect(result.current.data).toBe(first);
   act(() => useUi.setState({ hideWhitespace: true }));
-  expect([result.current.data, result.current.isPlaceholderData]).toEqual([first, true]);
+  expect([result.current.data, result.current.isPlaceholderData]).toEqual([
+    { ...first, readWith: "shown" },
+    true,
+  ]);
+  // The very one that was read, as marks go by which it is; and nothing is added to that.
+  expect(result.current.data?.walkthrough).toBe(first.walkthrough);
+  expect(first).not.toHaveProperty("readWith");
   // A key press waits for the lines it would mark.
   expect(walkthroughNow()).toBeNull();
   act(() => useUi.setState({ scope: "commit:abc" }));

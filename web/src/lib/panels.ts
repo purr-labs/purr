@@ -10,6 +10,40 @@ import { HUNK_HEAD_HEIGHT, ROW_HEIGHT } from "./sectionVirtualizer.ts";
 import type { PrTab } from "./prRef.ts";
 export type PanelKind = "diff" | "blob";
 
+/** A stop, and the walkthrough it is of: another one can have a stop of the same name. */
+export interface StopRef {
+  /** `Walkthrough.id`. */
+  readonly walk: string;
+  readonly id: string;
+}
+
+export const isSameStopRef = (one: StopRef | undefined, other: StopRef | undefined): boolean =>
+  one?.id === other?.id && one?.walk === other?.walk;
+
+/** A saved `StopRef`; undefined for anything else, such as a stop saved without its walkthrough. */
+export const parseStopRef = (value: unknown): StopRef | undefined =>
+  typeof value === "object" &&
+  value !== null &&
+  "walk" in value &&
+  typeof value.walk === "string" &&
+  "id" in value &&
+  typeof value.id === "string"
+    ? { walk: value.walk, id: value.id }
+    : undefined;
+
+/**
+ * Where a saved panel is. A stop that does not say of which walkthrough it is names nothing: its
+ * file is shown alone.
+ */
+export const parseShown = (
+  dir: string | null,
+  stop: unknown,
+): { dir: string | null; stop?: StopRef } => {
+  const ref = parseStopRef(stop);
+  if (ref !== undefined) return { dir, stop: ref };
+  return { dir: stop === undefined ? dir : null };
+};
+
 export interface BlobVisit {
   readonly path: string;
   readonly rev: string;
@@ -33,7 +67,7 @@ export interface PanelState {
   readonly dir: string | null;
   /** The stop of a walkthrough this shows: a document of the stop's files, each cut to the lines
    * that are the stop's. `dir` is "" then. Absent for whole files. */
-  readonly stop?: string;
+  readonly stop?: StopRef;
   /** Revision to inspect for blob panels. */
   readonly rev?: string | null;
   /** Optional line number to scroll to / highlight in blob panels. */
@@ -76,9 +110,12 @@ export const activePanelPath = (layout: PanelLayout): string | null =>
 export const activePanelDir = (layout: PanelLayout): string | null =>
   layout.panels.find((panel) => panel.id === layout.active)?.dir ?? null;
 
+export const activePanelStopRef = (layout: PanelLayout): StopRef | undefined =>
+  layout.panels.find((panel) => panel.id === layout.active)?.stop;
+
 /** The stop the active panel shows, if it shows one. */
 export const activePanelStop = (layout: PanelLayout): string | null =>
-  layout.panels.find((panel) => panel.id === layout.active)?.stop ?? null;
+  activePanelStopRef(layout)?.id ?? null;
 
 /** Points ONE panel (by id) at a location: a file, and single-file vs folder
  * view, or a stop's. Unknown ids are a no-op — the layout is returned unchanged. */
@@ -87,13 +124,16 @@ export const setLocation = (
   id: string,
   path: string | null,
   dir: string | null,
-  stop?: string,
+  stop?: StopRef,
 ): PanelLayout =>
   layout.panels.some((panel) => panel.id === id)
     ? {
         ...layout,
         panels: layout.panels.map((panel) =>
-          panel.id === id ? { ...panel, path, dir, stop } : panel,
+          panel.id === id
+            ? // The same object for the same stop, as what is drawn goes by it.
+              { ...panel, path, dir, stop: isSameStopRef(panel.stop, stop) ? panel.stop : stop }
+            : panel,
         ),
       }
     : layout;
@@ -103,19 +143,28 @@ export const setActiveLocation = (
   layout: PanelLayout,
   path: string | null,
   dir: string | null,
-  stop?: string,
+  stop?: StopRef,
 ): PanelLayout => setLocation(layout, layout.active, path, dir, stop);
 
-/** Leaves every stop for its current file alone: a walkthrough is of one scope. */
-export const leaveStops = (layout: PanelLayout): PanelLayout =>
-  layout.panels.some((panel) => panel.stop !== undefined)
+/** Whether any panel shows a stop. */
+export const hasStop = ({ panels }: PanelLayout): boolean =>
+  panels.some(({ stop }) => stop !== undefined);
+
+/** Every panel at a stop that `isOne` says shows its current file alone after this. */
+export const leaveStops = (
+  layout: PanelLayout,
+  isOne: (panel: PanelState) => boolean = () => true,
+): PanelLayout => {
+  const isLeft = (panel: PanelState): boolean => panel.stop !== undefined && isOne(panel);
+  return layout.panels.some(isLeft)
     ? {
         ...layout,
         panels: layout.panels.map((panel) =>
-          panel.stop === undefined ? panel : { ...panel, dir: null, stop: undefined },
+          isLeft(panel) ? { ...panel, dir: null, stop: undefined } : panel,
         ),
       }
     : layout;
+};
 
 /** Makes `path` the current file of the document panel `id` shows; a panel of one file stays. */
 export const setSection = (layout: PanelLayout, id: string, path: string): PanelLayout => {

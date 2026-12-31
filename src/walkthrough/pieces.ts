@@ -12,9 +12,9 @@ import { changedLinesOf, setToIntervals } from "../marks.ts";
 import { BadRequest } from "../scope.ts";
 import { shownDiffFiles } from "../shownDiff.ts";
 import { untilAborted } from "../untilAborted.ts";
-import { claimLines, takenIn, type Claim, type Taken } from "./claims.ts";
+import { takenIn, type Taken } from "./claims.ts";
 import { REST_WORDS, restOf } from "./rest.ts";
-import { savedIn } from "./saved.ts";
+import { settledIn } from "./settle.ts";
 
 /** The lines around a change that the model sees; which lines are changed does not depend on it. */
 const CONTEXT = 3;
@@ -66,7 +66,9 @@ const cut = async ({ dir, before, after, isWhole }: RepoSides): Promise<PiecedCh
   }
   const files = await shownDiffFiles(raw, { context: CONTEXT, dir });
   // Within a change, the attributes before a commit can be the author's own, and those before the
-  // change are not known here. So none are followed: a file too many is gone through, never skipped.
+  // change are not known here. So none are followed. A file that they call generated is one to place
+  // then. One whose name says that it is, and they say it is not, is set aside here, though the
+  // reader is shown it as unplaced.
   const rows = await restOf({ base: isWhole ? before : null, dir }, files);
   const rules = new Map(
     rows.flatMap(({ kind, paths }) => paths.map((path) => [path, REST_WORDS[kind].title])),
@@ -133,18 +135,6 @@ export const isShownIn = (file: PiecedFile, { path, side, from, to }: WalkPlace)
       return line !== null && line >= from && line <= to;
     }),
   );
-
-/** The lines of `change` with those the saved stops have, each with the first that claimed it. */
-export const takenBy = (
-  { files }: PiecedChange,
-  claims: readonly Pick<Claim, "title" | "files">[],
-): Taken => {
-  const taken = takenIn(files);
-  for (const { title, files: its } of claims) {
-    for (const { path, lines } of its) claimLines(taken, { path, lines, by: title });
-  }
-  return taken;
-};
 
 /** Which of these changed lines of a file no stop has; null for none. */
 export const freeIn = (
@@ -246,6 +236,24 @@ export interface Shown {
   hasCutLine: boolean;
 }
 
+/**
+ * `piece` without the changed lines that a stop has: one that is there now is a line around the
+ * others, and one that is gone is not there.
+ */
+const withFreeRows = (taken: Taken, { rows, ...piece }: Piece): Piece => {
+  const file = taken.get(piece.path);
+  return {
+    ...piece,
+    rows: rows.flatMap((row) => {
+      if (row.type === "context") return [row];
+      const isAdded = row.type === "add";
+      const line = isAdded ? row.newNumber : row.oldNumber;
+      if (line === null || file?.[isAdded ? "after" : "before"].get(line) === null) return [row];
+      return isAdded ? [{ ...row, type: "context" as const }] : [];
+    }),
+  };
+};
+
 /** The pieces to place that have a line no stop has, as many as there is room for. */
 export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
   const shown: string[] = [];
@@ -253,7 +261,8 @@ export const unplacedText = (change: PiecedChange, taken: Taken): Shown => {
   let room = MAX_DIFF_CHARS;
   let last: string | null = null;
   let hasCutLine = false;
-  for (const piece of unplacedIn(change, taken)) {
+  for (const whole of unplacedIn(change, taken)) {
+    const piece = withFreeRows(taken, whole);
     const file = change.byPath.get(piece.path);
     const lines =
       leastChars(piece) > room
@@ -412,7 +421,7 @@ const listUnplaced = (repo: RepoSides): Tool =>
       return {
         ...answered(""),
         settle: (saved) => {
-          const taken = takenBy(change, savedIn(saved).claims);
+          const { taken } = settledIn(change.files, saved);
           const left = unplacedIn(change, taken);
           if (left.length === 0) return answered("Nothing is left to place.");
           const lines = function* () {

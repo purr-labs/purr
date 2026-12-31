@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { incarnationOf } from "./api.ts";
 import { sessionKey } from "./queries.ts";
-import { aiWalkthroughKey } from "./queries/keys.ts";
+import { aiWalkthroughKey, isAiWalkthroughKeyOf } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { dismissToast, setFileFilterQuery, useUi } from "./store.ts";
 import { fixtureRef, makeSession } from "./test/fixtures.tsx";
@@ -64,6 +64,28 @@ afterEach(() => {
 
 const bar = (): string => document.querySelector("[data-guide-bar]")?.textContent ?? "";
 const focused = (): string => `${whereabouts()} ${useUi.getState().focusLine ?? ""}`;
+
+describe("the page around a walkthrough", () => {
+  it("reads it in few places, however many parts of the page ask for it", async () => {
+    await boot();
+    /** By all of its keys: the reader's own, and that of the one the server picks. */
+    const readers = (): number =>
+      queryClient
+        .getQueryCache()
+        .findAll({ predicate: ({ queryKey }) => isAiWalkthroughKeyOf(fixtureRef, queryKey) })
+        .reduce((sum, query) => sum + query.getObserversCount(), 0);
+    const inStop = readers();
+    act(() => setSidebarMode("files"));
+    await walkSettled();
+    await press("j");
+    expect(whereabouts()).toBe("files src/b.ts");
+    const inFiles = readers();
+    // One for the page, one for what is said of it, and few more: not one for each part that asks.
+    expect(Math.min(inStop, inFiles)).toBeGreaterThan(0);
+    expect(inStop).toBeLessThanOrEqual(6);
+    expect(inFiles).toBeLessThanOrEqual(4);
+  });
+});
 
 describe("the keys that go along a walkthrough", () => {
   it("j and k go to the next stop and the one before, across parts, reviewed or not", async () => {
@@ -388,10 +410,17 @@ describe("Escape off the path of a walkthrough", () => {
       return action!.run;
     };
     const walks = () => useUi.getState().walks;
-    const newer = { ...WALK, conversation: "c2" };
+    const newer = { ...WALK, conversation: "c2", id: "c2" };
     const write = (walkthrough: typeof WALK): void => {
       const session = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
-      const key = aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown");
+      const key = aiWalkthroughKey(
+        fixtureRef,
+        incarnationOf(session),
+        "snap-1",
+        "head",
+        "shown",
+        WALK.id,
+      );
       queryClient.setQueryData(key, { revs: walkthrough.revs, walkthrough });
     };
 
@@ -405,7 +434,7 @@ describe("Escape off the path of a walkthrough", () => {
           ),
       ],
       ["another scope is shown", () => act(() => useUi.setState({ scope: "abc123def" }))],
-      ["another walkthrough is written", () => act(() => write(newer))],
+      ["another walkthrough is in its place", () => act(() => write(newer))],
       [
         "another place is kept",
         () =>
@@ -423,6 +452,7 @@ describe("Escape off the path of a walkthrough", () => {
     ])("does not offer it any more once %s", async (_, leave) => {
       const run = await offer();
       await leave();
+      await walkSettled();
       expect(useUi.getState().toast?.action?.label).not.toBe("Show it");
       // Also not to one who was faster than that.
       act(() => setFileFilterQuery("!unrelated"));
@@ -472,9 +502,15 @@ describe("Escape off the path of a walkthrough", () => {
           filter: { query: "!a.ts" },
           scope: commit,
         });
-        // The key says so too, once.
+        // The key leads to that line in the file alone, and says so.
         await press("Escape");
-        expect(message()).toBe("The place you left is not in the walkthrough any more");
+        expect(message()).toBe("a.ts is hidden by your filter");
+        act(useUi.getState().toast!.action!.run);
+        await walkSettled();
+        const gone = "The stop you left is not in the walkthrough any more. This is its file";
+        await waitFor(() => expect(message()).toBe(gone));
+        expect(focused()).toBe("files src/a.ts RIGHT:4");
+        expect(useUi.getState()).toMatchObject({ scope: "head", dir: null });
         expect(walks()["head"]?.place ?? null).toBeNull();
       });
     });

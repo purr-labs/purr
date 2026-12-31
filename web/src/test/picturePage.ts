@@ -25,7 +25,14 @@ import {
   makeSession,
 } from "./fixtures.tsx";
 import { openStopPage, type StopPage } from "./stopPage.ts";
-import { makeWalkthrough, walkFile, walkPart, walkPayload, walkStop } from "./walkFixtures.ts";
+import {
+  atStop,
+  makeWalkthrough,
+  walkFile,
+  walkPart,
+  walkPayload,
+  walkStop,
+} from "./walkFixtures.ts";
 import { walkPictures } from "./walkPictures.ts";
 import type { PictureNow } from "../components/WalkStop.browserEntry.tsx";
 
@@ -143,10 +150,13 @@ export const seeded = (walk: Walkthrough, words = ""): DehydratedState => {
     base: walk.revs.left,
     head: walk.revs.right,
   });
-  client.setQueryData(
-    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload(walk),
-  );
+  // As the one the server picks, and by its name for a reader who is in it.
+  for (const of of [null, walk.id]) {
+    client.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", of),
+      walkPayload(walk),
+    );
+  }
   for (const [path, own] of Object.entries(ROWS)) {
     const rows = own.map((row) => ({ ...row, text: `${row.text} ${words}`.trimEnd() }));
     for (const context of [3, FULL_CONTEXT]) {
@@ -189,7 +199,7 @@ export const UI: Partial<UiState> = {
   routeSettled: true,
   path: QUEUE,
   dir: "",
-  panels: { active: "main", panels: [{ id: "main", path: QUEUE, dir: "", stop: "one" }] },
+  panels: { active: "main", panels: [{ id: "main", path: QUEUE, dir: "", stop: atStop("one") }] },
   hideWhitespace: false,
   view: "unified",
   wrap: false,

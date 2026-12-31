@@ -7,7 +7,8 @@ import { Button, Kbd, Spacer } from "@/ui";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
-import { isYetToBePlaced, nameIn } from "../../lib/walkPath.ts";
+import { isYetToBePlaced, nameIn, stopAt, type WalkStep } from "../../lib/walkPath.ts";
+import { useCommitsLoading, useRoutedPr } from "../../queries/session.ts";
 import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -16,6 +17,7 @@ import {
   isSaid,
   markableFile,
   markSaid,
+  nextNews,
   noteDrawn,
   saidAt,
   setSidebarMode,
@@ -136,8 +138,8 @@ const Bar = ({
   </div>
 );
 
-const BackToPlace = (): ReactNode => (
-  <Button onClick={backToPlace}>
+export const BackToPlace = ({ disabled = false }: { disabled?: boolean }): ReactNode => (
+  <Button disabled={disabled} onClick={backToPlace}>
     Back to your place <Kbd variant="subtle">{shortcutText("pr.backToPlace")}</Kbd>
   </Button>
 );
@@ -182,6 +184,8 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   // The file open off the path; the bar is drawn again with every change of it.
   useUi(({ path }) => path);
   const said = saidAt(view, spot);
+  // Its lines are of the version before: where they are now is known once all commits are.
+  const isWaiting = useCommitsLoading(useRoutedPr()) && !isCurrent;
   if (state.mode === "files" && !isOnStop) {
     return state.path === null ? null : (
       <Bar>
@@ -190,23 +194,27 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
       </Bar>
     );
   }
+  const at = stopOfPanel();
+  // The page of a stop that is there no more says what became of it, with all there is to do.
+  if (!isAtEnd && at !== undefined && stopAt(view.walk, at) === null) return null;
+  // So does the page of the end.
   if (view.steps.length === 0 || isAtEnd) return null;
   const kept = view.steps.find(({ id }) => id === state.place?.step);
 
   if (isOffPath) {
     const file = isOnStop ? null : markableFile(view);
-    const mark =
-      guide === null
-        ? file === null
-          ? null
-          : `Mark ${nameIn(view.walk, file)} reviewed`
-        : guide.mark;
+    const ofFile = file === null ? null : `Mark ${nameIn(view.walk, file)} reviewed`;
+    const mark = guide === null ? ofFile : guide.mark;
+    const news = nextNews(view, spot);
+    const nameOf = ({ path, stop }: WalkStep, isFile: boolean): string =>
+      isFile && path !== null ? nameIn(view.walk, path) : stop.title;
+    const back = kept === undefined ? null : nameOf(kept, true);
     const to =
-      kept === undefined
-        ? null
-        : kept.path === null
-          ? kept.stop.title
-          : nameIn(view.walk, kept.path);
+      news === null
+        ? back
+        : news === "wait"
+          ? "the stop that is being written"
+          : nameOf(news, news.stop.id === step?.stop.id);
     return (
       <Bar isOffPath>
         <span className={placeClass}>You left the path</span>
@@ -218,7 +226,7 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         <Spacer />
         {mark !== null && to !== null && (
           <span className={nextClass}>
-            then back to <b>{to}</b>
+            {news === null ? "then back to" : "then on to"} <b>{to}</b>
           </span>
         )}
         {mark !== null && (
@@ -230,12 +238,17 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
 
   // The filter hides the file the reader was at, or more is written and this may get a stop.
   if (step === null || guide === null) {
-    const stop = stopOfPanel();
-    const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop);
+    const isYetToCome = at !== undefined && isYetToBePlaced(view.walk, at.id);
+    const { path } = useUi.getState();
+    const isHidden = path !== null && !view.isShown(path);
     return (
       <Bar>
         <span className={placeClass}>
-          {isYetToCome ? "These changes have no stop yet" : "The filter hides this file"}
+          {isYetToCome
+            ? "These changes have no stop yet"
+            : isHidden
+              ? "The filter hides this file"
+              : "This file is not in this stop any more"}
         </span>
         <Spacer />
         <MainButton words="Go on" said={said} disabled={!isCurrent} />
@@ -263,7 +276,11 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
         )
       )}
       <Spacer />
-      {guide.next !== null && <span className={nextClass}>{guide.next}</span>}
+      {isWaiting ? (
+        <span className={nextClass}>The change is still loading…</span>
+      ) : (
+        guide.next !== null && <span className={nextClass}>{guide.next}</span>
+      )}
       <MainButton
         words={guide.mark ?? (guide.next === null ? "Finish" : "Go on")}
         said={said}

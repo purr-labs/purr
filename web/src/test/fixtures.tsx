@@ -12,6 +12,7 @@ import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
 import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { WalkProvider } from "../components/walk/WalkProvider.tsx";
 import type {
   CheckAnnotationsPayload,
   CheckStatusPayload,
@@ -876,6 +877,7 @@ const initialUi = (): Partial<UiState> => ({
   sameEdits: { newest: null, offer: null },
   walks: {},
   walkAsks: {},
+  walkKnown: [],
   guideBarHeight: 0,
   searchMode: "diff",
   searchCtx: 3,
@@ -1297,9 +1299,11 @@ export const renderWithData = (
     <QueryClientProvider client={client}>
       <PrRevisionProvider>
         <OpenTabRevisionsProvider>
-          <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
-            {children}
-          </LucideProvider>
+          <WalkProvider>
+            <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+              {children}
+            </LucideProvider>
+          </WalkProvider>
         </OpenTabRevisionsProvider>
       </PrRevisionProvider>
     </QueryClientProvider>

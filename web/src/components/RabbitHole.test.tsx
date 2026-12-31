@@ -59,6 +59,7 @@ import {
 } from "../test/rabbitHoleFixture.ts";
 import { openedByPurr } from "../test/aiFixtures.ts";
 import {
+  atStop,
   makeWalkthrough,
   walkFile,
   walkPart,
@@ -295,7 +296,7 @@ describe("RabbitHole M3+M4 UI", () => {
     const markFrom = (stop: string): void => {
       act(() =>
         useUi.setState({
-          panels: { active: "main", panels: [{ id: "main", path, dir: "", stop }] },
+          panels: { active: "main", panels: [{ id: "main", path, dir: "", stop: atStop(stop) }] },
         }),
       );
       const tree = screen.getByRole("tree", { name: "Value flow tree" });

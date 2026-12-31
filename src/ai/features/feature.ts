@@ -1,7 +1,7 @@
 // An AI feature: what it is asked about, what the model is told, which tools it gets, and the
 // types of the data it answers with. One definition is all the server needs: conversations,
 // providers, routes and streams know no feature by name.
-import type { AiAskedPlace, AiFollowed } from "@purr/api-types";
+import type { AiAskedPlace, AiFollowed, AiOutcome } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
@@ -36,8 +36,23 @@ export interface FeatureContext {
    * there as it was, so that nothing is ever asked about other lines than the reader saw.
    */
   follow: (places: readonly AiAskedPlace[]) => Promise<AiAskedPlace[]>;
+  /**
+   * What an earlier conversation about the same view saved, as it stands in `repo`: what a new one
+   * can begin with. Refused when there is no such conversation, or when it is not the last one.
+   */
+  carried: (conversation: string) => Promise<Carried>;
   /** Aborts once nothing will be asked any more. */
   signal: AbortSignal;
+}
+
+/** What a conversation takes over from the one before it. */
+export interface Carried {
+  /** Of type `CARRIED`. */
+  record: ResultRecord;
+  /** The conversations it goes on from, the first of them first. */
+  line: readonly string[];
+  /** Throws once that is no longer all there is: something was saved since, there or in another one. */
+  mustBeLast: () => void;
 }
 
 /** A question asked after the first, which brings more of the change to talk about. */
@@ -50,7 +65,7 @@ export interface FollowUp<Subject = unknown> {
   subject: Subject;
 }
 
-type FollowUpContext = Omit<FeatureContext, "title" | "description" | "isPart">;
+type FollowUpContext = Omit<FeatureContext, "title" | "description" | "isPart" | "carried">;
 
 /**
  * What a conversation is opened with. As `defineFeature` answers it, it has what is said of the
@@ -64,6 +79,8 @@ export interface FeatureOpening<Subject = unknown> {
   places?: readonly AiAskedPlace[];
   /** The subject as it is kept, where that says more than the request did. */
   subject?: Subject;
+  /** What it has from the start; ids go on from this one's. */
+  carried?: Carried;
 }
 
 /** The limits of one conversation. */
@@ -106,8 +123,18 @@ export interface MoreOfShort {
   isShort: (question: string | null) => boolean;
 }
 
+/** How a feature tells whether there is something to go to in what a conversation saved. */
+export interface FeatureContent {
+  /** Which way of reading what was saved this is: what another one answered says nothing here. */
+  by: string;
+  /** `last`: how its last turn ended. */
+  isIn: (saved: readonly ResultRecord[], last: AiOutcome) => boolean;
+}
+
 export interface Feature {
   id: string;
+  /** For a feature whose answers are gone to: a list says it of each conversation. */
+  content?: FeatureContent | undefined;
   results: readonly ResultType[];
   /** Beside those every feature has (`toolsOf`). */
   tools: (repo: RepoSides) => readonly Tool[];
@@ -123,6 +150,8 @@ export interface Feature {
    * Without it, the model is asked to finish what it wrote.
    */
   goOn?: ((context: GoOnContext) => Promise<string>) | undefined;
+  /** Throws a `BadRequest` when nothing more can be asked after what was `saved`. */
+  mayGoOn?: ((saved: readonly ResultRecord[]) => void) | undefined;
   /**
    * Whether an answer that a limit stopped goes on without a limit on its steps, time and tokens.
    * One that does not has the same limits again, and can go on again.
@@ -143,6 +172,7 @@ export interface Feature {
 
 export const defineFeature = <Subject>(definition: {
   id: string;
+  content?: FeatureContent | undefined;
   subject: z.ZodType<Subject>;
   begin: (
     context: FeatureContext,
@@ -161,15 +191,18 @@ export const defineFeature = <Subject>(definition: {
   unwatched: Feature["unwatched"];
   more?: MoreOfShort | undefined;
   goOn?: Feature["goOn"];
+  mayGoOn?: Feature["mayGoOn"];
   goesOnUnlimited?: boolean;
 }): Feature => ({
   id: definition.id,
+  content: definition.content,
   results: definition.results ?? [],
   tools: definition.tools ?? (() => []),
   limits: definition.limits ?? {},
   unwatched: definition.unwatched,
   more: definition.more,
   goOn: definition.goOn,
+  mayGoOn: definition.mayGoOn,
   goesOnUnlimited: definition.goesOnUnlimited ?? false,
   read: (raw) => {
     const parsed = definition.subject.safeParse(raw);

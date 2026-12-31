@@ -19,6 +19,7 @@ import type {
   AiAskedPlace,
   AiFollowed,
   AiConversation,
+  AiConversationsPayload,
   AiConversationSummary,
   AiOutcome,
   AiPart,
@@ -52,16 +53,25 @@ import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
-import type {
-  SavedConversation,
-  SavedConversations,
-  SavedHead,
-  SavedLeft,
-  SavedOwner,
-  SavedTurn,
+import {
+  unreadable,
+  type SavedConversation,
+  type SavedConversations,
+  type SavedHead,
+  type SavedLeft,
+  type SavedOwner,
+  type SavedTurn,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
-import { answered, refused, type ResultRecord, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import {
+  answered,
+  isCarried,
+  refused,
+  resultsIn,
+  type ResultRecord,
+  type Tool,
+  type ToolAnswer,
+} from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** For `JSON.stringify`: an object's fields by name. */
@@ -83,12 +93,17 @@ export interface ConversationOwner {
 }
 
 /** The change as a start finds it: the rest of what a feature is told comes from its owner. */
-type PreparedChange = Pick<FeatureContext, "repo" | "title" | "description" | "find"> & {
+type PreparedChange = Pick<
+  FeatureContext,
+  "repo" | "title" | "description" | "find" | "carried"
+> & {
   /**
    * The scope of the view with its commits in full, where a page may have shortened one: by the
    * next push the same letters can be another commit's. Without it, as `StartRequest.view` says.
    */
   scope?: string | null;
+  /** Throws once nothing may begin there any more, as when something else runs. */
+  mayBegin?: () => void;
 };
 
 export interface StartRequest {
@@ -111,17 +126,22 @@ export interface StartRequest {
   prepare: (signal: AbortSignal) => Promise<PreparedChange>;
 }
 
-interface GoOnRequest extends Pick<StartRequest, "start" | "open"> {
+interface MoreInOne extends Pick<StartRequest, "start" | "open"> {
+  /** Throws once another conversation went on with this one: then nobody asks in it any more. */
+  mustBeLast?: () => void;
+}
+
+interface GoOnRequest extends MoreInOne {
   /** As `AiGoOnBody.goOn`. */
   goOn: string;
 }
 
-interface MoreRequest extends Pick<StartRequest, "start" | "open"> {
+interface MoreRequest extends MoreInOne {
   /** As `AiMoreBody.moreOn`. */
   moreOn: string;
 }
 
-export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
+export interface FollowUpRequest extends MoreInOne {
   text: string;
   /** What else of the change it is about. */
   more?: {
@@ -159,10 +179,18 @@ export interface AiConversations {
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
   /** This and the next five read or write files: the change has to be open here. */
   remove(owner: ConversationOwner, conversation: string): void;
-  /** Deletes all the owner has, or those `is` holds of, with what is still prepared for one. */
+  /**
+   * Deletes all the owner has, or those `is` holds of, with what is still prepared for one. Of
+   * those none goes while one of them cannot be read.
+   */
   removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
-  /** The least recently used first. */
-  list(owner: ConversationOwner): AiConversationSummary[];
+  listAll(owner: ConversationOwner): AiConversationsPayload;
+  /**
+   * The conversations that `is` holds of: all there are, or an error while one of them could not be
+   * read. What the others say of such a view is not known to be so: that one can have gone on from
+   * them, or be the one that was meant.
+   */
+  allOf(owner: ConversationOwner, is: (one: ConversationKind) => boolean): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
   /** The reader saw how `turn` ended. Nothing, unless it is the last one and did. */
   seen(owner: ConversationOwner, conversation: string, turn: string): void;
@@ -254,23 +282,27 @@ const CEILINGS: ConversationCeilings = {
   closeMs: 1500,
 };
 
+/** What a turn has before it is answered. */
+interface Beginning {
+  prompt: string;
+  records?: readonly AiTurnRecord[];
+}
+
 /** The least room a turn starts with for its answer, so that none is paid for only to be cut. */
 const LEAST_ANSWER_CHARS = 100;
-const roomFor = (prompt: string): number => prompt.length + LEAST_ANSWER_CHARS;
+/** What a turn that begins so may take of what one may add. */
+const roomFor = ({ prompt, records = [] }: Beginning): number =>
+  charsOf(prompt, records) + LEAST_ANSWER_CHARS;
 
-/** What was asked and said in a conversation, and what its session keeps besides. */
+/** What was asked and said in a conversation, and what it and its session have besides. */
 const heldBy = ({ turns, session }: ConversationState): number =>
-  turns.reduce((sum, { chars }) => sum + chars, session?.held() ?? 0);
+  turns.reduce((sum, { chars, carriedChars }) => sum + chars + carriedChars, session?.held() ?? 0);
 
 /** For the reader, when the clone lost the revisions a conversation reads. */
 const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
-
-/** All that was saved in `turns`, in order. */
-export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
-  turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
 
 /** Whether `view` is of the whole change, which has a scope of its own too. */
 const isWhole = ({ scope }: AiView): boolean =>
@@ -284,9 +316,9 @@ const sidesOf = (view: AiView, { dir, before, after }: RepoSides): RepoSides => 
   isWhole: isWhole(view),
 });
 
-/** The highest number that the id of a result in `turns` ends with; 0 without one. */
-const lastNumberIn = (turns: readonly Turn[]): number =>
-  resultsIn(turns).reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
+/** The highest number that the id of one of `results` ends with; 0 without one. */
+export const lastNumberOf = (results: readonly Pick<ResultRecord, "id">[]): number =>
+  results.reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
 
 /** The question the last answer in `turns` is to; an answer that went on has none of its own. */
 const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
@@ -346,6 +378,8 @@ interface Turn {
   isSpent: boolean;
   steps: number;
   chars: number;
+  /** What it has from an earlier conversation, which is no part of what it may add. */
+  carriedChars: number;
   /**
    * What its conversation may hold whatever the others do: what it held before, the question, and
    * the least its answer takes.
@@ -394,6 +428,8 @@ interface ConversationState {
   /** The last turn whose end the reader saw. */
   seen: string | null;
   usedAt: number;
+  /** Whether its last turn left something to go to (`FeatureContent`), once that ended. */
+  hasContent?: boolean | undefined;
   /** Whether its file is behind. */
   changed: boolean;
   /** Whether it left memory, or was deleted: nothing of it is kept or saved any more. */
@@ -450,6 +486,16 @@ const lastSeq = ({ records }: Pick<Turn, "records">): number => records.at(-1)?.
 
 /** What a record counts for: its size as sent, so that one costs something however empty. */
 const sizeOf = (record: AiTurnRecord): number => JSON.stringify(record).length + 1;
+
+const sizeOfAll = (records: readonly AiTurnRecord[]): number =>
+  records.reduce((sum, record) => sum + sizeOf(record), 0);
+
+/** What a turn added that was asked `prompt` and has `records`: not what it began with. */
+const charsOf = (prompt: string, records: readonly AiTurnRecord[]): number =>
+  prompt.length + sizeOfAll(records.filter((record) => !isCarried(record)));
+
+const carriedCharsOf = (records: readonly AiTurnRecord[]): number =>
+  sizeOfAll(records.filter(isCarried));
 
 /** `part` as the turn's next record, and its size. */
 const nextRecord = (turn: Turn, part: Unnumbered): { record: AiTurnRecord; size: number } => {
@@ -517,13 +563,14 @@ const turnFrom = (saved: SavedTurn): Turn => ({
   followers: new Set(),
   stopping: new AbortController(),
   steps: 0,
-  chars: saved.records.reduce((sum, record) => sum + sizeOf(record), saved.prompt.length),
+  chars: charsOf(saved.prompt, saved.records),
+  carriedChars: carriedCharsOf(saved.records),
   room: 0,
   unwatched: undefined,
 });
 
 /** What a list shows of a conversation, in memory as in its file. */
-type Head = Omit<SavedHead, "version" | "starts" | "of">;
+type Head = Omit<SavedHead, "version" | "starts" | "of" | "content">;
 
 const headOf = (conversation: Conversation): Head => {
   const { id, feature, subject, view, repo, answerer, over, seen, usedAt, turns } = conversation;
@@ -963,6 +1010,8 @@ export const createAiConversations = (options: {
       push(conversation, turn, { kind: "end", outcome: turn.outcome });
       turn.followers.clear();
       conversation.running = null;
+      const { feature, turns } = conversation;
+      conversation.hasContent = feature.content?.isIn(resultsIn(turns), turn.outcome);
       save(conversation);
     };
     /** Goes without a model that does not let go; the conversation goes on from its file. */
@@ -1025,24 +1074,28 @@ export const createAiConversations = (options: {
     asked: Pick<Turn, "asked" | "question" | "subject" | "prompt"> & {
       start: string;
       isUnlimited?: boolean;
+      /** What it has already. */
+      records?: AiTurnRecord[];
     },
   ): AiStarted => {
-    const { start, isUnlimited = false, ...about } = asked;
+    const { start, isUnlimited = false, records = [], ...about } = asked;
+    const carriedChars = carriedCharsOf(records);
     const turn: Turn = {
       ...about,
       id: randomUUID(),
       starts: [start],
       answeredBy: answeredBy(conversation),
       state: "running",
-      records: [],
+      records,
       followers: new Set(),
       stopping: new AbortController(),
       outcome: null,
       isUnlimited,
       isSpent: false,
       steps: 0,
-      chars: about.prompt.length,
-      room: heldBy(conversation) + roomFor(about.prompt),
+      chars: charsOf(about.prompt, records),
+      carriedChars,
+      room: heldBy(conversation) + carriedChars + roomFor({ prompt: about.prompt, records }),
       unwatched: undefined,
     };
     const usedAt = useTime();
@@ -1073,11 +1126,11 @@ export const createAiConversations = (options: {
   };
 
   /**
-   * Lets idle conversations go, the one used longest ago first, until a turn asking `prompt` in
+   * Lets idle conversations go, the one used longest ago first, until a turn that begins so in
    * `asking` may start, which is in memory already or about to be.
    */
-  const makeRoom = (prompt: string, asking: ConversationState): void => {
-    const needed = roomFor(prompt);
+  const makeRoom = (beginning: Beginning, asking: ConversationState): void => {
+    const needed = roomFor(beginning);
     if (needed > asking.limits.chars) throw new AiRefusedError("ai-question-too-long");
     if (busy.size >= ceilings.running) {
       const count = String(ceilings.running);
@@ -1085,7 +1138,7 @@ export const createAiConversations = (options: {
     }
     const isHeld = conversations.has(asking.id);
     const most = isHeld ? ceilings.conversations : ceilings.conversations - 1;
-    const more = needed + (isHeld ? 0 : heldBy(asking));
+    const more = needed + carriedCharsOf(beginning.records ?? []) + (isHeld ? 0 : heldBy(asking));
     while (conversations.size > most || held() + more > ceilings.totalChars) {
       if (dropIdle()) continue;
       throw new AiRefusedError(busy.size === 0 ? "ai-turn-limit" : "ai-busy");
@@ -1239,7 +1292,8 @@ export const createAiConversations = (options: {
         const asks = await providerOf(answerer);
         provider = asks;
         signal.throwIfAborted();
-        const { scope = request.view.scope, ...context } = await request.prepare(signal);
+        const prepared = await request.prepare(signal);
+        const { scope = request.view.scope, mayBegin, ...context } = prepared;
         const view: AiView = { ...request.view, scope };
         kind.scope = scope;
         const { find } = context;
@@ -1249,8 +1303,11 @@ export const createAiConversations = (options: {
           { ...context, repo, isPart: !isWhole(view), about: owner.about, follow, signal },
           question,
         );
-        const { instructions, prompt, subject = given } = opening;
+        const { instructions, prompt, subject = given, carried } = opening;
+        const records: AiTurnRecord[] = carried ? [{ ...carried.record, seq: 1 }] : [];
         return () => {
+          carried?.mustBeLast();
+          mayBegin?.();
           const state: ConversationState = {
             id: randomUUID(),
             owner,
@@ -1267,15 +1324,16 @@ export const createAiConversations = (options: {
             running: null,
             ran: Promise.resolve(),
             abandon: () => {},
-            results: 0,
+            results: carried ? lastNumberOf([carried.record]) : 0,
             over: null,
             seen: null,
             usedAt: 0,
             changed: true,
             gone: false,
           };
-          makeRoom(prompt, state);
-          return beginTurn(openedAs(state, []), { start, asked, question, subject, prompt });
+          makeRoom({ prompt, records }, state);
+          const turn = { start, asked, question, subject, prompt, records };
+          return beginTurn(openedAs(state, []), turn);
         };
       },
     );
@@ -1328,7 +1386,7 @@ export const createAiConversations = (options: {
       running: null,
       ran: Promise.resolve(),
       abandon: () => {},
-      results: lastNumberIn(turns),
+      results: lastNumberOf(resultsIn(turns)),
       changed: false,
       gone: false,
     };
@@ -1353,6 +1411,7 @@ export const createAiConversations = (options: {
           signal.throwIfAborted();
           const before = begunIn(owner, { start, asked });
           if (before !== null) return () => use(owner, before);
+          request.mustBeLast?.();
           const there = inMemory(owner, id);
           if (there !== null && there.over !== null) return refuseOver(there.over);
           if (there !== null && there.running !== null) throw new AiRefusedError("ai-turn-running");
@@ -1372,6 +1431,7 @@ export const createAiConversations = (options: {
             throw new BadRequest("That answer is not a short one, or more was asked since.");
           }
           const question = "goOn" in request ? null : "moreOn" in request ? more : request.text;
+          feature.mayGoOn?.(resultsIn(turns));
           const followUp = async (): Promise<FollowUp> => {
             if (question === null) {
               const goOn = feature.goOn?.({ repo, saved: resultsIn(turns), signal });
@@ -1394,7 +1454,8 @@ export const createAiConversations = (options: {
             if (isUnlimited && !isShown(owner.saved.change)) {
               throw new AiRefusedError("ai-interrupted");
             }
-            makeRoom(prompt, state);
+            request.mustBeLast?.();
+            makeRoom({ prompt }, state);
             const conversation = there ?? openedAs(state, saidIn(turns));
             const turn = { start, asked, question, subject, prompt, isUnlimited };
             return beginTurn(conversation, turn);
@@ -1574,7 +1635,9 @@ export const createAiConversations = (options: {
     giveUp();
   };
 
-  const summaryOf = (head: Head): Omit<AiConversationSummary, "running"> => ({
+  const summaryOf = (
+    head: Head,
+  ): Omit<AiConversationSummary, "running" | "turn" | "hasContent"> => ({
     id: head.id,
     feature: head.feature,
     subject: head.subject,
@@ -1649,8 +1712,13 @@ export const createAiConversations = (options: {
   };
 
   const remove = (owner: ConversationOwner, id: string): void => {
+    if (inMemory(owner, id) === null) findSaved(owner, id);
+    removeThis(owner, id);
+  };
+
+  /** Deletes one that is known to be there. */
+  const removeThis = (owner: ConversationOwner, id: string): void => {
     const conversation = inMemory(owner, id);
-    if (conversation === null) findSaved(owner, id);
     // First, and with an error when it cannot: then all of it is still there.
     saved.remove(owner.saved, id);
     giveUp((preparation) => preparation.conversation === id);
@@ -1661,30 +1729,66 @@ export const createAiConversations = (options: {
     changed(owner.saved.change);
   };
 
-  const list = (owner: ConversationOwner): AiConversationSummary[] => {
-    if (closed || !owner.stands()) return [];
+  /** A conversation as a list shows it. */
+  const rowOf = (
+    head: Head,
+    running: Turn | null,
+    hasContent: boolean | undefined,
+  ): AiConversationSummary => ({
+    ...summaryOf(head),
+    turn: head.last.turn,
+    running: running?.id ?? null,
+    ...(running !== null || hasContent === undefined ? {} : { hasContent }),
+  });
+
+  /** All there are, and the ids of those that nothing is known of now. */
+  const listOf = (owner: ConversationOwner): AiConversationsPayload & { unknown: string[] } => {
+    if (closed || !owner.stands()) return { conversations: [], unread: [], unknown: [] };
     const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
     const ids = new Set(mine.map(({ id }) => id));
-    return [
-      ...saved
-        .list(owner.saved)
-        .filter(({ id }) => !ids.has(id))
-        .map((head) => ({ ...summaryOf(head), running: null })),
-      ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
-    ].toSorted((one, other) => one.usedAt - other.usedAt);
+    const { heads, unread, unknown } = saved.listAll(owner.saved);
+    return {
+      conversations: [
+        ...heads
+          .filter(({ id }) => !ids.has(id))
+          .map((head) => rowOf(head, null, head.content?.isThere)),
+        ...mine.map((one) => rowOf(headOf(one), one.running, one.hasContent)),
+      ].toSorted((one, other) => one.usedAt - other.usedAt),
+      unread: unread.filter(({ id }) => !ids.has(id)),
+      unknown: unknown.filter((id) => !ids.has(id)),
+    };
   };
 
-  /** Deletes the conversations `is` holds of, as many as can be. */
+  const listAll = (owner: ConversationOwner): AiConversationsPayload => {
+    const { conversations: listed, unread } = listOf(owner);
+    return { conversations: listed, unread };
+  };
+
+  const thoseIn = (
+    { conversations: listed, unread }: AiConversationsPayload,
+    is: (one: ConversationKind) => boolean,
+  ): AiConversationSummary[] => {
+    if (unread.some(is)) throw unreadable();
+    return listed.filter(is);
+  };
+
+  /**
+   * Deletes the conversations `is` holds of, as many as can be, once each is known to open. None
+   * while there is one that may be of those and does not say.
+   */
   const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
+    const list = listOf(owner);
+    if (list.unknown.length > 0) throw unreadable();
+    const ids = thoseIn(list, is)
+      .map(({ id }) => id)
+      .filter((id) => inMemory(owner, id) !== null || saved.isThere(owner.saved, id));
     giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
     const failures: unknown[] = [];
-    for (const one of list(owner)) {
-      if (!is(one)) continue;
+    for (const id of ids) {
       try {
-        remove(owner, one.id);
+        removeThis(owner, id);
       } catch (error) {
-        const isDeleted = error instanceof AiRefusedError && error.code === "ai-conversation-gone";
-        if (!isDeleted) failures.push(error);
+        failures.push(error);
       }
     }
     if (failures.length > 0) throw failures[0];
@@ -1754,7 +1858,8 @@ export const createAiConversations = (options: {
       }
       for (const error of stuck.values()) throw error;
     },
-    list,
+    listAll,
+    allOf: (owner, is) => thoseIn(listOf(owner), is),
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {

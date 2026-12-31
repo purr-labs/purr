@@ -12,15 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { isArea } from "../queries/keys.ts";
-import type {
-  CodeMove,
-  DiffFile,
-  DiffHunk,
-  DiffLine,
-  MarkChange,
-  MovedSinceReview,
-  Side,
-} from "@purr/api-types";
+import type { CodeMove, MarkChange, MovedSinceReview, Side } from "@purr/api-types";
 import { ArrowRightLeft, Check, X } from "lucide-react";
 import { FoldIcon, UnfoldIcon } from "./icons.tsx";
 import { jumpToMoveLocation } from "../actions.ts";
@@ -58,12 +50,10 @@ import {
 } from "../lib/moveReview.ts";
 import { toggleOn } from "../lib/reviewProgress.ts";
 import { parseScope } from "../lib/scope.ts";
+import { removedInView } from "../lib/stillOpen.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
 import {
-  cachedDiff,
-  diffQuery,
   invalidateMovedSinceReview,
-  SNIPPET_CONTEXT,
   useBlobLines,
   useMarks,
   useMoveComparison,
@@ -81,6 +71,7 @@ import { WalkStopContext } from "./WalkStop.tsx";
 import { isOfShownStop, NOT_OF_STOP } from "../shownStop.ts";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
+const NOT_DRAWN = "There is no comparison to look at yet";
 
 const backdropClass = css({
   position: "fixed",
@@ -791,6 +782,9 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     isSinceReview ? (witnessData?.id ?? null) : null,
   );
   const query = isSinceReview ? sinceReviewQuery : standardQuery;
+  // Nothing is marked by the controls of the header that the reader has not had before them.
+  const isDrawn =
+    query.data !== undefined && (!query.isError || isSnapshotChangedError(query.error));
 
   // A 404 from the compare endpoint closes the dialog (for since-review when the
   // witness was superseded, and for standard moves when another window flipped
@@ -1235,79 +1229,18 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   const movedSinceQuery = useMovedSinceReview(pr, { enabled: isSinceReview });
   const analysisComplete = !movedSinceQuery.data?.incomplete && !movedSinceQuery.data?.pending;
 
-  const handleMarkOldPlaceReviewed = async () => {
-    if (!matchingGroup || !pr) return;
-    try {
-      const snapshotId = session?.snapshotId ?? "unbound";
-      const def = diffQuery(
-        pr,
-        snapshotId,
-        matchingGroup.since,
-        matchingGroup.viewPath ?? matchingGroup.path,
-        SNIPPET_CONTEXT,
-        false,
-      );
-      const cached = cachedDiff(def);
-      const diffData = cached?.response;
-      const file = diffData?.files.find(
-        (f: DiffFile) => f.path === matchingGroup.viewPath || f.oldPath === matchingGroup.viewPath,
-      );
-      const hunk = file?.hunks.find((h: DiffHunk) =>
-        h.lines.some((l: DiffLine) =>
-          matchingGroup.viewRows.some(
-            (r) =>
-              (r.side === "LEFT" &&
-                l.type === "del" &&
-                l.oldNumber !== null &&
-                l.oldNumber >= r.start &&
-                l.oldNumber <= r.end) ||
-              (r.side === "RIGHT" &&
-                l.type === "add" &&
-                l.newNumber !== null &&
-                l.newNumber >= r.start &&
-                l.newNumber <= r.end),
-          ),
-        ),
-      );
-      const path = file?.path ?? file?.oldPath ?? matchingGroup.viewPath ?? matchingGroup.path;
-      if (hunk) {
-        await actions.markChangedSinceReviewed(matchingGroup.since, path, hunk, diffData);
-      } else {
-        const lines: DiffLine[] = matchingGroup.viewRows.flatMap((r) =>
-          Array.from({ length: r.end - r.start + 1 }, (_, i) => ({
-            type: r.side === "LEFT" ? "del" : "add",
-            oldNumber: r.side === "LEFT" ? r.start + i : null,
-            newNumber: r.side === "RIGHT" ? r.start + i : null,
-            text: "",
-          })),
-        );
-        const minOld = Math.min(
-          ...matchingGroup.viewRows.filter((r) => r.side === "LEFT").map((r) => r.start),
-          1,
-        );
-        const minNew = Math.min(
-          ...matchingGroup.viewRows.filter((r) => r.side === "RIGHT").map((r) => r.start),
-          1,
-        );
-        const fallbackHunk: DiffHunk = {
-          header: "@@",
-          oldStart: minOld,
-          newStart: minNew,
-          lines,
-        };
-        await actions.markChangedSinceReviewed(matchingGroup.since, path, fallbackHunk, diffData);
-      }
-    } catch (err) {
-      setMutationError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  // The comparison shows the lines that moved, and a mark is of those.
+  const removed =
+    witnessData === undefined || matchingGroup === undefined
+      ? null
+      : removedInView(matchingGroup, witnessData.source);
 
   const oldPlaceStatusNode = useMemo(() => {
     if (!matchingGroup && analysisComplete) {
       return <span>Removal reviewed</span>;
     }
     // A removal is of lines of an older version, which are in no stop.
-    if (matchingGroup && (matchingGroup.viewPath === null || at !== null)) {
+    if (matchingGroup && (matchingGroup.viewPath === null || at !== null || removed === null)) {
       return (
         <>
           <span>Review the removal in Since my review</span>
@@ -1324,59 +1257,73 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
         </>
       );
     }
-    if (matchingGroup) {
+    if (matchingGroup && removed !== null) {
       return (
         <>
           <span>Removal not yet reviewed</span>
           <Spacer />
-          <Button size="sm" onClick={() => void handleMarkOldPlaceReviewed()}>
+          <Button
+            size="sm"
+            disabled={!isDrawn}
+            title={isDrawn ? undefined : NOT_DRAWN}
+            onClick={() => void actions.markOldPlaceReviewed(matchingGroup, removed, effectiveHead)}
+          >
             Mark reviewed
           </Button>
         </>
       );
     }
     return null;
-  }, [matchingGroup, analysisComplete, handleClose, at]);
+  }, [matchingGroup, removed, effectiveHead, analysisComplete, handleClose, at, isDrawn]);
 
-  const isChangedEmpty = !witnessData || witnessData.changed.length === 0;
+  // As All changes has it now: which of its lines are changes goes by the whitespace setting, so
+  // the witness it was opened with, which can be of the other one, says nothing of them.
+  const newPlace = movedSinceQuery.data?.moves.find(({ id }) => id === witnessData?.id);
+  const isNewPlaceComing =
+    movedSinceQuery.isPending || (newPlace === undefined && movedSinceQuery.data?.pending === true);
+  const isChangedEmpty = newPlace === undefined || newPlace.changed.length === 0;
   const isTargetFullyCovered = useMemo(() => {
-    if (!witnessData || isChangedEmpty) return false;
-    return witnessData.changed.every(([start, end]) => {
+    if (!newPlace || isChangedEmpty) return false;
+    return newPlace.changed.every(([start, end]) => {
       for (let l = start; l <= end; l++) {
         if (!targetCoveredLines.has(l)) return false;
       }
       return true;
     });
-  }, [witnessData, isChangedEmpty, targetCoveredLines]);
+  }, [newPlace, isChangedEmpty, targetCoveredLines]);
 
-  const newPlaceChanges = (witnessData?.changed ?? []).map(([start, end]): MarkChange => ({
-    path: witnessData?.target.path ?? "",
+  const newPlaceChanges = (newPlace?.changed ?? []).map(([start, end]): MarkChange => ({
+    path: newPlace?.target.path ?? "",
     side: "RIGHT",
     start,
     end,
     on: true,
   }));
   const newPlaceRevs = {
-    left: witnessData?.allChanges.base ?? "",
-    right: witnessData?.allChanges.head ?? "",
+    left: newPlace?.allChanges.base ?? "",
+    right: newPlace?.allChanges.head ?? "",
   };
   const isNewPlaceMarkable = isOfShownStop(at, newPlaceChanges, newPlaceRevs);
-  const isMarkNewPlaceDisabled = isChangedEmpty || isTargetFullyCovered || !isNewPlaceMarkable;
-  const newPlaceReason = isChangedEmpty
-    ? "Nothing to review here in All changes"
-    : isNewPlaceMarkable
-      ? undefined
-      : NOT_OF_STOP;
+  const isMarkNewPlaceDisabled =
+    !isDrawn || isChangedEmpty || isTargetFullyCovered || !isNewPlaceMarkable;
+  const newPlaceReason = ((): string | undefined => {
+    if (!isDrawn) return NOT_DRAWN;
+    if (isNewPlaceComing) return "Still reading what All changes has here";
+    if (newPlace === undefined) return "Couldn't read what All changes has here";
+    if (isChangedEmpty) return "Nothing to review here in All changes";
+    return isNewPlaceMarkable ? undefined : NOT_OF_STOP;
+  })();
   const handleMarkNewPlaceReviewed = async () => {
-    if (!witnessData || isChangedEmpty || !pr) return;
+    if (!isDrawn || !newPlace || isChangedEmpty || !pr) return;
     if (!isOfShownStop(at, newPlaceChanges, newPlaceRevs)) return;
     setMutationError(null);
     try {
       const res = await actions.batchSetMarks(newPlaceChanges, {
         scope: "head",
-        ...(at === null ? {} : { mode: at.ws }),
-        expectedBase: witnessData.allChanges.base,
-        expectedHead: witnessData.allChanges.head,
+        // That of the answer the lines are from.
+        mode: hideWhitespace ? "hidden" : "shown",
+        expectedBase: newPlace.allChanges.base,
+        expectedHead: newPlace.allChanges.head,
       });
       if (res?.transactionId) {
         actions.offerUndo(pr, "Marked reviewed", res.transactionId);
@@ -1525,14 +1472,19 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   (() => {
                     const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
                     const isMarkBothDisabled =
-                      coverage.totalLines === 0 || isRevisionsUnavailable || !isAllMarkable;
-                    const markBothReason = isRevisionsUnavailable
-                      ? "Review marks are not ready yet"
-                      : coverage.totalLines === 0
-                        ? "Only partial lines moved — review them in the file diff"
-                        : isAllMarkable
-                          ? undefined
-                          : NOT_OF_STOP;
+                      !isDrawn ||
+                      coverage.totalLines === 0 ||
+                      isRevisionsUnavailable ||
+                      !isAllMarkable;
+                    const markBothReason = !isDrawn
+                      ? NOT_DRAWN
+                      : isRevisionsUnavailable
+                        ? "Review marks are not ready yet"
+                        : coverage.totalLines === 0
+                          ? "Only partial lines moved — review them in the file diff"
+                          : isAllMarkable
+                            ? undefined
+                            : NOT_OF_STOP;
                     const group = getMoveGroup(effectiveMove);
                     const groupLabel =
                       group?.groupRole === "target"
@@ -1703,7 +1655,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 : "Comparison is stale (revisions changed) or unavailable. Please refresh or close."}
             </div>
           )}
-          {(!query.isError || isSnapshotChangedError(query.error)) && query.data && (
+          {isDrawn && (
             <div className={tableWrapClass}>
               <table className={cx("diff-table split", comparisonTableClass)}>
                 <colgroup>

@@ -332,8 +332,8 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
   };
 };
 
-/** Two for each of the places one edit was made in (`MAX_SAME_EDITS`). */
-const MAX_MARK_CHANGES = 20_000;
+/** The most changes of one write. */
+export const MAX_MARK_CHANGES = 20_000;
 
 export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   const prefix = index !== undefined ? `changes[${index}].` : "";
@@ -381,10 +381,15 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   }
   const scope = optionalString(body.scope, "scope");
   const mode = requireMode(body.mode);
+  const linesMode = body.linesMode === undefined ? undefined : requireMode(body.linesMode);
 
   const hasChanges = "changes" in body;
   const hasFiles = "files" in body;
   const hasNames = "names" in body;
+  // A file is checked by what its reader sees of it.
+  if (linesMode !== undefined && (hasFiles || hasNames)) {
+    throw new BadRequest("linesMode is for changes alone");
+  }
 
   if (!hasChanges && !hasFiles && !hasNames) {
     throw new BadRequest("batch must name at least one of changes, files, names");
@@ -447,6 +452,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     ...(files ? { files } : {}),
     ...(names ? { names } : {}),
     mode,
+    ...(linesMode ? { linesMode } : {}),
   };
 };
 

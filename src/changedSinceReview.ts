@@ -1328,8 +1328,19 @@ const compute = async (
             if (mapped !== null) viewLeft.push(mapped);
           }
         }
-        const goneView = rowsOf("LEFT", viewLeft);
-        const undoneView = right ? undoneRows : [];
+        // Of the lines, those that the view has as changed: it can align copies of a line otherwise,
+        // and what it shows as unchanged nobody can mark there.
+        const goneView = rowsOf("LEFT", left ? changedIn(left.file, "del", viewLeft) : []);
+        const undoneView = rowsOf(
+          "RIGHT",
+          right
+            ? changedIn(
+                right.file,
+                "add",
+                undone.flatMap((it) => it.now),
+              )
+            : [],
+        );
         const groupOf = (
           file: DiffFileInput | undefined,
           rows: typeof goneRows,
@@ -1400,6 +1411,12 @@ export const standingItemsOf = async (
   if (ids.size === 0) return new Map();
   const computed = await compute(session, marks, ids);
   return computed?.standing ?? null;
+};
+
+/** Those of `lines` that `file` has as changed, on the side of `kind`. */
+const changedIn = (file: DiffFileInput, kind: "add" | "del", lines: number[]): number[] => {
+  const changed = changedLinesOf(file)[kind];
+  return lines.filter((line) => changed.has(line));
 };
 
 const rowsOf = (side: Side, lines: number[]): { side: Side; start: number; end: number }[] =>

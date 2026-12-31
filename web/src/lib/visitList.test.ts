@@ -266,12 +266,14 @@ describe("stepping", () => {
   });
 
   it("tells a file in one stop of a walkthrough from the same file in another, and from all of it", () => {
-    const whole = { ...fileStart("src/a.ts"), dir: "" };
-    const one = { ...whole, stop: "one" };
-    const two = { ...whole, stop: "two" };
-    expect(sameDocument(one, { ...one })).toBe(true);
-    expect(samePlace(one, { ...one })).toBe(true);
-    for (const other of [two, whole]) {
+    const inStop = (walk: string, id: string): Place => {
+      const at = { scope: "head", panelId: "main", path: "src/a.ts", dir: "" };
+      return { kind: "file-start", ...at, stop: { walk, id } };
+    };
+    const one = inStop("c1", "one");
+    expect(sameDocument(one, inStop("c1", "one"))).toBe(true);
+    expect(samePlace(one, inStop("c1", "one"))).toBe(true);
+    for (const other of [inStop("c1", "two"), inStop("c2", "one"), fileStart("src/a.ts")]) {
       expect(sameDocument(one, other)).toBe(false);
       expect(samePlace(one, other)).toBe(false);
     }

@@ -121,7 +121,9 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
-  activePanelStop,
+  activePanelStopRef,
+  isSameStopRef,
+  leaveStops,
   cleanPanelMemory,
   closePanel,
   copyPanelScrollMemory,
@@ -138,6 +140,7 @@ import {
   setActivePath,
   setSection,
   type PanelLayout,
+  type StopRef,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
 import {
@@ -422,6 +425,8 @@ export interface PrSnapshot {
   walks: Readonly<Record<string, WalkState>>;
   /** What they did about having one written, by scope. Session only: the server has the rest. */
   walkAsks: Readonly<Record<string, WalkAsk>>;
+  /** What they closed of what they were told of them, in any scope (`isClosed`). */
+  walkKnown: readonly string[];
   /** What each panel on a stop has on screen, noted at rest and only for a picture that says it. */
   walkSeen: Readonly<Record<string, WalkSeen>>;
   /** The pictures each panel on a stop offers for the step it is at. */
@@ -561,6 +566,7 @@ export const freshSnapshot = (): PrSnapshot => {
     openedFolds: {},
     walks: {},
     walkAsks: {},
+    walkKnown: [],
     walkSeen: {},
     walkOffers: {},
     walkBeside: null,
@@ -613,6 +619,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   openedFolds: state.openedFolds,
   walks: state.walks,
   walkAsks: state.walkAsks,
+  walkKnown: state.walkKnown,
   // Of the page as it stood, which is drawn anew.
   walkSeen: {},
   walkOffers: {},
@@ -1204,6 +1211,7 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
     ...(state.commentsMode !== undefined ? { commentsMode: state.commentsMode } : {}),
     ...(state.collapsedThreads !== undefined ? { collapsedThreads: state.collapsedThreads } : {}),
+    ...(state.walkKnown !== undefined ? { walkKnown: state.walkKnown } : {}),
     ...(state.drafts !== undefined ? { drafts: state.drafts } : {}),
     ...(state.draftMeta !== undefined ? { draftMeta: state.draftMeta } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
@@ -2652,7 +2660,7 @@ export const effectiveContext = (state: UiState): number => state.contextOverrid
  */
 const selectionIn = (state: UiState, panels: PanelLayout): LineSelection | null =>
   activePanelPath(panels) === state.path &&
-  activePanelStop(panels) === activePanelStop(state.panels)
+  isSameStopRef(activePanelStopRef(panels), activePanelStopRef(state.panels))
     ? state.lineSelection
     : null;
 
@@ -2674,6 +2682,14 @@ export const setActivePanelPath = (path: string | null): void => {
   });
 };
 
+/** Every panel at a stop that `isOne` says shows its file alone after this. */
+export const leavePanelStops = (isOne: (panel: PanelState) => boolean): void =>
+  useUi.setState((state) => {
+    const panels = leaveStops(state.panels, isOne);
+    if (panels === state.panels) return state;
+    return { panels, dir: activePanelDir(panels), lineSelection: selectionIn(state, panels) };
+  });
+
 /**
  * Points the active panel at a full location: `path` plus the folder-view
  * root (`dir` non-null keeps/enters folder view; null is single-file view),
@@ -2684,7 +2700,7 @@ export const setActivePanelPath = (path: string | null): void => {
 export const setActivePanelLocation = (
   path: string | null,
   dir: string | null,
-  stop?: string,
+  stop?: StopRef,
 ): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
@@ -3643,14 +3659,14 @@ export const setIdentityMenuOpenFor = (prKey: string | null): void =>
 
 /** The stop of a walkthrough the changed-since-review panel was opened from, and the panel showing it. */
 export interface SinceNoticeStop {
-  readonly stop: string;
+  readonly stop: StopRef;
   readonly panelId: string;
 }
 
 /** Where something was asked for: a panel, and the stop it was on, if any. */
 export interface AskedAt {
   readonly panelId: string;
-  readonly stop: string | undefined;
+  readonly stop: StopRef | undefined;
 }
 
 /** What is asked for now is asked from here: the active panel, unless one is named. */
@@ -3662,7 +3678,7 @@ export const askedNow = (panelId?: string): AskedAt => {
 
 /** Whether the panel something was asked from is still there, on the stop, or off one, it was. */
 export const isStillAt = ({ panels }: UiState, { stop, panelId }: AskedAt): boolean =>
-  panels.panels.some((panel) => panel.id === panelId && panel.stop === stop);
+  panels.panels.some((panel) => panel.id === panelId && isSameStopRef(panel.stop, stop));
 
 /**
  * Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head
@@ -4717,17 +4733,17 @@ export const openFold = (at: string, fold: string): void => {
 };
 
 /**
- * Changes where the reader is in the walkthrough of `scope`, which `conversation` wrote. What is
- * known of another conversation's is forgotten: its steps are not this one's.
+ * Changes where the reader is in the walkthrough `id` of `scope`. What is known of another one is
+ * forgotten: its steps are not this one's.
  */
 export const patchWalk = (
   scope: string,
-  conversation: string,
-  patch: Partial<Omit<WalkState, "conversation">>,
+  id: string,
+  patch: Partial<Omit<WalkState, "id">>,
 ): void => {
   useUi.setState(({ walks }) => {
     const known = walks[scope];
-    const before = known?.conversation === conversation ? known : freshWalk(conversation);
+    const before = known?.id === id ? known : freshWalk(id);
     return { walks: { ...walks, [scope]: { ...before, ...patch } } };
   });
 };
@@ -5008,6 +5024,7 @@ useUi.subscribe((state, previous) => {
   if (state.conversationOpen !== previous.conversationOpen) {
     patch.conversationOpen = state.conversationOpen;
   }
+  if (state.walkKnown !== previous.walkKnown) patch.walkKnown = state.walkKnown;
   if (state.locations !== previous.locations) patch.locations = state.locations;
   if (state.drafts !== previous.drafts) patch.drafts = state.drafts;
   if (state.draftMeta !== previous.draftMeta) patch.draftMeta = state.draftMeta;

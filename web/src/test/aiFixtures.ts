@@ -4,6 +4,7 @@ import {
   AI_AGENTS,
   AI_MORE_DETAIL,
   AI_VENDORS,
+  earlierOf,
   type AiAnsweredBy,
   type AiAskedPlace,
   type AiConversation,
@@ -19,6 +20,7 @@ import {
 } from "@purr/api-types";
 import { vi } from "vitest";
 
+import { sameScope } from "../lib/scope.ts";
 import { makeSession } from "./fixtures.tsx";
 
 /** Makes this page one that purr opened. */
@@ -137,10 +139,14 @@ export interface FakeAiServer {
   options: AiOptionsPayload;
   /** What `places` answers of each place: as it was asked, unless a test knows better. */
   follow: (place: AiAskedPlace) => AiFollowed;
+  /** Whether there is something to go to in a walkthrough that ended. */
+  hasContent: (one: AiConversation) => boolean;
+  /** The conversations that cannot be read now, by their ids. */
+  unread: ReadonlySet<string>;
   /** The view they are found in. */
   view: AiPlacesPayload["view"];
-  /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
-  next: (path: string, response: () => Response | Promise<Response>) => void;
+  /** Answers the next request to `path`, by `method` if one is named, with `response` (or fails to), in place of its own. */
+  next: (path: string, response: () => Response | Promise<Response>, method?: string) => void;
   /** Adds records to the running turn of the last conversation; whoever follows it gets them. */
   send: (...parts: Sent[]) => void;
   /** The same of the conversation `id`. */
@@ -151,10 +157,30 @@ export interface FakeAiServer {
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 
+/** The subject of a start as purr keeps it: what goes on after a conversation names all before it. */
+const withLine = (all: readonly AiConversation[], subject: unknown): unknown => {
+  if (typeof subject !== "object" || subject === null || !("after" in subject)) return subject;
+  const before = all.find(({ id }) => id === subject.after);
+  return before === undefined ? subject : { ...subject, line: [...earlierOf(before), before.id] };
+};
+
+const runs = ({ turns }: AiConversation): boolean =>
+  turns.length > 0 && turns.at(-1)?.state !== "ended";
+
+/** What purr says to who asks for a walkthrough while one of that view is written. */
+export const ONE_RUNS =
+  "A walkthrough of this is being written already. Wait until it is done, or stop it";
+
 /** Puts it behind `fetch`. */
 export const fakeAiServer = (): FakeAiServer => {
   let followers: { of: AiTurn; to: ReadableStreamDefaultController<Uint8Array> }[] = [];
-  const replaced: { path: string; response: () => Response | Promise<Response> }[] = [];
+  const replaced: {
+    path: string;
+    response: () => Response | Promise<Response>;
+    method: string | undefined;
+  }[] = [];
+  /** How many conversations: a deleted one's id is not given again. */
+  let begun = 0;
   const line = (record: AiTurnRecord): Uint8Array =>
     new TextEncoder().encode(`${JSON.stringify(record)}\n`);
 
@@ -173,8 +199,10 @@ export const fakeAiServer = (): FakeAiServer => {
     settings: makeAiSettings(),
     options: makeAiOptions(),
     follow: (place) => ({ place }),
+    hasContent: () => false,
+    unread: new Set(),
     view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
-    next: (path, response) => void replaced.push({ path, response }),
+    next: (path, response, method) => void replaced.push({ path, response, method }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
     sendTo: (id, ...parts) => {
       const conversation = server.conversations.find((one) => one.id === id);
@@ -217,6 +245,9 @@ export const fakeAiServer = (): FakeAiServer => {
     subject: unknown,
   ): Response => {
     const id = `t${String(conversation.turns.length + 1)}`;
+    const others = server.conversations.filter((one) => one !== conversation);
+    conversation.usedAt = Math.max(0, ...others.map(({ usedAt }) => usedAt)) + 1;
+    server.conversations = [...others, conversation];
     conversation.last = null;
     conversation.isNew = false;
     conversation.canGoOn = false;
@@ -235,11 +266,20 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
-      const id = `c${String(server.conversations.length + 1)}`;
+      const isRunning = server.conversations.some(
+        (one) =>
+          one.feature === "walkthrough" &&
+          one.feature === body["feature"] &&
+          sameScope(one.scope, typeof body["scope"] === "string" ? body["scope"] : null) &&
+          runs(one),
+      );
+      if (isRunning) return json({ error: ONE_RUNS, code: "ai-turn-running" }, 409);
+      begun = Math.max(begun, server.conversations.length) + 1;
+      const id = `c${String(begun)}`;
       const question = body.question ?? null;
       const started = makeConversation({
         id,
-        subject: body.subject,
+        subject: withLine(server.conversations, body.subject),
         question,
         ...(typeof body["feature"] === "string" ? { feature: body["feature"] } : {}),
         scope: typeof body["scope"] === "string" ? body["scope"] : null,
@@ -248,18 +288,33 @@ export const fakeAiServer = (): FakeAiServer => {
       return startTurn(started, body.question ?? null, body.subject);
     }
     if (route === "conversations" && method === "DELETE") {
-      const feature = new URLSearchParams(query).get("feature");
+      const named = new URLSearchParams(query);
+      const feature = named.get("feature");
+      const scope = named.get("scope");
       server.conversations = server.conversations.filter(
-        (one) => feature !== null && one.feature !== feature,
+        (one) =>
+          (feature !== null && one.feature !== feature) ||
+          (scope !== null && !sameScope(one.scope, scope)),
       );
       return json({ left: 0, unread: 0 });
     }
     if (route === "conversations") {
-      const conversations = server.conversations.map(({ turns, ...one }) => {
-        const last = turns.at(-1);
-        return { ...one, running: last && last.state !== "ended" ? last.id : null };
+      const isUnread = ({ id }: AiConversation): boolean => server.unread.has(id);
+      const read = server.conversations.filter((one) => !isUnread(one));
+      const conversations = read.map((conversation) => {
+        const { turns, ...one } = conversation;
+        const isTold = one.feature === "walkthrough" && !runs(conversation);
+        return {
+          ...one,
+          turn: turns.at(-1)?.id ?? "",
+          running: runs(conversation) ? turns.at(-1)?.id : null,
+          ...(isTold ? { hasContent: server.hasContent(conversation) } : {}),
+        };
       });
-      return json({ conversations });
+      const unread = server.conversations
+        .filter(isUnread)
+        .map(({ id, feature, scope }) => ({ id, feature, scope }));
+      return json({ conversations, unread });
     }
     if (route === "places") {
       return json({ view: server.view, places: (body.places ?? []).map(server.follow) });
@@ -288,17 +343,23 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route.endsWith("/stream")) {
       const after = Number(new URLSearchParams(query).get("after"));
       const turn = conversation.turns.find(({ id }) => route.includes(`/${id}/`))!;
+      let follower: (typeof followers)[number] | undefined;
       return new Response(
         new ReadableStream<Uint8Array>({
           start: (controller) => {
             for (const record of turn.records) {
               if (record.seq > after) controller.enqueue(line(record));
             }
-            if (turn.state === "ended") controller.close();
-            else followers.push({ of: turn, to: controller });
+            if (turn.state === "ended") {
+              controller.close();
+              return;
+            }
+            follower = { of: turn, to: controller };
+            followers.push(follower);
           },
+          // Another one may follow the same turn by now.
           cancel: () => {
-            followers = followers.filter(({ of }) => of !== turn);
+            followers = followers.filter((one) => one !== follower);
           },
         }),
       );
@@ -317,7 +378,9 @@ export const fakeAiServer = (): FakeAiServer => {
         body: typeof init.body === "string" ? JSON.parse(init.body) : {},
       };
       server.asked.push(asked);
-      const at = replaced.findIndex((one) => one.path === path.split("?")[0]);
+      const at = replaced.findIndex(
+        (one) => one.path === path.split("?")[0] && (one.method ?? asked.method) === asked.method,
+      );
       const [other] = at === -1 ? [] : replaced.splice(at, 1);
       return other ? await other.response() : answer(asked);
     }),

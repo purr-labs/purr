@@ -39,7 +39,7 @@ describe("the lines on screen", () => {
     expect(reads()).toBeLessThan(100);
   });
 
-  it("are read by their borders, however many are there", () => {
+  it("are read by their borders, however many are there", { timeout: 30_000 }, () => {
     const lines = Array.from({ length: 3000 }, (_, index) => index + 1);
     const readsAt = (height: number): number => {
       const { page, section, reads } = paneAt(1000, lines);

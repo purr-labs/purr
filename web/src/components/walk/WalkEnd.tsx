@@ -14,9 +14,12 @@ import {
   showAllFiles,
   stepsLeft,
   useWalkSpot,
+  useWalkView,
   type WalkView,
 } from "../../walk.ts";
-import { WithKey } from "./GuideBar.tsx";
+import { useTelling } from "../../walkWriting.ts";
+import { BackToPlace, WithKey } from "./GuideBar.tsx";
+import { WhyShort } from "./WhyShort.tsx";
 
 const endClass = css({
   boxSizing: "border-box",
@@ -52,35 +55,81 @@ const leftNameClass = css({
 
 /** After the last step there is: more to go to, more to come, or the end. */
 export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
-  const { state } = useWalkSpot(view);
-  const next = openAtEnd(view, state);
-  if (next !== null) return <GoToOpen view={view} step={next} />;
-  return view.walk.isWriting === true ? <MoreToCome /> : <AllReviewed view={view} />;
+  const spot = useWalkSpot(view);
+  const next = openAtEnd(view, spot);
+  const isOfNews = spot.state.place !== null;
+  if (next !== null) return <GoToOpen view={view} step={next} isOfNews={isOfNews} />;
+  if (view.walk.isWriting === true) return <MoreToCome isOfNews={isOfNews} />;
+  return isOfNews ? <NewsRead /> : <AllReviewed view={view} />;
 };
 
 /** The reader went through all there was, and something is open again or was written since. */
-const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode => (
+const GoToOpen = ({
+  view,
+  step,
+  isOfNews,
+}: {
+  view: WalkView;
+  step: WalkStep;
+  isOfNews: boolean;
+}): ReactNode => (
   <div data-walk-end="" className={endClass}>
     <h2 className={titleClass}>
       {step.part === null ? "There is more to review" : "The next stop is ready"}
     </h2>
     <p className={wordsClass}>{step.stop.title}</p>
     <HStack gap="3">
-      <Button variant="primary" onClick={() => goToOpenAtEnd(view)}>
+      <Button
+        variant="primary"
+        // Where it is in the versions that are read now is not known yet.
+        disabled={useWalkView()?.isCurrent !== true}
+        onClick={() => goToOpenAtEnd(view)}
+      >
         <WithKey words="Go on" />
       </Button>
+      {isOfNews && <BackToKept />}
     </HStack>
   </div>
 );
 
-const MoreToCome = (): ReactNode => (
+/**
+ * To the place that was kept, from the end of what is new: here whatever the filter shows, as this
+ * page is not there without it, and the bar has it not.
+ */
+const BackToKept = (): ReactNode => <BackToPlace disabled={useWalkView()?.isCurrent !== true} />;
+
+/** No more is told of what a push brought. Who waited for the rest is told when it does not come. */
+const NewsRead = (): ReactNode => (
   <div data-walk-end="" className={endClass}>
-    <h2 className={titleClass}>You are through what is written so far</h2>
+    <h2 className={titleClass}>
+      {useTelling().short === null
+        ? "You are through what is new"
+        : "Not all that is new could be told"}
+    </h2>
+    <p className={wordsClass}>Go back to your place to read on from there.</p>
+    <HStack gap="3">
+      <BackToKept />
+      <WhyShort />
+    </HStack>
+  </div>
+);
+
+/** Nothing can be gone to before what there is in the versions that are read now is known. */
+const BackToLast = (): ReactNode => (
+  <Button variant="ghost" disabled={useWalkView()?.isCurrent !== true} onClick={goToPreviousStep}>
+    Back to the last stop
+  </Button>
+);
+
+const MoreToCome = ({ isOfNews }: { isOfNews: boolean }): ReactNode => (
+  <div data-walk-end="" className={endClass}>
+    <h2 className={titleClass}>
+      {isOfNews ? "You are through what is new so far" : "You are through what is written so far"}
+    </h2>
     <p className={wordsClass}>The next stop shows up here as soon as it is ready.</p>
     <HStack gap="3">
-      <Button variant="ghost" onClick={goToPreviousStep}>
-        Back to the last stop
-      </Button>
+      {isOfNews && <BackToKept />}
+      <BackToLast />
     </HStack>
   </div>
 );
@@ -141,11 +190,7 @@ const AllReviewed = ({ view }: { view: WalkView }): ReactNode => {
             Submit review
           </Button>
         )}
-        {view.steps.length > 0 && (
-          <Button variant="ghost" onClick={goToPreviousStep}>
-            Back to the last stop
-          </Button>
-        )}
+        {view.steps.length > 0 && <BackToLast />}
       </HStack>
     </div>
   );

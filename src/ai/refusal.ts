@@ -26,6 +26,10 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
     status: 409,
     message: "The code changed since these lines were selected. Select them again.",
   },
+  "ai-commits-unread": {
+    status: 409,
+    message: "Not all commits of this change could be read. Refresh to read them again.",
+  },
   "ai-question-too-long": { status: 413, message: "This question is too long" },
   "ai-busy": { status: 429, message: "Too many AI answers are in progress" },
   "ai-start-reused": { status: 409, message: "This start id was used for another question" },

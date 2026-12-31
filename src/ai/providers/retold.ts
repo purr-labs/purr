@@ -2,6 +2,8 @@
 // model when a conversation goes on that was read from its file.
 import type { AiTurnRecord } from "@purr/api-types";
 
+import { isCarried } from "../tools/tool.ts";
+
 /** One question as the model got it, and what it answered. */
 export interface Said {
   prompt: string;
@@ -20,6 +22,8 @@ export const savedAs = (id: string): string => `Saved as ${id}.`;
 
 const answerIn = (records: readonly AiTurnRecord[]): string =>
   records
+    // The question says what there was before it.
+    .filter((record) => !isCarried(record))
     .map((record) => {
       if (record.kind === "text") return record.text;
       return record.kind === "result" ? savedResult(savedAs(record.id), record.data) : "";

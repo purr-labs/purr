@@ -33,7 +33,7 @@ import { pathsAt, sideOf, wayTo, type WayInputs, type WhyNoRow } from "./lib/way
 import { modeOf } from "./lib/whitespaceMode.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import type { LinesInSight } from "./lib/linesInSight.ts";
-import { walkNow } from "./shownStop.ts";
+import { isPageCovered, walkNow } from "./shownStop.ts";
 import { setActivePanel, useUi, type UiState } from "./store.ts";
 import { choosePicture, showLines, walkViewNow, type WalkView } from "./walk.ts";
 
@@ -74,7 +74,7 @@ const offerIn = (
   { walk, stop, panelId }: StopIn,
 ): WalkOffer | null => {
   const offer = walkOffers[panelId];
-  return offer?.stop === stop && offer.conversation === walk.conversation ? offer : null;
+  return offer?.stop === stop && offer.walk === walk.id ? offer : null;
 };
 
 /**
@@ -88,9 +88,7 @@ export const usePicturesOver = (
 ): PicturesOver => {
   const walk = view?.walk;
   const chosen = useUi((state) =>
-    view === null
-      ? null
-      : (walkStateIn(state, view.scope, view.walk.conversation)?.picture ?? null),
+    view === null ? null : (walkStateIn(state, view.scope, view.walk.id)?.picture ?? null),
   );
   const offer = useUi((state) => (walk && stop ? offerIn(state, { walk, stop, panelId }) : null));
   return useMemo(() => {
@@ -110,7 +108,7 @@ const setOffer = (
   pictures: readonly string[],
   turn: number,
 ): void => {
-  const offer: WalkOffer = { conversation: walk.conversation, stop, turn, pictures };
+  const offer: WalkOffer = { walk: walk.id, stop, turn, pictures };
   useUi.setState(({ walkOffers }) => ({ walkOffers: { ...walkOffers, [panelId]: offer } }));
 };
 
@@ -172,7 +170,7 @@ export const noteSeen = (
 ): void => {
   const view = walkViewNow();
   const { panels, walkSeen } = useUi.getState();
-  const stop = panels.panels.find(({ id }) => id === panelId)?.stop;
+  const stop = panels.panels.find(({ id }) => id === panelId)?.stop?.id;
   if (view === null || stop === undefined) return;
   const old = fileInScope(view.session, view.scope, path)?.oldPath ?? path;
   const at = (["before", "after"] as const).flatMap((side) =>
@@ -452,10 +450,6 @@ export const openWithTest = (
 
 /** What is over the page of a panel, while its reader is in that panel. */
 export const useBeside = (panelId?: string): WalkBeside | null =>
-  useUi(({ walkBeside, panels }) =>
-    walkBeside !== null &&
-    walkBeside.panelId === panels.active &&
-    walkBeside.panelId === (panelId ?? panels.active)
-      ? walkBeside
-      : null,
+  useUi((ui) =>
+    isPageCovered(ui) && (panelId ?? ui.panels.active) === ui.panels.active ? ui.walkBeside : null,
   );

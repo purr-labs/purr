@@ -166,7 +166,11 @@ export const outlineFeature = (options: FeatureOptions = {}): Feature =>
 
 /** The conversations of a server that offers no AI. */
 export const noConversations = (): ChangeConversations => {
-  const saved = createSavedConversations({ exclusively: async () => false, setDown: () => true });
+  const saved = createSavedConversations({
+    features: [],
+    exclusively: async () => false,
+    setDown: () => true,
+  });
   return createChangeConversations(
     createAiConversations({
       features: [],

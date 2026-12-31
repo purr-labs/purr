@@ -6,6 +6,7 @@
 import { dehydrate, QueryClient } from "@tanstack/react-query";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
+  BlobPayload,
   ChangedSinceReviewEntry,
   DiffLine,
   WalkFile,
@@ -16,7 +17,7 @@ import type {
 
 import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
-import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, marksKey, notesKey, prBlobQuery, reviewKey, sessionKey } from "../queries.ts";
 import { aiConversationsKey, aiWalkthroughKey } from "../queries/keys.ts";
 import { HUNK_HEAD_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import type { UiState } from "../store.ts";
@@ -33,6 +34,7 @@ import {
 import { openStopPage, type StopPage } from "../test/stopPage.ts";
 import type { headParts, Place } from "./WalkStop.browserEntry.tsx";
 import {
+  atStop,
   makeWalkthrough,
   walkFile,
   walkPart,
@@ -43,6 +45,8 @@ import {
 const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
 /** As long as names of files get. */
 const LONG = "src/components/conversation/PullRequestConversationThreadComposer.browser.test.tsx";
+/** A file of the first stop alone where it is in one, and so shown rendered. */
+const DOC = "docs/guide.md";
 const FILES = [FIRST, SECOND, LONG];
 const REVS = { left: "base-sha", right: "head-sha" };
 
@@ -66,7 +70,12 @@ const RUNS = Array.from({ length: 12 }, () => STRETCH).flat();
 
 /** Every fifth line is too long for the pane. */
 const rows: DiffLine[] = fileRows(RUNS.map(([run]) => run)).map((row, index) =>
-  index % 5 === 0 ? { ...row, text: `${row.text} // ${"and so on ".repeat(30)}` } : row,
+  index % 5 === 0
+    ? {
+        ...row,
+        text: `${row.text} // ${"and so on, unquestionablyAndWithoutException ".repeat(7)}`,
+      }
+    : row,
 );
 
 /** The lines of `path` that are of `stop`. */
@@ -110,21 +119,58 @@ const openIn = (path: string): ChangedSinceReviewEntry => ({
   headMode: "100755",
 });
 
+/** The lines of `DOC`: a list, with the changes of `RUNS`. */
+const docRows: DiffLine[] = fileRows(RUNS.map(([run]) => run)).map((row) => ({
+  ...row,
+  text: `- ${row.text}`,
+}));
+const docWalk = (revs: typeof REVS): Walkthrough => {
+  const linesOf = (type: "add" | "del"): [number, number][] =>
+    docRows.flatMap((row) => {
+      const line = type === "add" ? row.newNumber : row.oldNumber;
+      return row.type === type && line !== null ? [[line, line]] : [];
+    });
+  const file = walkFile(DOC, linesOf("add"), linesOf("del"));
+  return makeWalkthrough([walkPart("p", [walkStop("one", [file])])], { revs });
+};
+const docBlob = (rev: string, gone: "add" | "del"): BlobPayload => {
+  const lines = docRows.flatMap(({ type, text }) => (type === gone ? [] : [text]));
+  return {
+    owner: "octo",
+    repo: "purr",
+    rev,
+    oid: `blob-${rev}`,
+    path: DOC,
+    content: lines.join("\n"),
+    lines,
+    totalLines: lines.length,
+    binary: false,
+    size: lines.join("\n").length,
+  };
+};
+
 interface Known {
   /** What is open since the last review. */
   open?: ChangedSinceReviewEntry[];
   /** More of the walkthrough is being written. */
   isWriting?: boolean;
+  /** The versions the change is at, which a push moves before the walkthrough follows. */
+  revs?: { left: string; right: string };
 }
 
 /** What the page knows of a change with `walk`. */
-const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unknown => {
+const seeded = (
+  walk = STOPS,
+  { open = [], isWriting = false, revs = REVS }: Known = {},
+): unknown => {
   const client = new QueryClient();
   const base = makeSession();
   const session = makeSession({
     summary: { ...base.summary, changedSinceReview: open },
     snapshotId: "snap-1",
-    headFiles: FILES.map((path) =>
+    base: revs.left,
+    head: revs.right,
+    headFiles: [...FILES, DOC].map((path) =>
       makeFile(path, {
         additions: 240,
         deletions: 36,
@@ -139,30 +185,43 @@ const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unk
   client.setQueryData(notesKey(fixtureRef, "snap-1"), emptyNotes);
   client.setQueryData(marksKey(fixtureRef, "snap-1", "head", "shown"), {
     ...emptyMarks,
-    base: REVS.left,
-    head: REVS.right,
+    base: revs.left,
+    head: revs.right,
   });
-  client.setQueryData(
-    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload({ ...walk, ...(isWriting && { isWriting }) }),
-  );
+  // As the one the server picks, and by its name for a reader who is in it.
+  for (const of of [null, walk.id]) {
+    client.setQueryData(
+      aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", of),
+      walkPayload({ ...walk, ...(isWriting && { isWriting }) }),
+    );
+  }
   if (isWriting) {
     const { turns: _, ...its } = makeConversation({
+      id: walk.conversation,
+      subject: walk.conversation === walk.id ? { about: "all" } : { about: "new", line: [walk.id] },
       feature: "walkthrough",
       scope: "head",
       last: null,
     });
     client.setQueryData(aiConversationsKey(fixtureRef, incarnationOf(session)), {
       conversations: [{ ...its, running: "t1" }],
+      unread: [],
     });
   }
-  for (const path of FILES) {
+  for (const path of [...FILES, DOC]) {
     for (const context of [3, 12, FULL_CONTEXT]) {
-      client.setQueryData(
-        diffKey(fixtureRef, "snap-1", "head", path, context, false),
-        diffOf(path, hunksAt(rows, context)),
-      );
+      client.setQueryData(diffKey(fixtureRef, "snap-1", "head", path, context, false), {
+        ...diffOf(path, hunksAt(path === DOC ? docRows : rows, context)),
+        revs,
+      });
     }
+  }
+  for (const [rev, gone] of [
+    [revs.left, "add"],
+    [revs.right, "del"],
+  ] as const) {
+    const { queryKey } = prBlobQuery(fixtureRef, "snap-1", DOC, rev);
+    client.setQueryData(queryKey, docBlob(rev, gone));
   }
   return dehydrate(client);
 };
@@ -174,7 +233,7 @@ const UI: Partial<UiState> = {
   routeSettled: true,
   path: FIRST,
   dir: "",
-  panels: { active: "main", panels: [{ id: "main", path: FIRST, dir: "", stop: "one" }] },
+  panels: { active: "main", panels: [{ id: "main", path: FIRST, dir: "", stop: atStop("one") }] },
   hideWhitespace: false,
   view: "unified",
   wrap: false,
@@ -317,7 +376,7 @@ describe("the page of a walkthrough", () => {
   );
   const at = (path: string, stop: string): UiState["panels"] => ({
     active: "main",
-    panels: [{ id: "main", path, dir: "", stop }],
+    panels: [{ id: "main", path, dir: "", stop: atStop(stop) }],
   });
   const AT_LONG: Partial<UiState> = { ...UI, path: LONG, panels: at(LONG, "one") };
   const widen = (width: number): Promise<unknown> => page.resize(width, 800);
@@ -432,7 +491,7 @@ describe("the page of a walkthrough", () => {
     const { parts } = STOPS;
     const others = parts[0]!.stops.filter(({ id }) => id !== "one");
     const walk = makeWalkthrough([{ ...parts[0]!, stops: others }], { revs: REVS, last: [aside] });
-    await mount("mountWalk", walk);
+    await mount("mountWalk", walk, { ...UI, panels: at(FIRST, "two") });
     await call("clickRow", "Put aside");
     expect(await call("clickRow", "second.ts")).toMatchObject({ path: SECOND });
     await call("clickRow", "Stop two");
@@ -539,6 +598,140 @@ describe("the page of a walkthrough", () => {
           }
           await call("learn", seeded(EARLY, { isWriting: true }));
         }
+      }
+    }, 120_000);
+
+    it("keeps the line and its row where they are when a push is told", async () => {
+      const parts = [begun("one", "two")];
+      const added = { parts, last: [walkStop("new", files("three"), { kind: "new" })] };
+      const push = { added: 9, gone: 1, old: 2 };
+      const whole = [...parts, walkPart("q", [walkStop("three", files("three"))])];
+      const next = { revs: REVS, conversation: "c2" };
+      const steps: [walk: Walkthrough, isWriting: boolean][] = [
+        [makeWalkthrough(parts, { revs: REVS, ...added, push }), false],
+        [makeWalkthrough(parts, { ...next, last: leftOf("three") }), true],
+        [makeWalkthrough(whole, next), true],
+        [makeWalkthrough(whole, next), false],
+      ];
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount("mountWalk", makeWalkthrough(parts, { revs: REVS }));
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        const rowsBefore = await call<Listed>("listed");
+        for (const [walk, isWriting] of steps) {
+          await call("learn", seeded(walk, { isWriting }));
+          expect(await call("topInWindow", { path, key })).toBe(before);
+          expect((await call<Listed>("listed")).slice(0, rowsBefore.length)).toEqual(rowsBefore);
+          const said = await call<string | null>("noticed");
+          if (walk.push === null) expect(said).toBeNull();
+          else expect(said).toContain("9 lines are new");
+        }
+      }
+    }, 120_000);
+
+    it("keeps the line that is read where it is while a push is followed", async () => {
+      const parts = [begun("one", "two")];
+      const pushed = { left: "base-sha", right: "pushed-sha" };
+      const told = makeWalkthrough(parts, { revs: REVS });
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount("mountWalk", told, { ...UI, wrap: true });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        // The rows of the new version are there before it is known which are the stop's.
+        await call("learn", seeded(told, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBeNull();
+        await call("learn", seeded({ ...told, revs: pushed }, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBe(before);
+      }
+    }, 120_000);
+
+    it("keeps the line that is read in a rendered file where it is while a push is followed", async () => {
+      const pushed = { left: "base-sha", right: "pushed-sha" };
+      const told = docWalk(REVS);
+      const panels = {
+        active: "main",
+        panels: [{ id: "main", path: DOC, dir: "", stop: atStop("one") }],
+      };
+      for (const width of [1360, 860]) {
+        await widen(width);
+        await mount("mountWalk", told, { ...UI, markdownDiffMode: "rendered", path: DOC, panels });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Seen>("first");
+        const before = await call<number>("topInWindow", { path, key });
+        await call("learn", seeded(told, { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBeNull();
+        await call("learn", seeded(docWalk(pushed), { revs: pushed }));
+        expect(await call("topInWindow", { path, key })).toBe(before);
+      }
+    }, 120_000);
+
+    it("keeps the line that is read where it is when the words over the code change", async () => {
+      const long =
+        "A token that ran out was asked for by every request at once, and the last answer won. ";
+      const worded = (title: string, problem: string): Walkthrough =>
+        makeWalkthrough([{ ...walkPart("p", [walkStop("one", files("one"))]), title, problem }], {
+          revs: REVS,
+          last: leftOf("two", "three"),
+        });
+      for (const width of [1360, 860]) {
+        await widen(width);
+        await mount("mountWalk", worded("Stop one", ""), UI, { isWriting: true });
+        await call("drawnInScroll", 1900, 12);
+        const { path, key } = await call<Place>("firstSeen");
+        const before = await call<number>("topInWindow", { path, key });
+        expect(await call("isRowSeen", { path, key })).toBe(true);
+        for (const walk of [
+          worded("Stop one", long.repeat(2)),
+          worded("One place decides when a token is refreshed", long.repeat(2)),
+          worded("One place decides when a token is refreshed", long),
+          worded("Stop one", ""),
+        ]) {
+          await call("learn", seeded(walk, { isWriting: true }));
+          const drift = Math.abs((await call<number>("topInWindow", { path, key })) - before);
+          expect(drift).toBeLessThanOrEqual(0.5);
+          // It is at the same place, and nothing came over it there.
+          expect(await call("isRowSeen", { path, key })).toBe(true);
+        }
+      }
+    }, 120_000);
+
+    it("keeps the row that is read where it is when what is above it comes later", async () => {
+      const three = walkStop("three", files("three"));
+      const only = (title: string): Walkthrough =>
+        makeWalkthrough([{ ...walkPart("q", [three]), title }], {
+          revs: REVS,
+          last: leftOf("one", "two"),
+        });
+      const long = "What is asked again waits for the token that is on its way, wherever it began";
+      const both = makeWalkthrough(
+        [begun("one", "two"), { ...walkPart("q", [three]), title: long }],
+        { revs: REVS },
+      );
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount(
+          "mountWalk",
+          only("Stop three"),
+          { ...UI, panels: at(FIRST, "three") },
+          { isWriting: true },
+        );
+        const row = async (): Promise<number> =>
+          (await call<Listed>("listed")).findLast(({ title }) => title === "Stop three")!.top;
+        const before = await row();
+        // The title of its part, which has that of the stop until then, and the part before that.
+        for (const [walk, isWriting] of [
+          [only(long), true],
+          [both, true],
+          [both, false],
+        ] as const) {
+          await call("learn", seeded(walk, { isWriting }));
+          expect(Math.abs((await row()) - before)).toBeLessThanOrEqual(0.5);
+        }
+        expect((await call<Listed>("listed")).length).toBeGreaterThan(3);
       }
     }, 120_000);
 

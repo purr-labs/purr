@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as git from "../src/git.ts";
@@ -89,6 +89,25 @@ void test("chainLog lists the chain oldest first, with parents, author and full 
   assert.equal(first.authorEmail, "tester@example.com");
   assert.equal(first.message.trimEnd(), "subject\n\nbody line");
   assert.equal(await git.chainLog(b, "f".repeat(40), dir), null);
+});
+
+void test("patchIds of a change that is too large are none, and of a failure are not known", async (t) => {
+  const dir = repo(t);
+  const played = async (launch: Parameters<typeof git.setGitLauncherForTests>[0]) => {
+    const restore = git.setGitLauncherForTests(launch);
+    try {
+      return await git.patchIds("a", "b", dir);
+    } finally {
+      restore();
+    }
+  };
+  // It never stops talking.
+  const endless = await played((base) => ({
+    ...base,
+    spawn: (_, options) => spawn("yes", options),
+  }));
+  assert.deepEqual(endless, new Map());
+  assert.equal(await played((base) => base), null, "no such revisions");
 });
 
 void test("patchIds survive a cherry-pick onto a moved base, and skip merges", async (t) => {

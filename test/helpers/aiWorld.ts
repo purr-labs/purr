@@ -80,6 +80,11 @@ let starts = 0;
 /** A start id no other call used. */
 export const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
+/** No conversation has anything that another could begin with. */
+export const carried: FeatureContext["carried"] = async () => {
+  throw new Error("Nothing is carried over here");
+};
+
 /** For places that are of the conversation's own versions. */
 export const find: FeatureContext["find"] = async (places) => places.map((place) => ({ place }));
 
@@ -95,11 +100,13 @@ export const closing = (t: TestContext, ...made: Pick<AiConversations, "close">[
 /** A store no other purr has a part of. */
 const storeIn = (
   dir: string,
+  features: readonly Feature[],
   setDown: (change: string) => boolean,
   limits?: SavedLimits,
 ): SavedConversations =>
   createSavedConversations({
     dir,
+    features,
     exclusively: async (_change, use) => {
       await use();
       return true;
@@ -130,7 +137,8 @@ export const world = (
   closing(t);
   const repo = options.after?.repo ?? repository(t);
   const dir = options.after?.dir ?? tmpDir(t, "purr-ai-saved-");
-  const files = storeIn(dir, (change) => conversations.setDown(change), {
+  const features = options.features ?? [lineFeature(), outlineFeature()];
+  const files = storeIn(dir, features, (change) => conversations.setDown(change), {
     perChange: options.perChange ?? 100,
     bytes: 100_000_000,
     keepMs: 7 * 24 * 60 * 60_000,
@@ -139,7 +147,7 @@ export const world = (
   const asked: Partial<Record<AiProviderId, FakeAi>> = { ...options.others, custom: ai };
   let main = by("custom");
   const conversations: AiConversations = createAiConversations({
-    features: options.features ?? [lineFeature(), outlineFeature()],
+    features,
     answerer: () => main,
     provider: async ({ provider }) => asked[provider]?.provider ?? null,
     whyNot: options.whyNot ?? (() => null),
@@ -158,7 +166,7 @@ export const world = (
     // Its own: the same question of the same view would join the one being answered.
     view: { snapshotId: "snapshot", resolution: `resolution-${String(starts)}`, scope: null },
     open: async () => repo.dir,
-    prepare: async () => ({ repo, title: "Two is 2", description: "", find }),
+    prepare: async () => ({ repo, title: "Two is 2", description: "", find, carried }),
     ...changes,
   });
   const choose = (answerer: AiAnswerer): void => {
@@ -178,8 +186,8 @@ export const world = (
 /** Which of the owner's conversations are in memory, the least recently used first. */
 export const inMemory = (conversations: AiConversations, owner: ConversationOwner): string[] =>
   conversations
-    .list(owner)
-    .map(({ id }) => id)
+    .listAll(owner)
+    .conversations.map(({ id }) => id)
     .filter((id) => {
       const turn = conversations.read(owner, id).turns.at(-1)?.id ?? "";
       try {

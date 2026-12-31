@@ -64,12 +64,16 @@ describe("layoutStorage versioning", () => {
     expect(parsed?.panels[0]?.dir).toBeNull();
   });
 
-  it("keeps the stop of a walkthrough a panel shows, and only a name of one", () => {
+  it("keeps the stop a panel shows with its walkthrough, and only the file without that", () => {
     const saved = (stop: unknown): unknown => ({
       ...v2Layout,
       panels: [{ id: "panel-1", path: "a.ts", dir: "", stop }],
     });
-    expect(parseSavedLayout(saved("one"))?.panels[0]?.stop).toBe("one");
-    expect(parseSavedLayout(saved(3))?.panels[0]?.stop).toBeUndefined();
+    const stop = { walk: "c1", id: "one" };
+    const panel = { id: "panel-1", path: "a.ts" };
+    expect(parseSavedLayout(saved(stop))?.panels[0]).toEqual({ ...panel, dir: "", stop });
+    for (const other of ["one", 3, { id: "one" }, { walk: "c1" }]) {
+      expect(parseSavedLayout(saved(other))?.panels[0]).toEqual({ ...panel, dir: null });
+    }
   });
 });

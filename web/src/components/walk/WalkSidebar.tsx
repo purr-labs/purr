@@ -6,14 +6,14 @@ import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, ListRow } from "@/ui";
 import { openStop, type StopFiles } from "../../actions.ts";
-import { activePanelStop } from "../../lib/panels.ts";
+import type { StopRef } from "../../lib/panels.ts";
 import { splitName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
 import { showInList } from "../../lib/showInList.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
-import { nameIn, type WalkStep } from "../../lib/walkPath.ts";
+import { nameIn, refOf, stepsOf, type WalkStep } from "../../lib/walkPath.ts";
 import { pathsOnPage } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -28,6 +28,7 @@ import {
   saidOfPlan,
   showAllFiles,
   tickItems,
+  useStopOnScreen,
   useWalkSpot,
   whyOff,
   type MarkPlan,
@@ -36,6 +37,7 @@ import {
   type WalkView,
 } from "../../walk.ts";
 import { TriStateTick } from "../FilePane.tsx";
+import { KeepRow } from "./KeepRow.tsx";
 
 /** A stop with more files than anyone reads in a list shows the first of them. */
 const FILES_SHOWN = 100;
@@ -44,6 +46,8 @@ const listClass = css({
   flex: "[1]",
   minHeight: "[0]",
   overflowY: "auto",
+  // Its row is kept in place here (`KeepRow`), which the browser would do once more.
+  overflowAnchor: "none",
   scrollbarGutter: "stable",
   scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
   scrollbarWidth: "thin",
@@ -53,6 +57,8 @@ const listClass = css({
   paddingBlock: "2",
   paddingInline: "4",
 });
+
+const roomClass = css({ flex: "none" });
 
 const groupClass = css({ display: "flex", flexDirection: "column", gap: "1" });
 const filesClass = css({
@@ -194,6 +200,8 @@ interface Asking {
   readonly setAsked: (asked: Asked | null) => void;
   /** Holds what it asks, while that is on the screen. */
   readonly askRef: RefObject<HTMLDivElement | null>;
+  /** The stop whose page is before the reader: a tick of another one asks about more. */
+  readonly onScreen: string | null;
 }
 
 const countOf = (count: number, one: string): string =>
@@ -268,7 +276,7 @@ const Ask = ({
             onClick={() => {
               onClose();
               openFileOfStop(
-                stop.id,
+                refOf(walk, stop),
                 stop.files.find(({ path }) => path === paths[0])!,
               );
             }}
@@ -321,6 +329,7 @@ const Row = ({
   asked,
   setAsked,
   askRef,
+  onScreen,
 }: RowProps): ReactNode => {
   const { changed, isDone, isSome } = view.progressOf(files);
   // These are marked one change at a time, on their page: nothing else shows what is marked.
@@ -333,10 +342,9 @@ const Row = ({
   const tick = (): void => {
     if (isAsSaid()) tickItems(items, drawn, (said) => setAsked({ row: id, said }));
   };
-  const onPage = useUi(({ panels }) => activePanelStop(panels));
   const [only] = items;
   const why =
-    items.length === 1 && only !== undefined && only.stop.id === onPage
+    items.length === 1 && only !== undefined && only.stop.id === onScreen
       ? whyOff(deedOf(view, only.stop, only.paths))
       : undefined;
   // What it asked about can change under it: then it is not asked any more.
@@ -350,7 +358,7 @@ const Row = ({
   const row = (
     <div
       className={rowRecipe({ isCurrent })}
-      data-walk-row=""
+      data-walk-row={id}
       data-current={isCurrent ? "" : undefined}
       title={isOneByOne ? "Each of these changes is marked on its page" : why}
     >
@@ -425,6 +433,7 @@ const FilesOfStop = ({
   steps,
   current,
   spot,
+  view,
   ...list
 }: ListProps & { steps: readonly WalkStep[]; current: string | null }): ReactNode => {
   const [isAllShown, setIsAllShown] = useState(false);
@@ -441,6 +450,7 @@ const FilesOfStop = ({
         return (
           <Row
             {...list}
+            view={view}
             key={file.path}
             id={`${stop.id}\0${file.path}`}
             label={file.path}
@@ -451,7 +461,7 @@ const FilesOfStop = ({
             isSkipped={step !== undefined && spot.state.skipped.includes(step.id)}
             onOpen={() => {
               if (step !== undefined) openSteps(({ id }) => id === step.id);
-              else openFileOfStop(stop.id, file);
+              else openFileOfStop(refOf(view.walk, stop), file);
             }}
           />
         );
@@ -466,7 +476,7 @@ const FilesOfStop = ({
 };
 
 /** At its first changed line; at its start when it has none. */
-const openFileOfStop = (stop: string, { path, lines }: WalkFile): void => {
+const openFileOfStop = (stop: StopRef, { path, lines }: WalkFile): void => {
   const [added] = lines.after;
   const [removed] = lines.before;
   openStop(stop, {
@@ -544,6 +554,7 @@ export const WalkSidebar = ({
 }): ReactNode => {
   const spot = useWalkSpot(view);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const roomRef = useRef<HTMLDivElement | null>(null);
   const at = spot.isAtEnd
     ? null
     : (spot.step ?? view.steps.find(({ id }) => id === spot.state.path) ?? null);
@@ -555,17 +566,20 @@ export const WalkSidebar = ({
   }, [atId, path]);
   const [asked, setAsked] = useState<Asked | null>(null);
   const askRef = useRef<HTMLDivElement>(null);
+  const onScreen = useStopOnScreen(view, spot);
   // Once its row is gone, or stands for something else, it is not asked any more: also not when all
   // is as it was again.
   useEffect(() => {
     if (asked !== null && askRef.current === null) setAsked(null);
   });
 
-  const list = { view, spot, canMark, asked, setAsked, askRef };
+  const list = { view, spot, canMark, asked, setAsked, askRef, onScreen };
   const { parts, isWriting = false, last } = view.walk;
   const all = view.progressOf([
     ...filesOf(view.steps),
-    ...(isWriting ? last.flatMap(({ files: its }) => its) : []),
+    ...(isWriting
+      ? last.flatMap(({ files: its }) => its.filter(({ path: one }) => view.isShown(one)))
+      : []),
   ]);
   // A part that is alone needs no title. When another one comes while the reader is in it, a title
   // above their stops would push them down.
@@ -574,7 +588,7 @@ export const WalkSidebar = ({
   if (isAlone && parts.length > 1 && !isInFirst) setIsAlone(false);
   const { files: hidden, left: hiddenLeft } = view.hidden;
   return (
-    <>
+    <KeepRow list={listRef} room={roomRef} of={view.walk}>
       <div
         ref={listRef}
         onMouseDown={keepFocus}
@@ -602,6 +616,7 @@ export const WalkSidebar = ({
                 asked={asked}
                 setAsked={setAsked}
                 askRef={askRef}
+                onScreen={onScreen}
                 isSkipped={!isOpen && steps.some(({ id }) => spot.state.skipped.includes(id))}
                 onOpen={() => openSteps((step) => step.part?.id === part.id)}
               />
@@ -614,7 +629,7 @@ export const WalkSidebar = ({
           );
         })}
         <Stops {...list} steps={view.steps.filter(({ part }) => part === null)} at={at} />
-        {view.steps.length === 0 && <EmptyState compact title="No file matches the filter" />}
+        {view.steps.length === 0 && <EmptyState compact>{noStops(view)}</EmptyState>}
         {hidden > 0 && (
           <div className={noteClass} data-walk-hidden="">
             <span>{hiddenText(hidden, hiddenLeft)}</span>
@@ -623,22 +638,33 @@ export const WalkSidebar = ({
             </Button>
           </div>
         )}
+        <div ref={roomRef} className={roomClass} />
       </div>
-      <div className={progressClass}>
-        <span>
-          {(all.changed - all.left).toLocaleString("en-US")} of{" "}
-          {all.changed.toLocaleString("en-US")} changed lines reviewed
-        </span>
-        <span className={barClass} aria-hidden="true">
-          <span
-            style={{
-              width: `${String(((all.changed - all.left) / Math.max(1, all.changed)) * 100)}%`,
-            }}
-          />
-        </span>
-      </div>
-    </>
+      {all.changed > 0 && (
+        <div className={progressClass}>
+          <span>
+            {(all.changed - all.left).toLocaleString("en-US")} of{" "}
+            {all.changed.toLocaleString("en-US")} changed lines reviewed
+          </span>
+          <span className={barClass} aria-hidden="true">
+            <span
+              style={{
+                width: `${String(((all.changed - all.left) / Math.max(1, all.changed)) * 100)}%`,
+              }}
+            />
+          </span>
+        </div>
+      )}
+    </KeepRow>
   );
+};
+
+/** Why the list is empty. */
+const noStops = ({ walk }: WalkView): string => {
+  if (stepsOf(walk, () => true).length > 0) return "No file matches the filter";
+  return walk.isWriting === true
+    ? "The first stop is being written"
+    : "This view shows none of its lines";
 };
 
 /** What the filter hides, and that none of it, or how much, was reviewed. */

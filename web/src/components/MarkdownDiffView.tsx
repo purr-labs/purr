@@ -115,6 +115,7 @@ import {
   PanelIdContext,
   PlacementsContext,
   PlacementsProvider,
+  ReplacedRows,
   renderDiffCellHtml,
   RestoreSelection,
   RowChunk,
@@ -999,6 +1000,8 @@ export interface MarkdownDiffViewProps {
   path: string;
   targetAnchor: string | null;
   loading: ReactNode;
+  /** Rows of the file were shown where this comes, as before a read of it failed. */
+  hadRows?: boolean;
   noteGroups: Map<string, NotePayload[]>;
   marksPayload?: MarksPayload;
   splitRatio: number;
@@ -3008,6 +3011,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   path,
   targetAnchor,
   loading,
+  hadRows = false,
   noteGroups,
   marksPayload,
   splitRatio,
@@ -3057,6 +3061,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
   usePlaceBlock(wrapRef, { kind: "block", enabled: !isWaitingForBlobs });
+  /** The file whose rows were here last: what is read for it now takes their place. */
+  const shownPath = useRef(hadRows ? path : null);
 
   const linkContext = useCommentLinkContext();
   const placeKeeper = useContext(PlaceKeeperContext);
@@ -3135,6 +3141,15 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     "published",
   );
   const model = mintedModel.rendered;
+  // Past the server's size limit a side has no text to render.
+  const tooLargeBlob =
+    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
+    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  const isFailed = (hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError);
+  const isShown = !isWaitingForBlobs && !isFailed && tooLargeBlob === null && model !== null;
+  useLayoutEffect(() => {
+    if (isShown) shownPath.current = path;
+  }, [isShown, path]);
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
@@ -3524,27 +3539,27 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const imagesDom = useMemo(() => ({ model, isSplit }), [model, isSplit]);
   useImageRecovery(wrapRef, imagesDom, mintedModel);
 
-  // Past the server's size limit a side has no text to render: say so instead.
-  const tooLargeBlob =
-    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
-    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  /** `instead` of rows that were here: nothing marks the file until others are. */
+  const inPlace = (instead: ReactNode): ReactNode =>
+    shownPath.current === path ? <ReplacedRows path={path}>{instead}</ReplacedRows> : instead;
+
   if (tooLargeBlob) {
-    return (
-      <PlacementsProvider file={file} revs={revs}>
+    return inPlace(
+      <PlacementsProvider file={file} revs={revs} loading={loading}>
         {banner}
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
         {renderedRawToolbar}
         <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
-      </PlacementsProvider>
+      </PlacementsProvider>,
     );
   }
 
-  if ((hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError)) {
+  if (isFailed) {
     const err = beforeBlob.error ?? afterBlob.error;
-    return (
-      <PlacementsProvider file={file} revs={revs}>
+    return inPlace(
+      <PlacementsProvider file={file} revs={revs} loading={loading}>
         {banner}
         {modeChangedNote}
         {moveStatusBanner}
@@ -3565,23 +3580,23 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             Retry
           </Button>
         </Notice>
-      </PlacementsProvider>
+      </PlacementsProvider>,
     );
   }
 
   if (isWaitingForBlobs || !model) {
-    return (
+    return inPlace(
       <div ref={loadingRef}>
         <span hidden {...{ [PLACEHOLDER_ATTRIBUTE]: "" }} />
         {loading}
-      </div>
+      </div>,
     );
   }
 
   return (
     <BlameGutterContext.Provider value={SUPPRESSED_BLAME}>
       <TableScrollStoreContext.Provider value={tableScrollStore}>
-        <PlacementsProvider file={fullPlacementFile} revs={revs}>
+        <PlacementsProvider file={fullPlacementFile} revs={revs} loading={loading}>
           <DiffFileContext.Provider value={file}>
             <AwaitedNoteForm />
             <BlockImagesContext.Provider value={mintedModel.images}>

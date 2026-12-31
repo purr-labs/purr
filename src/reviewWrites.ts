@@ -114,6 +114,8 @@ export interface ReviewWrite {
   undoable?: boolean;
   /** Whitespace mode pinned for this write. */
   mode: WhitespaceMode;
+  /** The mode `changes` were read in, when it is not `mode` (`MarkBatchRequest`). */
+  linesMode?: WhitespaceMode;
   /** Guard evaluated before write publication; false abandons publication without writing. */
   stillCurrent?: () => boolean;
 }
@@ -465,10 +467,10 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
   try {
     const scope = parseScope(write.scope);
     if (!scope) return;
-    const mode = write.mode;
+    const linesMode = write.linesMode ?? write.mode;
     const revs = await marks.scopeRevs(session, scope);
-    await marks.prefetchScopeDiff(session, revs, mode);
-    const { files: scopeFiles } = await marks.scopeDiffLoad(session, revs, mode);
+    await marks.prefetchScopeDiff(session, revs, linesMode);
+    const { files: scopeFiles } = await marks.scopeDiffLoad(session, revs, linesMode);
 
     const writtenPaths = new Set<string>();
     for (const f of write.files ?? []) writtenPaths.add(f.path);
@@ -679,7 +681,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     throw staleRevisions(write, revs);
   }
 
-  const diffFiles = await checkedDiff(session, revs, "scope", mode);
+  const diffFiles = await checkedDiff(session, revs, "scope", write.linesMode ?? mode);
   const claimed = claimedPaths(diffFiles);
   const inc = await sessionIncarnations(session);
   const headRevs = await marks.scopeRevs(session, undefined);

@@ -8,14 +8,21 @@ import { LINE_CUT } from "../tools/repo.ts";
 import {
   piecesOf,
   pieceTools,
-  takenBy,
   unplacedText,
   wholeChange,
   type PiecedChange,
   type Shown,
 } from "../../walkthrough/pieces.ts";
 import { walkthroughResults } from "../../walkthrough/results.ts";
-import { savedIn, WALKTHROUGH, type SavedWalk } from "../../walkthrough/saved.ts";
+import {
+  beforeIn,
+  hasSomethingToShow,
+  MADE_BY_ANOTHER,
+  READS,
+  WALKTHROUGH,
+  type SavedWalk,
+} from "../../walkthrough/saved.ts";
+import { settledIn } from "../../walkthrough/settle.ts";
 import { defineFeature } from "./feature.ts";
 
 const INSTRUCTIONS = `
@@ -197,10 +204,26 @@ const howToGoOn = ({ hasDiff, isCut, hasAside }: Shown, bare: number | undefined
     : `Nothing is left to place. No stop can be made for part ${String(bare)}, so leave it as it is.`;
 };
 
+/** What the model is asked of a walkthrough that a push added what is `left` to. */
+const afterPush = (walk: SavedWalk, left: Shown): string =>
+  [
+    "The change was pushed to after its walkthrough was made. The reader has the parts and stops below, and may have reviewed most of them. They stay as they are: do not save them again.",
+    `<saved>\n${savedText(walk)}\n</saved>`,
+    "What follows is all that no stop has yet: what the push added or edited, and what was left over before. Lines that a stop has are shown as lines around it.",
+    ...left.texts,
+    "Walk the reader through these lines. Put a stop in the part whose story it goes on with: it comes after the stops that part has. Make a new part, with a number after the last one, only for a story that no part tells: none can come before or between the parts there are. A stop's title says what the code does now, not that it is new. The reader is waiting for the first stop: save it first if the diff above is enough to decide it.",
+    "A part keeps its picture, and it cannot be replaced. Give a new part one when it needs one. Then finish.",
+  ].join("\n\n");
+
 export const walkthrough = defineFeature({
   id: WALKTHROUGH,
-  subject: z.strictObject({ about: z.literal("all") }),
-  begin: async ({ repo, signal }) => {
+  content: { by: READS, isIn: hasSomethingToShow },
+  subject: z.discriminatedUnion("about", [
+    z.strictObject({ about: z.literal("all") }),
+    /** What a push added to the walkthrough that conversation `after` made. */
+    z.strictObject({ about: z.literal("new"), after: z.string().min(1).max(100) }),
+  ]),
+  begin: async ({ repo, carried, signal }, subject) => {
     const change = await piecesOf(repo, signal);
     if (change.pieces.length === 0) {
       throw new BadRequest(
@@ -209,15 +232,30 @@ export const walkthrough = defineFeature({
           : "Nothing changed here, so there is nothing to walk through.",
       );
     }
+    if (subject.about === "new") {
+      const before = await carried(subject.after);
+      const { taken, ...walk } = settledIn(change.files, [before.record]);
+      const left = unplacedText(change, taken);
+      if (left.texts.length === 0) {
+        throw new BadRequest("Every changed line is in a stop already, so nothing is new.");
+      }
+      // Without a stop that is still there, all of it is new.
+      const prompt = walk.claims.length > 0 ? afterPush(walk, left) : openingOf(change);
+      const about = { ...subject, line: before.line };
+      return { instructions: INSTRUCTIONS, prompt, subject: about, carried: before };
+    }
     return { instructions: INSTRUCTIONS, prompt: openingOf(change) };
+  },
+  // A model would save its stops again: purr could not say that they are there.
+  mayGoOn: (saved) => {
+    if (beforeIn(saved).kind === "unreadable") throw new BadRequest(MADE_BY_ANOTHER);
   },
   goOn: async ({ repo, saved, signal }) => {
     const change = await piecesOf(repo, signal);
-    const walk = savedIn(saved);
+    const { taken, ...walk } = settledIn(change.files, saved);
     if (walk.claims.length + walk.parts.length === 0) {
       return `You were stopped before you saved anything.\n\n${openingOf(change)}`;
     }
-    const taken = takenBy(change, walk.claims);
     const hasStop = new Set(walk.claims.map(({ part }) => part));
     const [bare] = walk.parts.filter(({ part }) => !hasStop.has(part));
     // A part can be about what purr sets aside, so while one has no stop that is shown too.

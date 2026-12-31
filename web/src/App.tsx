@@ -1,3 +1,4 @@
+import { stopNow } from "./shownStop.ts";
 import {
   lazy,
   Suspense,
@@ -108,10 +109,11 @@ const LazyRabbitHolePeek = lazy(() =>
 import { DemoTour } from "./components/DemoTour.tsx";
 import { SameEditOffer } from "./components/SameEditOffer.tsx";
 import { WalkNotice } from "./components/walk/WalkNotice.tsx";
+import { WalkProvider } from "./components/walk/WalkProvider.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
-import { activePanelStop } from "./lib/panels.ts";
+import { activePanelStopRef } from "./lib/panels.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
@@ -720,7 +722,7 @@ const useFileBoot = (): void => {
       dir: restoredDir,
       panels,
     } = useUi.getState();
-    const restoredStop = activePanelStop(panels);
+    const restoredStop = activePanelStopRef(panels);
     // A fetched-scope deep link (`commit=a..b`, `commit=since:abc`) boots once
     // its view has loaded (`useRangeScope`
     // fetches it; the merge re-fires this effect), so the hash's `file=` and
@@ -750,8 +752,9 @@ const useFileBoot = (): void => {
         inDir[0]?.path ??
         null;
       // The hash has no word for a stop: its page is all files there.
-      const stop = dir === "" && restoredDir === "" ? restoredStop : null;
-      setActivePanelLocation(path, dir, stop ?? undefined);
+      const stop = dir === "" && restoredDir === "" ? restoredStop : undefined;
+      const at = stopNow({ scope, path, stop });
+      setActivePanelLocation(path, stop === undefined || at !== undefined ? dir : null, at);
       useUi.setState({ booted: true });
       if (path) expandAncestors(path);
       return;
@@ -1578,14 +1581,16 @@ const AiReadyProvider = ({ children }: { children: ReactNode }): ReactNode => {
 
 /**
  * The app, below the one observer of the active PR's revision its PR hooks
- * read, the one observation of every open tab's revision and that of whether
- * AI is set up.
+ * read, the one observation of every open tab's revision, that of whether AI
+ * is set up and that of the walkthrough on screen.
  */
 export const App = (): ReactNode => (
   <PrRevisionProvider>
     <OpenTabRevisionsProvider>
       <AiReadyProvider>
-        <AppView />
+        <WalkProvider>
+          <AppView />
+        </WalkProvider>
       </AiReadyProvider>
     </OpenTabRevisionsProvider>
   </PrRevisionProvider>

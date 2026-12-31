@@ -61,7 +61,9 @@ export const BesideArea = ({
 
 const Beside = ({ beside }: { beside: WalkBeside }): ReactNode => {
   const walk = useWalkView();
-  const stop = useUi(({ panels }) => panels.panels.find(({ id }) => id === beside.panelId)?.stop);
+  const stop = useUi(
+    ({ panels }) => panels.panels.find(({ id }) => id === beside.panelId)?.stop?.id,
+  );
   const view = walk?.view;
   // Its lines have the numbers of the versions it was opened in, and of no others.
   const now = useMemo(

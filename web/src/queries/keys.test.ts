@@ -459,7 +459,9 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "L42",
       "moves-since-review",
       "snap-1",
+      "shown",
     ]);
+    expect(movedSinceReviewKey(pr, "snap-1", "hidden").at(-1)).toBe("hidden");
     expect(movedSinceReviewPrefix(pr)).toEqual(["pr", "L42", "moves-since-review"]);
     expect(movedSinceReviewPrefix(pr, "snap-1")).toEqual([
       "pr",

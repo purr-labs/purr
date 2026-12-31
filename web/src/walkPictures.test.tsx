@@ -9,6 +9,7 @@ import type {
 } from "@purr/api-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { toggleCurrentHunkReviewed, toggleReviewed } from "./actions.ts";
 import { incarnationOf } from "./api.ts";
 import { QUIET_MS } from "./components/walk/usePathFollower.ts";
 import * as sight from "./lib/linesInSight.ts";
@@ -27,6 +28,9 @@ import {
   type WalkWorld,
 } from "./test/walkWorld.tsx";
 import { goToStop, isWalking } from "./walk.ts";
+
+// All of the app is drawn in each: on a busy machine that is slow.
+vi.setConfig({ testTimeout: 30_000 });
 
 const FILES = {
   "src/a.ts": [" 3", "+2", " 30", "+3", " 3"],
@@ -170,7 +174,7 @@ const push = async (): Promise<{ answer: (walk: Walkthrough) => Promise<void> }>
     answer: async (walk) => {
       act(() => {
         queryClient.setQueryData(
-          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown"),
+          aiWalkthroughKey(fixtureRef, incarnationOf(pushed), "snap-2", "head", "shown", WALK.id),
           { revs, walkthrough: { ...walk, revs } },
         );
       });
@@ -253,9 +257,11 @@ describe("the picture over the code of a stop", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide picture" }));
     expect(screen.queryByRole("group", { name: "Case by case" })).toBeNull();
     expect(readGlobal().showWalkPicture).toBe(false);
-    expect(document.querySelector("[data-in-picture]")).toBeNull();
+    // What it calls each file stays by its name.
+    expect(words("src/a.ts")).toBe("In the picture: reads it");
     act(() => goToStop(1));
     await walkSettled();
+    expect(words("src/b.ts")).toBe("In the picture: drops it");
     fireEvent.click(screen.getByRole("button", { name: "Show picture" }));
     expect(picture()).toBeDefined();
     expect(readGlobal().showWalkPicture).toBe(true);
@@ -271,6 +277,7 @@ describe("the picture over the code of a stop", () => {
           "snap-1",
           "head",
           "shown",
+          WALK.id,
         ),
         { revs: WALK_REVS, walkthrough: { ...WALK, overall: OVERALL } },
       );
@@ -292,7 +299,7 @@ describe("the picture over the code of a stop", () => {
     act(() => {
       const session = makeSession({ snapshotId: "snap-1" });
       queryClient.setQueryData(
-        aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+        aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown", WALK.id),
         { revs: WALK_REVS, walkthrough: { ...WALK, parts, overall: OVERALL } },
       );
     });
@@ -390,6 +397,71 @@ describe("a click in a picture", () => {
     expect(bar().textContent).toContain("Mark a.ts reviewed");
     await press("r");
     expect(world.writes()).toHaveLength(1);
+  });
+
+  it("covers the swapped names of a stop: a tick in the list asks first, and nothing else marks", async () => {
+    const group = walkStop(
+      "same",
+      ["src/a.ts", "src/b.ts"].map((path) => walkFile(path, [[4, 4]], [[4, 4]])),
+      {
+        kind: "same",
+        title: "Every caller",
+        places: 2,
+        swaps: [{ from: "getUser", to: "fetchUser" }],
+      },
+    );
+    const world = await bootWalkApp(
+      makeWalkthrough(
+        [
+          {
+            ...walkPart("p", [group]),
+            pictures: [
+              table("cases", "Case by case", [{ text: "as it was", at: [after("src/a.ts", 3)] }]),
+            ],
+          },
+        ],
+        { revs: WALK_REVS },
+      ),
+      { "src/a.ts": [" 3", "-1", "+1", " 3"], "src/b.ts": [" 3", "-1", "+1", " 3"] },
+      { linesAt },
+    );
+    const tick = (): HTMLElement => screen.getByRole("checkbox", { name: /^Mark Every caller as/ });
+    const ask = (): HTMLElement | null =>
+      screen.queryByRole("group", { name: "Before you mark this" });
+    await click(/^Now: as it was/);
+    expect(over()).not.toBeNull();
+
+    // As the command palette does, which opens over anything.
+    act(() => toggleReviewed());
+    await act(() => toggleCurrentHunkReviewed());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(useUi.getState().toast?.message).toContain("not on the page yet");
+
+    fireEvent.click(tick());
+    await walkSettled();
+    expect(world.bodies()).toEqual([]);
+    expect(ask()!.textContent).toBe(
+      "The same edit is in 2 places in 2 files:getUser → fetchUserMark all 2 placesNot now",
+    );
+    // Back on the page, the names are read there: the tick needs no question any more.
+    await press("Escape");
+    if (over() !== null) await press("Escape");
+    expect(over()).toBeNull();
+    expect(ask()).toBeNull();
+    await click(/^Now: as it was/);
+    // One file of it is one place.
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Mark src\/b\.ts as/ }));
+    await walkSettled();
+    expect(ask()!.textContent).toBe(
+      "The same edit is in 1 place in 1 file:getUser → fetchUserMark this place reviewedNot now",
+    );
+    fireEvent.click(within(ask()!).getByRole("button", { name: "Not now" }));
+    fireEvent.click(tick());
+    fireEvent.click(within(ask()!).getByRole("button", { name: "Mark all 2 places" }));
+    await walkSettled();
+    expect(world.writes()).toEqual([{ on: ["src/a.ts", "src/b.ts"], off: [] }]);
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
   });
 
   it("opens a file the change does not have, by the repository", async () => {

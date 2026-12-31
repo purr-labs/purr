@@ -187,7 +187,7 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     id: "walkthrough",
     title: "A walkthrough of the pull request",
     summary: "One small step at a time, in the order that makes sense.",
-    body: "Open Walkthrough above the files and choose Walk me through it. AI splits the change into parts and stops, and says at each stop what to look at. Every changed line has its place. Mark a file and you go on to the next one; look around freely, and come back to your place.",
+    body: "Open Walkthrough above the files and choose Walk me through it. AI splits the change into parts and stops, and says at each stop what to look at. Every changed line has its place. Mark a file and you go on to the next one; look around freely, and come back to your place. The picture of a part shows where the change goes and where you are in it. Click something in it to open its code.",
     shortcutIds: ["pr.toggleReviewed", "pr.nextFile", "pr.backToPlace"],
   },
   {
@@ -233,6 +233,15 @@ export interface ReleaseHighlight {
 }
 
 export const RELEASES: readonly ReleaseHighlight[] = [
+  {
+    id: "release-walkthrough",
+    version: "0.10.0",
+    date: "Dec 2026",
+    title: "Let a pull request be explained to you",
+    description:
+      "A walkthrough takes you through a change one small step at a time, in the order that makes sense, and says what to look at. Open Walkthrough above the files to have one written.",
+    shortcutIds: ["pr.toggleReviewed", "pr.backToPlace"],
+  },
   {
     id: "release-same-edit",
     version: "0.10.0",
