@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import {
   LABEL,
+  PERF_WORKFLOW,
   VERDICT_JOB,
   isMeasured,
   parsePull,
@@ -33,11 +34,14 @@ type File = string | { filename: string; patch?: string; previous_filename?: str
 const github = (stack: string[], history: Record<string, string[]> = {}) => {
   const pulls = new Map<number, FakePull>();
   let members: number[] = [];
-  const checks = new Map<string, { conclusion: string; completed_at: string; slug?: string }[]>();
+  const runs = new Map<string, { conclusion: string; completedAt: string; path: string }[]>();
   const files = new Map<string, File[]>();
   const statuses = new Map<string, { context: string; state: string; description: string }>();
   let clock = 0;
-  let posts = 0;
+  let posts: string[] = [];
+  let requests = 0;
+  /** Calls naming this fail, as for a commit GitHub cannot compare or a query that times out. */
+  let broken: string | null = null;
   const open = (number: number, head: string, labels: string[] = []) =>
     pulls.set(number, { number, head, labels });
   stack.forEach((head, i) => open(i + 1, head));
@@ -54,27 +58,55 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
       stack: position === 0 ? null : { number: 9, position, size: members.length },
     };
   };
-  const answer = (route: string): unknown => {
-    if (route.startsWith("pulls?")) return [...pulls.values()].map(rest);
-    const [, kind, full] = /^commits\/([0-9a-f]{40})\/(status|check-runs)/.exec(route) ?? [];
-    if (kind !== undefined && full === "status") {
-      const found = statuses.get(nameOf(kind));
-      return { statuses: found ? [found] : [] };
-    }
-    if (kind !== undefined) {
-      assert.match(route, /check_name=perf%20verdict&filter=all/);
-      const runs = checks.get(nameOf(kind)) ?? [];
-      return {
-        check_runs: runs.map(({ slug = "github-actions", ...run }) => ({ ...run, app: { slug } })),
+  /** A commit's check suites, a page of them, as the query asks for them. */
+  const suites = (head: string, text: string) => {
+    assert.match(text, /appId: 15368/);
+    assert.match(
+      text,
+      /checkType: ALL, checkName: "perf verdict", conclusions: \[SUCCESS, FAILURE\]/,
+    );
+    const all = runs.get(head) ?? [];
+    const end = Number(/before: "(\d+)"/.exec(text)?.[1] ?? all.length);
+    const start = Math.max(0, end - Number(/checkSuites\(last: (\d+)/.exec(text)![1]));
+    return {
+      pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
+      nodes: all.slice(start, end).map(({ path, conclusion, completedAt }) => ({
+        workflowRun: { file: { path } },
+        checkRuns: {
+          nodes: ["SUCCESS", "FAILURE"].includes(conclusion) ? [{ conclusion, completedAt }] : [],
+        },
+      })),
+    };
+  };
+  const filesOf = (head: string) =>
+    (files.get(head) ?? ["web/src/App.tsx"]).map((f) =>
+      typeof f === "string" ? { filename: f } : f,
+    );
+  const answerQuery = (text: string): unknown => {
+    const repository: Record<string, unknown> = {};
+    for (const [, alias, full] of text.matchAll(/(commit\d*): object\(oid: "([0-9a-f]{40})"\)/g)) {
+      const head = nameOf(full!);
+      const status = statuses.get(head);
+      repository[alias!] = {
+        status: status ? { context: { ...status, state: status.state.toUpperCase() } } : null,
+        checkSuites: suites(head, text),
       };
     }
+    for (const [, alias, number] of text.matchAll(/(pull\d+): pullRequest\(number: (\d+)\)/g)) {
+      const { head } = pulls.get(Number(number))!;
+      const nodes = filesOf(head)
+        .slice(0, 100)
+        .map((file) => ({ path: file.filename }));
+      repository[alias!] = { headRefOid: sha(head), files: { nodes } };
+    }
+    return { data: { repository } };
+  };
+  const answer = (route: string): unknown => {
+    if (route.startsWith("pulls?")) return [...pulls.values()].map(rest);
     const compare = /^compare\/(.+)\.\.\.([0-9a-f]{40})$/.exec(route);
     if (compare) {
       const head = nameOf(compare[2]!);
-      if (compare[1] === "main") {
-        const changed = files.get(head) ?? ["web/src/App.tsx"];
-        return { files: changed.map((f) => (typeof f === "string" ? { filename: f } : f)) };
-      }
+      if (compare[1] === "main") return { files: filesOf(head) };
       return {
         status: (history[head] ?? []).includes(nameOf(compare[1]!)) ? "ahead" : "diverged",
       };
@@ -82,8 +114,10 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     throw new Error(`unexpected route ${route}`);
   };
   const gh: Gh = async (args) => {
+    requests++;
+    if (broken !== null && args.some((arg) => arg.includes(broken!))) throw new Error("HTTP 502");
+    if (args[1] === "graphql") return JSON.stringify(answerQuery(args.at(-1)!));
     if (args.includes("POST")) {
-      posts++;
       const field = (name: string) =>
         args.find((a) => a.startsWith(`${name}=`))!.slice(name.length + 1);
       statuses.set(
@@ -99,6 +133,7 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
           description: field("description"),
         },
       );
+      posts.push(field("state"));
       return "{}";
     }
     const body = answer(args.at(-1)!.replace(`repos/${REPO}/`, ""));
@@ -111,14 +146,28 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     label: (number: number, ...labels: string[]) => (pulls.get(number)!.labels = labels),
     stackIs: (...numbers: number[]) => (members = numbers),
     changes: (head: string, ...changed: File[]) => files.set(head, changed),
-    verdict: (head: string, conclusion: string, slug?: string) =>
-      checks.set(head, [
-        ...(checks.get(head) ?? []),
-        { conclusion, completed_at: `2026-12-31T00:00:${String(clock++).padStart(2, "0")}Z`, slug },
+    verdict: (head: string, conclusion: string, path = PERF_WORKFLOW) =>
+      runs.set(head, [
+        ...(runs.get(head) ?? []),
+        {
+          conclusion: conclusion.toUpperCase(),
+          completedAt: new Date(Date.UTC(2026, 11, 31) + 1000 * clock++).toISOString(),
+          path,
+        },
       ]),
-    /** The verdicts listed oldest last, as GitHub may. */
-    reverseVerdicts: (head: string) => checks.set(head, checks.get(head)!.toReversed()),
-    posts: () => posts,
+    /** The verdicts in the other order. */
+    reverseVerdicts: (head: string) => runs.set(head, runs.get(head)!.toReversed()),
+    breakCalls: (naming: string | null) => (broken = naming),
+    /** The states written, and the calls made, since the last time this was asked. */
+    traffic: () => {
+      const since = { posts, requests };
+      posts = [];
+      requests = 0;
+      return since;
+    },
+    /** Runs the gate where it is to report `error`. */
+    failingUpdate: (error: RegExp) => assert.rejects(update(gh, REPO), error),
+    stateOf: (head: string) => statuses.get(head)?.state,
     /** Runs the gate; each open pull request's state, by number. */
     states: async () => {
       await update(gh, REPO);
@@ -154,9 +203,9 @@ void test("a run that was skipped or cancelled decides nothing", async () => {
   assert.deepEqual(await hub.states(), { 1: "pending", 2: "pending", 3: "pending" });
 });
 
-void test("a verdict from anything but GitHub Actions is ignored", async () => {
+void test("a verdict from any workflow but Perf is ignored", async () => {
   const hub = github(["a"]);
-  hub.verdict("a", "success", "another-app");
+  hub.verdict("a", "success", ".github/workflows/another.yml");
   assert.deepEqual(await hub.states(), { 1: "pending" });
 });
 
@@ -302,9 +351,78 @@ void test("a release's version bump measures nothing; any other package.json cha
 void test("an update that changes nothing writes nothing", async () => {
   const hub = threeLayers();
   await hub.states();
-  const before = hub.posts();
+  assert.equal(hub.traffic().posts.length, 3);
   await hub.states();
-  assert.equal(hub.posts(), before);
+  assert.deepEqual(hub.traffic().posts, []);
+});
+
+void test("a verdict before many runs that decided nothing still counts", async () => {
+  const hub = github(["a"]);
+  hub.verdict("a", "failure");
+  for (let i = 0; i < 100; i++) hub.verdict("a", "skipped");
+  assert.deepEqual(await hub.states(), { 1: "failure" });
+});
+
+void test("what fails for one pull request does not hold up another's update", async () => {
+  for (const call of [`compare/main...${sha("docs")}`, "pullRequest(number: 4)"]) {
+    const hub = threeLayers();
+    hub.open(4, "docs");
+    hub.changes("docs", "docs/guide.md");
+    hub.verdict("c", "success");
+    assert.deepEqual(await hub.states(), {
+      1: "success",
+      2: "success",
+      3: "success",
+      4: "success",
+    });
+    hub.close(3);
+    hub.breakCalls(call);
+    await hub.failingUpdate(/#4.*HTTP 502/);
+    // The closed top's passes are taken back; what cannot be told is no pass.
+    assert.deepEqual(["a", "b", "docs"].map(hub.stateOf), ["pending", "pending", "pending"]);
+    assert.match(hub.description(4), /Could not be read/);
+    hub.breakCalls(null);
+    assert.deepEqual(await hub.states(), { 1: "pending", 2: "pending", 4: "success" });
+  }
+});
+
+void test("a layer that cannot be compared with the top is not covered; the others are", async () => {
+  const hub = threeLayers();
+  hub.verdict("c", "success");
+  hub.breakCalls(`compare/${sha("a")}`);
+  await hub.failingUpdate(/comparing #1 with #3/);
+  assert.deepEqual(["a", "b", "c"].map(hub.stateOf), ["pending", "success", "success"]);
+});
+
+void test("a status that cannot be written does not keep the others from it", async () => {
+  const hub = threeLayers();
+  hub.breakCalls(`statuses/${sha("a")}`);
+  await hub.failingUpdate(/writing the status/);
+  assert.deepEqual(["a", "b", "c"].map(hub.stateOf), [undefined, "pending", "pending"]);
+});
+
+void test("passes are taken back before new ones are given", async () => {
+  const hub = threeLayers();
+  hub.open(4, "d");
+  hub.verdict("c", "success");
+  await hub.states();
+  hub.traffic();
+  hub.close(3);
+  hub.verdict("d", "success");
+  await hub.states();
+  assert.deepEqual(hub.traffic().posts, ["pending", "pending", "success"]);
+});
+
+void test("an update of many pull requests takes few of the 1,000 calls an hour", async () => {
+  const names = Array.from({ length: 6 }, (_, i) => `s${i}`);
+  const hub = github(names, { s5: names.slice(0, 5) });
+  for (let i = 7; i <= 40; i++) hub.open(i, `p${i}`);
+  hub.verdict("s5", "success");
+  await hub.states();
+  hub.traffic();
+  await hub.states();
+  // The list, two queries, and one comparison for each layer below the measured top.
+  assert.equal(hub.traffic().requests, 8);
 });
 
 void test("only the newest commit of a labelled pull request with none above it is measured", () => {
@@ -335,7 +453,7 @@ void test("everything can move a measurement but what is known not to", () => {
     "panda.config.ts",
     "a-new-directory/a.ts",
     "test/highlightPool.perf.ts",
-    "test/helpers/reviewWritePerfFixture.ts",
+    "test/helpers/prServer.ts",
     ".github/workflows/perf.yml",
   ])
     assert.ok(isMeasured(path), path);
@@ -351,9 +469,6 @@ void test("everything can move a measurement but what is known not to", () => {
 });
 
 void test("the workflow's verdict job has the name the gate looks for", () => {
-  const workflow = readFileSync(
-    join(import.meta.dirname, "..", ".github", "workflows", "perf.yml"),
-    "utf8",
-  );
+  const workflow = readFileSync(join(import.meta.dirname, "..", PERF_WORKFLOW), "utf8");
   assert.ok(workflow.includes(`\n  verdict:\n    name: ${VERDICT_JOB}\n`));
 });

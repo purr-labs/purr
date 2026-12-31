@@ -10,7 +10,8 @@
 // what GitHub holds at that moment: the verdicts of measurements (check runs on
 // the commit), the stacks, and the diffs against main. So it does not matter
 // which event started it, in what order events came, or whether one was lost:
-// the next update, whatever starts it, corrects the rest.
+// the next update, whatever starts it, corrects the rest. What cannot be read
+// about one pull request counts against that one, and holds up no other.
 //
 // The rule is fail closed. Only a finished measurement, or a diff that cannot
 // move one, turns `perf` green. A missing label, a skipped or cancelled run, or
@@ -31,10 +32,15 @@ export const STATUS = "perf";
 export const LABEL = "perf";
 /** The job of perf.yml whose result is the measurement's. */
 export const VERDICT_JOB = "perf verdict";
+export const PERF_WORKFLOW = ".github/workflows/perf.yml";
 
 const MAIN = "main";
 /** The compare API lists at most this many files; at the limit some may be missing. */
 const COMPARE_FILES_MAX = 300;
+/** GitHub Actions, among the apps that write check runs. */
+const ACTIONS_APP_ID = 15368;
+/** Pull requests asked about in one query. */
+const QUERY_PULLS = 20;
 
 /** Directories no measurement reads, but for MEASURED below. Anything not named is measured. */
 const UNMEASURED_DIRS = [
@@ -64,7 +70,7 @@ const UNMEASURED_FILES = [
 /** What is measured, or measures, inside the directories above. */
 const MEASURED = [
   /^test\/[^/]+\.perf\.ts$/,
-  /^test\/helpers\/reviewWritePerfFixture\.ts$/,
+  /^test\/helpers\//,
   /^\.github\/workflows\/perf\.yml$/,
   /^\.github\/actions\//,
 ];
@@ -155,21 +161,26 @@ export interface Evidence {
   /** The open top of its stack, when that is another pull request. */
   top: number | null;
   labelled: boolean;
+  /** Whether all of this could be read from GitHub. */
+  read: boolean;
   /** Whether what it would add to main can move a measurement. */
   measured: boolean;
 }
 
 export const statusFor = (evidence: Evidence): Status => {
-  const { own, coveredBy, top, labelled, measured } = evidence;
+  const { own, coveredBy, top, labelled, read, measured } = evidence;
   if (own === "success") {
     return { state: "success", description: "Within the performance budgets" };
   }
-  // Before its own failure: a layer above may hold the fix, and merges with it.
+  // Before its own failure, even a newer one: a layer above may hold the fix, and merges with it.
   if (coveredBy !== null) {
     return { state: "success", description: `Measured as part of #${coveredBy}` };
   }
   if (own === "failure") {
     return { state: "failure", description: "Over the performance budgets" };
+  }
+  if (!read) {
+    return { state: "pending", description: "Could not be read from GitHub; tried again hourly" };
   }
   if (!measured) {
     return { state: "success", description: "Changes nothing a perf scenario measures" };
@@ -186,22 +197,142 @@ export const statusFor = (evidence: Evidence): Status => {
 const openPulls = async (gh: Gh, repo: string): Promise<Pull[]> =>
   (await getAll(gh, `repos/${repo}/pulls?state=open&per_page=100`)).map(parsePull);
 
-/** The newest verdict on a commit. Skipped and cancelled ones are none: nothing was decided. */
-const verdictOn = async (gh: Gh, repo: string, sha: string): Promise<Evidence["own"]> => {
-  const listing = await getJson(
-    gh,
-    `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(VERDICT_JOB)}&filter=all&per_page=100`,
-  );
-  if (!isRecord(listing) || !Array.isArray(listing.check_runs)) {
-    throw new Error(`no check runs listed for ${sha}`);
+/** What one query tells about a pull request's head commit. */
+interface Facts {
+  own: Evidence["own"];
+  /** The status it has now. */
+  status: Status | null;
+  /** Paths its own diff changes, at most 100; null when it has a newer head commit by now. */
+  paths: string[] | null;
+}
+
+const nodesOf = (connection: unknown): Record<string, unknown>[] => {
+  if (!isRecord(connection) || !Array.isArray(connection.nodes)) {
+    throw new Error("GitHub response has no list where one was asked for");
   }
-  const newest = listing.check_runs
-    .filter(isRecord)
-    .filter((run) => isRecord(run.app) && run.app.slug === "github-actions")
-    .filter((run) => run.conclusion === "success" || run.conclusion === "failure")
-    .toSorted((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)))[0];
+  return connection.nodes.filter(isRecord);
+};
+
+const query = async (gh: Gh, repo: string, fields: string): Promise<Record<string, unknown>> => {
+  const [owner, name] = repo.split("/");
+  const answer: unknown = JSON.parse(
+    await gh([
+      "api",
+      "graphql",
+      "-f",
+      `query=query { repository(owner: "${owner}", name: "${name}") { ${fields} } }`,
+    ]),
+  );
+  const data = isRecord(answer) ? answer.data : undefined;
+  if (!isRecord(data) || !isRecord(data.repository)) throw new Error("no answer to a query");
+  return data.repository;
+};
+
+/** A commit's check suites, one for each workflow run, with the verdicts that decided something. */
+const suites = (before: string | null): string => `
+  checkSuites(last: 30, filterBy: { appId: ${ACTIONS_APP_ID} }${before === null ? "" : `, before: ${JSON.stringify(before)}`}) {
+    pageInfo { hasPreviousPage startCursor }
+    nodes {
+      workflowRun { file { path } }
+      checkRuns(last: 20, filterBy: { checkType: ALL, checkName: "${VERDICT_JOB}", conclusions: [SUCCESS, FAILURE] }) {
+        nodes { conclusion completedAt }
+      }
+    }
+  }`;
+
+/** The newest verdict on a commit. Skipped and cancelled ones are none: nothing was decided. */
+const newestVerdict = async (
+  gh: Gh,
+  repo: string,
+  sha: string,
+  commit: Record<string, unknown>,
+): Promise<Evidence["own"]> => {
+  const verdicts: Record<string, unknown>[] = [];
+  let connection = commit.checkSuites;
+  for (;;) {
+    for (const suite of nodesOf(connection)) {
+      const run = suite.workflowRun;
+      const file = isRecord(run) ? run.file : undefined;
+      if (isRecord(file) && file.path === PERF_WORKFLOW) verdicts.push(...nodesOf(suite.checkRuns));
+    }
+    const page = isRecord(connection) ? connection.pageInfo : undefined;
+    if (!isRecord(page) || page.hasPreviousPage !== true) break;
+    const older = await query(
+      gh,
+      repo,
+      `commit: object(oid: "${sha}") { ... on Commit { ${suites(String(page.startCursor))} } }`,
+    );
+    connection = isRecord(older.commit) ? older.commit.checkSuites : undefined;
+  }
+  const newest = verdicts.toSorted((a, b) =>
+    String(b.completedAt).localeCompare(String(a.completedAt)),
+  )[0];
   if (newest === undefined) return null;
-  return newest.conclusion === "success" ? "success" : "failure";
+  return newest.conclusion === "SUCCESS" ? "success" : "failure";
+};
+
+const statusOf = (commit: Record<string, unknown>): Status | null => {
+  const context = isRecord(commit.status) ? commit.status.context : undefined;
+  if (!isRecord(context)) return null;
+  return {
+    state:
+      context.state === "SUCCESS" ? "success" : context.state === "PENDING" ? "pending" : "failure",
+    description: typeof context.description === "string" ? context.description : "",
+  };
+};
+
+const readFacts = async (gh: Gh, repo: string, pulls: readonly Pull[]): Promise<Facts[]> => {
+  const answer = await query(
+    gh,
+    repo,
+    pulls
+      .map(
+        ({ number, sha }) => `
+  pull${number}: pullRequest(number: ${number}) { headRefOid files(first: 100) { nodes { path } } }
+  commit${number}: object(oid: "${sha}") { ... on Commit { status { context(name: "${STATUS}") { state description } } ${suites(null)} } }`,
+      )
+      .join(""),
+  );
+  return Promise.all(
+    pulls.map(async ({ number, sha }) => {
+      const pull = answer[`pull${number}`];
+      const commit = answer[`commit${number}`];
+      if (!isRecord(pull) || !isRecord(commit)) throw new Error(`nothing known about #${number}`);
+      return {
+        own: await newestVerdict(gh, repo, sha, commit),
+        status: statusOf(commit),
+        paths:
+          pull.headRefOid === sha ? nodesOf(pull.files).map((file) => String(file.path)) : null,
+      };
+    }),
+  );
+};
+
+/** Facts by pull request number, without those that could not be read, which go to `failed`. */
+const factsOf = async (
+  gh: Gh,
+  repo: string,
+  open: readonly Pull[],
+  failed: (what: string, error: unknown) => void,
+): Promise<Map<number, Facts>> => {
+  const facts = new Map<number, Facts>();
+  for (let from = 0; from < open.length; from += QUERY_PULLS) {
+    const pulls = open.slice(from, from + QUERY_PULLS);
+    try {
+      const read = await readFacts(gh, repo, pulls);
+      for (const [i, pull] of pulls.entries()) facts.set(pull.number, read[i]!);
+    } catch {
+      // One of them may be what fails, so each is asked about by itself.
+      for (const pull of pulls) {
+        try {
+          facts.set(pull.number, (await readFacts(gh, repo, [pull]))[0]!);
+        } catch (error) {
+          failed(`reading #${pull.number}`, error);
+        }
+      }
+    }
+  }
+  return facts;
 };
 
 /** Whether what `sha` would add to main can move a measurement. */
@@ -224,66 +355,100 @@ const contains = async (gh: Gh, repo: string, sha: string, part: string): Promis
   return isRecord(compare) && compare.status === "ahead";
 };
 
-const currentStatus = async (gh: Gh, repo: string, sha: string): Promise<Status | null> => {
-  const combined = await getJson(gh, `repos/${repo}/commits/${sha}/status?per_page=100`);
-  const statuses = isRecord(combined) && Array.isArray(combined.statuses) ? combined.statuses : [];
-  const found = statuses.filter(isRecord).find((status) => status.context === STATUS);
-  if (found === undefined) return null;
-  return {
-    state:
-      found.state === "success" ? "success" : found.state === "pending" ? "pending" : "failure",
-    description: typeof found.description === "string" ? found.description : "",
-  };
-};
+const post = (gh: Gh, repo: string, sha: string, status: Status): Promise<string> =>
+  gh([
+    "api",
+    "-X",
+    "POST",
+    `repos/${repo}/statuses/${sha}`,
+    "-f",
+    `context=${STATUS}`,
+    "-f",
+    `state=${status.state}`,
+    "-f",
+    `description=${status.description}`,
+  ]);
 
-/** Brings every open pull request's status up to date with what GitHub holds now. */
+/**
+ * Brings every open pull request's status up to date with what GitHub holds
+ * now. A call that fails counts against the pull request it was for; the others
+ * are still updated, and the failures are thrown together at the end.
+ */
 export const update = async (gh: Gh, repo: string): Promise<void> => {
+  const errors: Error[] = [];
+  const failed = (what: string, error: unknown): void => {
+    errors.push(new Error(`${what}: ${String(error)}`, { cause: error }));
+  };
   const open = await openPulls(gh, repo);
-  const own = new Map<string, Evidence["own"]>();
-  for (const { sha } of open) if (!own.has(sha)) own.set(sha, await verdictOn(gh, repo, sha));
+  const facts = await factsOf(gh, repo, open, failed);
 
-  const wanted = new Map<string, Status>();
+  const wanted = new Map<string, { status: Status; now: Status | null }>();
   for (const pull of open) {
+    const known = facts.get(pull.number);
     const layers = above(pull, open);
-    const verdict = own.get(pull.sha) ?? null;
+    const own = known?.own ?? null;
     let coveredBy: number | null = null;
-    if (verdict !== "success") {
+    if (own !== "success") {
       for (const layer of layers) {
-        if (own.get(layer.sha) !== "success") continue;
-        if (!(await contains(gh, repo, layer.sha, pull.sha))) continue;
+        if (facts.get(layer.number)?.own !== "success") continue;
+        try {
+          if (!(await contains(gh, repo, layer.sha, pull.sha))) continue;
+        } catch (error) {
+          failed(`comparing #${pull.number} with #${layer.number}`, error);
+          continue;
+        }
         coveredBy = layer.number;
         break;
       }
     }
+    let read = known !== undefined;
+    let measured = true;
+    // Asked only when it decides, and when its own diff does not already tell.
+    if (
+      own === null &&
+      coveredBy === null &&
+      known?.paths?.every((path) => path === "package.json" || !isMeasured(path))
+    ) {
+      try {
+        measured = await changesMeasured(gh, repo, pull.sha);
+      } catch (error) {
+        failed(`comparing #${pull.number} with ${MAIN}`, error);
+        read = false;
+      }
+    }
     const status = statusFor({
-      own: verdict,
+      own,
       coveredBy,
       top: layers[0]?.number ?? null,
       labelled: pull.labels.includes(LABEL),
-      // Asked only when it decides: a commit with a result needs no exemption.
-      measured:
-        verdict !== null || coveredBy !== null || (await changesMeasured(gh, repo, pull.sha)),
+      read,
+      measured,
     });
     // A status is the commit's: of two pull requests with one head, the one that passed counts.
-    if (wanted.get(pull.sha)?.state !== "success") wanted.set(pull.sha, status);
+    if (wanted.get(pull.sha)?.status.state !== "success") {
+      wanted.set(pull.sha, { status, now: known?.status ?? null });
+    }
   }
 
-  for (const [sha, status] of wanted) {
-    const now = await currentStatus(gh, repo, sha);
-    if (now?.state === status.state && now.description === status.description) continue;
+  // Passes to take back go first: until then the pull request could be merged.
+  const writes = [...wanted]
+    .filter(
+      ([, { status, now }]) =>
+        now?.state !== status.state || now.description !== status.description,
+    )
+    .toSorted(
+      ([, a], [, b]) => Number(a.status.state === "success") - Number(b.status.state === "success"),
+    );
+  for (const [sha, { status }] of writes) {
     console.log(`${sha.slice(0, 9)} ${status.state}: ${status.description}`);
-    await gh([
-      "api",
-      "-X",
-      "POST",
-      `repos/${repo}/statuses/${sha}`,
-      "-f",
-      `context=${STATUS}`,
-      "-f",
-      `state=${status.state}`,
-      "-f",
-      `description=${status.description}`,
-    ]);
+    try {
+      await post(gh, repo, sha, status);
+    } catch (error) {
+      failed(`writing the status of ${sha}`, error);
+    }
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, errors.map((error) => error.message).join("\n"));
   }
 };
 

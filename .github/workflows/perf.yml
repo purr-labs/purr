@@ -52,9 +52,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.measure == 'true'
     # A newer push replaces an older measurement. Here and not on the workflow:
-    # `plan` has made sure by now that this is the newest commit.
+    # `plan` has made sure by now that this is the newest commit. Not so in a
+    # re-run of failed jobs, which skips `plan`, so a re-run replaces nothing.
     concurrency:
-      group: perf-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
+      group: >-
+        perf-${{ github.run_attempt == 1 && (github.event.pull_request.number || github.ref)
+        || github.run_id }}-${{ matrix.shard }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -63,6 +66,18 @@ jobs:
       matrix:
         # SHARDS in perf/shards.mjs names each one's scenarios.
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    # Each shard's own word that it passed, for `verdict`.
+    outputs:
+      shard-1: ${{ steps.passed.outputs.shard-1 }}
+      shard-2: ${{ steps.passed.outputs.shard-2 }}
+      shard-3: ${{ steps.passed.outputs.shard-3 }}
+      shard-4: ${{ steps.passed.outputs.shard-4 }}
+      shard-5: ${{ steps.passed.outputs.shard-5 }}
+      shard-6: ${{ steps.passed.outputs.shard-6 }}
+      shard-7: ${{ steps.passed.outputs.shard-7 }}
+      shard-8: ${{ steps.passed.outputs.shard-8 }}
+      shard-9: ${{ steps.passed.outputs.shard-9 }}
+      shard-10: ${{ steps.passed.outputs.shard-10 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -85,16 +100,24 @@ jobs:
       - run: bun perf/perf.mjs gate --base origin/main --shard "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}
+      - id: passed
+        run: echo "shard-$SHARD=passed" >> "$GITHUB_OUTPUT"
+        env:
+          SHARD: ${{ matrix.shard }}
 
   server:
     name: server CPU budgets
     needs: plan
     if: needs.plan.outputs.measure == 'true'
     concurrency:
-      group: perf-${{ github.event.pull_request.number || github.ref }}-server
+      group: >-
+        perf-${{ github.run_attempt == 1 && (github.event.pull_request.number || github.ref)
+        || github.run_id }}-server
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      server: ${{ steps.passed.outputs.server }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,6 +138,8 @@ jobs:
       - run: bun run test:perf
         env:
           PURR_PERF_BASE: origin/main
+      - id: passed
+        run: echo "server=passed" >> "$GITHUB_OUTPUT"
 
   # perf-gate.yml reads this job by its name (VERDICT_JOB in scripts/perfGate.ts).
   # Cancelled measurements (a newer push, a time limit) decide nothing, so it is skipped.
@@ -127,11 +152,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Not only by `needs.*.result`: a matrix has been seen to count as passed
+      # although one of its jobs never got a runner.
       - name: Every measurement passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          SHARDS: ${{ toJSON(needs.scenarios.outputs) }}
+          SERVER: ${{ needs.server.outputs.server }}
         run: |
-          echo "results: $RESULTS"
+          echo "results: $RESULTS; server: $SERVER; shards: $SHARDS"
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
+          [ "$SERVER" = passed ] || exit 1
+          jq -e '[range(1; 11) as $n | .["shard-\($n)"] == "passed"] | all' <<< "$SHARDS"

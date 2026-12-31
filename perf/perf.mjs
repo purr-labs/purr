@@ -304,9 +304,9 @@ const isOverAndSlower = (head, base, budget) =>
  * side by side with the base, and not a slow or busy machine: the head's median
  * is over the budget, more than 5% above the base's, and the head is worse in
  * at least 85% of all pairs of one run from each. For ten runs a side of the
- * same code, chance reaches that share about once in 290. A head run without a
- * number is a regression. A base run without one excuses nothing: the budget
- * alone decides.
+ * same code, chance reaches that share about once in 290, if the runs are
+ * independent and without ties. A head run without a number is a regression. A
+ * base run without one excuses nothing: the budget alone decides.
  */
 export const isRegression = (head, base, budget) => {
   if (head.length === 0 || !head.every(Number.isFinite)) return true;
@@ -563,6 +563,7 @@ const main = async () => {
   const only = arg("--only", undefined);
   const heapScenario = arg("--heap", undefined);
   scenariosNamed(only);
+  if (heapScenario?.includes(",")) throw new Error("--heap takes one scenario");
   scenariosNamed(heapScenario);
   if (heapScenario) {
     await takeMachineLock();
