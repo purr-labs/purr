@@ -512,7 +512,9 @@ export const useStayInWalk = (): void => {
   const { held, letGo } = useWalkAsk();
   const { walk, id: read, isPlaceholder, isSettled } = useShownWalk();
   const id = isPlaceholder ? null : (walk?.id ?? null);
-  const panels = useUi((state) => state.panels);
+  // Only panels at a stop are of any matter: without one, a page that goes on to another file has
+  // nothing to do here.
+  const panels = useUi((state) => (hasStop(state.panels) ? state.panels : null));
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
   const lost = useLostWalkthrough();
@@ -524,7 +526,7 @@ export const useStayInWalk = (): void => {
   // one, with a stop of the same name, or of a stop that is there no more.
   useLayoutEffect(() => {
     if (live.current?.of !== of) live.current = liveIn(of);
-    if (isPlaceholder || read === undefined) return;
+    if (isPlaceholder || read === undefined || panels === null) return;
     const { kept, stops } = live.current;
     const compiled = compilePathFilter(filter);
     const isShown = (file: WalkFile): boolean => compiled.test(file.path);
@@ -563,7 +565,9 @@ export const useStayInWalk = (): void => {
   }, [held, isPlaceholder, isSettled, walk, read, panels, of, isPast, filter]);
   useEffect(() => {
     // As the panels are after that.
-    if (held === null && id !== null && hasStop(useUi.getState().panels)) stayIn(id);
+    if (held === null && id !== null && panels !== null && hasStop(useUi.getState().panels)) {
+      stayIn(id);
+    }
   }, [held, panels, id]);
   useEffect(() => {
     if (lost === null) return;
