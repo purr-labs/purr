@@ -658,6 +658,15 @@ describe("hunkPins", () => {
     ]);
   });
 
+  it("has one path for all the rows of a stretch of a deleted block", () => {
+    const pins = pinsOf(
+      caseOf(["-function a() {", "-  if (b) {", "-    1", "-    2", "-    3", "-  }", "-}"]),
+    );
+    expect(pins.pathAtRow(2)).toHaveLength(2);
+    expect(pins.pathAtRow(3)).toBe(pins.pathAtRow(2));
+    expect(pins.pathAtRow(4)).toBe(pins.pathAtRow(2));
+  });
+
   it("keeps a deleted `if` to its end when the `else` it closes into is around code that stayed", () => {
     const of = caseOf(["-if (a) {", "-  x();", "-} else {", "   y();", "-}"]);
     const around = [1, 2, 3].map((row) => pinsOf(of).pathAtRow(row).length);

@@ -23,25 +23,28 @@ export const pinCapacity = (paneHeight: number): 2 | 5 =>
 
 /** A block some of a hunk's rows are in. Rows are the displayed ones: a line, or a pair in split. */
 export interface HunkBlock {
-  side: Side;
+  readonly side: Side;
   /** Index in that side's `BlockTable`. */
-  block: number;
+  readonly block: number;
   /** How many blocks that can be pinned are around it. */
-  depth: number;
+  readonly depth: number;
   /** Null when it opens before the hunk's first row. */
-  openRow: number | null;
+  readonly openRow: number | null;
   /**
    * The row its slot is given up at: its closer's, or its last one shown when that is folded away.
    * When its next sibling opens right after, it is that one's row, so the slot is handed over.
    * The row count when it closes below the hunk.
    */
-  closeRow: number;
-  named: boolean;
+  readonly closeRow: number;
+  readonly named: boolean;
 }
 
 export interface HunkPins {
   readonly rowCount: number;
-  /** The blocks around displayed row `row`, outermost first. */
+  /**
+   * The blocks around displayed row `row`, outermost first. The last can have closed above it: one
+   * that keeps its slot until the next block takes it (`closeRow`).
+   */
   pathAtRow(row: number): readonly HunkBlock[];
   /** Openers above the first row, before the limit. */
   readonly hidden: readonly HunkBlock[];
@@ -76,7 +79,9 @@ export interface PinChoice {
 
 export const NO_PINS: PinChoice = { rows: [], push: 0 };
 
-type Path = readonly HunkBlock[];
+/** While the paths are built a block's `closeRow` can still change: every path has the same object. */
+type BuiltBlock = { -readonly [Key in keyof HunkBlock]: HunkBlock[Key] };
+type Path = readonly BuiltBlock[];
 const NO_PATH: Path = [];
 
 /**
@@ -171,8 +176,8 @@ const addDeleted = (paths: Path[], { lines }: DiffHunk, table: BlockTable): void
         return start.line >= first && close <= last;
       });
     const around = paths[from]!;
-    const blocks = new Map<number, HunkBlock>();
-    const blockOf = (block: number, depth: number): HunkBlock => {
+    const blocks = new Map<number, BuiltBlock>();
+    const blockOf = (block: number, depth: number): BuiltBlock => {
       let made = blocks.get(block);
       if (!made) {
         const { start, close, named } = table.blocks[block]!;
@@ -183,14 +188,29 @@ const addDeleted = (paths: Path[], { lines }: DiffHunk, table: BlockTable): void
       }
       return made;
     };
+    const pathOf = (indexes: readonly number[]): Path =>
+      indexes.length === 0
+        ? around
+        : [...around, ...indexes.map((block, at) => blockOf(block, around.length + at))];
+    // The table has one array for all the lines of a stretch, which can be thousands of rows long.
+    let stretch: readonly number[] | null = null;
+    let path = around;
     for (let row = from; row < to; row++) {
       const line = first + row - from;
-      let indexes = deletedAt(line);
-      // The line can close a deleted block and open one that isn't, which leaves the first there.
-      if (indexes.length === 0)
-        indexes = deletedAt(line - 1).filter((index) => table.blocks[index]!.close >= line);
-      if (indexes.length === 0) continue;
-      paths[row] = [...around, ...indexes.map((block, at) => blockOf(block, around.length + at))];
+      const pinned = table.pinPathAt(line);
+      if (pinned !== stretch) {
+        stretch = pinned;
+        path = pathOf(deletedAt(line));
+        // The line can close a deleted block and open one that isn't, which leaves the first there.
+        if (path === around) {
+          const closing = deletedAt(line - 1).filter((index) => table.blocks[index]!.close >= line);
+          if (closing.length > 0) {
+            paths[row] = pathOf(closing);
+            continue;
+          }
+        }
+      }
+      paths[row] = path;
     }
   }
 };
