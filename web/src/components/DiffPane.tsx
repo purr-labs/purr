@@ -1061,6 +1061,7 @@ import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/dis
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import { registerPaneHold } from "../lib/paneHolds.ts";
 import { LAYOUT_CORRECTION_MS } from "../lib/readerPlace.ts";
+import { LateRoomsContext, useLateRooms } from "../lib/useLateRooms.ts";
 import { useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
 import { noteSplitStrip, registerFindPane } from "../lib/findGeometry.ts";
 import { findController, peekFindController, useFindSelector } from "../lib/findController.ts";
@@ -6026,7 +6027,7 @@ const changedLinesOf = (
   return { ...(left ? { left } : {}), ...(right ? { right } : {}) };
 };
 
-const HunkHead = ({
+const HunkHead = memo(function HunkHead({
   hunk,
   columns,
   path,
@@ -6038,7 +6039,7 @@ const HunkHead = ({
   path: string;
   hideHeaderText?: boolean;
   hunkId?: string;
-}): ReactNode => {
+}): ReactNode {
   const surface = useContext(DiffSurfaceContext);
   const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
@@ -6143,7 +6144,7 @@ const HunkHead = ({
       </td>
     </tr>
   );
-};
+});
 
 const BlobHighlightContext = createContext<{
   left: readonly string[] | null;
@@ -6713,8 +6714,7 @@ const chunkSeedPx = (): number =>
 const useRowPrefsKey = (
   view: LayoutViewMode,
   splitRatio: number,
-  pinRoom: LayoutPrefs["pinRoom"] = 0,
-): string => {
+): ((pinRoom: LayoutPrefs["pinRoom"]) => string) => {
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -6726,7 +6726,7 @@ const useRowPrefsKey = (
   const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  return prefsKey({
+  const prefs = {
     view,
     context,
     hideWhitespace,
@@ -6739,9 +6739,9 @@ const useRowPrefsKey = (
     mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
-    pinRoom,
     splitRatio,
-  });
+  };
+  return (pinRoom) => prefsKey({ ...prefs, pinRoom });
 };
 
 /** Unified view has no split ratio; a fixed value keeps its layout key stable. */
@@ -7076,7 +7076,8 @@ const UnifiedRows = memo(function UnifiedRows({
       ? 1
       : unifiedRowLines(line, wrapChars);
   const seedPx = chunkSeedPx();
-  const { room, capacity } = useFileRoom({
+  const roomCapacity = useContext(PaneRoomsContext)?.capacity ?? 0;
+  const room = useFileRoom({
     file,
     revs: rowRevs,
     highlighted,
@@ -7085,11 +7086,11 @@ const UnifiedRows = memo(function UnifiedRows({
     isSplit: false,
   });
   const rowsView = oneSided ? "one-column" : "unified";
-  const baseBlockLayout = useRowPrefsKey(rowsView, NO_SPLIT_RATIO, capacity);
-  const blockLayout =
-    draftPlacements.groups.size > 0
-      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
-      : baseBlockLayout;
+  const rowPrefsKey = useRowPrefsKey(rowsView, NO_SPLIT_RATIO);
+  const drafts = draftPlacements.groups.size > 0 ? `\0d${draftPlacements.groups.size}` : "";
+  // A chunk's own: the others keep the heights they were measured at when some get room.
+  const plainLayout = rowPrefsKey(0) + drafts;
+  const roomLayout = rowPrefsKey(roomCapacity) + drafts;
   const heightScope = useBlockScope();
   return (
     <FileSymbolsProvider
@@ -7121,7 +7122,7 @@ const UnifiedRows = memo(function UnifiedRows({
               )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
-              layout={blockLayout}
+              layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
@@ -7648,7 +7649,8 @@ const SplitRows = memo(function SplitRows({
       ? 1
       : splitRowLines(pair, wrapChars);
   const seedPx = chunkSeedPx();
-  const { room, capacity } = useFileRoom({
+  const roomCapacity = useContext(PaneRoomsContext)?.capacity ?? 0;
+  const room = useFileRoom({
     file,
     revs: rowRevs,
     highlighted,
@@ -7656,11 +7658,11 @@ const SplitRows = memo(function SplitRows({
     repo: highlightRepo,
     isSplit: true,
   });
-  const baseBlockLayout = useRowPrefsKey("split", splitRatio, capacity);
-  const blockLayout =
-    draftPlacements.groups.size > 0
-      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
-      : baseBlockLayout;
+  const rowPrefsKey = useRowPrefsKey("split", splitRatio);
+  const drafts = draftPlacements.groups.size > 0 ? `\0d${draftPlacements.groups.size}` : "";
+  // A chunk's own: the others keep the heights they were measured at when some get room.
+  const plainLayout = rowPrefsKey(0) + drafts;
+  const roomLayout = rowPrefsKey(roomCapacity) + drafts;
   const heightScope = useBlockScope();
   return (
     <FileSymbolsProvider
@@ -7692,7 +7694,7 @@ const SplitRows = memo(function SplitRows({
               )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
-              layout={blockLayout}
+              layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
@@ -10799,6 +10801,7 @@ const DiffViewport = ({
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
+  const restored = useRef(false);
   const restoredDocRef = useRef<string | null>(null);
   const findReadyRef = useRef(findReady);
   findReadyRef.current = findReady;
@@ -10843,6 +10846,7 @@ const DiffViewport = ({
   };
 
   const focusedLine = useUi((state) => (active ? state.focusLine : null));
+  const lookAgainRef = useRef<() => void>(() => undefined);
   const reader = useReaderPlace({
     container,
     active,
@@ -10852,7 +10856,10 @@ const DiffViewport = ({
     scrollSlot,
     hasContent,
     documentKey: navKey,
-    onHeight,
+    onHeight: (px) => {
+      onHeight(px);
+      if (px > 0) lookAgainRef.current();
+    },
     onGesture: () => {
       // A summary has nothing to scroll: the press is on its "Load diff".
       if (!isCollapsed) stopOpening();
@@ -10870,6 +10877,12 @@ const DiffViewport = ({
     [pane, reader],
   );
   useEffect(() => registerPaneHold(pane, reader), [pane, reader]);
+  const lateRooms = useLateRooms(container, () => {
+    const { revealRequest, restoreIntent, restorePin } = useUi.getState();
+    const isMoving = [revealRequest, restoreIntent, restorePin].some((it) => it?.panelId === pane);
+    return isMoving || !isFitted || !restored.current || reader.inSession();
+  });
+  lookAgainRef.current = lateRooms.lookAgain;
 
   useEffect(
     () =>
@@ -11016,7 +11029,6 @@ const DiffViewport = ({
     }
   }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
 
-  const restored = useRef(false);
   const restoreIntent = useUi((state) => {
     const intent = state.restoreIntent;
     return intent !== null && intent.panelId === pane ? intent : null;
@@ -11233,7 +11245,9 @@ const DiffViewport = ({
                             >
                               <PaneBlocksContext.Provider value={paneBlocks}>
                                 <PaneRoomsContext.Provider value={rooms}>
-                                  <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                  <LateRoomsContext.Provider value={lateRooms.add}>
+                                    <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                  </LateRoomsContext.Provider>
                                 </PaneRoomsContext.Provider>
                               </PaneBlocksContext.Provider>
                             </OpenAtChangeContext.Provider>

@@ -1957,7 +1957,7 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   const annotationPlacements = useContext(AnnotationsContext);
   const dependencyItems = useContext(DependencyItemsContext);
   const seedPx = chunkSeedPx();
-  const baseBlockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+  const baseBlockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO)(0);
 
   const mermaidGroups = useMemo(
     () => collectUnifiedMermaidGroups(model.lines, docScope),
@@ -2821,7 +2821,7 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
   const annotationPlacements = useContext(AnnotationsContext);
   const dependencyItems = useContext(DependencyItemsContext);
   const seedPx = chunkSeedPx();
-  const baseBlockLayout = useRowPrefsKey("split", splitRatio);
+  const baseBlockLayout = useRowPrefsKey("split", splitRatio)(0);
 
   const mermaidGroups = useMemo(
     () => collectSplitMermaidGroups(splitRows, docScope),

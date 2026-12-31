@@ -18,6 +18,7 @@ import { decodeHtmlText } from "./markRanges.ts";
 import { createScopeLine, pointedAt, type ScopeSpot } from "./scopeLine.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
 import { useFileBlocks } from "./useFileBlocks.ts";
+import { useLateRoom } from "./useLateRooms.ts";
 
 /** A file's sides as its rows have them: every line's HTML, and the blocks. */
 interface FileSides {
@@ -113,7 +114,9 @@ export const FileBlocksSource = ({
 }): null => {
   const pane = useContext(PaneBlocksContext);
   const enabled = useUi(blocksWanted) && pane !== null;
-  const { left, right } = useFileBlocks(file, revs, highlighted, { placeholder, enabled, repo });
+  const blocks = useFileBlocks(file, revs, highlighted, { placeholder, enabled, repo });
+  const { left, right } = blocks;
+  useLateRoom({ path, file, revs, highlighted, placeholder, repo, blocks });
   // `file` too: other rows in the same cells need painting again, whatever the blocks.
   useLayoutEffect(
     () =>

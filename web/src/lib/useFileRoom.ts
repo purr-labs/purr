@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { effectiveContext, useUi } from "../store.ts";
@@ -17,8 +18,11 @@ import { MAX_PINS, pinCapacity } from "./hunkPins.ts";
 import {
   createFileRoom,
   createRoomDecisions,
+  EVERY_HUNK,
+  NO_HUNK,
   roomFileKey,
   type FileRoom,
+  type GivenRoom,
   type RoomDecisions,
 } from "./pinRoom.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
@@ -97,26 +101,30 @@ export const usePaneRooms = (
   return { rooms, isFitted: fitting !== null, onHeight };
 };
 
-type Highlighted = ReturnType<typeof useFileHighlight>;
+export type Highlighted = ReturnType<typeof useFileHighlight>;
 
 /** What a file's room is made of, as its rows were last displayed. */
 interface Shown {
   key: string;
   capacity: 0 | 2 | 5;
-  blocks: FileBlocks | null;
+  given: GivenRoom<FileBlocks> | null;
   lines: Highlighted;
 }
 
 /** The blocks a room can be made from now: with the highlighting its rows are to show. */
-const readyBlocks = (blocks: FileBlocks | null, lines: Highlighted): FileBlocks | null =>
+export const readyBlocks = (blocks: FileBlocks | null, lines: Highlighted): FileBlocks | null =>
   blocks && (!blocks.left || lines.left) && (!blocks.right || lines.right) ? blocks : null;
 
+/** The room of a file that isn't displayed yet, once it is. */
+const roomForAll = (blocks: FileBlocks | null): GivenRoom<FileBlocks> | null =>
+  blocks && { blocks, after: EVERY_HUNK };
+
 const NO_BLOCKS: FileBlocks = { left: null, right: null };
+const neverSettled = (): (() => void) => () => undefined;
 
 /**
  * The room of a file whose rows are being rendered, or null when it has none. Doesn't wait for its
- * blocks, or hear of them: if they aren't there as the rows are first displayed, it has none until
- * the layout changes.
+ * blocks, or hear of them: `useLateRooms` gives it room if they come later.
  */
 export const useFileRoom = ({
   file,
@@ -133,20 +141,24 @@ export const useFileRoom = ({
   placeholder: boolean;
   repo?: HighlightRepoRef;
   isSplit: boolean;
-}): { room: FileRoom | null; capacity: 0 | 2 | 5 } => {
+}): FileRoom | null => {
   const pane = useContext(PaneRoomsContext);
   const cachedBlocks = useCachedFileBlocks();
   const shown = useRef<Shown | null>(null);
   const key = roomFileKey(file);
+  useSyncExternalStore(
+    pane?.decisions.subscribe ?? neverSettled,
+    () => pane?.decisions.settledCount(key) ?? 0,
+  );
 
-  let next: Shown = { key, capacity: pane?.capacity ?? 0, blocks: null, lines: highlighted };
+  let next: Shown = { key, capacity: pane?.capacity ?? 0, given: null, lines: highlighted };
   if (placeholder) {
     if (shown.current?.key === key) next = shown.current;
   } else if (pane && pane.capacity > 0) {
     const answer = pane.decisions.answer(key, pane.layout);
-    next.blocks =
+    next.given =
       answer === undefined && revs
-        ? readyBlocks(cachedBlocks(file, revs, repo), highlighted)
+        ? roomForAll(readyBlocks(cachedBlocks(file, revs, repo), highlighted))
         : (answer ?? null);
   }
 
@@ -154,15 +166,15 @@ export const useFileRoom = ({
   useLayoutEffect(() => {
     if (placeholder) return;
     shown.current = next;
-    pane?.decisions.decide(key, pane.layout, next.blocks);
+    pane?.decisions.decide(key, pane.layout, next.given);
   });
 
-  const hasRoom = next.blocks !== null;
-  const { left, right } = next.blocks ?? NO_BLOCKS;
-  const capacity = hasRoom ? next.capacity : 0;
+  const after = next.given?.after ?? NO_HUNK;
+  const { left, right } = next.given?.blocks ?? NO_BLOCKS;
+  const capacity = after === NO_HUNK ? 0 : next.capacity;
   const { hunks } = file;
   const { lines } = next;
-  const room = useMemo(
+  return useMemo(
     () =>
       capacity > 0
         ? createFileRoom({
@@ -170,22 +182,22 @@ export const useFileRoom = ({
             tables: { left: left && blockTable(left), right: right && blockTable(right) },
             lines,
             capacity,
+            after,
             isSplit,
           })
         : null,
-    [capacity, hunks, left, right, lines, isSplit],
+    [capacity, after, hunks, left, right, lines, isSplit],
   );
-  return { room, capacity };
 };
 
 /**
- * For the files that aren't displayed: the blocks of one that has room, or will have once its rows
- * are displayed. Null for the others.
+ * For the files that aren't displayed: the room one has, or will have once its rows are displayed.
+ * Null for the others.
  */
 export const useExpectedRoom = (): ((
   file: DiffFile,
   revs: DiffResponse["revs"],
-) => FileBlocks | null) => {
+) => GivenRoom<FileBlocks> | null) => {
   const pane = useContext(PaneRoomsContext);
   const cachedBlocks = useCachedFileBlocks();
   const cachedLines = useCachedFileHighlight();
@@ -194,7 +206,7 @@ export const useExpectedRoom = (): ((
       if (!pane || pane.capacity === 0) return null;
       const answer = pane.decisions.answer(roomFileKey(file), pane.layout);
       return answer === undefined
-        ? readyBlocks(cachedBlocks(file, revs), cachedLines(file, revs))
+        ? roomForAll(readyBlocks(cachedBlocks(file, revs), cachedLines(file, revs)))
         : answer;
     },
     [pane, cachedBlocks, cachedLines],
@@ -204,12 +216,12 @@ export const useExpectedRoom = (): ((
 /** How many rows of room a file has above all its hunks. */
 export const roomRowCount = (
   { hunks }: DiffFile,
-  { left, right }: FileBlocks,
+  { blocks: { left, right }, after }: GivenRoom<FileBlocks>,
   capacity: number,
   isSplit: boolean,
 ): number => {
   const tables = { left: left && blockTable(left), right: right && blockTable(right) };
   const none = { left: null, right: null };
-  const { heights } = createFileRoom({ hunks, tables, lines: none, capacity, isSplit });
+  const { heights } = createFileRoom({ hunks, tables, lines: none, capacity, after, isSplit });
   return heights.reduce((sum, px) => sum + px, 0) / ROW_HEIGHT;
 };

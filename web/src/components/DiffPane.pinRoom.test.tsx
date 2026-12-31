@@ -575,38 +575,41 @@ describe("the room in a short pane", () => {
   });
 });
 
+/** Lays the pane out: every row is 20 px, and the pane as tall as `height` says. */
+const layOut = (height: () => number): void => {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.hasAttribute("data-diff-root") ? height() : 0;
+  });
+  // Every row is 20 px.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, height());
+    const rows = [...root().querySelectorAll("tr")];
+    const own = this.closest("tr") ?? this.querySelector("tr");
+    const top = own ? rows.indexOf(own) * 20 : 0;
+    const count = this.closest("tr") ? 1 : this.querySelectorAll("tr").length;
+    return new DOMRect(0, top - root().scrollTop, 800, count * 20);
+  });
+};
+const scrollTo = (top: number): void =>
+  act(() => {
+    root().scrollTop = top;
+    fireEvent.scroll(root());
+    // A while later.
+    resetGestureTrackingForTests();
+  });
+
 describe("the line being read, and the room above it", () => {
   let height: number;
   beforeEach(() => {
     height = 800;
     FakeResizeObserver.all.clear();
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this.hasAttribute("data-diff-root") ? height : 0;
-    });
-    // Every row is 20 px.
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, height);
-      const rows = [...root().querySelectorAll("tr")];
-      const own = this.closest("tr") ?? this.querySelector("tr");
-      const top = own ? rows.indexOf(own) * 20 : 0;
-      const count = this.closest("tr") ? 1 : this.querySelectorAll("tr").length;
-      return new DOMRect(0, top - root().scrollTop, 800, count * 20);
-    });
+    layOut(() => height);
   });
   const resize = (px: number): void => {
     height = px;
     act(() => FakeResizeObserver.report(root(), px));
   };
-  const scrollTo = (top: number): void =>
-    act(() => {
-      root().scrollTop = top;
-      fireEvent.scroll(root());
-      // A while later.
-      resetGestureTrackingForTests();
-    });
   const topOf = (key: string): number =>
     root().querySelector(`tr[data-right-key="${key}"]`)!.getBoundingClientRect().top;
   /** Puts the last hunk's first line just below its header. */
@@ -672,6 +675,259 @@ describe("the line being read, and the room above it", () => {
     open("src/a.ts");
     expect(roomCount()).toBe(0);
     expect(topOf("RIGHT:19")).toBe(20);
+  });
+});
+
+describe("the room of blocks that come late", () => {
+  let height: number;
+  beforeEach(() => {
+    height = 0;
+    layOut(() => height);
+  });
+  const FIVE = [
+    [5, 6],
+    [9, 10],
+    [13, 14],
+    [17, 18],
+    [21, 22],
+  ].map(([from, to]) => nestedHunk(from!, to!));
+  const ALL_FIVE = [2, 4, 5, 5, 5];
+  const five = (path = "src/a.ts", hunks = FIVE): DiffFile => nestedFile(path, { hunks });
+  const counts = (path?: string): number[] => rooms(path).map((each) => each.length);
+  const headTop = (hunk: number, path?: string): number =>
+    chunks(path)[hunk]!.getBoundingClientRect().top;
+  /** Every code row in view, with its place. */
+  const inView = (): (string | number)[][] =>
+    [...root().querySelectorAll<HTMLElement>("tr:not([data-pin-row])")]
+      .map((row) => [row.textContent, row.getBoundingClientRect().top] as const)
+      .filter(([, top]) => top > -20 && top < height)
+      .map(([text, top]) => [text, top]);
+  /** Shows the files without their blocks, with room in the pane for what is above that hunk. */
+  const showUpTo = async (files: DiffFile[], hunk: number, path?: string, dir?: string) => {
+    height = 10_000;
+    show("unified", { files, dir: dir ?? null, cached: false });
+    await waitFor(() => expect(blockRequests()).toHaveLength(2 * files.length));
+    height = headTop(hunk, path);
+    scrollTo(0);
+  };
+  const arrive = async (): Promise<void> => {
+    gate.open();
+    await settle();
+    await pause(200);
+  };
+
+  it("is given to the hunks below the visible part, and moves nothing in it", async () => {
+    await showUpTo([five()], 2);
+    const before = inView();
+    await arrive();
+    expect(counts()).toEqual([0, 0, 5, 5, 5]);
+    expect(inView()).toEqual(before);
+    // Once: a hunk that is scrolled out of view later stays as it is.
+    scrollTo(headTop(3));
+    scrollTo(0);
+    await pause(200);
+    expect(counts()).toEqual([0, 0, 5, 5, 5]);
+  });
+
+  it("renders no row again that stays", async () => {
+    await showUpTo([five()], 2);
+    const rows = [...root().querySelectorAll("tr")];
+    const changed = new Set<Node>();
+    const observer = new MutationObserver((records) => {
+      for (const { type, target } of records) if (type !== "childList") changed.add(target);
+    });
+    observer.observe(root(), { subtree: true, attributes: true, characterData: true });
+    await arrive();
+    observer.disconnect();
+    expect([...root().querySelectorAll("tr:not([data-pin-row])")]).toEqual(rows);
+    expect([...changed].filter((node) => rows.some((row) => row.contains(node)))).toEqual([]);
+  });
+
+  it("is given to none while the pane scrolls, then by where it stops", async () => {
+    await showUpTo([five()], 2);
+    setGestureActiveForTesting(true);
+    await arrive();
+    expect(roomCount()).toBe(0);
+    root().scrollTop = headTop(3) - height;
+    act(() => setGestureActiveForTesting(false));
+    await waitFor(() => expect(counts()).toEqual([0, 0, 0, 5, 5]));
+  });
+
+  it("is given to none between the steps of a wheel", async () => {
+    await showUpTo([five()], 2);
+    gate.open();
+    await settle();
+    for (let step = 1; step <= 8; step++) {
+      root().scrollTop = step;
+      act(() => setGestureActiveForTesting(true));
+      act(() => setGestureActiveForTesting(false));
+      await pause(40);
+      expect(roomCount()).toBe(0);
+    }
+    await waitFor(() => expect(roomCount()).toBeGreaterThan(0));
+  });
+
+  it("waits for a jump to land", async () => {
+    await showUpTo([five()], 2);
+    const jump = { id: 1, panelId: "main", path: "src/elsewhere.ts", scroll: "expand" };
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only what a pane reads of it
+    act(() => useUi.setState({ revealRequest: jump as unknown as UiState["revealRequest"] }));
+    await arrive();
+    await pause(200);
+    expect(roomCount()).toBe(0);
+    root().scrollTop = headTop(4) - height;
+    act(() => useUi.setState({ revealRequest: null }));
+    await waitFor(() => expect(counts()).toEqual([0, 0, 0, 0, 5]));
+  });
+
+  it("waits while the reader's place is held", async () => {
+    await showUpTo([five()], 2);
+    act(() => useUi.setState({ wrap: !useUi.getState().wrap }));
+    await arrive();
+    expect(roomCount()).toBe(0);
+    await waitFor(() => expect(counts()).toEqual([0, 0, 5, 5, 5]), { timeout: 3000 });
+  });
+
+  it("in a folder is given by section, and by hunk in one that is partly visible", async () => {
+    const paths = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+    await showUpTo(
+      paths.map((path) => five(path)),
+      3,
+      "src/b.ts",
+      "src",
+    );
+    // The first section is above, all of it.
+    const top = headTop(0, "src/b.ts");
+    root().scrollTop = top;
+    height -= top;
+    const before = inView();
+    await arrive();
+    expect(paths.map((path) => counts(path))).toEqual([
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 5, 5],
+      ALL_FIVE,
+      ALL_FIVE,
+    ]);
+    expect(inView()).toEqual(before);
+  });
+
+  it("goes from a hunk that joins one without, and stays with one that only grows", async () => {
+    const replaceHunks = (hunks: DiffHunk[]): void =>
+      act(() => {
+        queryClient.setQueryData(
+          diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, false),
+          diffAt(queryClient, "head", {
+            files: [five("src/a.ts", hunks)],
+            revs: REVS,
+            whitespaceOnly: false,
+          }),
+        );
+      });
+    await showUpTo([five()], 2);
+    await arrive();
+    replaceHunks([FIVE[0]!, FIVE[1]!, nestedHunk(12, 14), FIVE[3]!, FIVE[4]!]);
+    await waitFor(() => expect(counts()[2]).toBeGreaterThan(0));
+    expect(counts().slice(0, 2)).toEqual([0, 0]);
+    // The third joins the second.
+    replaceHunks([FIVE[0]!, nestedHunk(9, 14), FIVE[3]!, FIVE[4]!]);
+    await waitFor(() => expect(counts()).toEqual([0, 0, 5, 5]));
+  });
+
+  it("is decided again by a new layout, for all hunks", async () => {
+    await showUpTo([five()], 2);
+    await arrive();
+    act(() => useUi.setState({ context: 12 }));
+    expect(counts()).toEqual(ALL_FIVE);
+  });
+
+  it("waits for a pane that is hidden to be shown", async () => {
+    FakeResizeObserver.all.clear();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    // Short from the start, so that nothing but its being shown tells of it.
+    height = 300;
+    show("unified", { files: [five()], cached: false });
+    await waitFor(() => expect(blockRequests()).toHaveLength(2));
+    const shown = headTop(2);
+    height = 0;
+    await arrive();
+    expect(roomCount()).toBe(0);
+    height = shown;
+    act(() => FakeResizeObserver.report(root(), shown));
+    await waitFor(() => expect(counts()).toEqual([0, 0, 2, 2, 2]));
+  });
+
+  it("comes to none with the setting off", async () => {
+    height = 100;
+    show("unified", { files: [five()], cached: false, ui: { pinOpeningLines: false } });
+    await arrive();
+    expect(roomCount()).toBe(0);
+  });
+
+  it("is in the height of a chunk that is away, once", async () => {
+    FakeIntersectionObserver.all.clear();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    await showUpTo([five()], 2);
+    const [, above, below] = chunks();
+    const px = (chunk: Element): number =>
+      Number.parseFloat(chunk.querySelector<HTMLElement>("[data-place-placeholder]")!.style.height);
+    const leave = async (chunk: Element): Promise<void> => {
+      const rows = chunk.querySelectorAll("tr").length;
+      act(() => FakeIntersectionObserver.report(chunk, false, rows * 20));
+      await waitFor(() => expect(chunk.querySelector("[data-place-placeholder]")).not.toBeNull());
+    };
+    const code = below!.querySelectorAll("tr").length - 1;
+    await leave(below!);
+    expect(px(below!)).toBe(code * 20);
+    await arrive();
+    expect(px(below!)).toBe((code + 5) * 20);
+    await act(async () => FakeIntersectionObserver.report(below!, true));
+    await waitFor(() => expect(counts()[2]).toBe(5));
+    await leave(below!);
+    expect(px(below!)).toBe((code + 5) * 20);
+    const [, ...codeAbove] = above!.querySelectorAll("tr");
+    scrollTo(headTop(4));
+    await leave(above!);
+    expect(px(above!)).toBe(codeAbove.length * 20);
+  });
+
+  it("stays with a section that goes and comes back, and in the height it leaves", async () => {
+    FakeIntersectionObserver.all.clear();
+    FakeResizeObserver.all.clear();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const paths = ["src/a.ts", "src/b.ts"];
+    await showUpTo(
+      paths.map((path) => five(path)),
+      2,
+      "src/b.ts",
+      "src",
+    );
+    const section = document.querySelector<HTMLElement>('[data-section-path="src/b.ts"]')!;
+    const body = section.querySelector(".file-section-body")!;
+    const near = async (isNear: boolean): Promise<void> => {
+      act(() => FakeIntersectionObserver.report(section, isNear));
+      await waitFor(() => expect(section.querySelector("table") !== null).toBe(isNear));
+    };
+    const held = (): number =>
+      Number.parseFloat(
+        section.querySelector<HTMLElement>(".file-section-placeholder")!.style.height,
+      );
+    const without = section.querySelectorAll("tr").length * 20;
+    act(() => FakeResizeObserver.report(body, without + 1));
+    await arrive();
+    expect(counts("src/b.ts")).toEqual([0, 0, 5, 5, 5]);
+    // Not measured since, then measured.
+    await near(false);
+    expect(held()).toBe(without + 15 * 20);
+    await near(true);
+    expect(counts("src/b.ts")).toEqual([0, 0, 5, 5, 5]);
+    act(() => FakeResizeObserver.report(body, 777));
+    await near(false);
+    expect(held()).toBe(777);
+    // Decided again, all of its hunks will have room: that isn't the height measured.
+    act(() => setPinOpeningLines(false));
+    act(() => setPinOpeningLines(true));
+    expect(held()).toBe(without + 21 * 20);
   });
 });
 

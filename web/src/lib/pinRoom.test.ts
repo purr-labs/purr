@@ -1,10 +1,18 @@
 import type { DiffHunk } from "@purr/api-types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { NESTED, nestedFile, nestedHunk, nestedHunks } from "../test/nestedDiff.ts";
 import { blockTable } from "./blockTable.ts";
 import { hunkPins, type HunkPins } from "./hunkPins.ts";
-import { createFileRoom, createRoomDecisions, roomFileKey, roomPx } from "./pinRoom.ts";
+import {
+  createFileRoom,
+  createRoomDecisions,
+  EVERY_HUNK,
+  hunkStart,
+  NO_HUNK,
+  roomFileKey,
+  roomPx,
+} from "./pinRoom.ts";
 
 const TABLES = { left: blockTable(NESTED.LEFT.blocks), right: blockTable(NESTED.RIGHT.blocks) };
 const LINES = { left: NESTED.LEFT.lines, right: NESTED.RIGHT.lines };
@@ -17,35 +25,78 @@ const split = (hunk: DiffHunk): HunkPins[] => [
 
 describe("whether a file has room", () => {
   const none = null;
+  const all = { blocks: "blocks", after: EVERY_HUNK };
+  const some = { blocks: "blocks", after: 12 };
+  const settled = (file: string) => new Map([[file, some]]);
 
-  it("stays no once its blocks arrive", () => {
-    const { decide } = createRoomDecisions<string>();
-    expect(decide("a", "split", none)).toBeNull();
-    expect(decide("a", "split", "blocks")).toBeNull();
+  it("stays as it was first displayed, when its rows come back", () => {
+    const { decide, answer } = createRoomDecisions<string>();
+    decide("a", "split", all);
+    decide("a", "split", none);
+    expect(answer("a", "split")).toBe(all);
+    decide("b", "split", none);
+    decide("b", "split", all);
+    expect(answer("b", "split")).toBeNull();
   });
 
-  it("stays yes when its rows come back, with the blocks it was decided with", () => {
-    const { decide } = createRoomDecisions<string>();
-    expect(decide("a", "split", "blocks")).toBe("blocks");
-    expect(decide("a", "split", none)).toBe("blocks");
+  it("is settled once, for a file displayed without its blocks", () => {
+    const { decide, answer, settle } = createRoomDecisions<string>();
+    decide("a", "split", all);
+    decide("b", "split", none);
+    settle("split", settled("a"));
+    settle("split", settled("b"));
+    settle("split", settled("not displayed"));
+    expect(answer("a", "split")).toBe(all);
+    expect(answer("b", "split")).toBe(some);
+    expect(answer("not displayed", "split")).toBeUndefined();
+    settle("split", new Map([["b", all]]));
+    expect(answer("b", "split")).toBe(some);
+  });
+
+  it("isn't settled for a layout that has gone", () => {
+    const { decide, answer, settle } = createRoomDecisions<string>();
+    decide("a", "split", none);
+    decide("a", "unified", none);
+    settle("split", settled("a"));
+    expect(answer("a", "unified")).toBeNull();
+  });
+
+  it("tells of what is settled, and of nothing else", () => {
+    const { decide, settle, subscribe, settledCount } = createRoomDecisions<string>();
+    const told = vi.fn();
+    const stop = subscribe(told);
+    decide("a", "split", none);
+    decide("b", "split", none);
+    expect(told).not.toHaveBeenCalled();
+    settle("split", settled("a"));
+    settle("split", settled("a"));
+    expect(told).toHaveBeenCalledTimes(1);
+    expect([settledCount("a"), settledCount("b"), settledCount()]).toEqual([1, 0, 1]);
+    stop();
+    settle("split", settled("b"));
+    expect(told).toHaveBeenCalledTimes(1);
   });
 
   it("is decided again by a new layout, also by one it had before", () => {
-    const { decide } = createRoomDecisions<string>();
+    const { decide, answer } = createRoomDecisions<string>();
     decide("a", "split", none);
-    expect(decide("a", "unified", "blocks")).toBe("blocks");
-    expect(decide("a", "split", none)).toBeNull();
+    decide("a", "unified", all);
+    expect(answer("a", "unified")).toBe(all);
+    expect(answer("a", "split")).toBeUndefined();
+    decide("a", "split", all);
+    expect(answer("a", "split")).toBe(all);
   });
 
   it("is decided again by a layout that passed while its rows were away", () => {
-    const { decide } = createRoomDecisions<string>();
+    const { decide, answer } = createRoomDecisions<string>();
     decide("a", "split", none);
     decide("b", "unified", none);
-    expect(decide("a", "split", "blocks")).toBe("blocks");
+    decide("a", "split", all);
+    expect(answer("a", "split")).toBe(all);
   });
 
   it("is decided for each file, and again for a new blob at the same path", () => {
-    const { decide } = createRoomDecisions<string>();
+    const { decide, answer } = createRoomDecisions<string>();
     const key = roomFileKey(nestedFile("a.ts"));
     decide(key, "split", none);
     for (const other of [
@@ -53,17 +104,8 @@ describe("whether a file has room", () => {
       nestedFile("a.ts", { newBlob: "newer" }),
       nestedFile("a.ts", { oldBlob: "older" }),
     ])
-      expect(decide(roomFileKey(other), "split", "blocks")).toBe("blocks");
-    expect(decide(key, "split", "blocks")).toBeNull();
-  });
-
-  it("can be asked for without deciding", () => {
-    const { decide, answer } = createRoomDecisions<string>();
-    expect(answer("a", "split")).toBeUndefined();
-    decide("a", "split", none);
-    expect(answer("a", "split")).toBeNull();
-    expect(answer("a", "unified")).toBeUndefined();
-    expect(decide("a", "split", "blocks")).toBeNull();
+      expect(answer(roomFileKey(other), "split")).toBeUndefined();
+    expect(answer(key, "split")).toBeNull();
   });
 });
 
@@ -136,6 +178,14 @@ describe("createFileRoom", () => {
     expect(shown(rowsOf(1))).toEqual(["R1", "R4", "R7 add", "R8", "R9"]);
     expect(shown(rowsOf(2))).toEqual(["R1", "R8…", "R16", "R17", "R18"]);
     expect(rowsOf(1)[0]![0]!.fullText).toBe("export function sync(items, opts) {");
+  });
+
+  it("has none for the hunks up to a place in the file", () => {
+    const [, second] = nestedHunks();
+    const { heights, rowsOf } = room(false, { after: hunkStart(second!) });
+    expect(heights).toEqual([0, 0, 100]);
+    expect(rowsOf(1)).toEqual([]);
+    expect(room(false, { after: NO_HUNK }).heights).toEqual([0, 0, 0]);
   });
 
   it("puts each side's own in the same rows in split view", () => {

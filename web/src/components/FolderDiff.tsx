@@ -21,6 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ContextType,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -55,7 +56,7 @@ import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth, type LayoutPrefs } from "../lib/blockHeights.ts";
-import { roomFileKey } from "../lib/pinRoom.ts";
+import { EVERY_HUNK, NO_HUNK, roomFileKey } from "../lib/pinRoom.ts";
 import { PaneRoomsContext, roomRowCount, useExpectedRoom } from "../lib/useFileRoom.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
@@ -285,6 +286,12 @@ interface RoomLayouts {
   withRoom: string;
   without: string;
 }
+/** A section's own key: its height depends on which of its hunks have room. */
+const roomLayoutKey = (without: string, withRoom: string, after: number): string => {
+  if (after === NO_HUNK) return without;
+  return after === EVERY_HUNK ? withRoom : `${withRoom}|after ${after}`;
+};
+const NEVER_SETTLED = (): (() => void) => () => undefined;
 
 const PLACEHOLDER_PROP = { [PLACEHOLDER_ATTRIBUTE]: "" } as const;
 
@@ -530,30 +537,43 @@ const FolderDiffInner = ({
   const blocksArrivals = useBlocksArrivals(pr);
   // The files whose hunks have room above them, as far as is known before they are displayed.
   const expectedRoom = useExpectedRoom();
+  const settledRooms = useSyncExternalStore(
+    rooms?.decisions.subscribe ?? NEVER_SETTLED,
+    () => rooms?.decisions.settledCount() ?? 0,
+  );
   const expectedRooms = useMemo(() => {
-    const map = new Map<string, { key: string; rows: number | null }>();
+    const map = new Map<string, { key: string; after: number; rows: number }>();
     if (pinRoom === 0) return map;
     for (const { path } of files) {
       const cached = cachedDiffOf(path);
       if (!cached) continue;
       const { file, revs } = cached;
-      const blocks = expectedRoom(file, revs);
+      const given = expectedRoom(file, revs);
       const isSplit = effectiveView(view, file) === "split";
-      const rows = blocks && roomRowCount(file, blocks, pinRoom, isSplit);
-      map.set(path, { key: roomFileKey(file), rows });
+      const rows = given ? roomRowCount(file, given, pinRoom, isSplit) : 0;
+      map.set(path, { key: roomFileKey(file), after: given?.after ?? NO_HUNK, rows });
     }
     return map;
-  }, [files, cachedDiffOf, diffArrivals, blocksArrivals, expectedRoom, pinRoom, view]);
-  const hasRoomNow = (path: string): boolean => {
+  }, [
+    files,
+    cachedDiffOf,
+    diffArrivals,
+    blocksArrivals,
+    settledRooms,
+    expectedRoom,
+    pinRoom,
+    view,
+  ]);
+  const roomAfterNow = (path: string): number => {
     const expected = expectedRooms.get(path);
-    if (!rooms || !expected) return false;
+    if (!rooms || !expected) return NO_HUNK;
     const answer = rooms.decisions.answer(expected.key, rooms.layout);
-    return answer === undefined ? expected.rows !== null : answer !== null;
+    return answer === undefined ? expected.after : (answer?.after ?? NO_HUNK);
   };
   // One function for the memoized sections, which ask it when a height is recorded.
-  const hasRoomRef = useRef(hasRoomNow);
-  hasRoomRef.current = hasRoomNow;
-  const hasRoom = useCallback((path: string): boolean => hasRoomRef.current(path), []);
+  const roomAfterRef = useRef(roomAfterNow);
+  roomAfterRef.current = roomAfterNow;
+  const roomAfter = useCallback((path: string): number => roomAfterRef.current(path), []);
   const prevEstimatesRef = useRef<ReadonlyMap<string, number>>(new Map());
   const estimates = useMemo(() => {
     const map = new Map<string, number>();
@@ -718,7 +738,7 @@ const FolderDiffInner = ({
             layout={layout.without}
             oneColumnRoomLayout={oneColumnLayout.withRoom}
             oneColumnLayout={oneColumnLayout.without}
-            hasRoom={hasRoom}
+            roomAfter={roomAfter}
             isOneSidedFile={isOneSidedFile}
             estimates={estimates}
             countsByPath={countsByPath}
@@ -749,7 +769,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
   layout,
   oneColumnRoomLayout,
   oneColumnLayout,
-  hasRoom,
+  roomAfter,
   isOneSidedFile,
   estimates,
   countsByPath,
@@ -773,8 +793,8 @@ const FolderDiffSections = memo(function FolderDiffSections({
   layout: string;
   oneColumnRoomLayout: string;
   oneColumnLayout: string;
-  /** Whether a file's hunks have room above them, or will once it is displayed. */
-  hasRoom: (path: string) => boolean;
+  /** Which of a file's hunks have room, or will once it is displayed (`GivenRoom`). */
+  roomAfter: (path: string) => number;
   isOneSidedFile: (filePath: string) => boolean;
   estimates: ReadonlyMap<string, number>;
   countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
@@ -969,7 +989,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
         const fileLayout = isOneSidedSection ? oneColumnLayout : layout;
         const fileRoomLayout = isOneSidedSection ? oneColumnRoomLayout : roomLayout;
         const widthLayout = withWidth(
-          hasRoom(file.path) ? fileRoomLayout : fileLayout,
+          roomLayoutKey(fileLayout, fileRoomLayout, roomAfter(file.path)),
           paneWidth.current ?? 0,
         );
         const height =
@@ -987,7 +1007,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
             id={sid}
             layout={fileLayout}
             roomLayout={fileRoomLayout}
-            hasRoom={hasRoom}
+            roomAfter={roomAfter}
             gated={gated}
             summaryCounts={gated ? countsByPath.get(file.path) : undefined}
             register={register}
@@ -1038,7 +1058,7 @@ const FileSection = memo(function FileSection({
   id,
   layout,
   roomLayout,
-  hasRoom,
+  roomAfter,
   gated,
   summaryCounts,
   register,
@@ -1059,7 +1079,7 @@ const FileSection = memo(function FileSection({
   layout: string;
   /** The same for when the file has room above its hunks, which its rows decide as they appear. */
   roomLayout: string;
-  hasRoom: (path: string) => boolean;
+  roomAfter: (path: string) => number;
   /** Behind "Load diff": the body is only its gate bar, whose height is not the diff's. */
   gated: boolean;
   summaryCounts?: FileAnnotationCounts;
@@ -1097,9 +1117,9 @@ const FileSection = memo(function FileSection({
     () => ({
       kind: "placeholder-capable" as const,
       id: gated ? undefined : id,
-      layout: gated ? undefined : () => (hasRoom(path) ? roomLayout : layout),
+      layout: gated ? undefined : () => roomLayoutKey(layout, roomLayout, roomAfter(path)),
     }),
-    [gated, id, layout, roomLayout, hasRoom, path],
+    [gated, id, layout, roomLayout, roomAfter, path],
   );
   usePlaceBlock(bodyRef, bodyOptions);
   const setSectionRef = useCallback(
