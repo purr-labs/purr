@@ -4011,6 +4011,10 @@ export const setPinOpeningLines = (pinOpeningLines: boolean): void => {
   persistGlobal({ pinOpeningLines });
 };
 
+/** Whether any feature that uses blocks is on: with none, they are never asked for. */
+export const selectBlocksWanted = (state: UiState): boolean =>
+  state.showCurrentBlock || state.pinOpeningLines;
+
 export const setShowCurrentBlock = (showCurrentBlock: boolean): void => {
   useUi.setState({ showCurrentBlock });
   persistGlobal({ showCurrentBlock });

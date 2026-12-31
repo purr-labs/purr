@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FULL_CONTEXT } from "../lib/diff.ts";
+import { fullPrefetchItem, runFullPrefetchBatch } from "../lib/fullPrefetch.ts";
 import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
 import { captureContextAnchors, queryLineElement } from "../lib/panels.ts";
 import { pointedAt } from "../lib/scopeLine.ts";
@@ -141,16 +143,23 @@ const settle = async (): Promise<void> => {
   await act(async () => {});
 };
 
+/** The pane goes to another file, or a folder. */
+const open = (path: string, dir: string | null = null): void =>
+  act(() =>
+    useUi.setState({
+      path,
+      dir,
+      panels: { active: "main", panels: [{ id: "main", path, dir }] },
+    }),
+  );
+
 const R = (...lines: number[]): string[] => lines.map((line) => `RIGHT:${line}`);
 const UNIFIED_ROOMS = [R(1, 4), R(1, 4, 7, 8, 9), R(1, 8, 16, 17, 18)];
 
 beforeEach(() => {
   requested = [];
-  let open = (): void => undefined;
-  const opened = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  gate = { opened, open };
+  const { promise, resolve } = Promise.withResolvers<void>();
+  gate = { opened: promise, open: resolve };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request) => {
@@ -259,25 +268,39 @@ describe("the room above a hunk", () => {
     expect(rooms()).toEqual(UNIFIED_ROOMS);
   });
 
+  it("is there at once in a file whose blocks came with the idle prefetch", async () => {
+    const next = nestedFile("src/b.ts");
+    show("unified", { files: [nestedFile("src/a.ts"), next], cached: false });
+    gate.open();
+    await settle();
+    const response = { files: [next], revs: REVS, whitespaceOnly: false };
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/b.ts", FULL_CONTEXT, false),
+      diffAt(queryClient, "head", response),
+    );
+    for (const side of ["LEFT", "RIGHT"] as const) {
+      const rev = side === "LEFT" ? REVS.left : REVS.right;
+      const key = highlightKey(fixtureRef, BLOBS[side], rev, "src/b.ts");
+      queryClient.setQueryData(key, highlightAnswer(side));
+    }
+    const session = makeSession({ snapshotId: undefined });
+    await runFullPrefetchBatch([fullPrefetchItem(fixtureRef, session, "head", "src/b.ts", false)]);
+    open("src/b.ts");
+    expect(rooms("src/b.ts")).toEqual(UNIFIED_ROOMS);
+  });
+
   it("is kept from one file to the next and back", async () => {
     const files = [nestedFile("src/a.ts"), nestedFile("src/b.ts")];
     show("unified", { files, cached: false });
     gate.open();
     await settle();
-    const go = (path: string): void =>
-      act(() =>
-        useUi.setState({
-          path,
-          panels: { active: "main", panels: [{ id: "main", path, dir: null }] },
-        }),
-      );
-    go("src/b.ts");
+    open("src/b.ts");
     await settle();
-    go("src/a.ts");
+    open("src/a.ts");
     await settle();
     expect(roomCount()).toBe(0);
     act(() => useUi.setState({ view: "split" }));
-    go("src/b.ts");
+    open("src/b.ts");
     expect(rooms("src/b.ts")[0]).toHaveLength(2);
   });
 
