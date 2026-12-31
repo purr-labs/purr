@@ -10,12 +10,13 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
-import { createFetchQueue } from "../src/fetchQueue.ts";
+import { createFetchQueue, LaneBusyError } from "../src/fetchQueue.ts";
+import { AccountChangedError } from "../src/account/account.ts";
 
 import {
   addSecondPr,
@@ -724,6 +725,207 @@ void test("a shallow refresh with its commits and base present skips the fetch",
   assert.equal(second.base, first.base);
   assert.deepEqual(fetchArgv(spy.argv), []);
   assert.deepEqual(touched, [dir]);
+});
+
+void test("a refresh whose commits are local does not wait for a download holding the clone", async (t) => {
+  const root = scratchRoot(t, "refresh-while-downloading");
+  const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid, baseTip: fixture.mainTip });
+  const alone = await fetchPullRequest(pr, managed(fixture, dir));
+
+  const queue = createFetchQueue();
+  const download = Promise.withResolvers<void>();
+  const step = queue.runExclusive(dir, { background: true }, () => download.promise);
+  const spy = spyRunner();
+  const touched: string[] = [];
+  const options = managed(fixture, dir, {
+    queue,
+    runner: spy.runner,
+    touchFetchHead: async (path) => {
+      touched.push(path);
+    },
+  });
+  // Answered while the step still runs: a wait for it would never end here.
+  assert.deepEqual(await fetchPullRequest(pr, options), alone);
+  assert.deepEqual(touched, [dir]);
+  // Its turn comes all the same, and does nothing.
+  const asked = spy.argv.length;
+  download.resolve();
+  await step;
+  await queue.runExclusive(dir, {}, () => undefined);
+  assert.equal(spy.argv.length, asked);
+  assert.deepEqual(fetchArgv(spy.argv), []);
+});
+
+void test("a refresh of a complete clone waits its turn", async (t) => {
+  const root = scratchRoot(t, "refresh-complete-clone");
+  const fixture = makeScratchRemote(root, { baseCommits: 10, prCommits: 2, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid, baseTip: fixture.mainTip });
+  const alone = await fetchPullRequest(pr, managed(fixture, dir));
+
+  const queue = createFetchQueue();
+  const other = Promise.withResolvers<void>();
+  const section = queue.runExclusive(dir, {}, () => other.promise);
+  const spy = spyRunner();
+  const refresh = fetchPullRequest(pr, managed(fixture, dir, { queue, runner: spy.runner }));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(spy.argv, []);
+  other.resolve();
+  await section;
+  assert.deepEqual(await refresh, alone);
+});
+
+void test("a refresh whose read beside a download fails or hangs is answered by its turn", async (t) => {
+  const root = scratchRoot(t, "refresh-read-fails");
+  const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid });
+  const alone = await fetchPullRequest(pr, managed(fixture, dir));
+
+  for (const first of ["fails", "hangs"] as const) {
+    const queue = createFetchQueue();
+    const download = Promise.withResolvers<void>();
+    const step = queue.runExclusive(dir, { background: true }, () => download.promise);
+    let calls = 0;
+    const runner: GitRunner = {
+      ...defaultGitRunner,
+      runWithInput: (args, input, env) => {
+        calls += 1;
+        if (calls > 1) return defaultGitRunner.runWithInput(args, input, env);
+        return first === "fails"
+          ? Promise.reject(new Error("spawn EAGAIN"))
+          : new Promise(() => {});
+      },
+    };
+    const refresh = fetchPullRequest(pr, managed(fixture, dir, { queue, runner }));
+    setTimeout(download.resolve, 200);
+    await step;
+    assert.deepEqual(await refresh, alone, first);
+    assert.ok(calls > 1);
+  }
+
+  // The queue gives up on the wait while the read still hangs.
+  const queue = createFetchQueue();
+  const download = Promise.withResolvers<void>();
+  const step = queue.runExclusive(dir, { background: true }, () => download.promise);
+  const hangs: GitRunner = { ...defaultGitRunner, runWithInput: () => new Promise(() => {}) };
+  await assert.rejects(
+    fetchPullRequest(pr, managed(fixture, dir, { queue, runner: hangs, laneTimeoutMs: 50 })),
+    LaneBusyError,
+  );
+  download.resolve();
+  await step;
+});
+
+/** Writes `dir`'s cut anew, the way git and purr do: a new file in the old one's place. */
+const writeCut = (dir: string, content: string): void => {
+  const path = join(dir, "shallow");
+  writeFileSync(`${path}.new`, content);
+  renameSync(`${path}.new`, path);
+};
+
+void test("a refresh waits for a section that wrote the clone's cut, even to put it back", async (t) => {
+  const root = scratchRoot(t, "refresh-cut-moves");
+  const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid });
+  const alone = await fetchPullRequest(pr, managed(fixture, dir));
+  const cut = readFileSync(join(dir, "shallow"), "utf8");
+  // Cut at the merge base too, whose parents are here: what a fetch can leave until purr tidies up.
+  const wrongCut = `${cut}${fixture.trueMergeBase}\n`;
+
+  for (const when of ["before the refresh", "during its read"] as const) {
+    const queue = createFetchQueue();
+    const wrote = Promise.withResolvers<void>();
+    const download = Promise.withResolvers<void>();
+    const step = queue.runExclusive(dir, { background: true }, async () => {
+      if (when === "before the refresh") writeCut(dir, wrongCut);
+      wrote.resolve();
+      await download.promise;
+      writeCut(dir, cut);
+    });
+    await wrote.promise;
+    let moved = false;
+    const runner: GitRunner = {
+      ...defaultGitRunner,
+      tryRun: async (args) => {
+        const out = await defaultGitRunner.tryRun(args);
+        if (when === "during its read" && !moved && args.includes("rev-list")) {
+          moved = true;
+          writeCut(dir, wrongCut);
+          writeCut(dir, cut);
+        }
+        return out;
+      },
+    };
+    let answered = false;
+    const refresh = fetchPullRequest(pr, managed(fixture, dir, { queue, runner })).then((range) => {
+      answered = true;
+      return range;
+    });
+    // Reading the clone takes a small part of this.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(answered, false, when);
+    assert.equal(moved, when === "during its read");
+    download.resolve();
+    await step;
+    assert.deepEqual(await refresh, alone, when);
+  }
+});
+
+void test("a refresh missing a commit is next in line from the moment it asks", async (t) => {
+  const root = scratchRoot(t, "refresh-next-in-line");
+  const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  await fetchPullRequest(prRefOf(fixture, { headRefOid: fixture.headOid }), managed(fixture, dir));
+  const pushed = pushPrCommits(fixture, 1);
+  const pr = prRefOf(fixture, {
+    headRefOid: pushed.headOid,
+    commits: pushed.prCommits.map((oid) => ({ oid })),
+  });
+
+  const queue = createFetchQueue();
+  const first = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const step = queue.runExclusive(dir, { background: true }, () => first.promise);
+  const next = queue.runExclusive(dir, { background: true }, () => {
+    order.push("next step");
+  });
+  const runner: GitRunner = {
+    ...defaultGitRunner,
+    run: (args) => {
+      if (args.includes("fetch")) order.push("refresh");
+      return defaultGitRunner.run(args);
+    },
+  };
+  const refresh = fetchPullRequest(pr, managed(fixture, dir, { queue, runner }));
+  // The step ends while the refresh still reads the clone.
+  first.resolve();
+  await Promise.all([step, next]);
+  assert.equal((await refresh).head, pushed.headOid);
+  assert.deepEqual(order, ["refresh", "next step"]);
+});
+
+void test("a refresh whose lease has lapsed is refused beside a download too", async (t) => {
+  const root = scratchRoot(t, "refresh-lapsed-lease");
+  const fixture = makeScratchRemote(root, { baseCommits: 10, prCommits: 2, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid });
+  await fetchPullRequest(pr, managed(fixture, dir));
+  const account = fakeAccount({ host: "github.com" });
+  const lease = await account.lease();
+  account.isCurrent = () => false;
+
+  const queue = createFetchQueue();
+  const download = Promise.withResolvers<void>();
+  const step = queue.runExclusive(dir, { background: true }, () => download.promise);
+  const refresh = fetchPullRequest(pr, managed(fixture, dir, { queue, account, lease }));
+  const refused = assert.rejects(refresh, AccountChangedError);
+  setTimeout(download.resolve, 1000);
+  await step;
+  await refused;
 });
 
 void test("a complete-clone prefetch supplies objects for a network-free refresh", async (t) => {

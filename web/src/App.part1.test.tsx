@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
+  type ClonePayload,
   prApiPath,
   type AuthPayload,
   type LaunchPayload,
@@ -258,7 +259,10 @@ describe("App before its route settles", () => {
 
 describe("SessionLoadingView (the cold-clone hint)", () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("under the shallow default, names the PR fetch rather than a clone", () => {
     renderLoading("after-open");
@@ -273,6 +277,36 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
       vi.advanceTimersByTime(10_000);
     });
     expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+  });
+
+  /** Answers the clone's state, and nothing else, with `state`. */
+  const serveCloneState = (state: ClonePayload["state"]): ReturnType<typeof vi.fn> => {
+    const fetchMock = vi.fn(async () => Response.json({ repo: "slow/repo", state }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("stops naming the fetch once an open is slow", async () => {
+    const fetchMock = serveCloneState("shallow");
+    renderLoading("after-open");
+    await act(() => vi.advanceTimersByTimeAsync(4999));
+    expect(screen.getByText(/Fetching this PR's commits/)).toBeDefined();
+    // Asked only once there is a wait to explain.
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Still opening — reading this PR's commits/)).toBeDefined();
+    expect(screen.queryByText(/Fetching this PR's commits/)).toBeNull();
+  });
+
+  it("names the history download a slow open may be waiting for", async () => {
+    serveCloneState("deepening");
+    renderLoading("after-open");
+    // The clone is asked for once the slow open has rendered, and answers after that.
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(screen.getByText(/also downloading this repo's full history/)).toBeDefined();
   });
 
   it("shows the kraken loader inside its status line instead of the small spinner", () => {

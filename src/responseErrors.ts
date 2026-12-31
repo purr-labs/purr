@@ -232,10 +232,8 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
     return { message: REPO_MISSING_MESSAGE, status: 503 };
   }
   if (error instanceof GitError) {
-    const message =
-      error.status !== undefined && error.status !== null
-        ? `git exited ${String(error.status)}`
-        : "command failed";
+    // git can report an error and still exit 0: its status says nothing then.
+    const message = error.status ? `git exited ${String(error.status)}` : "command failed";
     const raw = stringifyStderr(error.stderr);
     if (raw) console.error("purr: command failed:", terminalSafeLines(raw));
     const detail = describeGitFailure(error.stderr);

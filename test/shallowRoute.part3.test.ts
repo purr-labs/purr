@@ -22,6 +22,7 @@ import {
   initShallowClone,
   makeScratchRemote,
   prJson,
+  pushPrCommits,
 } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import type { ScratchRemote } from "./helpers/scratchRemote.ts";
@@ -381,7 +382,15 @@ void test("a refresh during the finishing fetch answers clone_busy, with copy th
     "the finishing fetch to take the lane",
   );
 
-  serveBuild(h);
+  // Nothing new on GitHub: the clone has it all, so the refresh waits for nothing.
+  await refresh(h);
+
+  // A push the clone does not have yet has to be fetched, and that has to wait.
+  const pushed = pushPrCommits(h.fixture, 1);
+  serveBuild(h, {
+    commits: pushed.prCommits.map((oid) => ({ oid })),
+    headRefOid: pushed.headOid,
+  });
   const startedAt = Date.now();
   const response = await fetch(`${h.prPath}/refresh`, { method: "POST" });
   const elapsed = Date.now() - startedAt;

@@ -545,3 +545,9 @@ void test("a removed identity and a retired context's disposed caches answer a P
     message: 'Cache "x" is disposed',
   });
 });
+
+void test("a git run that reported an error but exited 0 is not called an exit", () => {
+  const answer = responseError(new GitError(["merge-base"], 0, "error: Could not read abc"));
+  assert.equal(answer.message, "command failed");
+  assert.equal(answer.status, 500);
+});
