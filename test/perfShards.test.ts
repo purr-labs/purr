@@ -245,13 +245,20 @@ void test(
     const skipped = tableRows([{ ...row, result: "not compared" }]);
     const fine = tableRows([{ ...row, result: "ok", value: 9 }]);
     const missing = tableRows([{ ...row, result: "FAIL", value: Number.NaN }]);
-    assert.equal(failed, "| ❌ FAIL | s | m | 12.3 | 10 | 11 | 91% |\n");
+    assert.equal(failed, "| ❌ FAIL | s | m | 12.3 | 10 | 11 | 91.2% |\n");
     assert.equal(fine, "| ✅ ok | s | m | 9 | 10 |  |  |\n");
+    const noBase = tableRows([{ ...row, result: "FAIL", base: Number.NaN, worse: 0 }]);
+    assert.equal(noBase, "| ❌ FAIL | s | m | 12.3 | 10 | no number |  |\n");
     assert.equal(missing, "| ❌ FAIL | s | m | no number | 10 |  |  |\n");
 
-    const outputs = Object.fromEntries(names.map((name) => [name, fine]));
+    const outputs: Record<string, string> = Object.fromEntries(
+      names.flatMap((name, i) => [
+        [name, fine],
+        [`shard-${i + 1}`, "passed"],
+      ]),
+    );
     const text = summary(
-      { "shard-1": "passed", ...outputs, "rows-9": fine + failed, "rows-10": compared + skipped },
+      { ...outputs, "rows-9": fine + failed, "rows-10": compared + skipped },
       "passed",
     );
     const order = [failed, compared, skipped, "<details>", fine].map((part) => text.indexOf(part));
@@ -269,5 +276,11 @@ void test(
     assert.match(broken, /`scenarios \(4\)` stopped before it had results/);
     assert.equal(broken.match(/stopped before/g)!.length, 1);
     assert.match(broken, /server CPU budgets` failed/);
+
+    // Crashed in the middle of a comparison: its rows are from before, and name no failure.
+    const crashed: Record<string, string> = { ...outputs, "rows-7": skipped };
+    delete crashed["shard-7"];
+    assert.match(summary(crashed, "passed"), /❌ `scenarios \(7\)` failed/);
+    assert.doesNotMatch(summary(outputs, "passed"), /❌/);
   },
 );

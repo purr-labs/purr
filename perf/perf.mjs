@@ -561,7 +561,10 @@ export const tableRows = (outcomes) =>
   outcomes
     .map(({ result, scenario, metric, value, budget, base, worse }) => {
       const number = (x) => (Number.isFinite(x) ? String(Number(x.toFixed(1))) : "no number");
-      const beside = base === undefined ? ["", ""] : [number(base), `${Math.round(100 * worse)}%`];
+      // One decimal, or 84.5% would read as the 85% that fails.
+      const share =
+        Number.isFinite(value) && Number.isFinite(base) ? `${(100 * worse).toFixed(1)}%` : "";
+      const beside = base === undefined ? ["", ""] : [number(base), share];
       const cells = [
         `${RESULT_MARKS[result]} ${result}`,
         scenario,
@@ -639,7 +642,12 @@ const main = async () => {
       only: shard === undefined ? only : SHARDS[shard - 1].join(","),
       budgets: JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8")),
       report: (outcomes) => {
-        if (reportFile !== undefined) fs.writeFileSync(reportFile, tableRows(outcomes));
+        if (reportFile === undefined) return;
+        try {
+          fs.writeFileSync(reportFile, tableRows(outcomes));
+        } catch (error) {
+          console.error(`perf: no report written: ${error.message}`);
+        }
       },
     });
     process.exitCode = ok ? 0 : 1;

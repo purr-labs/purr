@@ -394,12 +394,13 @@ const readStatus = async (gh: Gh, repo: string, sha: string): Promise<Status | n
 const linkFor = (
   repo: string,
   { own, coveredBy, top }: Pick<Evidence, "own" | "coveredBy" | "top">,
+  { state }: Pick<Status, "state">,
   facts: ReadonlyMap<number, Facts>,
   number: number,
 ): string | null => {
   const decider = coveredBy ?? (own === null ? null : number);
   if (decider !== null) return facts.get(decider)?.run ?? null;
-  return top === null ? null : `https://github.com/${repo}/pull/${top}`;
+  return top === null || state !== "pending" ? null : `https://github.com/${repo}/pull/${top}`;
 };
 
 const post = (gh: Gh, repo: string, sha: string, status: Status): Promise<string> =>
@@ -477,7 +478,10 @@ export const update = async (gh: Gh, repo: string): Promise<void> => {
       read,
       measured,
     });
-    const status = { ...decided, url: linkFor(repo, { own, coveredBy, top }, facts, pull.number) };
+    const status = {
+      ...decided,
+      url: linkFor(repo, { own, coveredBy, top }, decided, facts, pull.number),
+    };
     // A status is the commit's: of two pull requests with one head, the one that passed counts.
     if (wanted.get(pull.sha)?.status.state !== "success") {
       let now = known?.status ?? null;

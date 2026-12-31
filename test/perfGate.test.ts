@@ -87,8 +87,11 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     const start = Math.max(0, end - Number(/checkSuites\(last: (\d+)/.exec(text)![1]));
     return {
       pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
-      nodes: all.slice(start, end).map(({ path, conclusion, completedAt, older = [] }) => ({
-        workflowRun: { url: `run-of-${head}`, file: { path } },
+      nodes: all.slice(start, end).map(({ path, conclusion, completedAt, older = [] }, i) => ({
+        workflowRun: {
+          url: `run-of-${head}${start + i === 0 ? "" : `-${start + i + 1}`}`,
+          file: { path },
+        },
         // Newest first, as GitHub lists the attempts of one run.
         checkRuns: {
           nodes: (oldestFirst
@@ -449,6 +452,23 @@ void test("a status links to the run that decided it, or the pull request it wai
   hub.traffic();
   await hub.states();
   assert.deepEqual(hub.traffic().posts, []);
+});
+
+void test("a newer run with the same outcome moves the link", async () => {
+  const hub = github(["a"]);
+  hub.verdict("a", "success");
+  await hub.states();
+  assert.equal(hub.linkOf("a"), "run-of-a");
+  hub.verdict("a", "success");
+  await hub.states();
+  assert.equal(hub.linkOf("a"), "run-of-a-2");
+});
+
+void test("a layer that need not be measured links to no top it would wait for", async () => {
+  const hub = threeLayers();
+  hub.changes("a", "docs/guide.md");
+  assert.equal((await hub.states())[1], "success");
+  assert.equal(hub.linkOf("a"), null);
 });
 
 void test("a layer waits for the top still open, not one just closed", async () => {
