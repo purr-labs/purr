@@ -21,7 +21,9 @@ import {
   fullBareClone,
   initShallowClone,
   makeScratchRemote,
+  mergePr,
   prJson,
+  scratchGit,
   scratchGitResult,
 } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -361,3 +363,43 @@ void test("merge-base order: the compare endpoint wins; <firstCommit>^ only when
   assert.equal(fallback.base, withoutBase.fixture.forkOid);
   assert.notEqual(fallback.base, withoutBase.fixture.mergeBase);
 });
+
+/* --------------------- a PR whose base branch already holds its commits */
+
+for (const clone of ["shallow", "full"] as const) {
+  void test(`a merged PR still shows what it changed, and downloads no more for it (${clone} clone)`, async (t) => {
+    const h = await harness(t, { policy: "never", mergesBase: true, advanceBaseAfter: 2 });
+    const { fixture } = h;
+    if (clone === "full") {
+      mkdirSync(join(h.dir, ".."), { recursive: true });
+      fullBareClone(fixture, h.dir);
+    }
+    const merged = mergePr(fixture);
+    h.gh.respondWhen(
+      "PurrPullRequest",
+      prJson(fixture, { state: "MERGED", baseTip: merged, baseRefOid: fixture.mainTip }),
+    );
+    // What GitHub answers: the merge base of the two ends it was asked about, as they are now.
+    h.gh.respondAlways("compare/", (request) => {
+      const [base, head] = request.path.split("/compare/")[1]!.split("...");
+      const sha = scratchGit(fixture.originDir, "merge-base", base!, head!);
+      return { status: 200, body: { merge_base_commit: { sha }, files: [] } };
+    });
+
+    const session = await json<SessionPayload>(await fetch(`${h.prPath}/session`));
+    assert.equal(session.base, fixture.trueMergeBase);
+    assert.deepEqual(
+      session.headFiles?.map((file) => file.path).toSorted(),
+      scratchGit(fixture.workDir, "diff", "--name-only", fixture.trueMergeBase, fixture.headOid)
+        .split("\n")
+        .toSorted(),
+    );
+    assert.deepEqual(
+      session.commits.map((commit) => commit.oid),
+      fixture.prCommits,
+    );
+    if (clone === "shallow") {
+      assert.notEqual(scratchGitResult(h.dir, "cat-file", "-e", fixture.rootOid).status, 0);
+    }
+  });
+}
