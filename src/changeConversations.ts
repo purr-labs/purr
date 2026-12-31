@@ -3,8 +3,8 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type { AiPlacesPayload, AiStarted } from "@purr/api-types";
-import { parseScope } from "@purr/scope";
+import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
+import { formatScope, parseScope, sameScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
@@ -23,9 +23,11 @@ import {
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
 import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
-import { isSessionRev, prCommitRefsOf, scopeFor } from "./routeReads.ts";
+import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
 import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+import { WALKTHROUGH } from "./walkthrough/saved.ts";
+import { walkthroughFor } from "./walkthrough/service.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -182,6 +184,7 @@ export const createChangeConversations = (
         const scope = scopeFor(session, scopes, "body.scope");
         if (resolutionOf(scope) !== resolution) throw new AiRefusedError("ai-view-changed");
         return {
+          scope: named === null ? null : formatScope(scope.scope),
           repo: { dir: session.dir, before: scope.left, after: scope.right },
           title: session.pr.title,
           description: session.pr.body,
@@ -221,6 +224,37 @@ export const createChangeConversations = (
       },
     });
   };
+  /** The walkthrough last used of those asked for on the view's scope, over the view shown. */
+  const readWalkthrough = async (
+    owner: ConversationOwner,
+    { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
+  ): Promise<WalkthroughPayload> => {
+    const session = await sessionOf();
+    requireSnapshot(snapshot, () => session.snapshotId);
+    // The snapshot serving the change once its walkthrough is read, or as that failed.
+    const { ledger } = session;
+    const serving = (): string | undefined =>
+      ledger.closing ? undefined : ledger.session.snapshotId;
+    try {
+      const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
+      const scope = scopeFor(session, scopes, "query.scope");
+      const last = conversations
+        .list(owner)
+        .findLast(
+          (one) => one.feature === WALKTHROUGH && sameScope(one.scope, formatScope(scope.scope)),
+        );
+      const answer = await walkthroughFor(session, {
+        scope,
+        mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
+        conversation: last ? conversations.read(owner, last.id) : null,
+      });
+      requireSnapshot(snapshot, serving);
+      return answer;
+    } catch (error) {
+      requireSnapshot(snapshot, serving);
+      throw error;
+    }
+  };
   /** Serves what may be only in the files. */
   const fromFiles = (
     serve: (owner: ConversationOwner, request: AiChangeRequest) => unknown,
@@ -238,6 +272,7 @@ export const createChangeConversations = (
       "DELETE ai/conversations": fromFiles((owner) => conversations.removeAll(owner)),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
+      "GET ai/walkthrough": { change: readWalkthrough },
       "GET ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
         conversations.read(owner, id),
       ),

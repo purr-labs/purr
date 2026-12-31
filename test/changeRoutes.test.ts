@@ -35,7 +35,7 @@ const neutralBut = (...left: string[]): Record<string, ChangeHandle> =>
 void test("a server serves the recorded routes, each with its needs and the paths that serve it", async (t) => {
   const { server } = await startWith(t, "purr-change-routes-", {});
   const census = changeRoutesOf(server);
-  assert.equal(census?.length, 114);
+  assert.equal(census?.length, 115);
   // As JSON, as the fixture is: a field a route does not have is left out.
   assert.deepEqual(JSON.parse(JSON.stringify(census)), recorded("changeRoutes.json"));
 });
@@ -46,7 +46,7 @@ void test("each route is admitted as recorded", () => {
     const validate = meta.validate === undefined ? undefined : true;
     return [key, { mutation, write, scopedRead, quiet, lease, identityFree, validate }];
   });
-  assert.equal(admitted.length, 114);
+  assert.equal(admitted.length, 115);
   assert.deepEqual(
     JSON.parse(JSON.stringify(Object.fromEntries(admitted))),
     recorded("changeRouteAdmission.json"),

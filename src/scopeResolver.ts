@@ -513,7 +513,8 @@ const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: immutable empty set
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
-const toScope = (raw: Scope | string | null | undefined): Scope => {
+/** The scope a page wrote; a `BadRequest` for what is none. */
+export const toScope = (raw: Scope | string | null | undefined): Scope => {
   if (raw === null || raw === undefined || raw === "") return { kind: "head" };
   if (typeof raw !== "string") return raw;
   const parsed = parseScope(raw);
