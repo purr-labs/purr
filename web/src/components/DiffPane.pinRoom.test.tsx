@@ -1013,23 +1013,6 @@ describe("the room in a folder", () => {
     expect(held("src/b.ts")).toBe(777);
   });
 
-  it("counts the room of blocks that come for a section out of view, once scrolling ends", async () => {
-    show("unified", { files: files(), dir: "src", cached: false });
-    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
-    await near("src/b.ts", false);
-    // A new layout: it is to be decided again.
-    act(() => useUi.setState({ context: 12 }));
-    await pause(50);
-    const without = held("src/b.ts");
-    setGestureActiveForTesting(true);
-    gate.open();
-    act(() => cacheSides("src/b.ts"));
-    await pause(200);
-    expect(held("src/b.ts")).toBe(without);
-    act(() => setGestureActiveForTesting(false));
-    await waitFor(() => expect(held("src/b.ts")).toBe(without + 12 * 20));
-  });
-
   it("counts no room for a section whose highlighting isn't there", async () => {
     show("unified", { files: files(), dir: "src" });
     await waitFor(() => expect(drawn("src/b.ts")).toBe(true));

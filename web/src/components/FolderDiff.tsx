@@ -49,7 +49,6 @@ import {
   sectionHeightEstimate,
 } from "../lib/sectionVirtualizer.ts";
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
-import { useBlocksArrivals } from "../queries/blocks.ts";
 import { effectiveView, isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
@@ -534,7 +533,6 @@ const FolderDiffInner = ({
     [cachedDiffOf, shapes],
   );
   const diffArrivals = useDiffArrivals(pr, snapshotId);
-  const blocksArrivals = useBlocksArrivals(pr);
   // The files whose hunks have room above them, as far as is known before they are displayed.
   const expectedRoom = useExpectedRoom();
   const settledRooms = useSyncExternalStore(
@@ -554,16 +552,7 @@ const FolderDiffInner = ({
       map.set(path, { key: roomFileKey(file), after: given?.after ?? NO_HUNK, rows });
     }
     return map;
-  }, [
-    files,
-    cachedDiffOf,
-    diffArrivals,
-    blocksArrivals,
-    settledRooms,
-    expectedRoom,
-    pinRoom,
-    view,
-  ]);
+  }, [files, cachedDiffOf, diffArrivals, settledRooms, expectedRoom, pinRoom, view]);
   const roomAfterNow = (path: string): number => {
     const expected = expectedRooms.get(path);
     if (!rooms || !expected) return NO_HUNK;

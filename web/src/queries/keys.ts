@@ -1876,7 +1876,6 @@ export const highlightBulkKey = (
     accountSegment(host === null ? null : defaultRevisionOf(host)),
   ] as const;
 };
-export const blocksPrefix = (pr: PrLocated | string) => ["global", "blocks", prKey(pr)] as const;
 export const blocksKey = (pr: PrLocated | string, blob: string, rev: string, path: string) =>
   ["global", "blocks", prKey(pr), blob, rev, path] as const;
 export const repoBlocksKey = (
