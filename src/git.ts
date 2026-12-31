@@ -706,6 +706,55 @@ export const isAncestor = async (ancestor: string, rev: string, dir?: string): P
   }
 };
 
+/**
+ * Which of `oids` each of them descends from, never itself: `isAncestor` for every pair, in at
+ * most two git launches however many there are. It reads the commits above one ancestor all of
+ * them share, and their whole histories only when there is none. Throws when git fails.
+ */
+export const ancestorsAmong = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<Map<string, ReadonlySet<string>>> => {
+  const asked = new Set(oids);
+  if (asked.size === 0) return new Map();
+  // No path between two of them passes through an ancestor of this one, except to end at it, and
+  // then the last commit read names it as a parent.
+  const shared = (
+    await gitOrNull(
+      ...inDir(dir, gitArgv({ options: ["merge-base", "--octopus"], revs: [...asked] })),
+    )
+  )?.trim();
+  const out = await gitOrNull(
+    ...inDir(
+      dir,
+      gitArgv({
+        options: ["rev-list", "--topo-order", "--reverse", "--parents"],
+        revs: [...asked, ...(shared ? [`^${shared}`] : [])],
+      }),
+    ),
+  );
+  if (out === null) throw new Error("git could not read how the commits descend from each other");
+
+  const none: ReadonlySet<string> = new Set();
+  const above = new Map<string, ReadonlySet<string>>();
+  // Parents come before their children, so each commit adds up what its parents have. A commit
+  // with nothing to add shares its parent's set: most have one parent, which was not asked about.
+  for (const line of out.split("\n")) {
+    const [oid, ...parents] = line.split(" ");
+    if (!oid) continue;
+    let found = none;
+    for (const parent of parents) {
+      const its = above.get(parent) ?? none;
+      if (found.size === 0 && !asked.has(parent)) found = its;
+      else if (asked.has(parent) || its !== found) {
+        found = new Set([...found, ...its, ...(asked.has(parent) ? [parent] : [])]);
+      }
+    }
+    above.set(oid, found);
+  }
+  return new Map([...asked].map((oid) => [oid, above.get(oid) ?? none]));
+};
+
 /** What an in-memory `git merge-tree --write-tree` produced. */
 export type MergeTreeResult =
   | { kind: "clean"; tree: string }

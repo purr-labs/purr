@@ -319,34 +319,13 @@ const outsideSnapshots = async (
     parentOnlyByP.set(P, parentOnly);
   }
 
-  const E = [...outside, base];
-  const anc = new Map<string, Set<string>>();
-  for (const P of outside) {
-    const ancestors = new Set<string>();
-    for (const Q of E) {
-      if (Q !== P && (await git.isAncestor(Q, P, dir))) {
-        ancestors.add(Q);
-      }
-    }
-    anc.set(P, ancestors);
-  }
+  const anc = await git.ancestorsAmong([...outside, base], dir);
 
   const nearest = new Map<string, Set<string>>();
   for (const P of outside) {
-    const ancestors = anc.get(P)!;
-    const near = new Set<string>();
-    for (const Q of ancestors) {
-      let hasDescendantInAnc = false;
-      for (const R of ancestors) {
-        if (R !== Q && (await git.isAncestor(Q, R, dir))) {
-          hasDescendantInAnc = true;
-          break;
-        }
-      }
-      if (!hasDescendantInAnc) {
-        near.add(Q);
-      }
-    }
+    // An ancestor of another ancestor is not a nearest one.
+    const near = new Set(anc.get(P));
+    for (const R of anc.get(P) ?? []) for (const Q of anc.get(R) ?? []) near.delete(Q);
     nearest.set(P, near);
   }
 
