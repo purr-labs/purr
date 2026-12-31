@@ -26,10 +26,12 @@ permissions:
   pull-requests: read
   statuses: write
 
-# One at a time. Of the runs waiting only the newest is kept, which is enough:
-# it starts after every event so far.
+# One at a time. The newest of the runs waiting would do, since it starts after
+# every event so far, but the others would then show as cancelled on their pull
+# requests. An update that finds nothing to change costs a few requests.
 concurrency:
   group: perf-gate
+  queue: max
   cancel-in-progress: false
 
 jobs:

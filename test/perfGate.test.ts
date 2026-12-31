@@ -44,10 +44,14 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     { conclusion: string; completedAt: string; path: string; older?: Attempt[] }[]
   >();
   const files = new Map<string, File[]>();
-  const statuses = new Map<string, { context: string; state: string; description: string }>();
+  const statuses = new Map<
+    string,
+    { context: string; state: string; description: string; targetUrl: string | null }
+  >();
   const ownFiles = new Map<number, string[]>();
   const concealed = new Set<number>();
   let reversed = false;
+  let oldestFirst = false;
   let commits: string[] = [];
   let afterListing: (() => void) | null = null;
   let clock = 0;
@@ -83,11 +87,17 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     const start = Math.max(0, end - Number(/checkSuites\(last: (\d+)/.exec(text)![1]));
     return {
       pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
-      nodes: all.slice(start, end).map(({ path, conclusion, completedAt, older = [] }) => ({
-        workflowRun: { file: { path } },
+      nodes: all.slice(start, end).map(({ path, conclusion, completedAt, older = [] }, i) => ({
+        workflowRun: {
+          url: `run-of-${head}${start + i === 0 ? "" : `-${start + i + 1}`}`,
+          file: { path },
+        },
         // Newest first, as GitHub lists the attempts of one run.
         checkRuns: {
-          nodes: [{ conclusion, completedAt }, ...older]
+          nodes: (oldestFirst
+            ? [{ conclusion, completedAt }, ...older].toReversed()
+            : [{ conclusion, completedAt }, ...older]
+          )
             .filter((run) => ["SUCCESS", "FAILURE"].includes(run.conclusion))
             .slice(0, Number(/checkRuns\(first: (\d+)/.exec(text)![1])),
         },
@@ -129,7 +139,9 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     const single = /^commits\/([0-9a-f]{40})\/status/.exec(route);
     if (single) {
       const status = statuses.get(nameOf(single[1]!));
-      return { statuses: status ? [status] : [] };
+      return {
+        statuses: status ? [{ ...status, targetUrl: undefined, target_url: status.targetUrl }] : [],
+      };
     }
     const compare = /^compare\/(.+)\.\.\.([0-9a-f]{40})$/.exec(route);
     if (compare) {
@@ -159,6 +171,7 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
           context: field("context"),
           state: field("state"),
           description: field("description"),
+          targetUrl: args.some((a) => a.startsWith("target_url=")) ? field("target_url") : null,
         },
       );
       posts.push(field("state"));
@@ -205,6 +218,7 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     afterListing: (happens: () => void) => (afterListing = happens),
     /** Closes it for whoever asks about it by its number. */
     conceal: (number: number) => concealed.add(number),
+    listAttemptsOldestFirst: () => (oldestFirst = true),
     reverseListing: () => (reversed = true),
     /** What a layer changes itself, where that differs from what it would add to main. */
     ownChanges: (number: number, ...paths: string[]) => ownFiles.set(number, paths),
@@ -221,6 +235,10 @@ const github = (stack: string[], history: Record<string, string[]> = {}) => {
     },
     /** Runs the gate where it is to report `error`. */
     failingUpdate: (error: RegExp) => assert.rejects(update(gh, REPO), error),
+    /** As statuses written before they had links. */
+    dropLinks: () => statuses.forEach((status) => (status.targetUrl = null)),
+    linkOf: (head: string) => statuses.get(head)?.targetUrl,
+    descriptionOf: (head: string) => statuses.get(head)?.description,
     stateOf: (head: string) => statuses.get(head)?.state,
     /** Runs the gate; each open pull request's state, by number. */
     states: async () => {
@@ -417,17 +435,63 @@ void test("a verdict before many runs that decided nothing still counts", async 
   assert.deepEqual(await hub.states(), { 1: "failure" });
 });
 
+void test("a status links to the run that decided it, or the pull request it waits for", async () => {
+  const hub = threeLayers();
+  await hub.states();
+  const top = "https://github.com/purr-labs/purr/pull/3";
+  assert.deepEqual(["a", "b", "c"].map(hub.linkOf), [top, top, null]);
+  hub.verdict("b", "failure");
+  await hub.states();
+  assert.deepEqual(["a", "b", "c"].map(hub.linkOf), [top, "run-of-b", null]);
+  hub.verdict("c", "success");
+  await hub.states();
+  assert.deepEqual(["a", "b", "c"].map(hub.linkOf), ["run-of-c", "run-of-c", "run-of-c"]);
+  hub.dropLinks();
+  await hub.states();
+  assert.deepEqual(["a", "b", "c"].map(hub.linkOf), ["run-of-c", "run-of-c", "run-of-c"]);
+  hub.traffic();
+  await hub.states();
+  assert.deepEqual(hub.traffic().posts, []);
+});
+
+void test("a newer run with the same outcome moves the link", async () => {
+  const hub = github(["a"]);
+  hub.verdict("a", "success");
+  await hub.states();
+  assert.equal(hub.linkOf("a"), "run-of-a");
+  hub.verdict("a", "success");
+  await hub.states();
+  assert.equal(hub.linkOf("a"), "run-of-a-2");
+});
+
+void test("a layer that need not be measured links to no top it would wait for", async () => {
+  const hub = threeLayers();
+  hub.changes("a", "docs/guide.md");
+  assert.equal((await hub.states())[1], "success");
+  assert.equal(hub.linkOf("a"), null);
+});
+
+void test("a layer waits for the top still open, not one just closed", async () => {
+  const hub = threeLayers();
+  hub.conceal(3);
+  await hub.states();
+  assert.match(hub.descriptionOf("a")!, /#2/);
+  assert.match(hub.descriptionOf("b")!, /Add the perf label/);
+});
+
 void test("the newest of many attempts of one run counts", async () => {
-  for (const [last, state] of [
-    ["failure", "failure"],
-    ["success", "success"],
-  ] as const) {
-    const hub = github(["a"]);
-    hub.verdict("a", "failure");
-    for (let i = 0; i < 49; i++) hub.rerun("a", last === "failure" ? "success" : "failure");
-    hub.rerun("a", last);
-    assert.deepEqual(await hub.states(), { 1: state });
-  }
+  for (const oldestFirst of [false, true])
+    for (const [last, state] of [
+      ["failure", "failure"],
+      ["success", "success"],
+    ] as const) {
+      const hub = github(["a"]);
+      if (oldestFirst) hub.listAttemptsOldestFirst();
+      hub.verdict("a", "failure");
+      for (let i = 0; i < 49; i++) hub.rerun("a", last === "failure" ? "success" : "failure");
+      hub.rerun("a", last);
+      assert.deepEqual(await hub.states(), { 1: state });
+    }
 });
 
 void test("a top pushed to or closed while the update reads covers nothing", async () => {
@@ -454,6 +518,12 @@ void test("a pull request that stays unreadable is not written to again and agai
   hub.breakCalls("pullRequest(number: 1)");
   await hub.failingUpdate(/reading #1/);
   assert.deepEqual(hub.traffic().posts, ["pending"]);
+  // With a link too, which the other way of reading it spells differently.
+  hub.open(2, "b");
+  hub.stackIs(1, 2);
+  await hub.failingUpdate(/reading #1/);
+  assert.match(hub.linkOf("a")!, /pull\/2$/);
+  hub.traffic();
   await hub.failingUpdate(/reading #1/);
   assert.deepEqual(hub.traffic().posts, []);
 });

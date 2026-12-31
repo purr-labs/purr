@@ -11,6 +11,7 @@ import {
   isSettled,
   isTiming,
   median,
+  tableRows,
   scenariosNamed,
   shareWorse,
   // @ts-expect-error — a plain .mjs module without types
@@ -19,6 +20,7 @@ import {
 import { SCENARIOS } from "../perf/scenarios.mjs";
 // @ts-expect-error — a plain .mjs module without types
 import { SHARDS } from "../perf/shards.mjs";
+import { tmpDir } from "./helpers/tmp.ts";
 
 const read = (path: string): string => readFileSync(join(import.meta.dirname, "..", path), "utf8");
 
@@ -200,5 +202,85 @@ void test(
       assert.ok(!passes(names.filter((name) => name !== missing)), missing);
     assert.ok(!passes(names, { server: "" }));
     assert.ok(!passes(names, { results: "success failure success" }));
+  },
+);
+
+void test(
+  "the run's page has a table: failures first, then what was compared with main",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const workflow = read(".github/workflows/perf.yml");
+    const rowsFrom = [
+      ...workflow.matchAll(/^ {6}(rows-\d+): \$\{\{ steps\.rows\.outputs\.(.+) \}\}$/gm),
+    ];
+    const names: string[] = SHARDS.map((_: unknown, i: number) => `rows-${i + 1}`);
+    assert.deepEqual(
+      rowsFrom.map(([, name, from]) => [name, from]),
+      names.map((name) => [name, name]),
+    );
+    const script = workflow
+      .split("run: |")
+      .at(-2)!
+      .split(/\n {6}[#-]/)[0]!;
+    const summary = (outputs: Record<string, string>, server: string): string => {
+      const cwd = tmpDir(t, "purr-perf-summary-");
+      const file = join(cwd, "summary.md");
+      const { status, stderr } = spawnSync("bash", ["-e", "-c", script], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ROWS: Object.values(outputs).join("~"),
+          SHARDS: JSON.stringify(outputs, null, 2),
+          SERVER: server,
+          GITHUB_STEP_SUMMARY: file,
+        },
+      });
+      assert.equal(status, 0, stderr);
+      return readFileSync(file, "utf8");
+    };
+    const row = { scenario: "s", metric: "m", value: 12.34, budget: 10 };
+    const failed = tableRows([{ ...row, result: "FAIL", base: 11, worse: 0.912 }]);
+    const compared = tableRows([{ ...row, result: "ok beside main", base: 12, worse: 0.5 }]);
+    const skipped = tableRows([{ ...row, result: "not compared" }]);
+    const fine = tableRows([{ ...row, result: "ok", value: 9 }]);
+    const missing = tableRows([{ ...row, result: "FAIL", value: Number.NaN }]);
+    assert.equal(failed, "| ❌ FAIL | s | m | 12.3 | 10 | 11 | 91.2% |\n");
+    assert.equal(fine, "| ✅ ok | s | m | 9 | 10 |  |  |\n");
+    const noBase = tableRows([{ ...row, result: "FAIL", base: Number.NaN, worse: 0 }]);
+    assert.equal(noBase, "| ❌ FAIL | s | m | 12.3 | 10 | no number |  |\n");
+    assert.equal(missing, "| ❌ FAIL | s | m | no number | 10 |  |  |\n");
+
+    const outputs: Record<string, string> = Object.fromEntries(
+      names.flatMap((name, i) => [
+        [name, fine],
+        [`shard-${i + 1}`, "passed"],
+      ]),
+    );
+    const text = summary(
+      { ...outputs, "rows-9": fine + failed, "rows-10": compared + skipped },
+      "passed",
+    );
+    const order = [failed, compared, skipped, "<details>", fine].map((part) => text.indexOf(part));
+    assert.ok(!order.includes(-1), text);
+    assert.deepEqual(
+      order,
+      order.toSorted((a, b) => a - b),
+    );
+    assert.doesNotMatch(text, /stopped before|passed\n~|budgets` failed/);
+
+    assert.doesNotMatch(summary(outputs, "passed"), /### Failed|not clearly slower/);
+
+    const { "rows-4": _, ...withoutFour } = outputs;
+    const broken = summary(withoutFour, "");
+    assert.match(broken, /`scenarios \(4\)` stopped before it had results/);
+    assert.equal(broken.match(/stopped before/g)!.length, 1);
+    assert.match(broken, /server CPU budgets` failed/);
+
+    // Crashed in the middle of a comparison: its rows are from before, and name no failure.
+    const crashed: Record<string, string> = { ...outputs, "rows-7": skipped };
+    delete crashed["shard-7"];
+    assert.match(summary(crashed, "passed"), /❌ `scenarios \(7\)` failed/);
+    assert.doesNotMatch(summary(outputs, "passed"), /❌/);
   },
 );

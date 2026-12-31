@@ -66,7 +66,7 @@ jobs:
       matrix:
         # SHARDS in perf/shards.mjs names each one's scenarios.
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    # Each shard's own word that it passed, for `verdict`.
+    # Each shard's own word that it passed, and its rows of the table, for `verdict`.
     outputs:
       shard-1: ${{ steps.passed.outputs.shard-1 }}
       shard-2: ${{ steps.passed.outputs.shard-2 }}
@@ -78,6 +78,16 @@ jobs:
       shard-8: ${{ steps.passed.outputs.shard-8 }}
       shard-9: ${{ steps.passed.outputs.shard-9 }}
       shard-10: ${{ steps.passed.outputs.shard-10 }}
+      rows-1: ${{ steps.rows.outputs.rows-1 }}
+      rows-2: ${{ steps.rows.outputs.rows-2 }}
+      rows-3: ${{ steps.rows.outputs.rows-3 }}
+      rows-4: ${{ steps.rows.outputs.rows-4 }}
+      rows-5: ${{ steps.rows.outputs.rows-5 }}
+      rows-6: ${{ steps.rows.outputs.rows-6 }}
+      rows-7: ${{ steps.rows.outputs.rows-7 }}
+      rows-8: ${{ steps.rows.outputs.rows-8 }}
+      rows-9: ${{ steps.rows.outputs.rows-9 }}
+      rows-10: ${{ steps.rows.outputs.rows-10 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,7 +107,21 @@ jobs:
       - if: steps.grammars-cache.outputs.cache-hit == 'true'
         run: bun grammars/verify.ts grammars/dist
       - run: bun run build:web:perf
-      - run: bun perf/perf.mjs gate --base origin/main --shard "$SHARD"
+      - run: bun perf/perf.mjs gate --base origin/main --shard "$SHARD" --report "$RUNNER_TEMP/rows.md"
+        env:
+          SHARD: ${{ matrix.shard }}
+      # Only reports: if this fails, the measurement still counts as it came out.
+      - id: rows
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          [ -f "$RUNNER_TEMP/rows.md" ] || exit 0
+          end="END-$RANDOM$RANDOM$RANDOM"
+          {
+            echo "rows-$SHARD<<$end"
+            cat "$RUNNER_TEMP/rows.md"
+            echo "$end"
+          } >> "$GITHUB_OUTPUT"
         env:
           SHARD: ${{ matrix.shard }}
       - id: passed
@@ -152,6 +176,53 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # On the run's own page, which the `perf` status links to. Only reports, too.
+      - name: Table of the results
+        continue-on-error: true
+        env:
+          ROWS: ${{ join(needs.scenarios.outputs.*, '~') }}
+          SHARDS: ${{ toJSON(needs.scenarios.outputs) }}
+          SERVER: ${{ needs.server.outputs.server }}
+        run: |
+          rows=$(grep '^| ' <<< "${ROWS//\~/$'\n'}" || true)
+          # The rows that match $2, if any, as a table under the text $1.
+          table() {
+            local found
+            found=$(grep -E "$2" <<< "$rows") || return 0
+            echo
+            echo "$1"
+            echo
+            echo '| Result | Scenario | Metric | This branch | Budget | Base, on the same runner | Pairs of runs worse |'
+            echo '| --- | --- | --- | ---: | ---: | ---: | ---: |'
+            echo "$found"
+            echo
+          }
+          {
+            echo '## Performance'
+            echo
+            for n in {1..10}; do
+              if [[ "$SHARDS" != *"\"rows-$n\":"* ]]; then
+                echo "- ❌ \`scenarios ($n)\` stopped before it had results: its log says why."
+              elif [[ "${SHARDS//[[:space:]]/}" != *"\"shard-$n\":\"passed\""* ]]; then
+                echo "- ❌ \`scenarios ($n)\` failed. If it has no row under Failed, its log says why."
+              fi
+            done
+            if [ "$SERVER" = passed ]; then
+              echo '- ✅ `server CPU budgets` passed.'
+            else
+              echo '- ❌ `server CPU budgets` failed: its log says which.'
+            fi
+            table '### Failed' '^\| ❌'
+            table 'Over the budget at first, then measured again beside the base, where the branch left `main`, and not clearly slower (⚪: not compared, as its shard had failed by then):' '^\| (✅ ok beside main|⚪)'
+            table '<details><summary>Within the budget</summary>' '^\| ✅ ok \|'
+            echo '</details>'
+          } > table.md || true
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          # In the log too, where nothing in it is to be read as a workflow command.
+          token="$RANDOM$RANDOM$RANDOM"
+          echo "::stop-commands::$token"
+          cat table.md
+          echo "::$token::"
       # Not only by `needs.*.result`: a matrix has been seen to count as passed
       # although one of its jobs never got a runner.
       - name: Every measurement passed
@@ -160,7 +231,7 @@ jobs:
           SHARDS: ${{ toJSON(needs.scenarios.outputs) }}
           SERVER: ${{ needs.server.outputs.server }}
         run: |
-          echo "results: $RESULTS; server: $SERVER; shards: $SHARDS"
+          echo "results: $RESULTS; server: $SERVER; shards passed: $(grep -c '"shard-.*"passed"' <<< "$SHARDS")"
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
