@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AiConversation } from "@purr/api-types";
+
 import * as actions from "../../actions.ts";
 import { explain, openQuestion } from "../../ask.ts";
 import { AiReadyContext } from "../../queries/ai.ts";
@@ -113,14 +115,19 @@ describe("an explanation", () => {
       { kind: "activity", id: "3", tool: "changed_files", label: "", state: "done" },
       { kind: "activity", id: "4", tool: "changed_files", label: "src", state: "done" },
       { kind: "activity", id: "5", tool: "read_diff", label: "src/a.ts", state: "done" },
+      { kind: "activity", id: "6", tool: "read_pieces", label: "34-999", state: "done" },
+      { kind: "activity", id: "7", tool: "list_unplaced", label: "", state: "done" },
       { kind: "text", text: "It adds a widget.\n\nIt is at `src/wid" },
     );
     await screen.findByText("It adds a widget.");
-    expect(panel()).toContain("Looked at 5 places");
+    expect(panel()).toContain("Looked at 7 places");
     expect(panel()).toContain('Searched for "x" · failed');
     expect(screen.getByText("Listed the changed files")).toBeTruthy();
     expect(screen.getByText("Listed the changed files in src")).toBeTruthy();
     expect(screen.getByText("Read the diff of src/a.ts")).toBeTruthy();
+    // Which pieces were asked for is not which were read.
+    expect(screen.getByText("Read more of the diff")).toBeTruthy();
+    expect(screen.getByText("Checked which changes have no stop yet")).toBeTruthy();
     expect(screen.getByText("src/wid").tagName).toBe("CODE");
     await send(
       { kind: "text", text: "get.ts:4`, not at `src/gone.ts:9`." },
@@ -525,6 +532,7 @@ describe("going on with it", () => {
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
     await send({ kind: "error", message: TOO_LONG }, { kind: "end", outcome: "limit" });
     await screen.findByText(TOO_LONG);
+    await screen.findByText("It can go on without a limit on steps, time or tokens.");
     server.next("conversations/c1/turns", () =>
       Response.json({ error: "Too much runs already.", code: "ai-busy" }, { status: 429 }),
     );
@@ -623,10 +631,9 @@ describe("going on with it", () => {
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
   });
 
-  it("nor does one the server says cannot", async () => {
-    server.conversation = makeConversation({
+  const limited = (over: Partial<AiConversation>): AiConversation =>
+    makeConversation({
       last: "limit",
-      canGoOn: false,
       turns: [
         {
           id: "t1",
@@ -641,7 +648,19 @@ describe("going on with it", () => {
           lastSeq: 2,
         },
       ],
+      ...over,
     });
+
+  it("one that has its limits again says so where it can go on", async () => {
+    server.conversation = limited({ canGoOn: true, goesOnUnlimited: false });
+    showOpen();
+    await screen.findByRole("button", { name: "Keep going" });
+    screen.getByText("It goes on where it stopped, with the same limits.");
+    expect(panel()).not.toContain("without a limit");
+  });
+
+  it("nor does one the server says cannot", async () => {
+    server.conversation = limited({ canGoOn: false });
     showOpen();
     await screen.findByText("Too long.");
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();

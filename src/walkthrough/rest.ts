@@ -5,7 +5,6 @@ import * as git from "../git.ts";
 import { matchesBuiltinPattern } from "../generated.ts";
 import type { DiffFileInput } from "../marks.ts";
 import { isLineless } from "../records.ts";
-import type { Session } from "../review.ts";
 import { ABSENT_BLOB } from "../state.ts";
 import { policyFor } from "../whitespace.ts";
 
@@ -164,15 +163,16 @@ const kindOf = (file: DiffFileInput, isGenerated: boolean | undefined): RestKind
 /**
  * The rows of The rest for `files`, those of `scopeDiffLoad` with whitespace shown. Attributes are
  * read at the base of the whole change, also for the view of one commit: the commit before it is
- * the author's too.
+ * the author's too. With a `base` of null, which is one that is not known, none are read.
  */
 export const restOf = async (
-  { base, dir }: Pick<Session, "base" | "dir">,
+  { base, dir }: { base: string | null; dir: string },
   files: readonly DiffFileInput[],
 ): Promise<RestRow[]> => {
   const nameBefore = ({ oldPath, path }: DiffFileInput): string => oldPath ?? path ?? "";
-  const generated = await git.checkAttrGenerated(base, files.map(nameBefore), dir);
-  const byKind = Map.groupBy(files, (file) => kindOf(file, generated[nameBefore(file)]));
+  const generated =
+    base === null ? null : await git.checkAttrGenerated(base, files.map(nameBefore), dir);
+  const byKind = Map.groupBy(files, (file) => kindOf(file, generated?.[nameBefore(file)]));
   return REST_KINDS.flatMap((kind) => {
     const paths = new Set(byKind.get(kind)?.map(({ displayPath }) => displayPath ?? ""));
     return paths.size === 0 ? [] : [{ kind, paths: [...paths] }];

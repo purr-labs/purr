@@ -1,9 +1,13 @@
 // A tool a model can call: one definition, whoever carries the call (an agent over MCP, or an API
 // provider's tool use). Its input comes from a model, so nothing runs before it is validated.
+import type { AiTurnRecord } from "@purr/api-types";
 import { z } from "zod";
 
 /** The name agents know purr's tools by, which they put in front of each one's own. */
 export const TOOL_SERVER_NAME = "purr";
+
+/** Data a conversation saved, under its id. */
+export type ResultRecord = Extract<AiTurnRecord, { kind: "result" }>;
 
 /** What a call answers the model. `refused`: it asked for something wrong, and `text` says what. */
 export interface ToolAnswer {
@@ -11,6 +15,12 @@ export interface ToolAnswer {
   refused: boolean;
   /** Not for the model: what a result's tool checked and the conversation saved (`ResultType`). */
   data?: unknown;
+  /**
+   * Answers in place of this once nothing is waited for any more: with all the conversation saved
+   * so far, in order, and in the same step as this answer is saved in. So of two calls at once,
+   * one sees what the other saved.
+   */
+  settle?: (saved: readonly ResultRecord[]) => ToolAnswer;
 }
 
 export interface Tool {

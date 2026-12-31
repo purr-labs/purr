@@ -128,6 +128,27 @@ export const scrollListAway = async (): Promise<number> => {
   return listOf().scrollTop;
 };
 
+/** Has the page know what is in `state` too, as a read that ends does. */
+export const learn = async (state: DehydratedState): Promise<void> => {
+  hydrate(queryClient, state);
+  await frames(30);
+};
+
+/** Scrolls the list of stops to `top`; where it is then. */
+export const scrollList = async (top: number): Promise<number> => {
+  const list = listOf();
+  list.scrollTop = top;
+  await frames(12);
+  return list.scrollTop;
+};
+
+/** The rows of the list of stops: what each says first, and where it is on the page. */
+export const listed = (): { title: string; top: number }[] =>
+  [...document.querySelectorAll<HTMLElement>("[data-walk-row]")].map((row) => ({
+    title: row.innerText.split("\n")[0]!,
+    top: row.getBoundingClientRect().top,
+  }));
+
 /** Goes to a file of `stop` on the path, the first unless another is asked for. */
 export const walkTo = async (stop: string, file = 0): Promise<void> => {
   const steps = walkViewNow()!.steps.filter((one) => one.stop.id === stop);
@@ -202,6 +223,12 @@ export const topOf = async (place: Place): Promise<number | null> => {
   for (let turn = 0; turn < 60 && rowOf(place) === null; turn++) await frames(1);
   const row = rowOf(place);
   return row === null ? null : row.getBoundingClientRect().top - paneTop();
+};
+
+/** The same from the top of the window: what grows above the pane moves the row too. */
+export const topInWindow = async (place: Place): Promise<number | null> => {
+  const top = await topOf(place);
+  return top === null ? null : top + paneTop();
 };
 
 /** Scrolls to `below` the start of the section of `path`; how far the page went on from there. */

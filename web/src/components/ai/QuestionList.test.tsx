@@ -410,7 +410,7 @@ describe("deleting", () => {
   });
 
   it("all of this pull request asks first", async () => {
-    having({ question: "one" }, { question: "two" });
+    having({ question: "one" }, { feature: "walkthrough" }, { question: "two" });
     show();
     await pick("More about these questions", "Delete all for this pull request");
     await screen.findByText("Delete these 2 questions and their answers?");
@@ -421,6 +421,8 @@ describe("deleting", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete all" }));
     await waitFor(() => expect(panel().textContent).toContain("Ask about the whole pull request"));
     expect(server.of("DELETE", "conversations")).toHaveLength(1);
+    // The walkthrough of the change is no question of this tab, and stays.
+    expect(server.conversations.map(({ feature }) => feature)).toEqual(["walkthrough"]);
   });
 });
 

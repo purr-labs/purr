@@ -38,6 +38,7 @@ import {
   aiErrorText,
   aiViewShown,
   aiViewStateNow,
+  dismissAiStart,
   isAiReady,
   isSpent,
   isViewChanged,
@@ -62,6 +63,9 @@ import {
 
 /** The feature's id, and its tab's. */
 export const ASK = "ask";
+
+/** The feature that writes walkthroughs. */
+export const WALKTHROUGH = "walkthrough";
 
 const ownerOf = (pr: PrTab): AiOwner => ({ ref: pr, incarnation: incarnationOfPr(prKey(pr)) });
 
@@ -242,6 +246,26 @@ export const explain = (subject: AiAskSubject, scope: string = useUi.getState().
   openQuestion(null);
   setInspectorTab(ASK);
   ask(subject, null, scope, { from: "explain" }).catch(sayNotAsked);
+};
+
+/**
+ * Has a walkthrough written of what `scope` shows. How that goes is shown where it was asked for
+ * (`useLastAiStart`, and the list of conversations once it has started).
+ */
+export const askForWalkthrough = async (subject: unknown, scope: string): Promise<AiStarted> => {
+  const asker = askerOf(askingTab());
+  dismissAiStart(asker.owner, "walkthrough");
+  const { snapshotId, resolution } = await aiViewShown(asker.owner, getSessionNow(), scope);
+  return await begin(asker, {
+    from: "walkthrough",
+    snapshotId,
+    body: {
+      feature: WALKTHROUGH,
+      subject,
+      resolution,
+      ...(scope === HEAD_SCOPE ? {} : { scope }),
+    },
+  });
 };
 
 /** Sends an explanation that failed once more. */

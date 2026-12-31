@@ -15,8 +15,8 @@ import { SearchIcon } from "./icons.tsx";
 import { Tooltip } from "@/ui";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
-import { useIsWalking, useWalkView } from "../walk.ts";
-import { SidebarSwitch, WalkSidebar } from "./walk/WalkSidebar.tsx";
+import { useIsWalkOffered, useSidebarMode } from "../walkWriting.ts";
+import { SidebarSwitch, WalkColumn } from "./walk/WalkStart.tsx";
 
 try {
   localStorage.removeItem("purr.railHeight");
@@ -249,16 +249,14 @@ export interface SidebarProps {
 const filterSyntaxHelp = (): string =>
   `Fuzzy by default: spaces and / split into path segments matched in order (s/c/a matches src/common/Actions.tsx), and a single term matches anywhere in the path. A word with ! in front hides every path that contains it (!test). Toggle .* (${shortcutText("filter.regex")}) for a JavaScript regex (slashes unescaped, e.g. ^web/src/.*\\.tsx$) and Aa (${shortcutText("filter.matchCase")}) to match case.`;
 
-/** The files, or the walkthrough of them when there is one and the reader is in it. */
+/** The files, or the walkthrough of them, with the way to get one. */
 const SidebarList = (): ReactNode => {
-  const walk = useWalkView();
-  const isWalking = useIsWalking();
-  const isWalk = walk !== null && isWalking;
+  const mode = useSidebarMode();
   return (
     <>
-      {walk !== null && <SidebarSwitch mode={isWalk ? "walk" : "files"} />}
-      {isWalk ? (
-        <WalkSidebar view={walk.view} isCurrent={walk.isCurrent} />
+      {useIsWalkOffered() && <SidebarSwitch mode={mode} />}
+      {mode === "walk" ? (
+        <WalkColumn />
       ) : (
         <>
           <FileToolsRow />

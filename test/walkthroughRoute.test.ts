@@ -617,7 +617,7 @@ void test("what is written so far keeps its names as more comes, and only news i
   const page = await s.page();
   await page.start(ASKED);
   const now = () => walkOf(s.pr(), page);
-  assert.deepEqual((await now()).parts, []);
+  assert.equal(await read(s.pr(), page), null);
 
   await model.says(testing);
   const [untitled] = (await now()).parts;
@@ -649,7 +649,119 @@ void test("what is written so far keeps its names as more comes, and only news i
   assert.deepEqual(walkthrough, after);
   assert.deepEqual(spawned, []);
   await s.restart();
-  assert.deepEqual(await walkOf(s.pr(), await s.page()), after);
+  // Cut by the restart, so no more is written in it.
+  const { isWriting, ...rest } = after;
+  assert.equal(isWriting, true);
+  assert.deepEqual(await walkOf(s.pr(), await s.page()), rest);
+});
+
+void test("a new one takes the place of the one before with its first stop, for a page that does not hold on", async (t) => {
+  const model = dictated();
+  const old = writes(storyOf("The old one", "a.ts", [range(1)], [range(1)]));
+  const s = await change(t, { "a.ts": text("0") }, [{ "a.ts": text("1") }], old, model.script);
+  const page = await s.page();
+  const first = await written(page);
+  const second = await page.start(ASKED);
+  const shown = async (query = "") => {
+    const { conversation, isWriting } = await walkOf(s.pr(), page, query);
+    return [conversation, isWriting];
+  };
+  assert.deepEqual(await shown(), [first, undefined]);
+  await model.says(storyOf("The new one", "a.ts", [range(1)], [range(1)]));
+  assert.deepEqual(await shown(), [second.conversation, true]);
+  assert.deepEqual(await shown(`?of=${first}`), [first, undefined]);
+  // Stopped by the reader, it still has its stop, and nobody writes on.
+  await ok(await page.send("POST", `/${second.conversation}/turns/${second.turn}/stop`, {}));
+  await recordsOf(await page.stream(second));
+  assert.deepEqual(await shown(), [second.conversation, undefined]);
+  // What was held on to may be deleted in another window.
+  await ok(await page.send("DELETE", `/${first}`));
+  assert.deepEqual(await shown(`?of=${first}`), [second.conversation, undefined]);
+});
+
+void test("one that ended before its first stop leaves the one before, or none", async (t) => {
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }],
+    writes(storyOf("The old one", "a.ts", [range(1)], [range(1)])),
+    // oxlint-disable-next-line require-yield -- it fails before it writes anything
+    async function* () {
+      throw new Error("No credit left.");
+    },
+  );
+  const page = await s.page();
+  const first = await written(page);
+  const second = await written(page);
+  assert.equal((await walkOf(s.pr(), page)).conversation, first);
+  await ok(await page.send("DELETE", `/${first}`));
+  assert.equal(await read(s.pr(), page), null);
+  assert.equal(await read(s.pr(), page, `?of=${second}`), null);
+});
+
+void test("the conversations of one feature are deleted, and no other", async (t) => {
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }],
+    writes(storyOf("One", "a.ts", [range(1)], [range(1)])),
+    writes(storyOf("Two", "a.ts", [range(1)], [range(1)])),
+  );
+  const page = await s.page();
+  await written(page);
+  const last = await written(page);
+  await ok(await page.send("DELETE", "?feature=ask"));
+  assert.equal((await walkOf(s.pr(), page)).conversation, last);
+  await ok(await page.send("DELETE", `?feature=${WALKTHROUGH}`));
+  assert.equal(await read(s.pr(), page), null);
+});
+
+void test("the walkthroughs of one view are deleted, and those of no other", async (t) => {
+  const story = (title: string) => writes(storyOf(title, "a.ts", [range(1)], [range(1)]));
+  const s = await change(
+    t,
+    { "a.ts": text("0") },
+    [{ "a.ts": text("1") }, { "a.ts": text("2") }],
+    story("The whole"),
+    story("The whole again"),
+    story("Since the first"),
+    story("Both commits"),
+  );
+  const page = await s.page();
+  const [first = "", second = ""] = s.oids;
+  const views = [
+    { asked: `since:${first.slice(0, 9)}`, shown: `since:${first}` },
+    { asked: `${second}..${first}`, shown: `${first}..${second}` },
+  ];
+  await written(page);
+  await written(page);
+  for (const { asked, shown } of views) {
+    const marks = await fetch(`${s.pr()}/marks?scope=${shown}`, { headers: page.headers });
+    const { identity: resolution } = await ok<MarksPayload>(marks);
+    await written(page, { scope: asked, resolution });
+  }
+  const left = async (): Promise<(string | null)[]> => {
+    const listed = await page.send("GET", "");
+    const { conversations } = await ok<{ conversations: AiConversation[] }>(listed);
+    return conversations.map(({ scope }) => scope);
+  };
+  const [since, both] = views;
+  assert.ok(since && both);
+  assert.deepEqual(await left(), [null, null, since.shown, both.shown]);
+  const of = (scope: string) => `?feature=${WALKTHROUGH}&scope=${scope}`;
+  assert.equal((await page.send("DELETE", of("nonsense"))).status, 400);
+  // Which one it was is not known any more, so it is not said that it is deleted.
+  assert.equal((await page.send("DELETE", of("since:0000"))).status, 400);
+  await ok(await page.send("DELETE", `?feature=ask&scope=head`));
+  assert.equal((await left()).length, 4);
+  await ok(await page.send("DELETE", of("head")));
+  assert.deepEqual(await left(), [since.shown, both.shown]);
+  await ok(await page.send("DELETE", of(both.asked)));
+  assert.deepEqual(await left(), [since.shown]);
+  await ok(await page.send("DELETE", of(since.asked)));
+  assert.deepEqual(await left(), []);
+  // Again, by a page that was not told: there is nothing to say about it.
+  await ok(await page.send("DELETE", of(since.asked)));
 });
 
 void test("each view has its own walkthrough, the one last asked for", async (t) => {

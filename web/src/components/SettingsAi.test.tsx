@@ -641,21 +641,21 @@ describe("Settings → AI", () => {
   });
 
   it.each([
-    [{ left: 0, unread: 0 }, "All saved questions were deleted."],
+    [{ left: 0, unread: 0 }, "All saved questions and walkthroughs were deleted."],
     [
       { left: 1, unread: 0 },
-      "The others were deleted. Questions of 1 pull request open in another purr were kept.",
+      "The others were deleted. Those of 1 pull request open in another purr were kept.",
     ],
     [
       { left: 2, unread: 1 },
-      "The others were deleted. Questions of 2 pull requests open in another purr were kept. " +
-        "Questions of 1 pull request were kept until you open it, since purr cannot tell which it is.",
+      "The others were deleted. Those of 2 pull requests open in another purr were kept. " +
+        "Those of 1 pull request were kept until you open it, since purr cannot tell which it is.",
     ],
   ])("deletes every saved question once asked twice: %o", async (deleted, said) => {
     renderWithData(<SettingsAi />, { client: queryClient });
-    fireEvent.click(button("Delete all saved questions"));
+    fireEvent.click(button("Delete all questions and walkthroughs"));
     fireEvent.click(button("Cancel"));
-    fireEvent.click(button("Delete all saved questions"));
+    fireEvent.click(button("Delete all questions and walkthroughs"));
     expect(server.of("DELETE", "conversations")).toEqual([]);
     server.next("conversations", () => Response.json(deleted));
     fireEvent.click(button("Delete all"));
@@ -665,7 +665,7 @@ describe("Settings → AI", () => {
 
   it("says why saved questions could not be deleted", async () => {
     renderWithData(<SettingsAi />, { client: queryClient });
-    fireEvent.click(button("Delete all saved questions"));
+    fireEvent.click(button("Delete all questions and walkthroughs"));
     server.next("conversations", () => Response.json({ error: "No." }, { status: 500 }));
     fireEvent.click(button("Delete all"));
     await screen.findByText("No.");

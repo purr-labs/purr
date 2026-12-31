@@ -11,6 +11,7 @@ import {
   type AiFollowed,
   type AiPlacesPayload,
   type AiOptionsPayload,
+  type AiOutcome,
   type AiPart,
   type AiSettingsPayload,
   type AiTurn,
@@ -101,12 +102,13 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   resolution: makeSession().identities.head,
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
   canGoOn: false,
+  goesOnUnlimited: true,
   canAskMore: false,
   turns: [],
   ...over,
 });
 
-type Sent = AiPart | { kind: "end"; outcome: "done" | "stopped" | "limit" | "failed" };
+type Sent = AiPart | { kind: "end"; outcome: AiOutcome };
 
 export interface Asked {
   method: string;
@@ -185,8 +187,11 @@ export const fakeAiServer = (): FakeAiServer => {
         if (record.kind === "end") {
           turn.state = "ended";
           conversation.last = record.outcome;
-          conversation.isNew = true;
-          conversation.canGoOn = record.outcome === "limit";
+          conversation.isNew = record.outcome !== "stopped";
+          // A walkthrough goes on after any early end, from what it saved.
+          conversation.canGoOn =
+            record.outcome === "limit" ||
+            (record.outcome !== "done" && conversation.feature === "walkthrough");
           conversation.canAskMore = record.outcome === "done" && turn.question === null;
         }
         for (const { of, to } of followers) {
@@ -232,12 +237,21 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "conversations" && method === "POST") {
       const id = `c${String(server.conversations.length + 1)}`;
       const question = body.question ?? null;
-      const started = makeConversation({ id, subject: body.subject, question });
+      const started = makeConversation({
+        id,
+        subject: body.subject,
+        question,
+        ...(typeof body["feature"] === "string" ? { feature: body["feature"] } : {}),
+        scope: typeof body["scope"] === "string" ? body["scope"] : null,
+      });
       server.conversations = [...server.conversations, started];
       return startTurn(started, body.question ?? null, body.subject);
     }
     if (route === "conversations" && method === "DELETE") {
-      server.conversations = [];
+      const feature = new URLSearchParams(query).get("feature");
+      server.conversations = server.conversations.filter(
+        (one) => feature !== null && one.feature !== feature,
+      );
       return json({ left: 0, unread: 0 });
     }
     if (route === "conversations") {

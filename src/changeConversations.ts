@@ -3,7 +3,12 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type { AiPlacesPayload, AiStarted, WalkthroughPayload } from "@purr/api-types";
+import type {
+  AiConversation,
+  AiPlacesPayload,
+  AiStarted,
+  WalkthroughPayload,
+} from "@purr/api-types";
 import { formatScope, parseScope, sameScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, type KnownRev } from "./ai/follow.ts";
@@ -21,13 +26,19 @@ import {
   type LocalHandlers,
 } from "./changeRoutes.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
-import { resolveSince } from "./range.ts";
+import { parseSinceScope, resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
 import { isSessionRev, isWhitespaceHidden, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+import {
+  resolutionOf,
+  resolvedHeadScope,
+  toScope,
+  validateScope,
+  type ResolvedScope,
+} from "./scopeResolver.ts";
 import { WALKTHROUGH } from "./walkthrough/saved.ts";
-import { walkthroughFor } from "./walkthrough/service.ts";
+import { hasSomethingToShow, walkthroughFor } from "./walkthrough/service.ts";
 
 /**
  * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
@@ -44,6 +55,31 @@ const hasLeft = (session: Session, raw: string | null): boolean => {
     session.reviewCommitsBefore === null &&
     resolveSince(commits, session.head, scope.oid, session.base, session.reviewCommits) === null
   );
+};
+
+/**
+ * The scope a page wrote as `raw`, as `AiView.scope` keeps it: also one of commits that are gone,
+ * unless it was shortened, when nobody knows any more which it was.
+ */
+const inFull = (session: Session, raw: string): string => {
+  const scope = toScope(raw);
+  try {
+    return formatScope(validateScope(session, scope));
+  } catch (error) {
+    if (parseScope(raw) === null) throw error;
+    return formatScope(scope);
+  }
+};
+
+/**
+ * Whether `raw`, as a page wrote it, can mean the scope that is `full` in full. Which one it does
+ * mean depends on the commits its page had, and those can be others by now.
+ */
+export const canMean = (raw: string | null, full: string): boolean => {
+  if (sameScope(raw, full)) return true;
+  if (raw === null) return false;
+  if (parseSinceScope(raw) !== null) return full.startsWith(raw);
+  return raw.split("..").toReversed().join("..") === full;
 };
 
 /** What an AI route is asked of any change. */
@@ -224,7 +260,27 @@ export const createChangeConversations = (
       },
     });
   };
-  /** The walkthrough last used of those asked for on the view's scope, over the view shown. */
+  /**
+   * The walkthrough to show of view `scope`: that of the conversation `of`, else the last used one
+   * with something to show. The one before stays until another has its first stop.
+   */
+  const walkthroughToShow = (
+    owner: ConversationOwner,
+    scope: string,
+    of: string | null,
+  ): AiConversation | null => {
+    const its = conversations
+      .list(owner)
+      .filter((one) => one.feature === WALKTHROUGH && sameScope(one.scope, scope))
+      .toReversed();
+    const held = its.filter(({ id }) => id === of);
+    for (const { id } of [...held, ...its]) {
+      const conversation = conversations.read(owner, id);
+      if (hasSomethingToShow(conversation)) return conversation;
+    }
+    return null;
+  };
+  /** That walkthrough, over the view shown. */
   const readWalkthrough = async (
     owner: ConversationOwner,
     { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
@@ -238,15 +294,14 @@ export const createChangeConversations = (
     try {
       const scopes = await host.prepareScopes(id, session, url, body, "GET ai/walkthrough");
       const scope = scopeFor(session, scopes, "query.scope");
-      const last = conversations
-        .list(owner)
-        .findLast(
-          (one) => one.feature === WALKTHROUGH && sameScope(one.scope, formatScope(scope.scope)),
-        );
       const answer = await walkthroughFor(session, {
         scope,
         mode: isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown",
-        conversation: last ? conversations.read(owner, last.id) : null,
+        conversation: walkthroughToShow(
+          owner,
+          formatScope(scope.scope),
+          url.searchParams.get("of"),
+        ),
       });
       requireSnapshot(snapshot, serving);
       return answer;
@@ -254,6 +309,23 @@ export const createChangeConversations = (
       requireSnapshot(snapshot, serving);
       throw error;
     }
+  };
+  /** Deletes those of the feature and of the scope that `url` names: all there are without either. */
+  const removeNamed = async (
+    owner: ConversationOwner,
+    { url, session: sessionOf }: AiChangeRequest,
+  ): Promise<void> => {
+    const feature = url.searchParams.get("feature");
+    const named = url.searchParams.get("scope");
+    if (feature === null && named === null) return conversations.removeAll(owner);
+    const session = await sessionOf();
+    const scope = named === null ? null : inFull(session, named);
+    conversations.removeAll(
+      owner,
+      (one) =>
+        (feature === null || one.feature === feature) &&
+        (scope === null || canMean(one.scope, scope)),
+    );
   };
   /** Serves what may be only in the files. */
   const fromFiles = (
@@ -269,7 +341,7 @@ export const createChangeConversations = (
     handlers: {
       "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
-      "DELETE ai/conversations": fromFiles((owner) => conversations.removeAll(owner)),
+      "DELETE ai/conversations": fromFiles(removeNamed),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
       "GET ai/walkthrough": { change: readWalkthrough },

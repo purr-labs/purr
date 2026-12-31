@@ -145,6 +145,27 @@ describe("the list of a walkthrough", () => {
     expect(barText()).not.toContain("part");
   });
 
+  it("tells files with the same name apart by a folder, in the list and in the bar", async () => {
+    const files = ["versions.tf", "examples/a/versions.tf", "examples/b/versions.tf"];
+    const stop = walkStop(
+      "one",
+      files.map((path) => walkFile(path, [[2, 3]])),
+    );
+    await start(
+      makeWalkthrough([walkPart("p", [stop])], { revs: WALK_REVS }),
+      Object.fromEntries(files.map((path) => [path, FILES["src/a.test.ts"]])),
+    );
+    expect(rows().slice(1)).toEqual([
+      "[ ] versions.tf 2 <",
+      "[ ] a/versions.tf 2",
+      "[ ] b/versions.tf 2",
+    ]);
+    expect(barText()).toContain("Next: a/versions.tf");
+    open("a/versions.tf");
+    await walkSettled();
+    expect(barText()).toContain("Mark a/versions.tf reviewed");
+  });
+
   it("marks a part in one write, that one undo takes back", async () => {
     const world = await start();
     fireEvent.click(tickOf("Part q"));
@@ -214,7 +235,7 @@ describe("the list of a walkthrough", () => {
     expect(barText()).toContain("1 of 7");
   });
 
-  it("is not there without a walkthrough", () => {
+  it("is not there without a walkthrough, and says how to get one", async () => {
     walkWorld(WALK, FILES);
     const session = makeSession({ snapshotId: "snap-1" });
     queryClient.setQueryData(
@@ -222,8 +243,21 @@ describe("the list of a walkthrough", () => {
       { revs: WALK_REVS, walkthrough: null },
     );
     showWalkPage("src/a.ts");
-    expect(screen.queryByRole("radio", { name: "Walkthrough" })).toBeNull();
     expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Walkthrough" }));
+    await walkSettled();
+    expect(screen.queryByRole("navigation", { name: "Walkthrough" })).toBeNull();
+    // Nothing of it is on the path of `r`, and the page is what it was.
+    expect(document.querySelector("[data-guide-bar]")).toBeNull();
+    expect(whereabouts()).toBe("files src/a.ts");
+  });
+
+  it("is not offered by a page that may not ask", () => {
+    walkWorld(WALK, FILES);
+    localStorage.clear();
+    queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[4] === "walkthrough" });
+    showWalkPage("src/a.ts");
+    expect(screen.queryByRole("radio", { name: "Walkthrough" })).toBeNull();
   });
 });
 

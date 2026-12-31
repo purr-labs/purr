@@ -184,6 +184,13 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     tryAction: { id: "next-unreviewed", label: "Jump to next unreviewed" },
   },
   {
+    id: "walkthrough",
+    title: "A walkthrough of the pull request",
+    summary: "One small step at a time, in the order that makes sense.",
+    body: "Open Walkthrough above the files and choose Walk me through it. AI splits the change into parts and stops, and says at each stop what to look at. Every changed line has its place. Mark a file and you go on to the next one; look around freely, and come back to your place.",
+    shortcutIds: ["pr.toggleReviewed", "pr.nextFile", "pr.backToPlace"],
+  },
+  {
     id: "code-intel",
     title: "Code navigation & moved code",
     summary: "Jump to definitions, inspect changed symbols, and read local git blame.",

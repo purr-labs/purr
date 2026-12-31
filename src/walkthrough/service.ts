@@ -6,6 +6,7 @@ import type {
   WalkthroughPayload,
   WhitespaceMode,
 } from "@purr/api-types";
+import { resultsIn } from "../ai/conversations.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,
@@ -21,9 +22,18 @@ import { restOf, type RestRow } from "./rest.ts";
 import { savedIn } from "./saved.ts";
 import { standingIn } from "./standing.ts";
 
+/**
+ * Whether there is something to walk through in `conversation`: a stop, or purr's own once the
+ * model is done and found none to make.
+ */
+export const hasSomethingToShow = ({ last, turns }: AiConversation): boolean =>
+  last === "done" || savedIn(resultsIn(turns)).claims.length > 0;
+
 interface LaidOut {
   /** How many results it was made of: a conversation only ever gets more. */
   results: number;
+  /** Whether more were to come then. */
+  isWriting: boolean;
   /** What was open then: the same list for as long as that is so. */
   outstanding: readonly ChangedSinceReviewEntry[];
   walkthrough: Walkthrough;
@@ -81,16 +91,19 @@ export const walkthroughFor = async (
 ): Promise<WalkthroughPayload> => {
   const revs = { left: scope.left, right: scope.right };
   if (conversation === null) return { revs, walkthrough: null };
-  const results = conversation.turns
-    .flatMap(({ records }) => records)
-    .filter((record) => record.kind === "result");
+  const results = resultsIn(conversation.turns);
+  const isWriting = conversation.last === null;
   const outstanding =
     scope.scope.kind === "head" ? (await changedSinceReview(session)).entries : NOTHING_OPEN;
   const { rest: restCache, walks } = cachesOf(sessionScopeOf(session));
   const view = [session.base, revs.left, revs.right].join("\x1f");
   const key = [conversation.id, view, mode].join("\x1f");
   const held = walks.peek(session, key)?.value;
-  if (held?.results === results.length && held.outstanding === outstanding) {
+  if (
+    held?.results === results.length &&
+    held.isWriting === isWriting &&
+    held.outstanding === outstanding
+  ) {
     return { revs, walkthrough: held.walkthrough };
   }
 
@@ -117,6 +130,7 @@ export const walkthroughFor = async (
   );
   const walkthrough: Walkthrough = {
     conversation: conversation.id,
+    ...(isWriting ? { isWriting } : {}),
     revs,
     ...layOut({ files, shown: shown.files, ...saved, rest, outstanding }),
     overall: null,
@@ -125,7 +139,7 @@ export const walkthroughFor = async (
   if (shown.cached && isKnown) {
     walks.put(session, key, {
       kind: "ok",
-      value: { results: results.length, outstanding, walkthrough },
+      value: { results: results.length, isWriting, outstanding, walkthrough },
     });
   }
   return { revs, walkthrough };

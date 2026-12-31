@@ -8,6 +8,7 @@ import type { AiConversation, AiOutcome, AiTurn } from "@purr/api-types";
 
 import { Button, Flex, Stack, Text } from "@/ui";
 import { keepGoing } from "../../ask.ts";
+import { activityText } from "../../lib/aiActivity.ts";
 import { destinationOf } from "../../lib/aiPlaces.ts";
 import type { AiActivity, AiEntry, AiUsage } from "../../lib/aiTranscript.ts";
 import { markdownBlocks } from "../../markdown.ts";
@@ -21,26 +22,6 @@ import { LoadingLine } from "../Spinner.tsx";
 import { AskOn } from "./AskOn.tsx";
 
 type CodeLinks = ReadonlyMap<string, () => void>;
-
-/** What purr's tools do, for the reader; an agent's own tools say it themselves. */
-const DONE = new Map<string, (label: string) => string>([
-  ["read_file", (path) => `Read ${path}`],
-  ["grep", (pattern) => `Searched for ${pattern}`],
-  ["list_dir", (path) => `Listed ${path === "" ? "the repository's root" : path}`],
-  ["read_diff", (path) => `Read the diff of ${path}`],
-  ["changed_files", (path) => `Listed the changed files${path && ` in ${path}`}`],
-  ["read_comments", () => "Read the comments"],
-  ["read_review_threads", (path) => `Read the review comments${path && ` on ${path}`}`],
-  ["read_commits", () => "Read the commit messages"],
-  [
-    "read_stacked_pr",
-    (label) => (label === "" ? "Listed the stack" : `Read ${label} of the stack`),
-  ],
-  ["read_artifact", (title) => (title === "" ? "Listed the artifacts" : `Read “${title}”`)],
-]);
-
-const activityText = ({ tool, label }: AiActivity): string =>
-  DONE.get(tool)?.(label) ?? (label === "" ? tool : label);
 
 const questionClass = css({
   alignSelf: "flex-end",
@@ -297,7 +278,11 @@ export const AiTurnView = ({
       {!running && canGoOn && (
         <AskOn
           label="Keep going"
-          note="It can go on without a limit on steps, time or tokens."
+          note={
+            conversation.goesOnUnlimited
+              ? "It can go on without a limit on steps, time or tokens."
+              : "It goes on where it stopped, with the same limits."
+          }
           ask={() => keepGoing(conversation.id, turn.id)}
         />
       )}

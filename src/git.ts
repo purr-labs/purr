@@ -3705,7 +3705,8 @@ const walkText = async (
 
 /** The diff of `base..head`, all of it or of `paths`, read as `walkText` does. */
 export const rawDiffWithin = async (
-  asked: Required<Pick<RawDiffOptions, "base" | "head" | "paths" | "renames">>,
+  asked: Required<Pick<RawDiffOptions, "base" | "head" | "paths" | "renames">> &
+    Pick<RawDiffOptions, "context">,
   maxBytes: number,
   options: WalkOptions,
 ): Promise<string> =>

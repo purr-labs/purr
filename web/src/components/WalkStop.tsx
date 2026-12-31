@@ -19,7 +19,7 @@ import { foldAt, foldsKey, isOfRevs, partIn, stopFile, type StopView } from "../
 import { walkStateIn } from "../lib/walkState.ts";
 import { modeOf } from "../lib/whitespaceMode.ts";
 import type { DocumentStop } from "../shownStop.ts";
-import { stopById, stopNumber } from "../lib/walkPath.ts";
+import { isYetToBePlaced, stopById, stopNumber } from "../lib/walkPath.ts";
 import { effectiveContext, openFold, useUi } from "../store.ts";
 
 /** The stop the rows or the document around are of; null where files are shown whole. */
@@ -197,7 +197,7 @@ export const ElsewhereNote = ({
   panelId: string | undefined;
 }): ReactNode => {
   const at = useContext(WalkStopContext);
-  if (at === null || id === "") return null;
+  if (at === null || id === "" || isYetToBePlaced(at.walk, id)) return null;
   return (
     <span className={besideClass} data-elsewhere-note="">
       in <StopLink at={at} id={id} path={path} side={side} line={line} panelId={panelId} />
@@ -236,8 +236,9 @@ export const FoldRow = ({
   const at = useContext(WalkStopContext);
   if (at === null) return null;
   const { lines, stops, key, rows } = fold;
-  const named = stops.slice(0, NAMED_STOPS);
-  const more = stops.length - named.length;
+  const placed = stops.filter((id) => !isYetToBePlaced(at.walk, id));
+  const named = placed.slice(0, NAMED_STOPS);
+  const more = placed.length - named.length;
   const count = `${String(lines)} changed ${lines === 1 ? "line" : "lines"}`;
   return (
     <tr className="elsewhere-fold" data-elsewhere-fold="">
@@ -264,6 +265,7 @@ export const FoldRow = ({
               );
             })}
             {more > 0 && ` and ${String(more)} more`}
+            {stops.length > 0 && placed.length === 0 && " in no stop yet"}
           </span>
           <Button
             variant="quiet"

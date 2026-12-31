@@ -5,7 +5,6 @@ import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } f
 import { css, cva } from "styled-system/css";
 
 import { Button, EmptyState, Text } from "@/ui";
-import { baseName } from "../../lib/fileName.ts";
 import { compilePathFilter } from "../../lib/files.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
 import { SECTION_HEAD_ATTRIBUTE } from "../../lib/panels.ts";
@@ -16,6 +15,7 @@ import { usePress } from "../../lib/usePress.ts";
 import { placesOf } from "../../lib/walkGroup.ts";
 import { foldsKey, isOfRevs, partIn, stopFile } from "../../lib/walkPart.ts";
 import { useConsumerSession, useDiff } from "../../queries.ts";
+import { nameIn } from "../../lib/walkPath.ts";
 import type { DocumentStop } from "../../shownStop.ts";
 import { isStopOpened, pathsOnPage } from "../../shownStop.ts";
 import { effectiveContext, setPanelSection, useUi } from "../../store.ts";
@@ -599,7 +599,7 @@ const OpenEnd = ({
           size="sm"
           onClick={() => openSteps(({ id }) => rest.some((step) => step.id === id))}
         >
-          Go to the rest of {baseName(path)}
+          Go to the rest of {nameIn(view.walk, path)}
         </Button>
       )}
     </div>

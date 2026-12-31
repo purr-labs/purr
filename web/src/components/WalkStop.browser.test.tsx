@@ -11,15 +11,23 @@ import { dehydrate, QueryClient } from "@tanstack/react-query";
 import react from "@vitejs/plugin-react";
 import { build, type Rollup } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ChangedSinceReviewEntry, DiffLine, WalkFile } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  DiffLine,
+  WalkFile,
+  WalkPart,
+  WalkStop,
+  Walkthrough,
+} from "@purr/api-types";
 
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { incarnationOf } from "../api.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
-import { aiWalkthroughKey } from "../queries/keys.ts";
+import { aiConversationsKey, aiWalkthroughKey } from "../queries/keys.ts";
 import { HUNK_HEAD_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import type { UiState } from "../store.ts";
+import { makeConversation } from "../test/aiFixtures.ts";
 import { diffOf, fileRows, hunksAt } from "../test/diffRows.ts";
 import {
   emptyMarks,
@@ -111,7 +119,15 @@ const openIn = (path: string): ChangedSinceReviewEntry => ({
   headMode: "100755",
 });
 
-const seeded = (walk = STOPS, open: ChangedSinceReviewEntry[] = []): unknown => {
+interface Known {
+  /** What is open since the last review. */
+  open?: ChangedSinceReviewEntry[];
+  /** More of the walkthrough is being written. */
+  isWriting?: boolean;
+}
+
+/** What the page knows of a change with `walk`. */
+const seeded = (walk = STOPS, { open = [], isWriting = false }: Known = {}): unknown => {
   const client = new QueryClient();
   const base = makeSession();
   const session = makeSession({
@@ -137,8 +153,18 @@ const seeded = (walk = STOPS, open: ChangedSinceReviewEntry[] = []): unknown => 
   });
   client.setQueryData(
     aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
-    walkPayload(walk),
+    walkPayload({ ...walk, ...(isWriting && { isWriting }) }),
   );
+  if (isWriting) {
+    const { turns: _, ...its } = makeConversation({
+      feature: "walkthrough",
+      scope: "head",
+      last: null,
+    });
+    client.setQueryData(aiConversationsKey(fixtureRef, incarnationOf(session)), {
+      conversations: [{ ...its, running: "t1" }],
+    });
+  }
   for (const path of FILES) {
     for (const context of [3, 12, FULL_CONTEXT]) {
       client.setQueryData(
@@ -186,12 +212,7 @@ const evaluate = async <T,>(expression: string): Promise<T> => {
 const call = <T,>(name: string, ...args: unknown[]): Promise<T> =>
   evaluate<T>(`purrStopTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
 
-const mount = async (
-  name = "mount",
-  walk = STOPS,
-  ui = UI,
-  open: ChangedSinceReviewEntry[] = [],
-): Promise<void> => {
+const mount = async (name = "mount", walk = STOPS, ui = UI, known: Known = {}): Promise<void> => {
   await chrome.send("Page.navigate", { url }, sessionId);
   const start = Date.now();
   while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
@@ -199,7 +220,7 @@ const mount = async (
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await evaluate(`${script}\n;globalThis.purrStopTest = purrStopTest; 0`);
-  await call(name, seeded(walk, open), ui);
+  await call(name, seeded(walk, known), ui);
 };
 
 beforeAll(async () => {
@@ -395,11 +416,11 @@ describe("the page of a walkthrough", () => {
     [walkPart("p", [walkStop("one", [partOfStop(LONG, "one"), partOfStop(SECOND, "one")])])],
     { revs: REVS },
   );
-  const AT_LONG: Partial<UiState> = {
-    ...UI,
-    path: LONG,
-    panels: { active: "main", panels: [{ id: "main", path: LONG, dir: "", stop: "one" }] },
-  };
+  const at = (path: string, stop: string): UiState["panels"] => ({
+    active: "main",
+    panels: [{ id: "main", path, dir: "", stop }],
+  });
+  const AT_LONG: Partial<UiState> = { ...UI, path: LONG, panels: at(LONG, "one") };
   const widen = (width: number): Promise<unknown> =>
     chrome.send(
       "Emulation.setDeviceMetricsOverride",
@@ -430,7 +451,7 @@ describe("the page of a walkthrough", () => {
       await widen(width);
       const mode = walkStop("one", [walkFile(LONG, [], [], { isLineless: true })]);
       const walk = makeWalkthrough([walkPart("p", [mode])], { revs: REVS });
-      await mount("mountWalk", walk, AT_LONG, [openIn(LONG)]);
+      await mount("mountWalk", walk, AT_LONG, { open: [openIn(LONG)] });
       for (const isFolded of [false, true]) {
         if (isFolded) await call("foldFirst");
         const { name, tick, head, under } = await call<HeadParts>("headParts");
@@ -555,7 +576,7 @@ describe("the page of a walkthrough", () => {
       { kind: "outstanding", title: "Still open" },
     );
     const walk = makeWalkthrough([], { revs: REVS, last: [mode] });
-    await mount("mountWalk", walk, UI, FILES.map(openIn));
+    await mount("mountWalk", walk, UI, { open: FILES.map(openIn) });
     expect((await call<{ text: string }>("bar")).text).toContain("Mark first.ts reviewed");
     const { during } = await call<{ during: number }>("scrollToFile", LONG);
     expect(during).toBe(0);
@@ -579,5 +600,90 @@ describe("the page of a walkthrough", () => {
     const { path, text } = await call<{ path: string; text: string }>("bar");
     expect(path).toBe(SECOND);
     expect(text).toContain("Mark second.ts reviewed");
+  });
+
+  describe("while more of it is written", () => {
+    type Listed = { title: string; top: number }[];
+    const files = (id: string): WalkFile[] => [FIRST, SECOND].map((path) => partOfStop(path, id));
+    const leftOf = (...ids: string[]): WalkStop[] => [
+      walkStop("left", ids.flatMap(files), { kind: "unplaced" }),
+    ];
+    /** Its title takes nearly a line, so whatever is said beside it would take another. */
+    const begun = (...ids: string[]): WalkPart => ({
+      ...walkPart(
+        "p",
+        ids.map((id) => walkStop(id, files(id))),
+      ),
+      title: "One place decides when a token is refreshed, and all that ask for one wait for it",
+    });
+    /** The first stop alone, as a reader who starts at once has it. */
+    const EARLY = makeWalkthrough([begun("one")], { revs: REVS, last: leftOf("two", "three") });
+    const LATER = [
+      // One more in the same part, and then the next part.
+      makeWalkthrough([begun("one", "two")], { revs: REVS, last: leftOf("three") }),
+      makeWalkthrough([begun("one", "two"), walkPart("q", [walkStop("three", files("three"))])], {
+        revs: REVS,
+      }),
+    ];
+
+    it("keeps the line that is read and its row where they are, at every width", async () => {
+      for (const width of [1360, 1024, 860]) {
+        await widen(width);
+        await mount("mountWalk", EARLY, UI, { isWriting: true });
+        for (const down of [0, 1900]) {
+          await call("drawnInScroll", down, 12);
+          const { path, key } = await call<Seen>("first");
+          const before = await call<number>("topInWindow", { path, key });
+          const rowsBefore = await call<Listed>("listed");
+          for (const [index, walk] of LATER.entries()) {
+            await call("learn", seeded(walk, { isWriting: index < LATER.length - 1 }));
+            const now = await call<Listed>("listed");
+            expect(now.map(({ title }) => title)).toContain(["Stop two", "Part q"][index]);
+            expect(now.slice(0, rowsBefore.length)).toEqual(rowsBefore);
+            expect(await call("topInWindow", { path, key })).toBe(before);
+          }
+          await call("learn", seeded(EARLY, { isWriting: true }));
+        }
+      }
+    }, 120_000);
+
+    it("keeps the rows of the list where they are, however far it is scrolled", async () => {
+      await widen(1360);
+      const lines = partOfStop(LONG, "two").lines.after;
+      const many = (count: number): WalkStop[] =>
+        Array.from({ length: count }, (_, index) => {
+          const { start } = lines[index % lines.length]!;
+          const line = start + Math.floor(index / lines.length);
+          return walkStop(`s${String(index)}`, [walkFile(LONG, [[line, line]])]);
+        });
+      const all = many(60);
+      const written = (count: number, isWhole = false): Walkthrough =>
+        makeWalkthrough([walkPart("p", all.slice(0, count))], {
+          revs: REVS,
+          last: isWhole ? [] : leftOf("one"),
+        });
+      await mount(
+        "mountWalk",
+        written(40),
+        { ...UI, path: LONG, panels: at(LONG, "s0") },
+        { isWriting: true },
+      );
+      for (const down of [0, 300, 100_000]) {
+        await call("scrollList", down);
+        const before = await call<Listed>("listed");
+        expect(before.length).toBeGreaterThanOrEqual(40);
+        for (const [walk, isWriting] of [
+          [written(41), true],
+          [written(55), true],
+          [written(60, true), false],
+        ] as const) {
+          await call("learn", seeded(walk, { isWriting }));
+          const now = await call<Listed>("listed");
+          expect(now.slice(0, before.length)).toEqual(before);
+          expect(now.length).toBeGreaterThan(before.length);
+        }
+        await call("learn", seeded(written(40), { isWriting: true }));
+      }
+    }, 120_000);
   });
 });

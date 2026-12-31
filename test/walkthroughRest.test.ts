@@ -201,6 +201,20 @@ void test("a file is only renamed when its content and mode are the same", async
   );
 });
 
+void test("without a base no file is one that attributes call generated, whatever its name", async (t) => {
+  const root = initRepo(t, "purr-walk-rest-no-base-");
+  const paths = ["constructor", "toString", "__proto__", "normal"];
+  const all = (text: string): Commit =>
+    Object.fromEntries([...paths, "yarn.lock"].map((path) => [path, text]));
+  const oids = [commitTree(root, all("one\n"), "one"), commitTree(root, all("two\n"), "two")];
+  const session = sessionFor(root, oids, NOTHING);
+  const files = await scopeDiffFiles(session, { base: oids[0]!, head: oids[1]! }, "shown");
+  assert.equal(files.length, 5);
+  const only = [{ kind: "lockfile", paths: ["yarn.lock"] }];
+  assert.deepEqual(await restOf({ base: null, dir: root }, files), only);
+  assert.deepEqual(await restOf(session, files), only);
+});
+
 void test("the words of every rule are short and plain", () => {
   for (const { title, rule } of Object.values(REST_WORDS)) {
     assert.ok(title.split(" ").length <= 9, title);

@@ -613,7 +613,7 @@ void test("a follow-up may bring more of the change to talk about", async (t) =>
   };
   await watch(conversations, owner, await reply(about(1, { more }))).ended;
   await watch(conversations, owner, await reply({ start: newStart(), text: "Why?" })).ended;
-  assert.deepEqual(seen, [repo]);
+  assert.deepEqual(seen, [{ ...repo, isWhole: true }]);
   assert.deepEqual(ai.prompts.slice(1), ["About src/a.ts:3: And?", "Why?"]);
   const { subject, turns } = conversations.read(owner, conversation);
   const first = { path: "src/a.ts", line: 2 };
@@ -928,6 +928,7 @@ void test("a reload reads the whole conversation at once, and following from the
     usedAt: read.usedAt,
     over: null,
     canGoOn: false,
+    goesOnUnlimited: true,
     canAskMore: false,
     turns: [
       {
@@ -950,7 +951,13 @@ void test("a reload reads the whole conversation at once, and following from the
   more.resolve();
   await rest.ended;
   assert.equal(text(rest.records), "d");
-  const { turns: _turns, canGoOn: _canGoOn, canAskMore: _canAskMore, ...summary } = read;
+  const {
+    turns: _turns,
+    canGoOn: _canGoOn,
+    goesOnUnlimited: _goesOnUnlimited,
+    canAskMore: _canAskMore,
+    ...summary
+  } = read;
   const over = { last: "done", isNew: true, running: null };
   assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
 });
@@ -1673,7 +1680,7 @@ const withSlowTool = (go: Promise<void>, begun: () => void): Feature =>
     id: "line",
     subject: z.unknown(),
     begin: () => ({ instructions: "", prompt: "?" }),
-    tools: [slowTool(go, begun)],
+    tools: () => [slowTool(go, begun)],
     unwatched: "runs-on",
   });
 
@@ -2415,6 +2422,62 @@ void test("deleting all an account asked in a change leaves other changes and ot
   assert.deepEqual(conversations.list(owner), []);
   assert.deepEqual(files.list(owner.saved), []);
   for (const other of others) assert.equal(conversations.list(other).length, 1);
+});
+
+void test("deleting what was asked of one kind ends what is prepared of it, and of no other", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [hello, hello, hello, hello]);
+  const there = await conversations.start(request());
+  await watch(conversations, owner, there).ended;
+  const held = (scope: string | null, whose = owner) => {
+    const opening = Promise.withResolvers<string>();
+    const asked = request({ owner: whose, open: () => opening.promise });
+    const started = conversations.start({ ...asked, view: { ...asked.view, scope } });
+    return { open: () => opening.resolve(repo.dir), started };
+  };
+  const [mine, elsewhere, others] = [
+    held(null),
+    held("a".repeat(40)),
+    held(null, ownerOf(owner.saved.change, "U_hubot")),
+  ];
+  const { feature } = request();
+  conversations.removeAll(owner, (one) => one.feature !== feature);
+  assert.equal(conversations.list(owner).length, 1, "not what was asked to go");
+  const refused = assert.rejects(mine.started, refusal("ai-interrupted"));
+  conversations.removeAll(owner, (one) => one.feature === feature && one.scope === null);
+  await refused;
+  assert.deepEqual(conversations.list(owner), []);
+  for (const { open, started } of [elsewhere, others]) {
+    open();
+    assert.ok((await started).conversation);
+  }
+});
+
+void test("what is prepared is of the scope that was found for it, once it was", async (t) => {
+  const found = Promise.withResolvers<void>();
+  const opening = Promise.withResolvers<void>();
+  const slow = defineFeature({
+    id: "slow",
+    subject: z.null(),
+    begin: async () => {
+      found.resolve();
+      await opening.promise;
+      return { instructions: "Say hello.", prompt: "Hello?" };
+    },
+    unwatched: "runs-on",
+  });
+  const { conversations, owner, repo, request } = world(t, [hello], { features: [slow] });
+  const prepare = async () => ({ repo, title: "", description: "", find, scope: "full" });
+  const asked = request({ feature: "slow", subject: null, prepare });
+  const started = conversations.start({ ...asked, view: { ...asked.view, scope: "short" } });
+  await found.promise;
+  const seen: (string | null)[] = [];
+  conversations.removeAll(owner, ({ scope }) => {
+    seen.push(scope);
+    return false;
+  });
+  assert.deepEqual(seen, ["full"]);
+  opening.resolve();
+  assert.equal(conversations.read(owner, (await started).conversation).scope, "full");
 });
 
 void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {

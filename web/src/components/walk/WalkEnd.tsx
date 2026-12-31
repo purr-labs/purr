@@ -4,9 +4,19 @@ import { css } from "styled-system/css";
 import { Button, HStack } from "@/ui";
 import { COMMAND_HANDLERS } from "../../lib/commandPalette.ts";
 import { sessionOffers } from "../../actions.ts";
-import { baseName } from "../../lib/fileName.ts";
 import { scopeWords } from "../../lib/scope.ts";
-import { goToPreviousStep, goToStep, showAllFiles, stepsLeft, type WalkView } from "../../walk.ts";
+import { nameIn, type WalkStep } from "../../lib/walkPath.ts";
+import {
+  goToOpenAtEnd,
+  goToPreviousStep,
+  goToStep,
+  openAtEnd,
+  showAllFiles,
+  stepsLeft,
+  useWalkSpot,
+  type WalkView,
+} from "../../walk.ts";
+import { WithKey } from "./GuideBar.tsx";
 
 const endClass = css({
   boxSizing: "border-box",
@@ -40,8 +50,43 @@ const leftNameClass = css({
   fontSize: "code",
 });
 
-/** After the last step: what was reviewed, what was not, and the way out. */
+/** After the last step there is: more to go to, more to come, or the end. */
 export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
+  const { state } = useWalkSpot(view);
+  const next = openAtEnd(view, state);
+  if (next !== null) return <GoToOpen view={view} step={next} />;
+  return view.walk.isWriting === true ? <MoreToCome /> : <AllReviewed view={view} />;
+};
+
+/** The reader went through all there was, and something is open again or was written since. */
+const GoToOpen = ({ view, step }: { view: WalkView; step: WalkStep }): ReactNode => (
+  <div data-walk-end="" className={endClass}>
+    <h2 className={titleClass}>
+      {step.part === null ? "There is more to review" : "The next stop is ready"}
+    </h2>
+    <p className={wordsClass}>{step.stop.title}</p>
+    <HStack gap="3">
+      <Button variant="primary" onClick={() => goToOpenAtEnd(view)}>
+        <WithKey words="Go on" />
+      </Button>
+    </HStack>
+  </div>
+);
+
+const MoreToCome = (): ReactNode => (
+  <div data-walk-end="" className={endClass}>
+    <h2 className={titleClass}>You are through what is written so far</h2>
+    <p className={wordsClass}>The next stop shows up here as soon as it is ready.</p>
+    <HStack gap="3">
+      <Button variant="ghost" onClick={goToPreviousStep}>
+        Back to the last stop
+      </Button>
+    </HStack>
+  </div>
+);
+
+/** What was reviewed, what was not, and the way out. */
+const AllReviewed = ({ view }: { view: WalkView }): ReactNode => {
   const { left } = view.hidden;
   const isAll = left === 0;
   const stuck = stepsLeft(view);
@@ -66,7 +111,7 @@ export const WalkEnd = ({ view }: { view: WalkView }): ReactNode => {
               <li key={id}>
                 <span className={leftNameClass}>{path ?? stop.title}</span>
                 <Button size="sm" onClick={() => goToStep(id)}>
-                  {path === null ? "Look at it" : `Look at ${baseName(path)}`}
+                  {path === null ? "Look at it" : `Look at ${nameIn(view.walk, path)}`}
                 </Button>
               </li>
             ))}

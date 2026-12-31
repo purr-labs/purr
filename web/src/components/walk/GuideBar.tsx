@@ -4,10 +4,11 @@ import { useLayoutEffect, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { Button, Kbd, Spacer } from "@/ui";
-import { baseName } from "../../lib/fileName.ts";
 import { keepFocus } from "../../lib/keepFocus.ts";
 import { usePress } from "../../lib/usePress.ts";
 import { shortcutText } from "../../lib/shortcuts.ts";
+import { isYetToBePlaced, nameIn } from "../../lib/walkPath.ts";
+import { stopOfPanel } from "../../shownStop.ts";
 import { useUi } from "../../store.ts";
 import {
   backToPlace,
@@ -132,6 +133,13 @@ const BackToPlace = (): ReactNode => (
   </Button>
 );
 
+/** What a primary button that `r` presses says. */
+export const WithKey = ({ words }: { words: string }): ReactNode => (
+  <span className={markClass}>
+    {words} <Kbd variant="subtle">{shortcutText("pr.toggleReviewed")}</Kbd>
+  </span>
+);
+
 /** Marks what it says: once that is something else, a press that is under way is not for it. */
 const MainButton = ({
   words,
@@ -152,9 +160,7 @@ const MainButton = ({
         if (isAsSaid()) markSaid(said);
       }}
     >
-      <span className={markClass}>
-        {words} <Kbd variant="subtle">{shortcutText("pr.toggleReviewed")}</Kbd>
-      </span>
+      <WithKey words={words} />
     </Button>
   );
 };
@@ -181,9 +187,17 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
   if (isOffPath) {
     const file = isOnStop ? null : markableFile(view);
     const mark =
-      guide === null ? (file === null ? null : `Mark ${baseName(file)} reviewed`) : guide.mark;
+      guide === null
+        ? file === null
+          ? null
+          : `Mark ${nameIn(view.walk, file)} reviewed`
+        : guide.mark;
     const to =
-      kept === undefined ? null : kept.path === null ? kept.stop.title : baseName(kept.path);
+      kept === undefined
+        ? null
+        : kept.path === null
+          ? kept.stop.title
+          : nameIn(view.walk, kept.path);
     return (
       <Bar isOffPath>
         <span className={placeClass}>You left the path</span>
@@ -205,11 +219,15 @@ const WalkBar = ({ view, isCurrent }: { view: WalkView; isCurrent: boolean }): R
     );
   }
 
-  // The filter hides the file the reader was at.
+  // The filter hides the file the reader was at, or more is written and this may get a stop.
   if (step === null || guide === null) {
+    const stop = stopOfPanel();
+    const isYetToCome = stop !== undefined && isYetToBePlaced(view.walk, stop);
     return (
       <Bar>
-        <span className={placeClass}>The filter hides this file</span>
+        <span className={placeClass}>
+          {isYetToCome ? "These changes have no stop yet" : "The filter hides this file"}
+        </span>
         <Spacer />
         <MainButton words="Go on" said={said} disabled={!isCurrent} />
       </Bar>

@@ -28,6 +28,7 @@ import type {
   AiTurnState,
   AiView,
 } from "@purr/api-types";
+import { parseScope } from "@purr/scope";
 
 import { requireTreeOf, RevisionMissingError } from "../git.ts";
 import {
@@ -60,7 +61,7 @@ import type {
   SavedTurn,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
-import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import { answered, refused, type ResultRecord, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** For `JSON.stringify`: an object's fields by name. */
@@ -144,6 +145,13 @@ export interface Follower {
   cut(): void;
 }
 
+/** What there can be several conversations of: a feature, asked on a view. */
+export interface ConversationKind {
+  feature: string;
+  /** As `AiView.scope`: as its page wrote it, until that was looked up. */
+  scope: string | null;
+}
+
 export interface AiConversations {
   start(request: StartRequest): Promise<AiStarted>;
   reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
@@ -151,8 +159,8 @@ export interface AiConversations {
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
   /** This and the next five read or write files: the change has to be open here. */
   remove(owner: ConversationOwner, conversation: string): void;
-  /** Deletes all the owner has. */
-  removeAll(owner: ConversationOwner): void;
+  /** Deletes all the owner has, or those `is` holds of, with what is still prepared for one. */
+  removeAll(owner: ConversationOwner, is?: (one: ConversationKind) => boolean): void;
   /** The least recently used first. */
   list(owner: ConversationOwner): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
@@ -260,6 +268,26 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 
+/** All that was saved in `turns`, in order. */
+export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
+  turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
+
+/** Whether `view` is of the whole change, which has a scope of its own too. */
+const isWhole = ({ scope }: AiView): boolean =>
+  scope === null || parseScope(scope)?.kind === "head";
+
+/** The sides a conversation reads, which began on `view`. */
+const sidesOf = (view: AiView, { dir, before, after }: RepoSides): RepoSides => ({
+  dir,
+  before,
+  after,
+  isWhole: isWhole(view),
+});
+
+/** The highest number that the id of a result in `turns` ends with; 0 without one. */
+const lastNumberIn = (turns: readonly Turn[]): number =>
+  resultsIn(turns).reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
+
 /** The question the last answer in `turns` is to; an answer that went on has none of its own. */
 const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
   turns.findLast((turn) => turn.question !== null)?.question ?? null;
@@ -272,6 +300,13 @@ const moreOf = (
   more !== undefined && turns.at(-1)?.outcome === "done" && more.isShort(lastAsked(turns))
     ? more.text
     : null;
+
+/**
+ * Whether an answer that ended so can go on: one that a limit stopped, and one that ended early in
+ * any other way where the feature tells the model what it has saved by then.
+ */
+const canGoOnAfter = (feature: Feature, outcome: AiOutcome | null): boolean =>
+  outcome === "limit" || (feature.goOn !== undefined && outcome !== null && outcome !== "done");
 
 /**
  * Asks for the rest of the last answer in `turns`, which a limit stopped. It names the question:
@@ -353,6 +388,7 @@ interface ConversationState {
   ran: Promise<void>;
   /** Stops waiting for the model of the running turn: its place and its clocks are free. */
   abandon: () => void;
+  /** The number in the id of the last result that was saved. */
   results: number;
   over: string | null;
   /** The last turn whose end the reader saw. */
@@ -375,6 +411,8 @@ interface Preparation {
   owner: ConversationOwner;
   /** The conversation a reply is for. */
   conversation: string | null;
+  /** The conversation it begins, when it begins one. */
+  begins?: ConversationKind;
   stands: () => boolean;
   controller: AbortController;
 }
@@ -813,16 +851,16 @@ export const createAiConversations = (options: {
    * good, whatever the last read said: the page would forget a start id that was paid for.
    */
   const whenPrepared = async (
-    { owner, conversation, stands: isStanding }: Omit<Preparation, "controller">,
+    { stands: isStanding, ...what }: Omit<Preparation, "controller">,
     prepare: (signal: AbortSignal) => Promise<() => AiStarted>,
   ): Promise<AiStarted> => {
+    const { owner } = what;
     const controller = new AbortController();
     const given = Promise.withResolvers<never>();
     const interrupted = (): Error => new AiRefusedError("ai-interrupted");
     controller.signal.addEventListener("abort", () => given.reject(interrupted()));
     const preparation: Preparation = {
-      owner,
-      conversation,
+      ...what,
       stands: () => !closed && owner.stands() && isStanding(),
       controller,
     };
@@ -1062,11 +1100,16 @@ export const createAiConversations = (options: {
     conversation: ConversationState,
     { tool, result }: { tool: Tool; result: ResultType | null },
   ): Tool => {
-    const keep = (turn: Turn, { type, version }: ResultType, data: unknown): ToolAnswer => {
-      conversation.results += 1;
-      const id = `${type}-${String(conversation.results)}`;
-      const isKept = emit(conversation, turn, { kind: "result", id, type, version, data });
-      return isKept ? { ...answered(savedAs(id)), data } : OVER;
+    const keep = (
+      turn: Turn,
+      { type, version }: ResultType,
+      { data, text }: ToolAnswer,
+    ): ToolAnswer => {
+      const number = conversation.results + 1;
+      const id = `${type}-${String(number)}`;
+      if (!emit(conversation, turn, { kind: "result", id, type, version, data })) return OVER;
+      conversation.results = number;
+      return { ...answered(`${savedAs(id)} ${text}`.trim()), data };
     };
     return {
       ...tool,
@@ -1103,13 +1146,15 @@ export const createAiConversations = (options: {
           // of its signal.
           if (!standing(conversation) || turn.state !== "running") return OVER;
           signal.throwIfAborted();
+          // Nothing is awaited from here until it is saved.
+          answer = answer.settle?.(resultsIn(conversation.turns)) ?? answer;
         } catch (error) {
           report("failed");
           // Ended here, not left to the provider: it may hand every error to the model.
           if (!signal.aborted) fail(conversation, turn, error);
           throw error;
         }
-        if (result && !answer.refused) return keep(turn, result, answer.data);
+        if (result && !answer.refused) return keep(turn, result, answer);
         report(answer.refused ? "failed" : "done");
         // Its own end may be what took the turn past its limit.
         return turn.stopping.signal.aborted ? OVER : answer;
@@ -1169,8 +1214,14 @@ export const createAiConversations = (options: {
     const { subject: given, begin: beginFeature } = feature.read(request.subject);
     const question = request.question ?? null;
     let provider: AiProvider | null = null;
+    const kind: ConversationKind = { feature: feature.id, scope: request.view.scope };
     return await whenPrepared(
-      { owner, conversation: null, stands: () => provider === null || provider.stands() },
+      {
+        owner,
+        conversation: null,
+        begins: kind,
+        stands: () => provider === null || provider.stands(),
+      },
       async (signal) => {
         await request.open();
         // Given up meanwhile, nothing more is done: the change may be somebody else's by now.
@@ -1190,10 +1241,12 @@ export const createAiConversations = (options: {
         signal.throwIfAborted();
         const { scope = request.view.scope, ...context } = await request.prepare(signal);
         const view: AiView = { ...request.view, scope };
+        kind.scope = scope;
         const { find } = context;
+        const repo = sidesOf(view, context.repo);
         const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
         const opening = await beginFeature(
-          { ...context, isPart: view.scope !== null, about: owner.about, follow, signal },
+          { ...context, repo, isPart: !isWhole(view), about: owner.about, follow, signal },
           question,
         );
         const { instructions, prompt, subject = given } = opening;
@@ -1204,7 +1257,7 @@ export const createAiConversations = (options: {
             feature,
             subject,
             view,
-            repo: context.repo,
+            repo,
             limits: limitsOf(feature),
             instructions,
             // `providerOf` refuses when there is none.
@@ -1268,15 +1321,14 @@ export const createAiConversations = (options: {
       seen,
       usedAt,
       turns,
-      repo: { dir, ...sides },
+      repo: sidesOf(view, { dir, ...sides }),
       limits: limitsOf(feature),
       answerer: by,
       provider: await providerOf(by),
       running: null,
       ran: Promise.resolve(),
       abandon: () => {},
-      results: turns.flatMap(({ records }) => records).filter(({ kind }) => kind === "result")
-        .length,
+      results: lastNumberIn(turns),
       changed: false,
       gone: false,
     };
@@ -1309,8 +1361,11 @@ export const createAiConversations = (options: {
           const { feature, repo, limits, turns } = state;
           if (turns.length >= limits.turns) throw new AiRefusedError("ai-turn-limit");
           const last = turns.at(-1);
-          if ("goOn" in request && (last?.id !== request.goOn || last.outcome !== "limit")) {
-            throw new BadRequest("That answer was not stopped by a limit, or already went on.");
+          if (
+            "goOn" in request &&
+            (last?.id !== request.goOn || !canGoOnAfter(feature, last.outcome))
+          ) {
+            throw new BadRequest("That answer cannot go on, or already did.");
           }
           const more = moreOf(feature, turns);
           if ("moreOn" in request && (last?.id !== request.moreOn || more === null)) {
@@ -1318,7 +1373,10 @@ export const createAiConversations = (options: {
           }
           const question = "goOn" in request ? null : "moreOn" in request ? more : request.text;
           const followUp = async (): Promise<FollowUp> => {
-            if (question === null) return { prompt: goOnWith(turns), subject: null };
+            if (question === null) {
+              const goOn = feature.goOn?.({ repo, saved: resultsIn(turns), signal });
+              return { prompt: (await goOn) ?? goOnWith(turns), subject: null };
+            }
             const brought = "text" in request ? request.more : undefined;
             if (brought === undefined) return { prompt: question, subject: null };
             const find = (places: readonly AiAskedPlace[], enough = signal) =>
@@ -1330,7 +1388,7 @@ export const createAiConversations = (options: {
               .followUp({ repo, about, find, follow, signal }, question);
           };
           const { prompt, subject } = await followUp();
-          const isUnlimited = "goOn" in request;
+          const isUnlimited = "goOn" in request && feature.goesOnUnlimited;
           return () => {
             // The window that asked may have been closed since.
             if (isUnlimited && !isShown(owner.saved.change)) {
@@ -1543,7 +1601,8 @@ export const createAiConversations = (options: {
     return {
       ...summary,
       turns: turns.map(shown),
-      canGoOn: takesMore && last === "limit",
+      canGoOn: takesMore && canGoOnAfter(feature, last),
+      goesOnUnlimited: feature?.goesOnUnlimited ?? false,
       canAskMore: takesMore && moreOf(feature, turns) !== null,
     };
   };
@@ -1589,6 +1648,48 @@ export const createAiConversations = (options: {
     }
   };
 
+  const remove = (owner: ConversationOwner, id: string): void => {
+    const conversation = inMemory(owner, id);
+    if (conversation === null) findSaved(owner, id);
+    // First, and with an error when it cannot: then all of it is still there.
+    saved.remove(owner.saved, id);
+    giveUp((preparation) => preparation.conversation === id);
+    if (conversation !== null) {
+      conversation.changed = false;
+      drop(conversation);
+    }
+    changed(owner.saved.change);
+  };
+
+  const list = (owner: ConversationOwner): AiConversationSummary[] => {
+    if (closed || !owner.stands()) return [];
+    const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
+    const ids = new Set(mine.map(({ id }) => id));
+    return [
+      ...saved
+        .list(owner.saved)
+        .filter(({ id }) => !ids.has(id))
+        .map((head) => ({ ...summaryOf(head), running: null })),
+      ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
+    ].toSorted((one, other) => one.usedAt - other.usedAt);
+  };
+
+  /** Deletes the conversations `is` holds of, as many as can be. */
+  const removeThose = (owner: ConversationOwner, is: (one: ConversationKind) => boolean): void => {
+    giveUp(({ owner: whose, begins }) => isSameOwner(whose, owner) && !!begins && is(begins));
+    const failures: unknown[] = [];
+    for (const one of list(owner)) {
+      if (!is(one)) continue;
+      try {
+        remove(owner, one.id);
+      } catch (error) {
+        const isDeleted = error instanceof AiRefusedError && error.code === "ai-conversation-gone";
+        if (!isDeleted) failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw failures[0];
+  };
+
   return {
     start: async (request) => {
       mustStand(request.owner, "ai-interrupted");
@@ -1628,20 +1729,10 @@ export const createAiConversations = (options: {
       ]);
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
-    remove: (owner, id) => {
-      const conversation = inMemory(owner, id);
-      if (conversation === null) findSaved(owner, id);
-      // First, and with an error when it cannot: then all of it is still there.
-      saved.remove(owner.saved, id);
-      giveUp((preparation) => preparation.conversation === id);
-      if (conversation !== null) {
-        conversation.changed = false;
-        drop(conversation);
-      }
-      changed(owner.saved.change);
-    },
-    removeAll: (owner) => {
+    remove,
+    removeAll: (owner, is) => {
       mustStand(owner);
+      if (is !== undefined) return removeThose(owner, is);
       giveUp((preparation) => isSameOwner(preparation.owner, owner));
       /** Those that stay in memory, whose files then stay too: they would be written again. */
       const stuck = new Map<string, unknown>();
@@ -1663,18 +1754,7 @@ export const createAiConversations = (options: {
       }
       for (const error of stuck.values()) throw error;
     },
-    list: (owner) => {
-      if (closed || !owner.stands()) return [];
-      const mine = [...conversations.values()].filter(({ id }) => inMemory(owner, id) !== null);
-      const ids = new Set(mine.map(({ id }) => id));
-      return [
-        ...saved
-          .list(owner.saved)
-          .filter(({ id }) => !ids.has(id))
-          .map((head) => ({ ...summaryOf(head), running: null })),
-        ...mine.map((one) => ({ ...summaryOf(headOf(one)), running: one.running?.id ?? null })),
-      ].toSorted((one, other) => one.usedAt - other.usedAt);
-    },
+    list,
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {

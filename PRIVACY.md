@@ -73,11 +73,11 @@ names. Commit messages. Your email address. Your GitHub token. Your username on
 a GitHub Enterprise server or a managed account. Your GitHub user ID. Which
 purr commands you run. Nothing about the code you review.
 
-## Questions you ask AI
+## Questions and walkthroughs by AI
 
-purr can answer questions about code with an AI provider, but only once you
-choose one in Settings → AI. Until then it contacts none, unless you press Test
-there: that sends the one you test a short made-up question and nothing of your
+purr can answer questions about code with an AI provider, and have it write a
+walkthrough of a pull request, but only once you choose one in Settings → AI.
+Until then it contacts none, unless you press Test there: that sends the one you test a short made-up question and nothing of your
 code. Opening the settings of an agent you have installed starts that agent, to
 read which models it has; it may contact its own provider as it starts. When you
 ask, the provider you chose receives the lines you ask about with
@@ -91,6 +91,13 @@ artifact of the pull request, with who wrote it, and the descriptions and diffs
 of the others in its stack. A comment or review you have
 not sent is not among them. Follow-up questions send the earlier ones and their
 answers too.
+
+When you ask for a walkthrough, the provider receives the same, with the diff of
+the whole change in place of the lines you ask about, and it can read the same.
+purr never starts one by itself. When it goes on with one, after a stop or a
+push, it also sends what the walkthrough says so far. Which lines you marked
+reviewed is not sent.
+
 purr sends this from your computer straight to the provider, or gives it to the
 agent you have installed. None of it reaches us, and it is not part of the usage
 data above.
@@ -102,12 +109,13 @@ repository, what people said about the pull request, and the others in its stack
 Settings → AI says when
 it cannot, and asks you first.
 
-Your questions, the answers, and what was sent with a question (the code quoted
-in it, the pull request's title, description and comments, as listed above) are
+Your questions, the answers, walkthroughs, and what was sent with them (the code
+quoted, the pull request's title, description and comments, as listed above) are
 also saved on your computer, in `ai/conversations/` in purr's state directory,
 normally `~/.local/state/purr/`. purr deletes them about a week after you close their
-pull request. You can delete them sooner: one, or all of a pull request, in the
-Ask AI tab, and every one in Settings → AI. That last one cannot delete those of
+pull request. You can delete them sooner: a question, or all of a pull request, in
+the Ask AI tab, a walkthrough in its own menu, and every one of both in Settings
+→ AI. That last one cannot delete those of
 a pull request that another running purr has open; it says so when any are left.
 
 ## About your IP address

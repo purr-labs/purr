@@ -231,10 +231,11 @@ a draft by hand.
 
 A feature is one definition in `src/ai/features/` (what it is asked about, the
 instructions, the tools and result types it has, its limits, which questions it
-answers in short and how a reader gets more), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
+answers in short and how a reader gets more, what it asks when a limit stopped it), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
 `agents/` run one turn, `tools/` reads the repository at the conversation's
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
-get. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
+get. A result that has to fit those saved before it is checked in the step that
+saves it (`ToolAnswer.settle`), since a model can call its tools side by side. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
 pull requests are open here, which decides when the saved ones go.
 `about.ts` is what people said of a change, and the stack it is in, read through
 the server each time a model asks (`tools/about.ts`); `overview.ts` is what
@@ -251,6 +252,11 @@ In the web app `queries/ai.ts` starts, follows, replies and stops, and
 feature. It leaves out structured results (`defineResult`): a feature that has
 them draws them itself from the same transcript (`useAiTurn`).
 `features/ask.ts` and `AskPanel.tsx` are the first pair.
+
+`features/walkthrough.ts` puts a change in an order to review it in. The model
+names numbered pieces of the diff (`src/walkthrough/pieces.ts`); what is saved
+are lines, and purr decides who has them (`claims.ts`, `layout.ts`): a line is
+in the first stop that claims it, and what none has is shown as unplaced.
 
 `src/changeConversations.ts` serves the AI routes of a change, whichever provider
 has it, and `src/ai/installRoutes.ts` those that are about none.

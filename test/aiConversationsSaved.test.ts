@@ -1107,7 +1107,7 @@ void test("a follow-up to a saved one finds its lines in the versions that was a
   const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
     find: async (places, of) => {
-      assert.deepEqual(of, repo);
+      assert.deepEqual(of, { ...repo, isWhole: true });
       return await find(places);
     },
   };
