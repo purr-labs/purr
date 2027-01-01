@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "350cdcd450a90d75d6d8c03b684981c597616ea5319b90421da95e2bd129fec9";
+  "e2709ee51aaedd168966e580555bedb6adfc508841042d8a55a286548ca56b4d";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -34,8 +34,8 @@ interface Candidate {
   body: BlockSyntaxNode | undefined;
   open: BlockSyntaxNode | undefined;
   close: BlockSyntaxNode | undefined;
-  /** What the opener ends with, where that is neither `open` nor the code before `body`. */
-  head?: BlockSyntaxNode;
+  /** What the opener ends with, where a query says so. The block then has to have a closer. */
+  head: BlockSyntaxNode | undefined;
   /** Of two directives: whether nothing but space is between them. */
   isEmpty?: boolean;
   named: boolean;
@@ -199,7 +199,7 @@ const edgesOf = (
   { body, open, close, head }: Candidate,
   candidates: ReadonlyMap<string, Candidate>,
 ): Edges | null => {
-  if (head && open && close) return { openerEnd: head, pair: { open, close } };
+  if (head) return open && close ? { openerEnd: head, pair: { open, close } } : null;
   if (open && close && close.startIndex >= open.startIndex && close.endIndex <= open.endIndex) {
     // The tag is all there is of the element, and its name the opener.
     const name = nameOfTag(open);
@@ -414,9 +414,11 @@ const blockOf = (
   const { openerEnd, pair } = edges;
   if (pair && (body ? isEmpty(body, pair) : candidate.isEmpty)) return null;
 
+  const isPart = (part: BlockSyntaxNode): boolean =>
+    isCode(part) || grammar.heredocs.includes(part.type);
   const last = pair
     ? lastToken(pair.close)
-    : lastToken(extent, lines.size > 0 ? partsFrom(extent.startIndex, lines) : isCode);
+    : lastToken(extent, lines.size > 0 ? partsFrom(extent.startIndex, lines) : isPart);
   const close = lastRow(last) + 1;
   if (close <= start.startPosition.row + 1) return null;
   const block: CodeBlock = {
@@ -486,6 +488,8 @@ export const extractBlocks = (
   /** The key of each `else` clause, by the clause's node. */
   const elses = new Map<number, string>();
   const catches = new Set<number>();
+  /** Of each statement whose branches are inside one another: the first one, and the last one's end. */
+  const chains: [first: BlockSyntaxNode, end: BlockSyntaxNode][] = [];
   const directives: Directive[] = [];
   const misread: Misread[] = [];
 
@@ -509,6 +513,8 @@ export const extractBlocks = (
       }
     }
     const { block: node, body, open, close } = captures;
+    const { "else.first": first, "else.end": end } = captures;
+    if (first && end) chains.push([first, end]);
     if (directive) directives.push({ ...directive, head: captures.head });
     if (!kind || !node) continue;
     const key = keyOf(node, { body, open, close });
@@ -527,12 +533,24 @@ export const extractBlocks = (
       (node.startIndex === other.node.startIndex && match.patternIndex > other.pattern)
     ) {
       const named = captures.name !== undefined;
-      candidates.set(key, { kind, node, body, open, close, named, pattern: match.patternIndex });
+      const { head } = captures;
+      const pattern = match.patternIndex;
+      candidates.set(key, { kind, node, body, open, close, head, named, pattern });
     }
   }
 
   if (!arePaired(misread)) return null;
 
+  for (const [first, end] of chains) {
+    let last = first;
+    for (let next = lastPart(last); next; next = lastPart(last)) {
+      // A branch with nothing in it is no block, but others can follow it.
+      if (next.type !== first.type && !elses.has(next.id)) break;
+      last = next;
+    }
+    const candidate = candidates.get(elses.get(last.id) ?? "");
+    if (candidate) candidate.close ??= end;
+  }
   const before = branchesBefore(statements.values(), elses, catches, candidates);
   const lines = linesOf(directives);
   addDirectives(directives, candidates, before, lines, root);

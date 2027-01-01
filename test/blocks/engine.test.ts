@@ -452,3 +452,45 @@ void test("a word the query calls misread can be used where it is right", async 
   const [method] = (await blocksByQuery("ruby", RUBY + RUBY_MISREAD, ruby))!;
   assert.equal(method!.close, 5);
 });
+
+void test("a head is where the opener ends, and the block has to have a closer", async () => {
+  const query = (close: string): string =>
+    `(do_statement "do" @open @head body: (_) @body ${close}) @block.loop`;
+  const code = ["do", "  go();", "while (a);"];
+  const [block] = (await blocksByQuery("javascript", query('"while" @close'), code))!;
+  assert.equal(openerText(block!, code), "do");
+  assert.deepEqual(await blocksByQuery("javascript", query('"while"'), code), []);
+  const ahead = `(if_statement condition: (_) @head "then" @open "fi" @close) @block.if @body`;
+  const shell = ["if a &&", "  b", "then", "  go", "fi"];
+  const [branch] = (await blocksByQuery("bash", ahead, shell))!;
+  assert.equal(openerText(branch!, shell), "if a &&\n  b");
+  assert.deepEqual(markedText(branch!, shell), ["then", "fi"]);
+});
+
+void test("the last of the branches that are inside one another ends at the closer of them all", async () => {
+  const query = `
+    (if alternative: (elsif) @else.first "end" @else.end)
+    (if "if" @open consequence: (_) @body alternative: (elsif "elsif" @close)) @block.if
+    (if
+      alternative: (elsif "elsif" @open consequence: (_) @body alternative: (_ . _ @close))
+      @block.else) @else.in
+    (elsif
+      alternative: (elsif "elsif" @open condition: (_) @head consequence: (_) @body !alternative)
+      @block.else) @else.in
+    (elsif alternative: (else "else" @open @head . (_)) @block.else @body) @else.in`;
+  const branches = async (...more: string[]): Promise<string> =>
+    outlineOf((await blocksByQuery("ruby", query, ["if a", "  b", ...more, "end"]))!);
+  assert.equal(await branches("elsif c", "  d", "elsif e", "  f"), "if 1-3\nelse 3-5\nelse 5-7");
+  assert.equal(await branches("elsif c", "  d", "else", "  f"), "if 1-3\nelse 3-5\nelse 5-7");
+  // A branch with nothing in it is no block, and is passed.
+  assert.equal(await branches("elsif c", "  # d", "elsif e", "  f"), "if 1-3\nelse 5-7");
+});
+
+void test("a block without a closer can end with the text of a heredoc, not with a comment", async () => {
+  const code = ["case a", "when 1", "  b <<~X", "    c", "  X", "  # d", "end"];
+  const query = `(when "when" @open body: (_) @body) @block.case`;
+  const ends = async (heredocs: string[]): Promise<string> =>
+    outlineOf((await blocksByQuery("ruby", query, code, { heredocs }))!);
+  assert.equal(await ends(["heredoc_body"]), "case 2-5");
+  assert.equal(await ends([]), "case 2-3");
+});

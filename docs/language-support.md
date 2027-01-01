@@ -234,6 +234,8 @@ outline.
    | `@open` alone                        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win.                     |
    | `@name`                              | The name of a function or method.                                                                                                                                                                                               |
    | `@else.in`                           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
+   | `@head`                              | The node the opener ends with, where that isn't the last code before `@body`: the condition before a shell's `then`. The block then has to have a `@close`.                                                                     |
+   | `@else.first` and `@else.end`        | Where each branch is inside the one before it (Ruby's `elsif`): the first of them, and the word that closes them all. The last branch ends there. Give that one a `@head`, or it is shown where the word is missing.            |
    | `@directive.<kind>`                  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
    | `@misread`                           | Code that the grammar took for something else, without an error: a word of a block read as a name, or conflict markers read as operators. The file then has no blocks.                                                          |
    | `@misread.open` and `@misread.close` | The same, for the node a stray opening or closing word became. A pair of them side by side, with one parent, costs only the block they would have been.                                                                         |
@@ -294,6 +296,9 @@ outline.
    - `tags`: the types of tags. An error with a tag in it rejects the file.
    - `annotations`: what can stand on lines of its own before a declaration
      and is part of its node. The block starts after it.
+   - `heredocs`: the text of a literal that starts on the line before it, where
+     the grammar puts it between other nodes as it does a comment. A block
+     without a closer can end with it.
    - `exemptions`: blocks around a parse error are dropped. When the grammar
      reports an error in code that is right, write a rule in
      `src/blocks/exemptions.ts` and list it here. It goes by node types,

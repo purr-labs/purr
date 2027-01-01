@@ -26,6 +26,11 @@ export interface BlockGrammar {
   readonly inDoubtBeforeError: readonly BlockKind[];
   /** What can be written before a declaration, on lines of its own. A block starts after them. */
   readonly annotations: readonly string[];
+  /**
+   * Text that a literal has on the lines after it, where the grammar puts that between other nodes as
+   * it does a comment. A block without a closer can end with it.
+   */
+  readonly heredocs: readonly string[];
 }
 
 /** A grammar that closes blocks with words adds them: `{ ...BRACKETS, do: "done" }`. */
@@ -37,6 +42,7 @@ const DEFAULT: BlockGrammar = {
   tags: [],
   inDoubtBeforeError: [],
   annotations: [],
+  heredocs: [],
 };
 
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
