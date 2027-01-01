@@ -62,10 +62,10 @@ bool operator==(const A& a, const A& b) {
     '  method 3-6 "A(int a) / : b_(a), c_{a} {" }',
     '  method 7-9 "explicit A() noexcept {" }',
     '  method 10-12 "~A() override {" }',
-    '  function 13-15 "A& operator=(const A& a) {" }',
-    '  function 16-18 "operator bool() const {" }',
-    '  function 19-22 "const char* name(int a, / int b) const& {" }',
-    '  function 26-28 "A(T a) {" }',
+    '  method 13-15 "A& operator=(const A& a) {" }',
+    '  method 16-18 "operator bool() const {" }',
+    '  method 19-22 "const char* name(int a, / int b) const& {" }',
+    '  method 26-28 "A(T a) {" }',
     'function 30-32 "A::A(int a) : b_(a) {" }',
     'function 33-35 "A::~A() {" }',
     'function 36-38 "A::operator bool() const {" }',
@@ -388,12 +388,12 @@ public:
     'function 37-39 "void ten() LOCKS(!a.b) {" }',
     'function 40-42 "A::~A() LOCKS(&A::c) {" }',
     'class 43-63 "class A {" }',
-    '  function 44-46 "void one() LOCKS(a) {" }',
-    '  function 47-49 "int* two(int a) const LOCKS(a, b) {" }',
-    '  function 50-52 "A& three() LOCKS(a) {" }',
-    '  function 53-55 "A(int a) LOCKS(a) : b(a) {" }',
-    '  function 57-59 "A(char a) LOCKS(a) : b(a) {" }',
-    '  function 60-62 "~A() LOCKS(a) {" }',
+    '  method 44-46 "void one() LOCKS(a) {" }',
+    '  method 47-49 "int* two(int a) const LOCKS(a, b) {" }',
+    '  method 50-52 "A& three() LOCKS(a) {" }',
+    '  method 53-55 "A(int a) LOCKS(a) : b(a) {" }',
+    '  method 57-59 "A(char a) LOCKS(a) : b(a) {" }',
+    '  method 60-62 "~A() LOCKS(a) {" }',
   ]);
 });
 
@@ -682,6 +682,88 @@ void test("a call or a list whose parentheses the grammar splits", async () => {
   // With one too many, or one missing, nothing else is sure.
   assert.equal(await outline("cpp", "void f() {\n  if (a)) {\n    go();\n  }\n}"), null);
   assert.equal(await outline("cpp", "void f() {\n  a = (b;\n  go();\n}"), null);
+});
+
+void test("a statement without its semicolon is no function", async () => {
+  for (const statement of ["Lock l(mutex)", "Lock l(&mutex)", "a::b(c)\n  FOREACH(x, y)"]) {
+    for (const holder of [
+      "",
+      "if (a) {",
+      "while (a) {",
+      "for (auto& a : b) {",
+      "auto c = []() {",
+    ]) {
+      const inner = `${holder}\n  ${statement}\n  {\n    z();\n    z();\n  }\n`;
+      const code = `void f() {${inner}${holder && "};"}}`;
+      const kinds = (await blocksOf("cpp", code)).filter(({ start }) => start.line > 1);
+      assert.deepEqual(
+        kinds.filter(({ kind }) => kind === "function"),
+        [],
+        code,
+      );
+    }
+  }
+  // The braces of a namespace after a macro are not among statements.
+  const named = `A_MACRO
+namespace a {
+int f(int b) {
+  go();
+}
+void g(B* b) LOCKS(a) {
+  go();
+}
+}`.split("\n");
+  assert.deepEqual(await details(named), [
+    'namespace 2-9 "namespace a {" }',
+    '  function 3-5 "int f(int b) {" }',
+    '  function 6-8 "void g(B* b) LOCKS(a) {" }',
+  ]);
+  const only = ["void f(int a)", "{", "  go(a)", "}"];
+  assert.deepEqual(await details(only), ['function 1-4 "void f(int a) / {" }']);
+});
+
+void test("an else if with an attribute", async () => {
+  const code = `if (a) [[likely]] {
+  go();
+} else if (b) [[unlikely]] {
+  go();
+} else if (c) {
+  go();
+} else {
+  go();
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'if 1-3 "if (a) [[likely]] {" }',
+    'else 3-5 "else if (b) [[unlikely]] {" } after 1',
+    'else 5-7 "else if (c) {" } after 3',
+    'else 7-9 "else {" } after 5',
+  ]);
+});
+
+void test("methods of every shape", async () => {
+  const code = `class A {
+  template <typename T>
+  void f(T a) {
+    go();
+  }
+  template <typename T>
+  operator T() const {
+    go();
+  }
+  A *g() {
+    go();
+  }
+  friend void h() {
+    go();
+  }
+};`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-16 "class A {" }',
+    '  method 3-5 "void f(T a) {" }',
+    '  method 7-9 "operator T() const {" }',
+    '  method 10-12 "A *g() {" }',
+    '  function 13-15 "void h() {" }',
+  ]);
 });
 
 testDamagedCode([
