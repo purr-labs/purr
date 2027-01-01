@@ -81,9 +81,9 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   json: { exemptions: [trailingComma] },
   kotlin: { annotations: ["annotation"] },
+  // A line ends whatever bracket is open in it, so only words are in pairs over several.
   make: {
     closers: {
-      ...BRACKETS,
       ifdef: "endif",
       ifndef: "endif",
       ifeq: "endif",

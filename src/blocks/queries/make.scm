@@ -1,8 +1,8 @@
 ; The captures are in docs/language-support.md.
 
 ; A condition after a recipe is read as part of it, with the rules and variables it holds. Only one
-; with lines of a recipe in it is. Names over several lines without a backslash are the lines of a
-; rule that lost its colon.
+; with lines of a recipe in it is, up to three conditions deep, where `_` is an `else`. Names over
+; several lines without a backslash are the lines of a rule that lost its colon.
 ((rule
   (targets) @_targets
   [":" "::" "&:"] @open
@@ -10,11 +10,35 @@
     [
       (recipe_line)
       (conditional (recipe_line))
-      (conditional (elsif_directive (recipe_line)))
-      (conditional (else_directive (recipe_line)))
+      (conditional (_ (recipe_line)))
       (conditional (conditional (recipe_line)))
+      (conditional (conditional (_ (recipe_line))))
+      (conditional (_ (conditional (recipe_line))))
+      (conditional (_ (conditional (_ (recipe_line)))))
+      (conditional (conditional (conditional (recipe_line))))
+      (conditional (conditional (conditional (_ (recipe_line)))))
+      (conditional (conditional (_ (conditional (recipe_line)))))
+      (conditional (conditional (_ (conditional (_ (recipe_line))))))
+      (conditional (_ (conditional (conditional (recipe_line)))))
+      (conditional (_ (conditional (conditional (_ (recipe_line))))))
+      (conditional (_ (conditional (_ (conditional (recipe_line))))))
+      (conditional (_ (conditional (_ (conditional (_ (recipe_line)))))))
     ] @until) @body) @block.entry
   (#not-match? @_targets "[^\\\\]\n"))
+; Deeper than that, its end isn't known. A @head without a @close makes no block.
+(rule
+  [":" "::" "&:"] @open @head
+  (recipe
+    [
+      (conditional (conditional (conditional (conditional))))
+      (conditional (conditional (conditional (_ (conditional)))))
+      (conditional (conditional (_ (conditional (conditional)))))
+      (conditional (conditional (_ (conditional (_ (conditional))))))
+      (conditional (_ (conditional (conditional (conditional)))))
+      (conditional (_ (conditional (conditional (_ (conditional))))))
+      (conditional (_ (conditional (_ (conditional (conditional))))))
+      (conditional (_ (conditional (_ (conditional (_ (conditional)))))))
+    ]) @body) @block.entry
 
 ; Like a list: the files of a program can take hundreds of lines.
 (variable_assignment operator: _ @open value: (_) @body) @block.entry

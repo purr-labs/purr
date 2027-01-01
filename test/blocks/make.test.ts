@@ -47,6 +47,40 @@ d: ; go
   ]);
 });
 
+void test("a rule goes on to the end of the condition its last lines are in, up to three deep", async () => {
+  const condition = (inside: string, isInElse: boolean): string =>
+    isInElse ? `ifdef A\nB = 1\nelse\n${inside}endif\n` : `ifdef A\n${inside}endif\n`;
+  const branches = [false, true];
+  for (const a of branches) {
+    for (const b of branches) {
+      for (const c of branches) {
+        const shape = `${a} ${b} ${c}`;
+        const two = condition(condition("\tgo\n", b), a);
+        const three = condition(condition(condition("\tgo\n", c), b), a);
+        const four = condition(three, a);
+        for (const code of [two, three]) {
+          const text = `d: e\n\tgo\n${code}F = 1\n`;
+          const first = (await outline("make", text))!.split("\n")[0];
+          assert.equal(first, `entry 1-${text.split("\n").length - 2}`, shape);
+        }
+        // Deeper than that is no block, as a part of the rule would be wrong.
+        assert.doesNotMatch((await outline("make", `d: e\n\tgo\n${four}`))!, /entry/, shape);
+      }
+    }
+  }
+  const elsif =
+    "d: e\n\tgo\nifdef A\nelse ifdef B\nifdef C\nD = 1\nelse ifdef E\n\tgo\nendif\nendif\n";
+  assert.match((await outline("make", elsif))!, /^entry 1-10\n/);
+  // A rule of its own in a condition is no part of the one before it.
+  const own = "d: e\n\tgo\nifdef A\nifdef B\nf: g\n\tgo\nendif\nendif\n";
+  assert.match((await outline("make", own))!, /^entry 1-2\n/);
+});
+
+void test("an unpaired bracket in an error costs only the blocks around it", async () => {
+  const code = "a: b\n\tgo\n\nc: d(:\n\nf: g\n\tgo\n\tstop\n";
+  assert.equal(await outline("make", code), "entry 1-2\nentry 6-8");
+});
+
 void test("conditions and their branches", async () => {
   const code = `ifeq ($(A),b)
 C = 1
