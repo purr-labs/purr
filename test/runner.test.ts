@@ -295,7 +295,7 @@ void test("a shard outside --server or --web, malformed, out of range or repeate
 void test("--server runs the whole server suite and skips the web suite", (t) => {
   const dir = tmpDir(t, "purr-server-only-");
   const marker = join(dir, "web-suite-invoked.marker");
-  mkdirSync(join(dir, "test"));
+  mkdirSync(join(dir, "test", "blocks"), { recursive: true });
   mkdirSync(join(dir, "usage-endpoint", "test"), { recursive: true });
   // The preload is cwd-relative: link the real helpers in.
   symlinkSync(join(process.cwd(), "test", "helpers"), join(dir, "test", "helpers"), "dir");
@@ -303,6 +303,11 @@ void test("--server runs the whole server suite and skips the web suite", (t) =>
     join(dir, "test", "a.test.ts"),
     `import { test } from "node:test";
      void test("server fixture", () => { console.log("SERVER_FIXTURE_PASSED"); });\n`,
+  );
+  writeFileSync(
+    join(dir, "test", "blocks", "c.test.ts"),
+    `import { test } from "node:test";
+     void test("blocks fixture", () => { console.log("BLOCKS_FIXTURE_PASSED"); });\n`,
   );
   writeFileSync(
     join(dir, "usage-endpoint", "test", "b.test.ts"),
@@ -318,6 +323,7 @@ void test("--server runs the whole server suite and skips the web suite", (t) =>
   assert.equal(res.status, 0, `server run failed: ${res.stderr}`);
   const out = `${res.stdout}\n${res.stderr}`;
   assert.ok(out.includes("SERVER_FIXTURE_PASSED"), `server fixture should run: ${out}`);
+  assert.ok(out.includes("BLOCKS_FIXTURE_PASSED"), `blocks fixture should run: ${out}`);
   assert.ok(out.includes("ENDPOINT_FIXTURE_PASSED"), `endpoint fixture should run: ${out}`);
   assert.equal(existsSync(marker), false, "the web suite must not run");
 });

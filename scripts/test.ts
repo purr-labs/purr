@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // `bun run test`, the gate: the server suite on Bun, in parallel, then the
-// web suite. Every `test/*.test.ts` runs on Bun; nothing needs Node.
+// web suite. Every `test/*.test.ts` and `test/blocks/*.test.ts` runs on Bun; nothing needs Node.
 //
 // Bun's --timeout and Vitest's testTimeout are per test; a worker stuck outside
 // a test, or spinning without yielding to a timer, would hang a run, so each
@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 export const DEADLINE_MS = 10 * 60_000;
 export const PRELOAD = "./test/helpers/noRealGitHub.ts";
 export const LIVE_PRELOAD = "./test/helpers/liveGitHub.ts";
+/** The blocks of each family of languages. */
+const BLOCKS_TEST_DIR = "test/blocks";
 const ENDPOINT_TEST_DIR = "usage-endpoint/test";
 /** How the server suite runs on Bun, whole or by file. */
 const SERVER_ARGS = ["--timeout=60000", "--preload", PRELOAD];
@@ -211,12 +213,14 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
  * same order, so Bun splits one list the same way in every shard.
  */
 const runServer = (shard: readonly string[]): Promise<number> => {
-  // Top level only: helpers hold fixtures named *.test.ts that run only as
-  // another test's child.
+  // These directories' top level only: helpers hold fixtures named *.test.ts
+  // that run only as another test's child.
   const files = [
-    ...readdirSync("test")
-      .filter((name) => name.endsWith(".test.ts") && !name.endsWith(".live.test.ts"))
-      .map((name) => `./test/${name}`),
+    ...["test", BLOCKS_TEST_DIR].flatMap((dir) =>
+      (existsSync(dir) ? readdirSync(dir) : [])
+        .filter((name) => name.endsWith(".test.ts") && !name.endsWith(".live.test.ts"))
+        .map((name) => `./${dir}/${name}`),
+    ),
     // The usage endpoint is its own deployable with its own type project, so
     // its tests live beside it rather than in the root project's test/.
     ...readdirSync(ENDPOINT_TEST_DIR)
