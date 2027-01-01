@@ -1,0 +1,39 @@
+{
+  "name": "harbour",
+  "version": "1.2.0",
+  "scripts": {
+    "start": "node harbour.js",
+    "test": "node --test"
+  },
+  "berths": [
+    {
+      "id": 1,
+      "boat": {
+        "name": "Gull {2}",
+        "crew": [
+          "Ada",
+          "Grace"
+        ],
+        "papers": {
+          "owner": "J. \"Jib\" Smith",
+          "ports": [
+            [
+              1,
+              2
+            ],
+            []
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "boat": null
+    }
+  ],
+  "empty": {},
+  "tide": {
+    "high": 4.2,
+    "low": 0.3
+  }
+}

@@ -92,3 +92,20 @@ export const emptyTuple: Exemption = (error, parent) => {
     !parts[2]!.isMissing
   );
 };
+
+/** The comma after the last entry of a JSON file that can have comments: a `tsconfig.json`. */
+export const trailingComma: Exemption = (error, parent, index) => {
+  const siblings = parent.children;
+  const isComment = (node: BlockSyntaxNode | undefined): boolean =>
+    node !== undefined && node.isExtra && !node.isError;
+  let last = index - 1;
+  while (isComment(siblings[last])) last--;
+  let next = index + 1;
+  while (isComment(siblings[next])) next++;
+  const before = siblings[last]?.type;
+  const after = siblings[next]?.type;
+  // In an array the grammar can take it for one before a value, which is then missing.
+  if (error.isMissing) return before === "," && after === "]";
+  const isLast = before === "pair" ? after === "}" : after === "]" && !/^[[,]$/.test(before ?? ",");
+  return error.isError && typesOf(error) === "," && isLast;
+};

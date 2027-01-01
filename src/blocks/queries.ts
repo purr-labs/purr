@@ -9,6 +9,7 @@ import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
+import jsonQuery from "./queries/json.scm" with { type: "text" };
 import jsxQuery from "./queries/jsx.scm" with { type: "text" };
 import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
 import makeQuery from "./queries/make.scm" with { type: "text" };
@@ -26,6 +27,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   go: goQuery,
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),
+  json: jsonQuery,
   kotlin: kotlinQuery,
   make: makeQuery,
   python: pythonQuery,

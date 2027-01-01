@@ -4,6 +4,7 @@ import {
   ampersandInText,
   emptyTuple,
   importType,
+  trailingComma,
   typeofImportArgument,
   type Exemption,
 } from "./exemptions.ts";
@@ -68,6 +69,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: JSX_TAGS,
     annotations: ["decorator"],
   },
+  json: { exemptions: [trailingComma] },
   kotlin: { annotations: ["annotation"] },
   make: {
     closers: {
