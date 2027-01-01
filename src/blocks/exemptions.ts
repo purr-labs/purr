@@ -1,10 +1,10 @@
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
- * Whether an error is a known gap in the grammar, in code that is right. It is given an ERROR node, or
- * one with a part missing, with its parent and its place there: a node asked for its neighbours
- * searches the tree for itself. It goes by the types of nodes, never by their text, which can be made
- * to look like anything.
+ * Whether an error is a known gap in the grammar, in code that is right. It is given an ERROR node,
+ * or one with a part missing, with its parent and its place there: a node asked for its neighbours
+ * searches the tree for itself. It goes by the types of nodes, never by their text, which can be
+ * made to look like anything.
  */
 export type Exemption = (error: BlockSyntaxNode, parent: BlockSyntaxNode, index: number) => boolean;
 

@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "f03b6c1b31713e3252b85f64ae962b3bf591891e95419b78402ed7dc9a3d331d";
+  "3383e77b2a307d160cb61cf6632c9d8df4fe481aee25ea96aa4184340b12bc41";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -148,6 +148,13 @@ const partBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
   let index = siblings.findIndex((c) => c?.id === body.id) - 1;
   while (index >= 0 && !isCode(siblings[index]!)) index--;
   return siblings[index] ?? null;
+};
+
+/** The same for a node with thousands of siblings: to read them all each time is too slow. */
+const codeBefore = (node: BlockSyntaxNode): BlockSyntaxNode | null => {
+  let before = node.previousSibling;
+  while (before && !isCode(before)) before = before.previousSibling;
+  return before;
 };
 
 export const isTooDeep = (root: BlockSyntaxNode): boolean => {
@@ -377,7 +384,7 @@ const blockOf = (
   const from = Math.min(
     node.startIndex,
     start.startIndex - start.startPosition.column,
-    (kind === "scope" ? partBefore(node)?.endIndex : undefined) ?? node.startIndex,
+    (kind === "scope" ? codeBefore(node)?.endIndex : undefined) ?? node.startIndex,
   );
   const to = Math.max(node.endIndex, last.endIndex);
   return {
@@ -397,9 +404,9 @@ const blockOf = (
 };
 
 /**
- * The blocks a block query matched, outermost first, or null past a limit or when a parse error or a
- * `@reject` puts the whole file in doubt. A block an error could make wrong is left out, and what it held moves to
- * the nearest block left around it. The captures are in docs/language-support.md.
+ * The blocks a block query matched, outermost first, or null past a limit or when a parse error or
+ * a `@reject` puts the whole file in doubt. A block an error could make wrong is left out, and what
+ * it held moves to the nearest block left around it. The captures are in docs/language-support.md.
  */
 export const extractBlocks = (
   matches: BlockQueryMatch[],
