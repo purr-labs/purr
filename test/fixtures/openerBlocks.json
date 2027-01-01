@@ -2053,6 +2053,782 @@
       }
     ]
   },
+  "nestedTypescript": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (a === <span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">i</span>&gt;",
+      "   x&lt;/<span class=\"hl-tag\">i</span>&gt;<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>&lt;/<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (b === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">a</span> {<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   red<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>}<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (c === <span class=\"hl-string\">&quot;`&quot;</span> + <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">three</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (/<span class=\"hl-string\">`</span>/.<span class=\"hl-fn\">test</span>(d) &amp;&amp; d === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">four</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (e &amp;&amp; <span class=\"hl-comment\">// not `this`</span>",
+      "   f) {",
+      "  <span class=\"hl-fn\">five</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">six</span>();",
+      "}",
+      "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(a: `one",
+      "   two`) {",
+      "  <span class=\"hl-fn\">go</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 18
+        },
+        "close": 4,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 17,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 13
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 10
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 10
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 7
+        },
+        "close": 16,
+        "parent": null,
+        "marks": [
+          {
+            "line": 14,
+            "column": 6,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 8
+        },
+        "close": 18,
+        "parent": null,
+        "marks": [
+          {
+            "line": 16,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      },
+      {
+        "kind": "function",
+        "start": {
+          "line": 19,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 20,
+          "column": 10
+        },
+        "close": 22,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 20,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 22,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "nestedTsx": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (a === <span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">i</span>&gt;",
+      "   x&lt;/<span class=\"hl-tag\">i</span>&gt;<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>&lt;/<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (b === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">a</span> {<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   red<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>}<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (c === <span class=\"hl-string\">&quot;`&quot;</span> + <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">three</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (/<span class=\"hl-string\">`</span>/.<span class=\"hl-fn\">test</span>(d) &amp;&amp; d === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">four</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (e &amp;&amp; <span class=\"hl-comment\">// not `this`</span>",
+      "   f) {",
+      "  <span class=\"hl-fn\">five</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">six</span>();",
+      "}",
+      "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(a: `one",
+      "   two`) {",
+      "  <span class=\"hl-fn\">go</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 18
+        },
+        "close": 4,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 17,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 13
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 10
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 10
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 7
+        },
+        "close": 16,
+        "parent": null,
+        "marks": [
+          {
+            "line": 14,
+            "column": 6,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 8
+        },
+        "close": 18,
+        "parent": null,
+        "marks": [
+          {
+            "line": 16,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      },
+      {
+        "kind": "function",
+        "start": {
+          "line": 19,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 20,
+          "column": 10
+        },
+        "close": 22,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 20,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 22,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "nestedJavascript": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (a === <span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">i</span>&gt;",
+      "   x&lt;/<span class=\"hl-tag\">i</span>&gt;<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>&lt;/<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (b === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">a</span> {<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   red<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>}<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (c === <span class=\"hl-string\">&quot;`&quot;</span> + <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">three</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (/<span class=\"hl-string\">`</span>/.<span class=\"hl-fn\">test</span>(d) &amp;&amp; d === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">four</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (e &amp;&amp; <span class=\"hl-comment\">// not `this`</span>",
+      "   f) {",
+      "  <span class=\"hl-fn\">five</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">six</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 18
+        },
+        "close": 4,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 17,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 13
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 10
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 10
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 7
+        },
+        "close": 16,
+        "parent": null,
+        "marks": [
+          {
+            "line": 14,
+            "column": 6,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 8
+        },
+        "close": 18,
+        "parent": null,
+        "marks": [
+          {
+            "line": 16,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      }
+    ]
+  },
+  "nestedJsx": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (a === <span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">html</span><span class=\"hl-string\">`</span>&lt;<span class=\"hl-tag\">i</span>&gt;",
+      "   x&lt;/<span class=\"hl-tag\">i</span>&gt;<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>&lt;/<span class=\"hl-tag\">b</span>&gt;<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (b === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">a</span> {<span class=\"hl-keyword\">${</span><span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   red<span class=\"hl-string\">`</span><span class=\"hl-keyword\">}</span>}<span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (c === <span class=\"hl-string\">&quot;`&quot;</span> + <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-tag\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">three</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (/<span class=\"hl-string\">`</span>/.<span class=\"hl-fn\">test</span>(d) &amp;&amp; d === <span class=\"hl-fn\">css</span><span class=\"hl-string\">`</span><span class=\"hl-attr\">color</span>:",
+      "   <span class=\"hl-attr\">red</span><span class=\"hl-string\">`</span>) {",
+      "  <span class=\"hl-fn\">four</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (e &amp;&amp; <span class=\"hl-comment\">// not `this`</span>",
+      "   f) {",
+      "  <span class=\"hl-fn\">five</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">six</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 18
+        },
+        "close": 4,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 17,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 13
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 10
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 10
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 11,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 7
+        },
+        "close": 16,
+        "parent": null,
+        "marks": [
+          {
+            "line": 14,
+            "column": 6,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 8
+        },
+        "close": 18,
+        "parent": null,
+        "marks": [
+          {
+            "line": 16,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      }
+    ]
+  },
   "literalsPython": {
     "lines": [
       "<span class=\"hl-keyword\">if</span> a == <span class=\"hl-string\">&quot;&quot;&quot;foo</span>",

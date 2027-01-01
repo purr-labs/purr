@@ -134,7 +134,8 @@ describe("an opener's text", () => {
     ["literalsTypescript", 1, "if (a === `foo…"],
     ["literalsTypescript", 4, "} else if (b === `…"],
     ["literalsWrapped", 1, "if (a && b === `foo…"],
-    ["literalsTypescript", 11, '} else if (`${x}` && c === "y") {'],
+    // Whole, but a backtick alone doesn't say so.
+    ["literalsTypescript", 11, "} else if (`${x}` &&…"],
     // Its lines have the colours of the other language.
     ["literalsTypescript", 14, "} else if (d === css`color: red;…"],
     ["literalsTypescript", 18, '} else if (e === "one \\…'],
@@ -165,6 +166,29 @@ describe("an opener's text", () => {
       buttonIn(tr).getAttribute("aria-label")!.startsWith(`Go to line ${line}: ${plain}`),
     ).toBe(true);
   });
+
+  it.each(["nestedTypescript", "nestedTsx", "nestedJavascript", "nestedJsx"] as const)(
+    "stops at a line break inside a template after another backtick: %s",
+    (name) => {
+      for (const [line, plain] of [
+        [1, "if (a === html`<b>${html`<i>…"],
+        [4, "} else if (b === css`a {${css`color:…"],
+        [7, '} else if (c === "`" + css`color:…'],
+        [10, "} else if (/`/.test(d) && d === css`color:…"],
+        [13, "} else if (e && f) {"],
+      ] as const)
+        expect(contentAt(name, line).fullText).toBe(plain);
+      expect(contentAt(name, 16).elseOf).toBe(
+        'if (a === html`<b>${html`<i>…, else if (b === css`a {${css`color:…, else if (c === "`" + ' +
+          "css`color:…, else if (/`/.test(d) && d === css`color:…, else if (e && f)",
+      );
+    },
+  );
+
+  it.each(["nestedTypescript", "nestedTsx"] as const)(
+    "stops at a line break inside a template literal type: %s",
+    (name) => expect(contentAt(name, 19).fullText).toBe("function f(a: `one…"),
+  );
 
   it("is cut when it is very long, and stays well formed", () => {
     const { html, fullText } = contentAt("longOpener", 1);
@@ -272,7 +296,7 @@ describe("what an else is the alternative to", () => {
 
   it("has a condition up to a line break inside a literal", () => {
     const templates =
-      'if (a === `foo…, else if (b === `…, else if (`${x}` && c === "y"), else if (d === css`color: red;…, ' +
+      "if (a === `foo…, else if (b === `…, else if (`${x}` &&…, else if (d === css`color: red;…, " +
       'else if (e === "one \\…';
     for (const name of [
       "literalsTypescript",

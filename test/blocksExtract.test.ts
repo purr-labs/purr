@@ -1056,6 +1056,29 @@ const TEMPLATES = [
   "}",
   "",
 ].join("\n");
+/** Two backticks on a line with the last template open, in the colours of its own language. */
+const NESTED_TEMPLATES = [
+  "if (a === html`<b>${html`<i>",
+  "   x</i>`}</b>`) {",
+  "  one();",
+  "} else if (b === css`a {${css`color:",
+  "   red`}}`) {",
+  "  two();",
+  '} else if (c === "`" + css`color:',
+  "   red`) {",
+  "  three();",
+  "} else if (/`/.test(d) && d === css`color:",
+  "   red`) {",
+  "  four();",
+  "} else if (e && // not `this`",
+  "   f) {",
+  "  five();",
+  "} else {",
+  "  six();",
+  "}",
+  "",
+].join("\n");
+const TEMPLATE_TYPE = "function f(a: `one\n   two`) {\n  go();\n}\n";
 const ATTRIBUTES = `if (a === <Item title="one
    two" />) {
   one();
@@ -1174,6 +1197,10 @@ func f(
   literalsTsx: { language: "tsx", text: TEMPLATES + ATTRIBUTES },
   literalsJavascript: { language: "javascript", text: TEMPLATES },
   literalsJsx: { language: "jsx", text: TEMPLATES + ATTRIBUTES },
+  nestedTypescript: { language: "typescript", text: NESTED_TEMPLATES + TEMPLATE_TYPE },
+  nestedTsx: { language: "tsx", text: NESTED_TEMPLATES + TEMPLATE_TYPE },
+  nestedJavascript: { language: "javascript", text: NESTED_TEMPLATES },
+  nestedJsx: { language: "jsx", text: NESTED_TEMPLATES },
   literalsPython: {
     language: "python",
     text: `if a == """foo

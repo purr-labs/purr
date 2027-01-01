@@ -76,27 +76,23 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-/** A string, or an interpolation: its braces are keywords, which no other brace is. */
+/** A string, or a Python interpolation: its braces are keywords, which no other brace is. */
 const ENDS_IN_LITERAL = /<span class="hl-(?:string">[^<]*|keyword">\})<\/span>$/;
 const STARTS_IN_LITERAL =
-  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">\$?\{<)/;
+  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">\{<)/;
 
-/**
- * Whether a template literal seems to be open after the line, by its backticks. Its text can have
- * the colours of another language (`css`), which don't say that it is a literal.
- */
-const hasOddBackticks = (html: string): boolean => {
-  let count = 0;
-  for (const [, text] of html.matchAll(/<span class="hl-string">([^<]*)<\/span>/g))
-    count += text!.replaceAll(/\\./g, "").split("`").length - 1;
-  return count % 2 === 1;
+/** Outside comments. A template can go on after it in any colours, or in none when it is a type. */
+const hasBacktick = (html: string): boolean => {
+  const text = decodeHtmlText(html);
+  const parts = partsToJoin(html, text, 0, text.length);
+  return parts.some(({ start, end }) => text.slice(start, end).includes("`"));
 };
 
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. That is told by the colours
- * on both sides of the break. In doubt it is one: between two strings with no indentation, and in an
- * interpolation over several lines of a template in backticks.
+ * on both sides of the break. In doubt it is one: after any backtick, and between two strings with
+ * no indentation.
  */
 const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
   let last = start.line;
@@ -107,7 +103,7 @@ const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): num
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
     const isInside = ENDS_IN_LITERAL.test(before) && STARTS_IN_LITERAL.test(after);
-    if (isInside || hasOddBackticks(before)) return last;
+    if (isInside || hasBacktick(before)) return last;
     last = number;
     before = after;
   }
