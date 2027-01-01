@@ -112,6 +112,79 @@ void test("one branch can end at the word the next one starts with", async () =>
   assert.equal(blocks[1]!.elseCut, undefined);
 });
 
+const DIRECTIVES = `
+  (directive "#if" @directive.if) @head
+  (directive "#elseif" @directive.else) @head
+  (directive "#else" @directive.else) @head
+  (directive "#endif" @directive.if.end)
+  (if_statement "{" @open "}" @close) @block.if @body`;
+
+void test("directives on lines of their own are paired like brackets", async () => {
+  const code = [
+    "#if os(iOS)",
+    "#if A && B",
+    "a()",
+    "#endif",
+    "if c {",
+    "  b()",
+    "}",
+    "#elseif os(macOS)",
+    "c()",
+    "#else",
+    "d()",
+    "#endif",
+  ];
+  const blocks = (await blocksByQuery("swift", DIRECTIVES, code))!;
+  assert.equal(outlineOf(blocks), "if 1-8\n  if 2-4\n  if 5-7\nelse 8-10\nelse 10-12");
+  // The opener is the whole line, though only its word is marked.
+  assert.equal(openerText(blocks[1]!, code), "#if A && B");
+  assert.deepEqual(markedText(blocks[0]!, code), ["#if", "#elseif"]);
+  assert.deepEqual(markedText(blocks[4]!, code), ["#else", "#endif"]);
+  assert.deepEqual(
+    blocks.map((block) => block.elseOf),
+    [undefined, undefined, undefined, 0, 3],
+  );
+});
+
+void test("with a directive that has no pair, none make blocks", async () => {
+  const paired = ["#if A", "a()", "#endif", "if c {", "  b()", "}"];
+  for (const extra of ["#if B", "#endif", "#else"]) {
+    for (const code of [
+      [extra, ...paired],
+      [...paired, extra],
+    ]) {
+      const blocks = (await blocksByQuery("swift", DIRECTIVES, code))!;
+      assert.deepEqual(
+        blocks.map((block) => code[block.start.line - 1]),
+        ["if c {"],
+        code.join("\n"),
+      );
+    }
+  }
+});
+
+void test("directives of two sorts close their own only", async () => {
+  const query = `
+    (directive "#if" @directive.if)
+    (directive "#elseif" @directive.namespace)
+    (directive "#else" @directive.namespace.end)
+    (directive "#endif" @directive.if.end)`;
+  const outlined = async (words: string[]): Promise<string> =>
+    outlineOf((await blocksByQuery("swift", query, words))!);
+  assert.equal(
+    await outlined(["#if A", "#elseif B", "#else", "#endif"]),
+    "if 1-4\n  namespace 2-3",
+  );
+  assert.equal(await outlined(["#if A", "#elseif B", "#endif", "#else"]), "");
+});
+
+void test("an error between two directives drops their block", async () => {
+  const code = ["#if A", "a()", "let = = 3", "#else", "b()", "#endif"];
+  const blocks = (await blocksByQuery("swift", DIRECTIVES, code))!;
+  assert.equal(outlineOf(blocks), "else 4-6");
+  assert.deepEqual([blocks[0]!.elseOf, blocks[0]!.elseCut], [undefined, true]);
+});
+
 void test("a pair of brackets is one block, the one that starts first", async () => {
   const query = `
     (statement_block) @block.scope @body

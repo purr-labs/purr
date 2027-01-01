@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "4b56326546f399c356d4129dbf05a83e8c00053c1832bba7ee44260e92fcdcf0";
+  "6b89bceb2d7fbcccbcacf2c569426c57ca4a6af638e63e20450300878ac48383";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -34,8 +34,18 @@ interface Candidate {
   body: BlockSyntaxNode | undefined;
   open: BlockSyntaxNode | undefined;
   close: BlockSyntaxNode | undefined;
+  /** What the opener ends with, where that is neither `open` nor the code before `body`. */
+  head?: BlockSyntaxNode;
   named: boolean;
   pattern: number;
+}
+
+/** A line that opens or closes a block without a node around the two: `#if`, `#endif`. */
+interface Directive {
+  kind: BlockKind;
+  node: BlockSyntaxNode;
+  head: BlockSyntaxNode | undefined;
+  isEnd: boolean;
 }
 
 /** Where an opener ends, and the two tokens or tags around the block, if it has both. */
@@ -168,9 +178,10 @@ const nameOfTag = (tag: BlockSyntaxNode): BlockSyntaxNode | undefined =>
 
 /** Null when the candidate is not a block: an `if` without braces. */
 const edgesOf = (
-  { body, open, close }: Candidate,
+  { body, open, close, head }: Candidate,
   candidates: ReadonlyMap<string, Candidate>,
 ): Edges | null => {
+  if (head && open && close) return { openerEnd: head, pair: { open, close } };
   if (open && close && close.startIndex >= open.startIndex && close.endIndex <= open.endIndex) {
     // The tag is all there is of the element, and its name the opener.
     const name = nameOfTag(open);
@@ -219,6 +230,44 @@ const branchesBefore = (
     }
   }
   return before;
+};
+
+/**
+ * Adds a block for each pair of directives, and the branch before each `else` among them to `before`.
+ * They nest like brackets in code that is right. With one left over, any of the others could be
+ * paired wrongly, so then there are none.
+ */
+const addDirectives = (
+  directives: readonly Directive[],
+  candidates: Map<string, Candidate>,
+  before: Map<string, string>,
+): void => {
+  const pairs: [opening: Directive, closing: Directive][] = [];
+  const open: Directive[] = [];
+  for (const directive of directives.toSorted((a, b) => a.node.startIndex - b.node.startIndex)) {
+    const isElse = directive.kind === "else";
+    if (isElse || directive.isEnd) {
+      const opening = open.pop();
+      const opened = opening?.kind === "else" ? "if" : opening?.kind;
+      if (!opening || opened !== (isElse ? "if" : directive.kind)) return;
+      pairs.push([opening, directive]);
+    }
+    if (!directive.isEnd) open.push(directive);
+  }
+  if (open.length > 0) return;
+  for (const [{ kind, node, head }, { kind: next, node: close }] of pairs) {
+    candidates.set(`${node.id}`, {
+      kind,
+      node,
+      body: undefined,
+      open: node,
+      close,
+      head: head ?? node,
+      named: false,
+      pattern: 0,
+    });
+    if (next === "else") before.set(`${close.id}`, `${node.id}`);
+  }
 };
 
 /** Where a branch that is not a block opens, or null when an error could make that wrong. */
@@ -355,20 +404,27 @@ export const extractBlocks = (
   /** The key of each `else` clause, by the clause's node. */
   const elses = new Map<number, string>();
   const catches = new Set<number>();
+  const directives: Directive[] = [];
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
+    let directive: Directive | undefined;
     const captures: Record<string, BlockSyntaxNode> = {};
     for (const { name, node } of match.captures) {
       if (name.startsWith("block.")) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the queries name only block kinds
         kind = name.slice("block.".length) as BlockKind;
         captures.block = node;
+      } else if (name.startsWith("directive.")) {
+        const [, type, end] = name.split(".");
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+        directive = { kind: type as BlockKind, node, head: undefined, isEnd: end === "end" };
       } else {
         captures[name] = node;
       }
     }
     const { block: node, body, open, close } = captures;
+    if (directive) directives.push({ ...directive, head: captures.head });
     if (!kind || !node) continue;
     const key = keyOf(node, { body, open, close });
 
@@ -390,6 +446,9 @@ export const extractBlocks = (
     }
   }
 
+  const before = branchesBefore(statements.values(), elses, catches, candidates);
+  addDirectives(directives, candidates, before);
+
   const all: Found[] = [];
   for (const [key, candidate] of candidates) {
     const block = blockOf(key, candidate, candidates, damage, grammar);
@@ -408,7 +467,6 @@ export const extractBlocks = (
   if (count > MAX_BLOCKS) return null;
 
   const indexByKey = new Map(found.map(({ key }, index) => [key, index]));
-  const before = branchesBefore(statements.values(), elses, catches, candidates);
   const open: { index: number; to: number; depth: number }[] = [];
   for (const [index, { block, to, key }] of found.entries()) {
     while (open.length > 0 && open.at(-1)!.to < to) open.pop();

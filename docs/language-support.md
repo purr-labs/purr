@@ -226,14 +226,15 @@ outline.
    types can share a file. The engine knows no language: what it can't
    see in the tree, a capture tells it.
 
-   | Capture              | What it is                                                                                                                                                                                                  |
-   | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `@block.<kind>`      | The node the block starts at. The kinds are those of `BlockKind` (`packages/api-types`); which ones are pinned is in `web/src/lib/blockTable.ts`.                                                           |
-   | `@body`              | What the block holds. If it starts and ends with `{}` or `[]`, those are the block's brackets and nothing else is needed. It can be the same node as `@block.<kind>`.                                       |
-   | `@open` and `@close` | The tokens or tags that open and close the block, where the brackets of `@body` don't: `do` and `done`, `{` and `}` after the value of a `switch`, a start tag and an end tag.                              |
-   | `@open` alone        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win. |
-   | `@name`              | The name of a function or method.                                                                                                                                                                           |
-   | `@else.in`           | The statement whose branches an `else` is one of.                                                                                                                                                           |
+   | Capture              | What it is                                                                                                                                                                                                                      |
+   | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `@block.<kind>`      | The node the block starts at. The kinds are those of `BlockKind` (`packages/api-types`); which ones are pinned is in `web/src/lib/blockTable.ts`.                                                                               |
+   | `@body`              | What the block holds. If it starts and ends with `{}` or `[]`, those are the block's brackets and nothing else is needed. It can be the same node as `@block.<kind>`.                                                           |
+   | `@open` and `@close` | The tokens or tags that open and close the block, where the brackets of `@body` don't: `do` and `done`, `{` and `}` after the value of a `switch`, a start tag and an end tag.                                                  |
+   | `@open` alone        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win.                     |
+   | `@name`              | The name of a function or method.                                                                                                                                                                                               |
+   | `@else.in`           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
+   | `@directive.<kind>`  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
    - **Opener.** It ends at `@open`, or at the last code before `@body` if
      `@body` starts after `@open`: with `if` … `end`, the condition is part
      of the opener.
@@ -246,6 +247,8 @@ outline.
    - **Branches without a node of their own** (Bash, C's `#if`) have the
      whole statement as `@body`, and `@close` is the word the next branch
      starts with: `elif`, `else` or `fi`.
+   - **Directives** are paired over the whole file, like brackets. If one is
+     left over, none of them make blocks.
    - **Of two patterns with the same `@body`**, the one that starts first
      wins, then the one written later. Only the winner's captures count. The
      exception is a body that is a block itself, as in `() => [`: an
