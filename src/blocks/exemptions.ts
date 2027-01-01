@@ -1,4 +1,3 @@
-import type { GrammarId } from "../highlight/policy.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
@@ -39,7 +38,7 @@ const isEmptyParameters = (node: BlockSyntaxNode | undefined): boolean =>
  * `load<typeof import("…")>()`: the error is the `>()`, or only the `()`, with or without its `;`,
  * when the statement after it was read as part of the comparison.
  */
-const typeofImportArgument: Exemption = (error, parent, index) => {
+export const typeofImportArgument: Exemption = (error, parent, index) => {
   const siblings = parent.children;
   const types = typesOf(error);
   if (types === "> formal_parameters") {
@@ -60,7 +59,7 @@ const typeofImportArgument: Exemption = (error, parent, index) => {
 };
 
 /** `x: import("…").Name[]` or `["key"]`: the error is all of the type before the bracket. */
-const importType: Exemption = (error, parent, index) => {
+export const importType: Exemption = (error, parent, index) => {
   const member = error.children[0];
   return (
     parent.type === "type_annotation" &&
@@ -73,15 +72,8 @@ const importType: Exemption = (error, parent, index) => {
 };
 
 /** `<p>Salt & pepper</p>`: the error is the `&` and the words after it. */
-const ampersandInText: Exemption = (error, parent, index) =>
+export const ampersandInText: Exemption = (error, parent, index) =>
   parent.children[index - 1]?.type === "jsx_text" &&
   parent.type === "jsx_element" &&
   error.childCount > 0 &&
   error.children.every((c, i) => c.type === (i === 0 ? "&" : "identifier"));
-
-/** Only these errors are left out of the reckoning; any other counts. */
-export const EXEMPTIONS: Partial<Record<GrammarId, readonly Exemption[]>> = {
-  typescript: [importType, typeofImportArgument],
-  tsx: [importType, typeofImportArgument, ampersandInText],
-  javascript: [ampersandInText],
-};

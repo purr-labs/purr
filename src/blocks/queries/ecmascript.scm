@@ -1,9 +1,6 @@
-; What JavaScript and TypeScript share.
-; @block.<kind> is the node the block starts at, @body the node that holds its brackets (or its
-; body, when it has none). Of two patterns with the same body, the one that starts first wins,
-; then the one written later.
+; What JavaScript and TypeScript share. The captures are in docs/language-support.md.
 
-(arrow_function body: (_) @body) @block.callback
+(arrow_function "=>" @open body: (_) @body) @block.callback
 (function_expression body: (_) @body) @block.callback
 (generator_function body: (_) @body) @block.callback
 
@@ -20,7 +17,7 @@
 (variable_declarator
   name: (identifier) @name
   value: [
-    (arrow_function body: (_) @body)
+    (arrow_function "=>" @open body: (_) @body)
     (function_expression body: (_) @body)
     (generator_function body: (_) @body)
   ]) @block.function
@@ -29,7 +26,7 @@
   (variable_declarator
     name: (identifier) @name
     value: [
-      (arrow_function body: (_) @body)
+      (arrow_function "=>" @open body: (_) @body)
       (function_expression body: (_) @body)
       (generator_function body: (_) @body)
     ])) @block.function
@@ -38,21 +35,21 @@
   (variable_declarator
     name: (identifier) @name
     value: [
-      (arrow_function body: (_) @body)
+      (arrow_function "=>" @open body: (_) @body)
       (function_expression body: (_) @body)
       (generator_function body: (_) @body)
     ])) @block.function
 (assignment_expression
   left: (_) @name
   right: [
-    (arrow_function body: (_) @body)
+    (arrow_function "=>" @open body: (_) @body)
     (function_expression body: (_) @body)
     (generator_function body: (_) @body)
   ]) @block.function
 (pair
   key: (_) @name
   value: [
-    (arrow_function body: (_) @body)
+    (arrow_function "=>" @open body: (_) @body)
     (function_expression body: (_) @body)
     (generator_function body: (_) @body)
   ]) @block.method
@@ -74,8 +71,14 @@
 (finally_clause body: (statement_block) @body) @block.finally
 
 (switch_statement body: (switch_body) @body) @block.switch
-(switch_case ":" . (_) @body) @block.case
-(switch_default ":" . (_) @body) @block.case
+; The first ends with its last statement, the second with the braces that are all of it.
+(switch_case ":" @open body: (_)) @block.case @body
+(switch_default ":" @open body: (_)) @block.case @body
+(switch_case
+  ":" . (comment)* . (statement_block "{" @open "}" @close) .) @block.case @body
+(switch_default
+  ":" . (comment)* . (statement_block "{" @open "}" @close) .) @block.case @body
+
 
 (class_declaration body: (class_body) @body) @block.class
 (class body: (class_body) @body) @block.class
@@ -90,10 +93,10 @@
   function: (identifier) @_suite
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))
@@ -108,10 +111,10 @@
     property: (_) @_mode)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))
@@ -124,10 +127,10 @@
     function: (member_expression object: (identifier) @_suite property: (_) @_with))
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))
@@ -146,10 +149,10 @@
       property: (_) @_with))
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))
@@ -162,10 +165,10 @@
   function: (member_expression object: (identifier) @_test property: (_) @_suite)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))
@@ -183,10 +186,10 @@
     property: (_) @_mode)
   arguments: (arguments
     [
-      (arrow_function body: (_) @body) @block.namespace
+      (arrow_function "=>" @open body: (_) @body) @block.namespace
       (function_expression body: (_) @body) @block.namespace
       (generator_function body: (_) @body) @block.namespace
-      (parenthesized_expression (arrow_function body: (_) @body) @block.namespace)
+      (parenthesized_expression (arrow_function "=>" @open body: (_) @body) @block.namespace)
       (parenthesized_expression (function_expression body: (_) @body) @block.namespace)
       (parenthesized_expression (generator_function body: (_) @body) @block.namespace)
     ]))

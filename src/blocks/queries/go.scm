@@ -1,6 +1,4 @@
-; @block.<kind> is the node the block starts at, @body the node that holds its brackets (or its
-; body, when it has none). Of two patterns with the same body, the one that starts first wins,
-; then the one written later.
+; The captures are in docs/language-support.md.
 
 (function_declaration name: (_) @name body: (block) @body) @block.function
 (method_declaration name: (_) @name body: (block) @body) @block.method
@@ -26,13 +24,18 @@
 
 (for_statement body: (block) @body) @block.loop
 
-(expression_switch_statement) @block.switch @body
-(type_switch_statement) @block.switch @body
-(select_statement) @block.switch @body
-(expression_case ":" . (_) @body) @block.case
-(type_case ":" . (_) @body) @block.case
-(communication_case ":" . (_) @body) @block.case
-(default_case ":" . (_) @body) @block.case
+(expression_switch_statement "{" @open "}" @close) @block.switch @body
+(type_switch_statement "{" @open "}" @close) @block.switch @body
+(select_statement "{" @open "}" @close) @block.switch @body
+; The first ends with its last statement, the second with the braces that are all of it.
+([(expression_case ":" @open (statement_list))
+  (type_case ":" @open (statement_list))
+  (communication_case ":" @open (statement_list))
+  (default_case ":" @open (statement_list))] @block.case @body)
+([(expression_case ":" (statement_list . (block "{" @open "}" @close) .))
+  (type_case ":" (statement_list . (block "{" @open "}" @close) .))
+  (communication_case ":" (statement_list . (block "{" @open "}" @close) .))
+  (default_case ":" (statement_list . (block "{" @open "}" @close) .))] @block.case @body)
 
 (composite_literal
   type: [(type_identifier) (qualified_type) (generic_type) (map_type) (struct_type)]

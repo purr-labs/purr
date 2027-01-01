@@ -17,7 +17,6 @@ export interface BlockSyntaxNode extends OutlineSyntaxNode {
   readonly children: readonly BlockSyntaxNode[];
   readonly namedChildren: readonly BlockSyntaxNode[];
   child(index: number): BlockSyntaxNode | null;
-  childForFieldName(name: string): BlockSyntaxNode | null;
   walk(): BlockSyntaxCursor;
 }
 
@@ -25,6 +24,7 @@ export interface BlockSyntaxCursor {
   readonly nodeType: string;
   readonly nodeIsNamed: boolean;
   readonly nodeIsMissing: boolean;
+  readonly currentNode: BlockSyntaxNode;
   gotoFirstChild(): boolean;
   gotoNextSibling(): boolean;
   gotoParent(): boolean;

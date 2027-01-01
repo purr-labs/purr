@@ -1,0 +1,47 @@
+import type { GrammarId } from "../highlight/policy.ts";
+import { ampersandInText, importType, typeofImportArgument, type Exemption } from "./exemptions.ts";
+
+/** What the block code has to know of a grammar besides its query, all of it by node type. */
+export interface BlockGrammar {
+  /** Only these errors are left out of the reckoning; any other counts. */
+  readonly exemptions: readonly Exemption[];
+  /**
+   * What opens a block, a list or a value, with what closes it. An error with one and not the other
+   * in it can put the rest of the file out of step.
+   */
+  readonly closers: Readonly<Record<string, string>>;
+  /** Tags, or tokens only they have: an error with one in it does the same. */
+  readonly tags: readonly string[];
+  /** What can be written before a declaration, on lines of its own. A block starts after them. */
+  readonly annotations: readonly string[];
+}
+
+/** A grammar that closes blocks with words adds them: `{ ...BRACKETS, do: "done" }`. */
+const BRACKETS = { "(": ")", "[": "]", "{": "}", "${": "}", "{|": "|}" };
+
+const DEFAULT: BlockGrammar = { exemptions: [], closers: BRACKETS, tags: [], annotations: [] };
+
+const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
+
+const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
+  javascript: {
+    exemptions: [ampersandInText],
+    tags: JSX_TAGS,
+    annotations: ["decorator"],
+  },
+  python: { annotations: ["decorator"] },
+  tsx: {
+    exemptions: [importType, typeofImportArgument, ampersandInText],
+    tags: JSX_TAGS,
+    annotations: ["decorator"],
+  },
+  typescript: {
+    exemptions: [importType, typeofImportArgument],
+    annotations: ["decorator"],
+  },
+};
+
+export const blockGrammarFor = (grammar: GrammarId): BlockGrammar => ({
+  ...DEFAULT,
+  ...GRAMMARS[grammar],
+});

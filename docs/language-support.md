@@ -223,44 +223,86 @@ outline.
 
 1. **Query.** Write `src/blocks/queries/<grammar>.scm` and register it in
    `BLOCK_QUERIES` (`src/blocks/queries.ts`). Grammars that share node
-   types can share a file.
-   - `@block.<kind>` is the node the block starts at. Use the kinds of
-     `BlockKind` (`packages/api-types`).
-   - `@body` is the node that holds the brackets, or the body itself in
-     a language without them. The engine knows `{}` and `[]`, or a body
-     after a `:` or `=>`; a language that opens and closes its blocks in
-     another way (`do` and `end`) needs a change to `blockOf`
-     (`src/blocks/extract.ts`) first.
-   - `@name` is the name of a function or method. An element has
-     `@open.tag` and `@close.tag`, or `@self.tag`, in place of brackets.
-   - `@else.in` is the statement whose branches an `else` is one of.
-   - Of two patterns with the same body, the one that starts first wins,
-     then the one written later.
+   types can share a file. The engine knows no language: what it can't
+   see in the tree, a capture tells it.
+
+   | Capture              | What it is                                                                                                                                                                                                  |
+   | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `@block.<kind>`      | The node the block starts at. The kinds are those of `BlockKind` (`packages/api-types`); which ones are pinned is in `web/src/lib/blockTable.ts`.                                                           |
+   | `@body`              | What the block holds. If it starts and ends with `{}` or `[]`, those are the block's brackets and nothing else is needed. It can be the same node as `@block.<kind>`.                                       |
+   | `@open` and `@close` | The tokens or tags that open and close the block, where the brackets of `@body` don't: `do` and `done`, `{` and `}` after the value of a `switch`, a start tag and an end tag.                              |
+   | `@open` alone        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win. |
+   | `@name`              | The name of a function or method.                                                                                                                                                                           |
+   | `@else.in`           | The statement whose branches an `else` is one of.                                                                                                                                                           |
+   - **Opener.** It ends at `@open`, or at the last code before `@body` if
+     `@body` starts after `@open`: with `if` … `end`, the condition is part
+     of the opener.
+   - **Marks.** With an opening and a closing token, both are marked whole,
+     on the line they start on. Without a closer there are none. Of a tag,
+     `<name` is marked, and the name is the first named node in it, so no
+     field is needed.
+   - **An element that is one tag** has the tag as `@open` and its `/>` or
+     `>` as `@close`.
+   - **Branches without a node of their own** (Bash, C's `#if`) have the
+     whole statement as `@body`, and `@close` is the word the next branch
+     starts with: `elif`, `else` or `fi`.
+   - **Of two patterns with the same `@body`**, the one that starts first
+     wins, then the one written later. Only the winner's captures count. The
+     exception is a body that is a block itself, as in `() => [`: an
+     `@open` alone before it makes that a second block around it.
+   - **Two blocks never open at the same bracket**: the one that starts
+     first is kept. A `case 1: {` and a pattern for bare braces make one
+     block.
+   - A block with nothing between its two tokens, or on one line, is left
+     out.
+   - Names that must match, such as those of two tags, are compared in the
+     query, with `#eq?`.
+   - **Write children in the order they have in the code.** A pattern with
+     `name: (_) "class"` doesn't compile when `class` comes first.
    - **Don't nest one list of alternatives (`[…]`) inside another.**
      Tree-sitter then misses some matches and reports no error. Write
      the patterns out instead, and test each alternative.
-2. **Exemptions.** Blocks around a parse error are dropped, and all of the
-   file's when punctuation is missing, in an error or on its own, or an
-   error holds a bracket without its pair or a tag: those can open or
-   close a block somewhere else (`upsetsFile` and `parseDamage`,
-   `src/blocks/parseErrors.ts`). When the
-   grammar reports an error in code that is right, add a rule to
-   `EXEMPTIONS` (`src/blocks/exemptions.ts`). It goes by node types, never
-   by text, and matches that one shape only.
+   - **Two anchors that don't hold.** In `. (comment)* .` at the end of a
+     pattern, the last anchor is ignored. An anchor after a token can skip
+     other tokens: `"type" . (type_spec)` also matches `type (`.
+
+2. **Grammar data.** Add what differs from the default to `GRAMMARS`
+   (`src/blocks/grammars.ts`), by node type:
+   - `closers`: each bracket or word that opens something, with what closes
+     it: `{ ...BRACKETS, do: "done", if: "fi" }`. An error with one and not
+     the other in it can open or close a block somewhere else, so the whole
+     file then has no blocks. Give each pair once: `if` and not also `then`.
+     Code without an error inside one isn't counted, so a word with a second
+     use (`x if y` in Ruby) does no harm there.
+   - `tags`: the types of tags. An error with a tag in it rejects the file.
+   - `annotations`: what can stand on lines of its own before a declaration
+     and is part of its node. The block starts after it.
+   - `exemptions`: blocks around a parse error are dropped. When the grammar
+     reports an error in code that is right, write a rule in
+     `src/blocks/exemptions.ts` and list it here. It goes by node types,
+     never by text, and matches that one shape only.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
    can differ, so cached ones are not served, and set
    `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.
 
-Tests:
+Tests go in `test/blocks/<family>.test.ts`, one file for each family of
+languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
 
-- in `test/blocksExtract.test.ts`, every kind of block the query captures,
-  with its start, end and brackets, and the look-alikes that are none;
-- in `test/blocksParseErrors.test.ts`, for each exemption, the right code
-  that keeps its blocks, and near misses with a real error that lose them;
-- in `test/blocksDamage.test.ts`, the damage trial: add a fixture to
+- every kind of block the query captures, with its start, end and marks, and
+  the look-alikes that are none (`blocksOf`, `outlineOf`, `openerText`,
+  `markedText`);
+- for each exemption, the right code that keeps its blocks, and near misses
+  with a real error that lose them;
+- the damage trial (`testDamagedCode`): add a fixture to
   `test/fixtures/blocks/` that parses cleanly and nests at least five deep,
-  and an entry with the ways to break it. The trial breaks one place at a
-  time and fails if any block is shown that the whole file doesn't have.
+  and the ways to break it, the opening and closing words included. The trial
+  breaks one place at a time and fails if any block is shown that the whole
+  file doesn't have.
+
+The tests of TypeScript, JavaScript, Python and Go are in
+`test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and
+`test/blocksDamage.test.ts`. What the engine makes of each capture is in
+`test/blocks/engine.test.ts`.
 
 Done when: all three pass, and the line is right on a real diff in the
 language.

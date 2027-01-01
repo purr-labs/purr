@@ -3,49 +3,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { CodeBlock } from "@purr/api-types";
-
 import { MAX_BLOCK_DEPTH, MAX_BLOCKS, MAX_SYNTAX_DEPTH } from "../src/blocks/extract.ts";
 import { hasBlocksForLanguage } from "../src/blocks/queries.ts";
-import { createEngine } from "../src/highlight/engine.ts";
 import { MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
-
-const engine = createEngine({ grammarsDir: join(process.cwd(), "grammars", "dist") });
-
-const blocksOf = async (language: string, code: string | string[]): Promise<CodeBlock[]> => {
-  const text = Array.isArray(code) ? code.join("\n") : code;
-  const blocks = await engine.extractBlocks(text, language);
-  assert.ok(blocks, "expected blocks");
-  return blocks;
-};
-
-/** `kind start-close` per block, indented by depth. */
-const outlineOf = (blocks: CodeBlock[]): string => {
-  const depths: number[] = [];
-  return blocks
-    .map((block) => {
-      const depth = block.parent === null ? 0 : depths[block.parent]! + 1;
-      depths.push(depth);
-      return `${"  ".repeat(depth)}${block.kind} ${block.start.line}-${block.close}`;
-    })
-    .join("\n");
-};
+import { blocksOf, engine, markedText, openerText, outlineOf } from "./helpers/blocks.ts";
 
 /** For each `else`: the block it follows, and the text of each opener skipped on the way to it. */
 const followedIn = async (
   language: string,
   code: string[],
 ): Promise<[line: number, elseOf: number | undefined, past: string[] | undefined][]> => {
-  const textOf = ({ start, openerEnd }: Pick<CodeBlock, "start" | "openerEnd">): string =>
-    code
-      .slice(start.line - 1, openerEnd.line)
-      .map((line, i, lines) =>
-        line.slice(
-          i === 0 ? start.column : 0,
-          i === lines.length - 1 ? openerEnd.column : undefined,
-        ),
-      )
-      .join("\n");
   const blocks = await blocksOf(language, code);
   assert.ok(
     blocks.every((block) => block.elseCut === undefined),
@@ -53,7 +20,11 @@ const followedIn = async (
   );
   return blocks
     .filter((block) => block.kind === "else")
-    .map((block) => [block.start.line, block.elseOf, block.elsePast?.map(textOf)]);
+    .map((block) => [
+      block.start.line,
+      block.elseOf,
+      block.elsePast?.map((past) => openerText(past, code)),
+    ]);
 };
 
 const nestedIfs = (depth: number): string =>
@@ -425,6 +396,15 @@ void test("switch with case and default", async () => {
   assert.deepEqual(blocks[2]!.openerEnd, { line: 6, column: 13 });
   assert.ok(blocks[2]!.marks);
   assert.equal(blocks[3]!.marks, undefined);
+});
+
+void test("comments beside the braces that are a whole case change nothing", async () => {
+  const code = ["switch (x) {", "  case 1: // why", "  {", "    go();", "  } // done", "}"];
+  const [, block, ...rest] = await blocksOf("typescript", code);
+  assert.equal(block!.kind, "case");
+  assert.equal(openerText(block!, code), "case 1: // why\n  {");
+  assert.deepEqual(markedText(block!, code), ["{", "}"]);
+  assert.deepEqual(rest, []);
 });
 
 void test("for, while, do", async () => {

@@ -1,5 +1,4 @@
-import type { GrammarId } from "../highlight/policy.ts";
-import { EXEMPTIONS } from "./exemptions.ts";
+import type { BlockGrammar } from "./grammars.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 interface DamageRange {
@@ -18,41 +17,38 @@ export interface ParseDamage {
 
 const REJECTED: ParseDamage = { rejected: true, ranges: [] };
 
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: node types.
-const CLOSERS: ReadonlyMap<string, string> = new Map([
-  ["(", ")"],
-  ["[", "]"],
-  ["{", "}"],
-  ["${", "}"],
-  ["{|", "|}"],
-]);
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: node types.
-const CLOSING: ReadonlySet<string> = new Set(CLOSERS.values());
-
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: node types.
-const TAGS: ReadonlySet<string> = new Set([
-  "jsx_opening_element",
-  "jsx_self_closing_element",
-  "</",
-]);
+/** Words that open or close a block can be named nodes, which a missing name is too. */
+const isPaired = (type: string, { closers }: BlockGrammar): boolean =>
+  Object.hasOwn(closers, type) || Object.values(closers).includes(type);
 
 /**
- * Whether what is inside an ERROR can put the rest of the file out of step: a bracket without its
- * pair or a tag may open or close a block somewhere else.
+ * Whether what is inside an ERROR can put the rest of the file out of step: a bracket or a word that
+ * opens a block without its pair, or a tag, may open or close one somewhere else.
  */
-const upsetsFile = (error: BlockSyntaxNode): boolean => {
+const upsetsFile = (error: BlockSyntaxNode, grammar: BlockGrammar): boolean => {
+  const { closers, tags } = grammar;
+  const closing = Object.values(closers);
   const expected: string[] = [];
+  /** How deep in a part without an error this is: its pairs are whole, and its words in place. */
+  let sound = 0;
   const cursor = error.walk();
   try {
     for (;;) {
       const type = cursor.nodeType;
-      if (TAGS.has(type) || (cursor.nodeIsMissing && !cursor.nodeIsNamed)) return true;
-      if (cursor.gotoFirstChild()) continue;
-      const closer = CLOSERS.get(type);
-      if (closer !== undefined) expected.push(closer);
-      else if (CLOSING.has(type) && expected.pop() !== type) return true;
+      if (tags.includes(type)) return true;
+      if (cursor.nodeIsMissing && (!cursor.nodeIsNamed || isPaired(type, grammar))) return true;
+      const wasSound = sound > 0 || !cursor.currentNode.hasError;
+      if (cursor.gotoFirstChild()) {
+        if (wasSound) sound++;
+        continue;
+      }
+      if (sound === 0) {
+        if (Object.hasOwn(closers, type)) expected.push(closers[type]!);
+        else if (closing.includes(type) && expected.pop() !== type) return true;
+      }
       while (!cursor.gotoNextSibling()) {
         if (!cursor.gotoParent()) return expected.length > 0;
+        if (sound > 0) sound--;
       }
     }
   } finally {
@@ -80,11 +76,10 @@ const codeEnd = (node: BlockSyntaxNode): number => {
 };
 
 /** Which parts of a file its parse errors make untrustworthy. */
-export const parseDamage = (root: BlockSyntaxNode, grammar: GrammarId): ParseDamage => {
-  const exemptions = EXEMPTIONS[grammar] ?? [];
+export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): ParseDamage => {
   const ranges: DamageRange[] = [];
   if (root.isError) {
-    return upsetsFile(root) ? REJECTED : { rejected: false, ranges: [rangeOf(root, 0)] };
+    return upsetsFile(root, grammar) ? REJECTED : { rejected: false, ranges: [rangeOf(root, 0)] };
   }
   const pending = root.hasError ? [{ node: root, after: 0 }] : [];
   for (let next = pending.pop(); next; next = pending.pop()) {
@@ -98,11 +93,11 @@ export const parseDamage = (root: BlockSyntaxNode, grammar: GrammarId): ParseDam
       located = true;
       const after = before ? codeEnd(before) : next.after;
       if (child.isMissing) {
-        if (!child.isNamed) return REJECTED;
+        if (!child.isNamed || isPaired(child.type, grammar)) return REJECTED;
         ranges.push(rangeOf(child, after));
       } else if (child.isError) {
-        if (upsetsFile(child)) return REJECTED;
-        if (!exemptions.some((exempt) => exempt(child, node, index))) {
+        if (upsetsFile(child, grammar)) return REJECTED;
+        if (!grammar.exemptions.some((exempt) => exempt(child, node, index))) {
           ranges.push(rangeOf(child, after));
         }
       } else {

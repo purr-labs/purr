@@ -1,30 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { CodeBlock } from "@purr/api-types";
-
 import { isDamaged } from "../src/blocks/parseErrors.ts";
-import { createEngine } from "../src/highlight/engine.ts";
-import { testGrammarsDir } from "./helpers/grammarsDir.ts";
-
-const engine = createEngine({ grammarsDir: testGrammarsDir() });
-
-/** `kind start-close` per block, indented by depth; null when the file has no blocks to give. */
-const outline = async (language: string, code: string): Promise<string | null> => {
-  const blocks = await engine.extractBlocks(code, language);
-  return blocks && outlineOf(blocks);
-};
-
-const outlineOf = (blocks: CodeBlock[]): string => {
-  const depths: number[] = [];
-  return blocks
-    .map(({ kind, start, close, parent }) => {
-      const depth = parent === null ? 0 : depths[parent]! + 1;
-      depths.push(depth);
-      return `${"  ".repeat(depth)}${kind} ${start.line}-${close}`;
-    })
-    .join("\n");
-};
+import { engine, outline, outlineOf } from "./helpers/blocks.ts";
 
 /** A `switch` with `line` between two of its cases. */
 const inSwitch = (line: string): string => `function f(x) {

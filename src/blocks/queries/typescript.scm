@@ -4,7 +4,7 @@
 (public_field_definition
   name: (_) @name
   value: [
-    (arrow_function body: (_) @body)
+    (arrow_function "=>" @open body: (_) @body)
     (function_expression body: (_) @body)
     (generator_function body: (_) @body)
   ]) @block.method

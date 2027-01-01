@@ -1,5 +1,5 @@
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
-import type { GrammarId } from "../highlight/policy.ts";
+import type { BlockGrammar } from "./grammars.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v2";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "6062b4f73628f82edbf01bfc172344787edd77d3d82a542613eb89a607edcb69";
+  "32dba4348ffd99651f3ebc686ad5454ecb2cf3cdd2ad9665518249d74c2b83e3";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -32,80 +32,111 @@ interface Candidate {
   kind: BlockKind;
   node: BlockSyntaxNode;
   body: BlockSyntaxNode | undefined;
+  open: BlockSyntaxNode | undefined;
+  close: BlockSyntaxNode | undefined;
   named: boolean;
-  openTag: BlockSyntaxNode | undefined;
-  closeTag: BlockSyntaxNode | undefined;
-  selfTag: BlockSyntaxNode | undefined;
   pattern: number;
+}
+
+/** Where an opener ends, and the two tokens or tags around the block, if it has both. */
+interface Edges {
+  openerEnd: BlockSyntaxNode;
+  pair: { open: BlockSyntaxNode; close: BlockSyntaxNode } | null;
 }
 
 interface Found {
   block: CodeBlock;
   from: number;
   to: number;
+  /** Where its opening token is, if it is marked. */
+  opensAt: number | undefined;
+  /** An error from `from` to `to` or next to them could make it wrong. */
+  damaged: boolean;
   /** By its body, for an `else` to find the branches before it. */
   key: string;
 }
 
-const isLiteral = (kind: BlockKind): boolean => kind === "object" || kind === "array";
-
-/** A literal and the function returning it share a body, and are two blocks. */
-const bodyKey = (body: BlockSyntaxNode, literal: boolean): string =>
-  `${body.id}${literal ? "l" : ""}`;
+/**
+ * Patterns with the same body are about one block, but for a function whose body is an expression
+ * that is a block itself, as in `() => [`: two blocks, and only the function opens before the body.
+ */
+const keyOf = (
+  node: BlockSyntaxNode,
+  { body, open, close }: Pick<Candidate, "body" | "open" | "close">,
+): string => {
+  if (!body) return `${node.id}`;
+  return open && !close && open.endIndex <= body.startIndex ? `${body.id}:` : `${body.id}`;
+};
 
 const positionOf = (point: { row: number; column: number }): { line: number; column: number } => ({
   line: point.row + 1,
   column: point.column,
 });
 
-/** The last child that is not a comment: one after a `}` can be parsed as part of its block. */
+/** Comments are not part of the code, and neither is a line break or a node with nothing in it. */
+const isCode = (node: BlockSyntaxNode): boolean =>
+  !node.isExtra && node.endIndex > node.startIndex && node.type.trim() !== "";
+
+/** The last child that is code: a comment after a `}` can be parsed as part of its block. */
 const lastPart = (node: BlockSyntaxNode): BlockSyntaxNode | null => {
   let last = node.lastChild;
-  while (last?.isExtra) last = last.previousSibling;
+  while (last && !isCode(last)) last = last.previousSibling;
   return last;
+};
+
+/** Whether the node has text of its own after its last child, which some grammars leave there. */
+const endsInText = (node: BlockSyntaxNode): boolean => {
+  const after = node.endIndex - (node.lastChild?.endIndex ?? node.endIndex);
+  return after > 0 && node.text.slice(-after).trim() !== "";
 };
 
 /** The node's last token: a node can run on over the line break after it. */
 const lastToken = (node: BlockSyntaxNode): BlockSyntaxNode => {
   let last = node;
-  for (let next = lastPart(last); next; next = lastPart(last)) last = next;
+  for (let next = lastPart(last); next && !endsInText(last); next = lastPart(last)) last = next;
   return last;
 };
 
-const startOf = (node: BlockSyntaxNode): BlockSyntaxNode => {
-  if (node.childCount === 0) return node;
-  return node.children.find((c) => c && c.type !== "decorator" && !c.isExtra) ?? node;
+/** The row the token's text ends on, without the line breaks after it. */
+const lastRow = (token: BlockSyntaxNode): number =>
+  token.endPosition.row === token.startPosition.row
+    ? token.endPosition.row
+    : token.startPosition.row + token.text.trimEnd().split("\n").length - 1;
+
+/** Where the node starts after its annotations, which can share a node with words like `public`. */
+const startOf = (node: BlockSyntaxNode, annotations: readonly string[]): BlockSyntaxNode => {
+  const first = node.children.find((c) => !c.isExtra && !annotations.includes(c.type));
+  if (!first) return node;
+  const holds = first.children.some((c) => annotations.includes(c.type));
+  if (!holds) return first;
+  const inner = startOf(first, annotations);
+  return inner.id === first.id ? (first.nextSibling ?? first) : inner;
 };
 
 const CLOSERS: Record<string, string> = { "{": "}", "[": "]" };
 
-/**
- * The brackets around `body`. They must start it, or it must be the block itself (a `switch` whose
- * braces follow its value): `a[0]` as a body is not bracketed.
- */
-const bracketsOf = (
-  body: BlockSyntaxNode,
-  node: BlockSyntaxNode,
-): { open: BlockSyntaxNode; close: BlockSyntaxNode } | null => {
+/** The brackets `body` starts and ends with: `a[0]` is not bracketed. */
+const bracketsOf = (body: BlockSyntaxNode): Edges["pair"] => {
+  const open = body.firstChild;
   const close = lastPart(body);
-  if (!close) return null;
-  const open = body.children.find((c) => c && CLOSERS[c.type] === close.type);
-  if (!open) return null;
-  if (body.id !== node.id && open.startIndex !== body.startIndex) return null;
-  return { open, close };
+  return open && close && CLOSERS[open.type] === close.type ? { open, close } : null;
 };
 
-const isEmpty = (body: BlockSyntaxNode, open: BlockSyntaxNode, close: BlockSyntaxNode): boolean =>
-  !body.namedChildren.some(
-    (c) => c && c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
+/** Whether nothing but space is between a block's two tokens. */
+const isEmpty = (body: BlockSyntaxNode, { open, close }: NonNullable<Edges["pair"]>): boolean => {
+  // Asked for its parent, a node searches the tree for itself.
+  const around = body.firstChild?.id === open.id ? body : open.parent;
+  return ![body, ...(around?.namedChildren ?? [])].some(
+    (c) => c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
   );
+};
 
-/** What is before `body`, past any comments. */
+/** The code before `body`, past any comments. */
 const partBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
   // The siblings are read once: each step of `previousSibling` searches for the node again.
   const siblings = body.parent?.children ?? [];
   let index = siblings.findIndex((c) => c?.id === body.id) - 1;
-  while (siblings[index]?.isExtra) index--;
+  while (index >= 0 && !isCode(siblings[index]!)) index--;
   return siblings[index] ?? null;
 };
 
@@ -131,11 +162,28 @@ export const isTooDeep = (root: BlockSyntaxNode): boolean => {
   }
 };
 
-/** A `case` body can be a wrapper around the braces that are all of it. */
-const unwrapBraces = (body: BlockSyntaxNode): BlockSyntaxNode => {
-  if (body.childCount === 0) return body;
-  const parts = body.children.filter((c) => c && !c.isExtra);
-  return parts.length === 1 && parts[0]!.firstChild?.type === "{" ? parts[0]! : body;
+/** The tag's name: the grammars agree only on its being the first of what has a name of its own. */
+const nameOfTag = (tag: BlockSyntaxNode): BlockSyntaxNode | undefined =>
+  tag.namedChildren.find((c) => !c.isExtra);
+
+/** Null when the candidate is not a block: an `if` without braces. */
+const edgesOf = (
+  { body, open, close }: Candidate,
+  candidates: ReadonlyMap<string, Candidate>,
+): Edges | null => {
+  if (open && close && close.startIndex >= open.startIndex && close.endIndex <= open.endIndex) {
+    // The tag is all there is of the element, and its name the opener.
+    const name = nameOfTag(open);
+    return name ? { openerEnd: name, pair: { open, close } } : null;
+  }
+  const opensBefore = body !== undefined && open !== undefined && open.endIndex <= body.startIndex;
+  // The brackets of a body that is a block itself are that one's.
+  const isShared = opensBefore && candidates.has(`${body.id}`);
+  const pair = open && close ? { open, close } : body && !isShared ? bracketsOf(body) : null;
+  if (pair && !close) return { openerEnd: pair.open, pair };
+  if (!open || (!body && !pair)) return null;
+  // `if` opens a block that `end` closes, and its condition is part of the opener too.
+  return { openerEnd: (opensBefore ? partBefore(body) : null) ?? open, pair };
 };
 
 /**
@@ -147,10 +195,13 @@ const branchesBefore = (
   statements: Iterable<BlockSyntaxNode>,
   elses: ReadonlyMap<number, string>,
   catches: ReadonlySet<number>,
+  candidates: ReadonlyMap<string, Candidate>,
 ): Map<string, string> => {
   const before = new Map<string, string>();
   for (const statement of statements) {
-    let branch: string | undefined;
+    // Where the first branch has no node of its own, the statement is its body.
+    const isFirst = candidates.has(`${statement.id}`);
+    let branch = isFirst ? `${statement.id}` : undefined;
     for (const child of statement.children) {
       if (!child) continue;
       if (child.isError || child.isMissing) {
@@ -162,8 +213,8 @@ const branchesBefore = (
       if (key !== undefined) {
         if (branch !== undefined) before.set(key, branch);
         branch = key;
-      } else if (child.isNamed && !child.isExtra && !catches.has(child.id)) {
-        branch = bodyKey(child, false);
+      } else if (!isFirst && child.isNamed && !child.isExtra && !catches.has(child.id)) {
+        branch = candidates.has(`${child.id}:`) ? `${child.id}:` : `${child.id}`;
       }
     }
   }
@@ -172,18 +223,24 @@ const branchesBefore = (
 
 /** Where a branch that is not a block opens, or null when an error could make that wrong. */
 const openerOf = (
-  { node, body }: Candidate,
+  candidate: Candidate,
+  candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
+  grammar: BlockGrammar,
 ): Pick<CodeBlock, "start" | "openerEnd"> | null => {
+  const { node, body } = candidate;
   if (!body) return null;
-  const brackets = bracketsOf(body, node);
-  const last = brackets?.open ?? partBefore(body);
+  const edges = edgesOf(candidate, candidates);
+  const last = edges?.openerEnd ?? partBefore(body);
   if (!last) return null;
-  const start = startOf(node);
+  const start = startOf(node, grammar.annotations);
   const from = start.startIndex - start.startPosition.column;
   const to = Math.max(node.endIndex, lastToken(body).endIndex);
-  if (isDamaged(damage, from, to, !brackets)) return null;
-  return { start: positionOf(start.startPosition), openerEnd: positionOf(last.endPosition) };
+  if (isDamaged(damage, from, to, !edges?.pair)) return null;
+  return {
+    start: positionOf(start.startPosition),
+    openerEnd: positionOf(lastToken(last).endPosition),
+  };
 };
 
 /**
@@ -198,6 +255,7 @@ const setFollowed = (
   indexByKey: ReadonlyMap<string, number>,
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
+  grammar: BlockGrammar,
 ): void => {
   const past: NonNullable<CodeBlock["elsePast"]> = [];
   let at = key;
@@ -209,7 +267,7 @@ const setFollowed = (
       break;
     }
     const candidate = branch === undefined ? undefined : candidates.get(branch);
-    const opener = candidate && openerOf(candidate, damage);
+    const opener = candidate && openerOf(candidate, candidates, damage, grammar);
     if (branch === undefined || !opener) {
       block.elseCut = true;
       break;
@@ -221,104 +279,78 @@ const setFollowed = (
 };
 
 /**
- * `<name`, or the whole tag when nothing but `>` follows the name. Only the `<` or `</` when that
- * would run over a line break.
+ * A whole token, or as much as is on its first line. Of a tag it is `<name`, the whole tag when
+ * nothing but `>` follows the name, and only the `<` or `</` when that would run over a line break.
  */
-const tagMark = (tag: BlockSyntaxNode): BlockMark => {
-  const name = tag.childForFieldName("name");
-  let end = name && name.endIndex + 1 < tag.endIndex ? name : tag;
-  if (end.endPosition.row !== tag.startPosition.row) end = tag.firstChild ?? tag;
-  return { ...positionOf(tag.startPosition), length: end.endIndex - tag.startIndex };
+const markOf = (node: BlockSyntaxNode): BlockMark => {
+  const name = nameOfTag(node);
+  let end = name && name.endIndex + 1 < node.endIndex ? name : node;
+  if (end.endPosition.row !== node.startPosition.row) end = node.firstChild ?? node;
+  const length =
+    end.endPosition.row === node.startPosition.row
+      ? end.endIndex - node.startIndex
+      : node.text.split("\n", 1)[0]!.trimEnd().length;
+  return { ...positionOf(node.startPosition), length };
 };
 
 /** The block a candidate makes, or null when it has no body or fits on one line. */
 const blockOf = (
   key: string,
   candidate: Candidate,
-  literalBodies: ReadonlySet<number>,
+  candidates: ReadonlyMap<string, Candidate>,
+  damage: ParseDamage,
+  grammar: BlockGrammar,
 ): Found | null => {
-  const { kind, node, body, openTag, closeTag, selfTag } = candidate;
-  const start = startOf(node);
+  const { kind, node, body, named } = candidate;
+  const start = startOf(node, grammar.annotations);
   // Most candidates fit on one line: leave them before looking any further.
-  // (A `case` runs past its body, and an `else` can be just the keyword before it.)
-  const extent = kind === "case" || !body ? node : body;
-  if (extent.endPosition.row <= start.startPosition.row) return null;
-  let openerEnd: BlockSyntaxNode["endPosition"];
-  let last: BlockSyntaxNode;
-  let marks: [BlockMark, BlockMark] | undefined;
+  const extent = candidate.close ?? body;
+  if (!extent || extent.endPosition.row <= start.startPosition.row) return null;
+  const edges = edgesOf(candidate, candidates);
+  if (!edges) return null;
+  const { openerEnd, pair } = edges;
+  if (pair && body && isEmpty(body, pair)) return null;
 
-  if (openTag && closeTag) {
-    if (openTag.childForFieldName("name")?.text !== closeTag.childForFieldName("name")?.text) {
-      return null;
-    }
-    openerEnd = openTag.endPosition;
-    last = closeTag;
-    marks = [tagMark(openTag), tagMark(closeTag)];
-  } else if (selfTag) {
-    const name = selfTag.childForFieldName("name");
-    const slash = lastPart(selfTag);
-    if (!name || !slash) return null;
-    openerEnd = name.endPosition;
-    last = slash;
-    marks = [
-      tagMark(selfTag),
-      { ...positionOf(slash.startPosition), length: slash.endIndex - slash.startIndex },
-    ];
-  } else {
-    if (!body) return null;
-    let brackets = !isLiteral(kind) && literalBodies.has(body.id) ? null : bracketsOf(body, node);
-    // A `case` whose braces are only part of it opens at its `:`.
-    if (kind === "case" && brackets && brackets.close.endIndex !== lastToken(node).endIndex) {
-      brackets = null;
-    }
-    if (brackets) {
-      const { open, close } = brackets;
-      if (isEmpty(body, open, close)) return null;
-      openerEnd = open.endPosition;
-      last = close;
-      marks = [
-        { ...positionOf(open.startPosition), length: 1 },
-        { ...positionOf(close.startPosition), length: 1 },
-      ];
-    } else {
-      const token = partBefore(body);
-      if (token?.type !== ":" && token?.type !== "=>") return null;
-      openerEnd = token.endPosition;
-      // A `case` body is only the first of its statements.
-      last = lastToken(kind === "case" ? node : body);
-    }
-  }
-
-  const close = last.endPosition.row + 1;
+  const last = lastToken(pair?.close ?? extent);
+  const close = lastRow(last) + 1;
   if (close <= start.startPosition.row + 1) return null;
   const block: CodeBlock = {
     kind,
     start: positionOf(start.startPosition),
-    openerEnd: positionOf(openerEnd),
+    openerEnd: positionOf(lastToken(openerEnd).endPosition),
     close,
     parent: null,
   };
-  if (candidate.named && (kind === "function" || kind === "method")) block.named = true;
-  if (marks) block.marks = marks;
-  return { block, from: start.startIndex, to: last.endIndex, key };
+  if (named && (kind === "function" || kind === "method")) block.named = true;
+  if (pair) block.marks = [markOf(pair.open), markOf(pair.close)];
+  // An error before the block on its first line may be part of how it opens.
+  const from = Math.min(node.startIndex, start.startIndex - start.startPosition.column);
+  const to = Math.max(node.endIndex, last.endIndex);
+  return {
+    block,
+    from: start.startIndex,
+    to: last.endIndex,
+    opensAt: pair?.open.startIndex,
+    // The braces of a `case` don't end it: more statements can follow them.
+    damaged: isDamaged(damage, from, to, !pair || kind === "case"),
+    key,
+  };
 };
 
 /**
  * The blocks a block query matched, outermost first, or null past a limit or when a parse error puts
  * the whole file in doubt. A block an error could make wrong is left out, and what it held moves to
- * the nearest block left around it. The query's captures are `@block.<kind>`, `@body`, `@name`,
- * `@else.in` (the statement an `else` is part of), `@open.tag`, `@close.tag` and `@self.tag`.
+ * the nearest block left around it. The captures are in docs/language-support.md.
  */
 export const extractBlocks = (
   matches: BlockQueryMatch[],
   root: BlockSyntaxNode,
-  grammar: GrammarId,
+  grammar: BlockGrammar,
 ): CodeBlock[] | null => {
   const damage = parseDamage(root, grammar);
   if (damage.rejected) return null;
 
   const candidates = new Map<string, Candidate>();
-  const literalBodies = new Set<number>();
   const statements = new Map<number, BlockSyntaxNode>();
   /** The key of each `else` clause, by the clause's node. */
   const elses = new Map<number, string>();
@@ -336,14 +368,9 @@ export const extractBlocks = (
         captures[name] = node;
       }
     }
-    const node = captures.block;
+    const { block: node, body, open, close } = captures;
     if (!kind || !node) continue;
-    let body: BlockSyntaxNode | null | undefined = captures.body;
-    while (body?.isExtra) body = body.nextSibling;
-    if (kind === "case" && body) body = unwrapBraces(body);
-    const literal = isLiteral(kind);
-    if (literal && body) literalBodies.add(body.id);
-    const key = body ? bodyKey(body, literal) : `tag${node.id}`;
+    const key = keyOf(node, { body, open, close });
 
     const statement = captures["else.in"];
     if (statement) {
@@ -358,36 +385,30 @@ export const extractBlocks = (
       node.startIndex < other.node.startIndex ||
       (node.startIndex === other.node.startIndex && match.patternIndex > other.pattern)
     ) {
-      candidates.set(key, {
-        kind,
-        node,
-        body: body ?? undefined,
-        named: captures.name !== undefined,
-        openTag: captures["open.tag"],
-        closeTag: captures["close.tag"],
-        selfTag: captures["self.tag"],
-        pattern: match.patternIndex,
-      });
+      const named = captures.name !== undefined;
+      candidates.set(key, { kind, node, body, open, close, named, pattern: match.patternIndex });
     }
   }
 
-  const found: Found[] = [];
+  const all: Found[] = [];
   for (const [key, candidate] of candidates) {
-    const block = blockOf(key, candidate, literalBodies);
-    if (!block) continue;
-    // An error before the block on its first line may be part of how it opens.
-    const from = Math.min(candidate.node.startIndex, block.from - block.block.start.column);
-    const to = Math.max(candidate.node.endIndex, block.to);
-    // The braces of a `case` don't end it: more statements can follow them.
-    const open = block.block.marks === undefined || candidate.kind === "case";
-    if (!isDamaged(damage, from, to, open)) found.push(block);
+    const block = blockOf(key, candidate, candidates, damage, grammar);
+    if (block) all.push(block);
   }
+  all.sort((a, b) => a.from - b.from || b.to - a.to);
+  // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.
+  const opened = new Set<number>();
+  const found = all.filter(({ opensAt, damaged }) => {
+    if (opensAt === undefined) return !damaged;
+    const isSecond = opened.has(opensAt);
+    opened.add(opensAt);
+    return !isSecond && !damaged;
+  });
   let count = found.length;
   if (count > MAX_BLOCKS) return null;
-  found.sort((a, b) => a.from - b.from || b.to - a.to);
 
   const indexByKey = new Map(found.map(({ key }, index) => [key, index]));
-  const before = branchesBefore(statements.values(), elses, catches);
+  const before = branchesBefore(statements.values(), elses, catches, candidates);
   const open: { index: number; to: number; depth: number }[] = [];
   for (const [index, { block, to, key }] of found.entries()) {
     while (open.length > 0 && open.at(-1)!.to < to) open.pop();
@@ -397,7 +418,7 @@ export const extractBlocks = (
     block.parent = parent?.index ?? null;
     open.push({ index, to, depth });
 
-    setFollowed(block, key, before, indexByKey, candidates, damage);
+    setFollowed(block, key, before, indexByKey, candidates, damage, grammar);
     count += block.elsePast?.length ?? 0;
     if (count > MAX_BLOCKS) return null;
   }
