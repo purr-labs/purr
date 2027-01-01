@@ -7,6 +7,9 @@ import type { Node } from "web-tree-sitter";
 
 import type { CodeBlock } from "@purr/api-types";
 
+import { blockGrammarFor } from "../../src/blocks/grammars.ts";
+import { parseDamage } from "../../src/blocks/parseErrors.ts";
+import { grammarForLanguage } from "../../src/highlight/policy.ts";
 import { engine, parserFor } from "./blocks.ts";
 
 // Damages one place at a time in code whose blocks are known, and checks that no block shown for
@@ -118,6 +121,7 @@ const testDamage = ({
   void test(`${file}: damage never shows a block that isn't there`, async () => {
     const text = fixture(file);
     const parser = await parserFor(language);
+    const grammar = blockGrammarFor(grammarForLanguage(language)!);
     const whole = parser.parse(text)!;
     assert.equal(whole.rootNode.hasError, hasErrors, "whether the fixture itself parses");
     const braces = bracesIn(whole.rootNode);
@@ -142,9 +146,10 @@ const testDamage = ({
         const put = replace(token);
         const damaged = text.slice(0, at) + put + text.slice(at + token.length);
         const tree = parser.parse(damaged)!;
-        const { hasError } = tree.rootNode;
+        // An error the grammar data lets pass is none here either.
+        const { rejected, ranges } = parseDamage(tree.rootNode, grammar);
         tree.delete();
-        if (!hasError && isOther) continue;
+        if (!rejected && ranges.length === 0 && isOther) continue;
         const line = text.slice(0, at).split("\n").length;
         const column = at - (text.lastIndexOf("\n", at - 1) + 1);
         const blocks = await engine.extractBlocks(damaged, language);

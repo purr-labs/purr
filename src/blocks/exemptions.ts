@@ -252,3 +252,39 @@ export const missingToken =
   (...types: string[]): Exemption =>
   (error) =>
     error.isMissing && types.includes(error.type);
+
+const DECLARATIONS = [
+  "declaration",
+  "field_declaration",
+  "function_definition",
+  "lambda_expression",
+  "parameter_declaration",
+  "parameter_list",
+  "pointer_declarator",
+];
+
+/**
+ * `static NORETURN void f(int a UNUSED)`: a name too many, which C's macros can be, or two before a
+ * function: C++ reads `EXPORT struct a *f() {` so.
+ */
+export const macroInDeclaration: Exemption = (error, parent) => {
+  const types = error.isError ? typesOf(error) : "";
+  return (
+    (types === "identifier" && DECLARATIONS.includes(parent.type)) ||
+    (types === "identifier identifier" && parent.type === "function_definition")
+  );
+};
+
+/** `case 1 ... 5:`, a range, which compilers take and the grammars of C and C++ don't. */
+export const caseRange: Exemption = (error, parent, index) =>
+  error.isError &&
+  parent.type === "case_statement" &&
+  (error.childCount === 1
+    ? parent.children[index - 1]?.type === "parameter_pack_expansion"
+    : error.childCount === 2 && error.children[0]!.type === "...");
+
+const DIRECTIVES = /^((#(if|ifdef|ifndef)( identifier)?|#(else|endif)|preproc_directive)( |$))+$/;
+
+/** `#if`, `#else` and `#endif` between the parts of a condition or a call. */
+export const directiveInCode: Exemption = (error) =>
+  error.isError && DIRECTIVES.test(typesOf(error));

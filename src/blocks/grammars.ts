@@ -3,14 +3,17 @@ import type { GrammarId } from "../highlight/policy.ts";
 import {
   ampersandInText,
   bareOption,
+  caseRange,
   cssHead,
   cssStatement,
+  directiveInCode,
   dottedLayer,
   emptyTuple,
   importType,
   iniLine,
   instructionLine,
   leadingCombinator,
+  macroInDeclaration,
   missingToken,
   nestingSelector,
   trailingComma,
@@ -57,6 +60,11 @@ const DEFAULT: BlockGrammar = {
 
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
+const C_FAMILY: Partial<BlockGrammar> = {
+  exemptions: [missingToken(";", "::", "#endif"), macroInDeclaration, caseRange, directiveInCode],
+  annotations: ["attribute_declaration", "attribute_specifier"],
+};
+
 const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   bash: {
     closers: {
@@ -71,6 +79,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     },
   },
   blood: { annotations: ["attribute", "pin"] },
+  c: C_FAMILY,
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   css: { exemptions: [cssStatement, cssHead, dottedLayer, nestingSelector] },
   // Brackets are in pairs in one argument only, and end nothing that a line does not.

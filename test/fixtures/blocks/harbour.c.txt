@@ -1,0 +1,125 @@
+/* The boats, and who is on them. */
+#include <stdio.h>
+#include "harbour.h"
+
+#define MAX_BOATS 40
+#define EACH_BOAT(boat, harbour)            \
+    for (boat = (harbour)->first;           \
+         boat != NULL;                      \
+         boat = boat->next)
+#define RING(times) do { \
+    ring_bells(times);   \
+} while (0)
+
+enum side {
+    LEFT,
+    RIGHT,
+};
+
+typedef struct boat {
+    int seats;
+    union {
+        int number;
+        char *name;
+    } id;
+    struct boat *next;
+} boat_t;
+
+static const struct rule rules[] = {
+    { "north", LEFT },
+    {
+        .name = "south",
+        .sides = {
+            LEFT,
+            RIGHT,
+        },
+    },
+};
+
+static boat_t *
+find_boat(struct harbour *h, int number)
+{
+    boat_t *boat;
+    for (boat = h->first; boat; boat = boat->next) {
+        if (boat->id.number == number)
+            return boat;
+    }
+    return NULL;
+}
+
+#ifdef HAS_WEATHER
+static int is_bad(const struct weather *w)
+{
+    return w->wind > 9;
+}
+#elif defined(OLD_WEATHER) && \
+    OLD_WEATHER > 2
+static int is_bad(const struct weather *w)
+{
+    return w->storm;
+}
+#else
+static int is_bad(const struct weather *w)
+{
+    return 0;
+}
+#endif
+
+int board(struct harbour *h, struct group *groups, int count)
+{
+    int taken = 0;
+    for (int i = 0; i < count; i++) {
+        struct group *group = &groups[i];
+        if (group->size == 0) {
+            continue;
+        } else if (is_bad(&h->weather)) {
+            while (!is_ready(group)) {
+                switch (h->weather.kind) {
+                case WIND:
+                    hold(group);
+                    break;
+                case RAIN: {
+                    shelter(group);
+                    break;
+                }
+                case FOG:
+                case SNOW:
+                    if (group->size > 4 &&
+                        group->children) {
+                        RING(2);
+                    }
+                    break;
+                default:
+                    goto out;
+                }
+            }
+        } else {
+            taken += group->size;
+        }
+#ifdef DEBUG
+        do {
+            printf("%d\n", taken);
+        } while (next_line());
+#endif
+    }
+out:
+    {
+        int left = h->seats - taken;
+        update(h, left);
+    }
+    return taken;
+}
+
+int load(const char *path, void (*done)(int), int flags)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) {
+        fprintf(stderr, "no %s {\n", path);
+        return -1;
+    }
+    done(read_all(file, (struct options){
+        .flags = flags,
+        .max = MAX_BOATS,
+    }));
+    return fclose(file);
+}
