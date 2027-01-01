@@ -9,8 +9,17 @@ import { createRoot, type Root } from "react-dom/client";
 import "../styles/panda.css";
 
 import { DiffPane } from "../components/DiffPane.tsx";
-import { PinnedPaneContext, type PinnedPane } from "../components/PinnedOverlay.tsx";
-import { blocksKey, diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import type { PinnedRows } from "../components/PinnedOverlay.tsx";
+import {
+  blocksKey,
+  diffKey,
+  highlightKey,
+  marksKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
+import { goBack, jump } from "../reviewNavigation.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi, type UiState } from "../store.ts";
 import {
@@ -18,19 +27,26 @@ import {
   emptyNotes,
   fixtureRef,
   makeFile,
+  makeMarks,
   makeReview,
   makeSession,
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
+import { findController } from "./findController.ts";
 import { createPinGeometry } from "./pinGeometry.ts";
 
 const REVS = { left: "base-sha", right: "head-sha" };
+
+const WIDER = 25;
 
 export interface TestFile {
   file: DiffFile;
   /** Every line, as HTML, and the blocks. */
   sides: Record<Side, { lines: string[]; blocks: CodeBlock[] }>;
+  /** Its diff with more context, and with whitespace changes hidden. */
+  wider?: DiffFile;
+  withoutWhitespace?: DiffFile;
 }
 
 export interface TestPage {
@@ -97,13 +113,23 @@ export const mount = async (page: TestPage): Promise<void> => {
     makeThread({ id: `thread-${line}`, path, line, originalLine: line }),
   );
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
+  queryClient.setQueryData(
+    marksKey(fixtureRef, "unbound", "head", "shown"),
+    makeMarks({}, { base: REVS.left, head: REVS.right }),
+  );
   queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-  for (const { file, sides } of files) {
+  for (const { file, sides, wider, withoutWhitespace } of files) {
     const at = file.displayPath!;
-    queryClient.setQueryData(
-      diffKey(fixtureRef, "unbound", "head", at, 3, false),
-      diffAt(queryClient, "head", { files: [file], revs: REVS, whitespaceOnly: false }),
-    );
+    for (const [shown, context, hideWhitespace] of [
+      [file, 3, false],
+      [wider, WIDER, false],
+      [withoutWhitespace, 3, true],
+    ] as const)
+      if (shown)
+        queryClient.setQueryData(
+          diffKey(fixtureRef, "unbound", "head", at, context, hideWhitespace),
+          diffAt(queryClient, "head", { files: [shown], revs: REVS, whitespaceOnly: false }),
+        );
     for (const [side, blob, rev] of [
       ["LEFT", file.oldBlob, REVS.left],
       ["RIGHT", file.newBlob, REVS.right],
@@ -349,6 +375,31 @@ const textLeft = (node: Element, edge: "left" | "right"): number => {
   return NaN;
 };
 
+/** Where the code is looked at, on the right in split view. */
+const codeX = (): number => (useUi.getState().view === "split" ? pane().clientWidth * 0.8 : 260);
+
+/** The first line below the headers and pinned rows that is all there, as it is painted. */
+export const readLine = (): { line: string; top: number; isUnderPin: boolean } | null => {
+  const seen = strips(codeX(), pane().clientHeight);
+  const at = seen.findIndex(
+    ({ kind, top, height, rowTop }) =>
+      kind === "row" && Math.abs(rowTop! - top) < 1 && height >= 19,
+  );
+  return at < 0
+    ? null
+    : { line: seen[at]!.line!, top: seen[at]!.rowTop!, isUnderPin: seen[at - 1]?.kind === "pin" };
+};
+
+/** Where a line is, and how much of its top is painted, of 20 px. */
+export const lineAt = (line: string, path = "src/a.ts"): { top: number; painted: number } => {
+  const box = pane().getBoundingClientRect();
+  const top = rowOf(line, path)!.getBoundingClientRect().top - box.top;
+  const painted = strips(codeX(), pane().clientHeight)
+    .filter((strip) => strip.kind === "row" && strip.line === line)
+    .map((strip) => top + 20 - Math.max(top, strip.top));
+  return { top, painted: Math.max(0, ...painted) };
+};
+
 const overlay = (): HTMLElement | null => document.querySelector("[data-pin-overlay]");
 
 /** The pinned rows that follow scrolling, one for each side that has a line. */
@@ -457,26 +508,49 @@ export const writesDuring = async (tops: readonly number[]): Promise<number[]> =
 };
 
 interface Fiber {
-  type: unknown;
-  memoizedProps: { value?: PinnedPane };
+  memoizedProps: { ref?: { current: PinnedRows | null } } | null;
   return: Fiber | null;
 }
 
-/** What the pane gives its rows through `PinnedPaneContext`. */
-const pinnedPane = (): PinnedPane => {
-  const row = document.querySelector<HTMLElement>("table[data-path]")!;
-  const key = Object.keys(row).find((name) => name.startsWith("__reactFiber$"))!;
+/** The pinned rows' handle, which the pane has. */
+const pinnedRows = (): PinnedRows => {
+  const element = overlay()!;
+  const key = Object.keys(element).find((name) => name.startsWith("__reactFiber$"))!;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- React's own, which has no type
-  let fiber = (row as unknown as Record<string, Fiber | null>)[key];
-  while (fiber && fiber.type !== PinnedPaneContext) fiber = fiber.return;
-  return fiber!.memoizedProps.value!;
+  let fiber = (element as unknown as Record<string, Fiber | null>)[key]!.return;
+  while (fiber && !fiber.memoizedProps?.ref) fiber = fiber.return;
+  return fiber!.memoizedProps!.ref!.current!;
 };
-export const hold = (): void => pinnedPane().holdUntilScroll();
 export const clearTop = (line: string, path: string, wanted: number): number =>
-  pinnedPane().clearTop(rowOf(line, path)!, wanted);
+  pinnedRows().over(rowOf(line, path)!, wanted).clear;
 /** The same of the comment under a line. */
 export const clearTopOfComment = (line: string, path: string, wanted: number): number =>
-  pinnedPane().clearTop(rowOf(line, path)!.nextElementSibling!, wanted);
+  pinnedRows().over(rowOf(line, path)!.nextElementSibling!, wanted).clear;
+
+/** Goes to a line as every jump does, and waits until it is there. */
+export const jumpTo = async (line: number, path: string): Promise<void> => {
+  await jump(() => ({ kind: "diff", path, target: { kind: "line", side: "RIGHT", line } }), {
+    waitForAck: true,
+  });
+  await frames(6);
+};
+export const back = async (): Promise<void> => {
+  await goBack();
+  await frames(6);
+};
+/** Searches the pane, or goes to the next match, and waits until it is there. */
+export const find = async (text?: string): Promise<void> => {
+  const controller = findController("main");
+  if (text === undefined) controller.next();
+  else {
+    controller.open();
+    controller.typed(text);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await frames(6);
+};
+
+export const foundLine = (): number => findController("main").getSnapshot().current!.line;
 
 /** What each of the next frames paints while `ui` takes effect. */
 export const framesDuring = async (

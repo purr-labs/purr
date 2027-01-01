@@ -430,6 +430,9 @@ export const roomRows = (pins: HunkPins, capacity: number): readonly PinnedRow[]
  * Where to put `row`'s top, in px down from slot 0: the smallest value >= `wanted` at which no
  * pinned row covers it. What is pinned changes with the place, so it tries one pixel after the
  * other. For layout changes and jumps, not for every frame.
+ *
+ * A row they cover only the top of counts as covered. Right for a jump, and for a row that was seen
+ * whole; one the reader had scrolled half under them is to stay there.
  */
 export const leastUncovered = (
   pins: HunkPins,
@@ -438,8 +441,10 @@ export const leastUncovered = (
   wanted: number,
   capacity: number,
   late: boolean,
+  /** Px down from the row's top, for something in it: a comment on its line. */
+  below = 0,
 ): number => {
-  const top = tops.topOf(row);
+  const top = tops.topOf(row) + below;
   const height = tops.topOf(row + 1) - top;
   const isCovered = (at: number): boolean => {
     if (at + height <= 0) return false;

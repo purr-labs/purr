@@ -53,6 +53,7 @@ import {
 } from "react";
 
 import { withWidth, type BlockHeights } from "./blockHeights.ts";
+import { scrollToClear, type PinnedPane } from "./panels.ts";
 
 /**
  * - `chunk`: a table's row chunk (placeholder or rows).
@@ -229,6 +230,7 @@ export const createPlaceKeeper = ({
   inSession,
   heights,
   onResized,
+  pins,
   observeResize = browserResizeWatcher,
   schedule = nextFrame,
 }: {
@@ -240,6 +242,8 @@ export const createPlaceKeeper = ({
   heights: BlockHeights;
   /** Blocks changed size, and the pane is corrected: after layout, before paint. */
   onResized?: () => void;
+  /** What is pinned over the pane's rows, for a jump to land below. */
+  pins?: PinnedPane;
   observeResize?: (callback: (entries: BlockResize[]) => void) => ResizeWatcher | null;
   /** The next animation frame (injectable for tests). */
   schedule?: (callback: () => void) => unknown;
@@ -652,6 +656,14 @@ export const createPlaceKeeper = ({
     keepTicking();
   };
 
+  const scrollPaneBy = (delta: number): void => {
+    const pane = scroller();
+    if (pane === null) return;
+    rebase();
+    pane.scrollTop += delta;
+    settle(pane);
+  };
+
   return {
     register: (element, { kind, id, layout }) => {
       let block = blocks.get(element);
@@ -705,13 +717,7 @@ export const createPlaceKeeper = ({
       keepTicking();
     },
     owns: (element) => element !== null && element === scroller(),
-    scrollPaneBy: (delta) => {
-      const pane = scroller();
-      if (pane === null) return;
-      rebase();
-      pane.scrollTop += delta;
-      settle(pane);
-    },
+    scrollPaneBy,
     scrollPaneTo: (top) => {
       const pane = scroller();
       if (pane === null) return;
@@ -728,6 +734,11 @@ export const createPlaceKeeper = ({
     revealInPane: (element, options) => {
       rebase();
       element.scrollIntoView(options);
+      const pane = scroller();
+      if (pane === null || !pins) return;
+      const covered = scrollToClear(pane, element, pins);
+      if (covered !== 0) scrollPaneBy(covered);
+      pins.holdUntilScroll();
     },
   };
 };

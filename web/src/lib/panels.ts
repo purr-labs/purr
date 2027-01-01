@@ -633,17 +633,44 @@ const hunkHeadOver = (el: Element): Element | null => {
   return null;
 };
 
+/** The opening lines pinned over a pane's rows (components/PinnedOverlay.tsx). */
+export interface PinnedPane {
+  /** Px from the pane's top to where the pinned rows end, as it is scrolled now; 0 with none. */
+  bottom(): number;
+  /**
+   * The same if `element`'s top were `wanted` px from the pane's top, and `clear`, the nearest place
+   * from there down where no header and no pinned row is over it. Reads the layout again.
+   */
+  over(element: Element, wanted: number): { bottom: number; clear: number };
+  /** After a jump: pins that came later than their hunk's rows stay away until the reader scrolls. */
+  holdUntilScroll(): void;
+}
+
+/** How far to scroll for the row `element` is in to be clear of all that is over it: 0 or less. */
+export const scrollToClear = (
+  containerEl: HTMLElement,
+  element: Element,
+  pins: PinnedPane,
+): number => {
+  const row = element.closest("tr");
+  if (!row) return 0;
+  const top = row.getBoundingClientRect().top - containerEl.getBoundingClientRect().top;
+  return top - pins.over(row, top).clear;
+};
+
 /**
  * Where the first row a reader can see whole starts: below the sticky headers over it (the file
- * section's, the Rendered/Raw toolbar's and its hunk's). Each comes before the row in the
- * document, so wherever the row is put, each is either stuck over that place or laid out above it:
- * their heights add up whether or not they are stuck now. For `candidateRow`'s hunk, or the first
- * hunk's header with none.
+ * section's, the Rendered/Raw toolbar's and its hunk's) and the rows pinned under those, which end
+ * `pinsBottom` px from the pane's top. Each header comes before the row in the document, so
+ * wherever the row is put, each is either stuck over that place or laid out above it: their heights
+ * add up whether or not they are stuck now. For `candidateRow`'s hunk, or the first hunk's header
+ * with none.
  */
-export const stickyTopEdge = (
+export const coveredTop = (
   scopeEl: ParentNode,
   containerRect: DOMRect,
   candidateRow?: Element | null,
+  pinsBottom = 0,
 ): number => {
   if (containerRect.height <= 0) return containerRect.top;
   const hunkHead = candidateRow
@@ -651,7 +678,8 @@ export const stickyTopEdge = (
     : scopeEl instanceof Element
       ? scopeEl.querySelector("tr[data-hunk-head]")
       : null;
-  return containerRect.top + fileHeadsHeight(scopeEl, containerRect) + heightOf(hunkHead);
+  const headers = fileHeadsHeight(scopeEl, containerRect) + heightOf(hunkHead);
+  return containerRect.top + Math.max(headers, pinsBottom);
 };
 
 /** How far a row may reach under a header and still count as whole: scrolling rounds to pixels. */
@@ -677,8 +705,10 @@ export const captureContextAnchors = (
    * just clicked.
    */
   focusSectionPath: string | null = null,
+  pins?: PinnedPane,
 ): CapturedContext => {
   const containerRect = containerEl.getBoundingClientRect();
+  const pinsBottom = pins?.bottom() ?? 0;
   let focusedOffsetTop: number | null = null;
   let focusedInView = false;
   let focusedSectionPath: string | null = null;
@@ -692,7 +722,7 @@ export const captureContextAnchors = (
       focusedSectionPath = focusScope.getAttribute("data-section-path") ?? null;
       const rect = focusedEl.getBoundingClientRect();
       if (containerRect.height > 0) {
-        const focusVisibleTop = stickyTopEdge(focusScope, containerRect, focusedEl);
+        const focusVisibleTop = coveredTop(focusScope, containerRect, focusedEl, pinsBottom);
         focusedOffsetTop = rect.top - containerRect.top;
         focusedInView = rect.bottom > focusVisibleTop && rect.top < containerRect.bottom;
       } else {
@@ -895,14 +925,16 @@ export const captureContextAnchors = (
       return;
     }
     // The hunk header over the rows scanned so far: each one replaces the last at the same place.
-    let visibleTop = headsBottom + heightOf(hunkHeadOver(first));
+    const below = (head: number): number =>
+      Math.max(headsBottom + head, containerRect.top + pinsBottom);
+    let visibleTop = below(heightOf(hunkHeadOver(first)));
     let i = firstVisible;
     for (; i < rows.length; i++) {
       const row = rows[i]!;
       const rect = row.getBoundingClientRect();
       if (rect.top >= containerRect.bottom) break;
       if (isHunkHead(row)) {
-        visibleTop = headsBottom + rect.height;
+        visibleTop = below(rect.height);
         continue;
       }
       if (rect.bottom <= visibleTop) continue;

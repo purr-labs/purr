@@ -23,14 +23,16 @@ import { cssEscape } from "./cssEscape.ts";
 import { nearestLeft } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
+  coveredTop,
   panelAnchors,
   queryLineElement,
   rememberedPlace,
   rememberPlace,
   scrollMemory,
   STICKY_TOLERANCE_PX,
-  stickyTopEdge,
+  scrollToClear,
   type CapturedContext,
+  type PinnedPane,
 } from "./panels.ts";
 import {
   INITIAL_PLACE,
@@ -112,10 +114,10 @@ export const now = (): number =>
 export const CONTEXT_CORRECTION_MS = 4000;
 
 /**
- * Where the anchor element goes, from the pane's top: where it was, unless the sticky headers over
- * it there (`stickyTopEdge`) would now cover it. They can be taller than they were (a
- * toolbar that came), and an element can have shrunk (a collapsed thread, a line no longer
- * wrapped): it then lands directly below them. A row that was already reaching out from under them
+ * Where the anchor element goes, from the pane's top: where it was, unless the sticky headers and
+ * pinned rows over it there (`coveredTop`) would now cover it. They can be taller than they were (a
+ * toolbar that came, a line deeper in its blocks), and an element can have shrunk (a collapsed thread, a line no longer
+ * wrapped): it then lands at the nearest place below them. A row that was already reaching out from under them
  * stays where it was while any of it still shows, and one they covered whole (`stickyPx` null) goes
  * back under them. Shared by `alignTargetInView` and `reconcile`'s restore error check so alignment
  * and convergence never disagree (AGENTS.md §5).
@@ -127,20 +129,24 @@ const effectiveAnchorOffsetTop = (
   targetHeight: number,
   rawOffsetTop: number,
   stickyPx: number | null,
+  pins: PinnedPane | undefined,
 ): { offsetTop: number; visibleTop: number } => {
   if (stickyPx === null) return { offsetTop: rawOffsetTop, visibleTop: containerRect.top };
   // A section holds its own headers: nothing of it is under another's.
   const isSection = targetEl.hasAttribute("data-section-path");
   const scopeEl = targetEl.closest("[data-section-path]") ?? containerEl;
-  const visibleTop = isSection
-    ? containerRect.top
-    : stickyTopEdge(scopeEl, containerRect, targetEl);
-  const minOffsetTop = visibleTop - containerRect.top;
+  const headers = isSection ? 0 : coveredTop(scopeEl, containerRect, targetEl) - containerRect.top;
+  const pinned = isSection ? undefined : pins?.over(targetEl, rawOffsetTop);
+  const coveredPx = Math.max(headers, pinned?.bottom ?? 0);
+  const clear = Math.max(headers, pinned?.clear ?? 0);
   const wasWhole = rawOffsetTop >= stickyPx - STICKY_TOLERANCE_PX;
   const covered = wasWhole
-    ? rawOffsetTop < minOffsetTop - STICKY_TOLERANCE_PX
-    : rawOffsetTop + targetHeight <= minOffsetTop;
-  return { offsetTop: covered ? minOffsetTop : rawOffsetTop, visibleTop };
+    ? rawOffsetTop < clear - STICKY_TOLERANCE_PX
+    : rawOffsetTop + targetHeight <= coveredPx;
+  return {
+    offsetTop: covered ? clear : rawOffsetTop,
+    visibleTop: containerRect.top + (covered ? clear : coveredPx),
+  };
 };
 
 export interface ReaderPlaceOptions {
@@ -161,6 +167,8 @@ export interface ReaderPlaceOptions {
   onGesture?: () => void;
   /** Fired when a Back/Forward restore finishes. */
   onRestored?: () => void;
+  /** What is pinned over the pane's rows. */
+  pins?: PinnedPane;
 }
 
 /** The reader's place held through one layout change, however long it takes (a drag). */
@@ -186,6 +194,8 @@ export interface ReaderPlace {
    * one is held for them (`nearestLeft`). Its key, to be mounted, else null.
    */
   holdNearest: (path: string, hunks: readonly DiffHunk[]) => string | null;
+  /** What is pinned may have changed with the blocks of a file, and no row with it. */
+  pinsChanged: () => void;
   /** Rows took a placeholder's place: a place read before they were there may name none of them. */
   rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
@@ -211,8 +221,16 @@ export interface ReaderPlace {
 }
 
 export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
-  const { container, active, focusLine, focusSectionPath, memoryKey, scrollSlot, hasContent } =
-    options;
+  const {
+    container,
+    active,
+    focusLine,
+    focusSectionPath,
+    memoryKey,
+    scrollSlot,
+    hasContent,
+    pins,
+  } = options;
   const stateRef = useRef<PlaceState>(INITIAL_PLACE);
   const placeRef = useRef<HeldPlace | null>(null);
   /**
@@ -243,6 +261,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         node,
         active ? useUi.getState().focusLine : null,
         focusSectionPath,
+        pins,
       );
       const before = placeRef.current;
       const sameLine = before?.focusLine === captured.focusLine && !captured.focusedInView;
@@ -251,13 +270,15 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       panelAnchors.set(memoryKey, captured);
       stateRef.current = step(stateRef.current, { kind: "captured" }, now()).state;
     },
-    [container, active, focusSectionPath, memoryKey, setPlace],
+    [container, active, focusSectionPath, memoryKey, setPlace, pins],
   );
 
   // alignTargetInView, moved from DiffPane.tsx unchanged, except that it
   // reports its final write as `aligned` (via a ref, so the callback does not
   // depend on `dispatch`) where it used to set `lastCapturedScrollTopRef`.
   const lastAlignDeltaRef = useRef(0);
+  /** Whether the anchor could not be where it was, as it would be covered there. */
+  const isDisplacedRef = useRef(false);
   const dispatchRef = useRef<(event: PlaceEvent) => void>(() => {});
   /** The pane's position at its last scroll event or own write. */
   const lastTopRef = useRef<number | null>(null);
@@ -266,6 +287,15 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     lastTopRef.current = scrollTop;
     dispatchRef.current({ kind: "aligned", scrollTop });
   }, []);
+  const centre = useCallback(
+    (element: Element): void => {
+      const node = container.current;
+      element.scrollIntoView({ block: "center" });
+      const covered = node && pins ? scrollToClear(node, element, pins) : 0;
+      if (node && covered !== 0) node.scrollTop += covered;
+    },
+    [container, pins],
+  );
   const signalGesture = (): void => {
     onGestureRef.current?.();
     dispatchRef.current({ kind: "gesture" });
@@ -384,7 +414,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             elRect.height,
             targetOffsetTop,
             wasCovered ? null : (saved.stickyPx ?? 0),
+            pins,
           );
+          isDisplacedRef.current = effectiveOffsetTop !== targetOffsetTop;
           const newOffset = elRect.top - containerRect.top;
           const delta = newOffset - effectiveOffsetTop;
           // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
@@ -396,7 +428,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           // (Neither the pane nor the height of what sticks to its top moved with the scroll.)
           const afterRect = targetEl.getBoundingClientRect();
           if (afterRect.bottom <= visibleTop || afterRect.top >= containerRect.bottom) {
-            targetEl.scrollIntoView({ block: "center" });
+            centre(targetEl);
             lastAlignDeltaRef.current = Infinity;
           }
         } else {
@@ -404,7 +436,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           // offset: centring is the only meaningful answer, and it is not a
           // measurable correction, so the reconciler must not treat it as
           // convergence evidence either way.
-          targetEl.scrollIntoView({ block: "center" });
+          centre(targetEl);
           lastAlignDeltaRef.current = 0;
         }
         scrollMemory.set(scrollSlot, container.current.scrollTop);
@@ -418,7 +450,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       lastAlignDeltaRef.current = 0;
       return false;
     },
-    [active, scrollSlot, container, ownWrite],
+    [active, scrollSlot, container, ownWrite, centre, pins],
   );
 
   const centreFocus = useCallback((): void => {
@@ -427,11 +459,11 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (!node || !focus) return;
     const line = queryLineElement(node, focus, focusSectionPath);
     if (!line) return;
-    line.scrollIntoView({ block: "center" });
+    centre(line);
     // Where the line is now is the place the session holds.
     capture(true);
     ownWrite(node.scrollTop);
-  }, [container, active, focusSectionPath, capture, ownWrite]);
+  }, [container, active, focusSectionPath, capture, ownWrite, centre]);
 
   /** Holds the line the reader sees, or a restore's. Answers how far the pane had to move. */
   const alignContent = useCallback((): number => {
@@ -520,6 +552,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             anchor.kind === "row" && anchor.covered
               ? null
               : (restoring.intent.place.context.stickyPx ?? 0),
+            pins,
           );
           const rawPx = elRect.top - nodeRect.top - desiredOffsetTop;
           if (Math.abs(rawPx) <= 0.5) {
@@ -568,13 +601,18 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     // still aligned when it resizes the document.
     if (quietFramesRef.current >= RECONCILE_QUIET_FRAMES) {
       stopLoop();
+      // It is read where it is now: the next change is not to put it back.
+      if (isDisplacedRef.current) {
+        isDisplacedRef.current = false;
+        capture();
+      }
       return;
     }
     if (typeof requestAnimationFrame !== "undefined") {
       scheduledRef.current = true;
       reconcileFrameRef.current = requestAnimationFrame(reconcile);
     }
-  }, [container, alignContent, stopLoop]);
+  }, [container, alignContent, stopLoop, capture, pins]);
 
   const runLoop = useCallback((): void => {
     quietFramesRef.current = 0;
@@ -940,6 +978,10 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const rowsMounted = useCallback(() => {
     if (placeRef.current !== null) captureWhenIdle();
   }, [captureWhenIdle]);
+  const pinsChanged = useCallback(() => {
+    if (inSession()) runLoop();
+    else rowsMounted();
+  }, [inSession, runLoop, rowsMounted]);
   const awaitData = useCallback(() => dispatchRef.current({ kind: "awaiting-data" }), []);
   const dataArrived = useCallback(
     () => dispatchRef.current({ kind: "data-arrived", windowMs: LAYOUT_CORRECTION_MS }),
@@ -999,6 +1041,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       begin,
       rowsChanged,
       holdNearest,
+      pinsChanged,
       rowsMounted,
       gesture,
       release,
@@ -1017,6 +1060,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       begin,
       rowsChanged,
       holdNearest,
+      pinsChanged,
       rowsMounted,
       gesture,
       release,

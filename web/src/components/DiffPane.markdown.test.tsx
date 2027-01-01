@@ -23,7 +23,7 @@ import {
   queryLineElement,
   panelAnchors,
   scrollMemory,
-  stickyTopEdge,
+  coveredTop,
   unopened,
 } from "../lib/panels.ts";
 import { reviewModel } from "../lib/reviewModels.ts";
@@ -2317,7 +2317,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       const { container } = renderMdPane();
       paneEl = container.querySelector<HTMLElement>(".diff")!;
 
-      expect(stickyTopEdge(paneEl, paneEl.getBoundingClientRect())).toBe(66);
+      expect(coveredTop(paneEl, paneEl.getBoundingClientRect())).toBe(66);
       const captured = captureContextAnchors(paneEl, "RIGHT:1", null);
       // RIGHT:1 (y=40..60) is covered by the sticky hunk header (y=36..66), so focusedInView is false
       // and anchors[0] is RIGHT:3 (y=68..88)
@@ -2364,7 +2364,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       vi.spyOn(section, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
       folderContainer.appendChild(section);
 
-      expect(stickyTopEdge(section, new DOMRect(0, 0, 800, 600))).toBe(110);
+      expect(coveredTop(section, new DOMRect(0, 0, 800, 600))).toBe(110);
       const folderCaptured = captureContextAnchors(folderContainer, "RIGHT:9", MD_PATH);
       expect(folderCaptured.focusedInView).toBe(false);
       expect(folderCaptured.anchors[0]?.key).toBe("RIGHT:12");
@@ -2408,14 +2408,14 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       multiPane.append(toolbar, table);
 
       rectReads = 0;
-      expect(stickyTopEdge(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(64);
+      expect(coveredTop(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(64);
       // Constant O(1) rect reads (1 toolbar + 1 hunk-head = 2), even with 50 hunk headers
       expect(rectReads).toBe(2);
 
       // Smaller headers: must return 36 (20 + 16), not a stale 64
       isCompact = true;
       rectReads = 0;
-      expect(stickyTopEdge(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(36);
+      expect(coveredTop(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(36);
       expect(rectReads).toBe(2);
     } finally {
       multiHunkSpy.mockRestore();

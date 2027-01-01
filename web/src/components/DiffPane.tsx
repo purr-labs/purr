@@ -1182,12 +1182,7 @@ import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
 import { PinRoom } from "./PinRoom.tsx";
-import {
-  PinnedOverlay,
-  PinnedPaneContext,
-  type PinnedPane,
-  type PinnedRows,
-} from "./PinnedOverlay.tsx";
+import { PinnedOverlay, type PinnedRows } from "./PinnedOverlay.tsx";
 import {
   CommentControls,
   ThreadActions,
@@ -10336,6 +10331,7 @@ import {
   scrollMemory,
   unopened,
   type CapturedContext,
+  type PinnedPane,
 } from "../lib/panels.ts";
 import { OpenAtChangeContext, hunkTop } from "../lib/openAtChange.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
@@ -10820,12 +10816,13 @@ const DiffViewport = ({
   const pinnedRows = useRef<PinnedRows>(null);
   const pinnedPane = useMemo(
     (): PinnedPane => ({
+      bottom: () => pinnedRows.current?.bottom() ?? 0,
+      over: (element, wanted) =>
+        pinnedRows.current?.over(element, wanted) ?? { bottom: 0, clear: wanted },
       holdUntilScroll: () => pinnedRows.current?.holdUntilScroll(),
-      clearTop: (row, wanted) => pinnedRows.current?.clearTop(row, wanted) ?? wanted,
     }),
     [],
   );
-  useEffect(() => paneBlocks.onChange(() => pinnedRows.current?.layoutChanged()), [paneBlocks]);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -10895,7 +10892,17 @@ const DiffViewport = ({
       pinnedRows.current?.gesture();
     },
     onRestored: noteRestored,
+    pins: pinnedPane,
   });
+  const { pinsChanged } = reader;
+  useEffect(
+    () =>
+      paneBlocks.onChange(() => {
+        pinnedRows.current?.layoutChanged();
+        pinsChanged();
+      }),
+    [paneBlocks, pinsChanged],
+  );
 
   useEffect(
     () =>
@@ -10953,8 +10960,9 @@ const DiffViewport = ({
         inSession: reader.inSession,
         heights: blockHeights,
         onResized: () => pinnedRows.current?.laidOut(),
+        pins: pinnedPane,
       }),
-    [reader.inSession, blockHeights, container],
+    [reader.inSession, blockHeights, container, pinnedPane],
   );
 
   useLayoutEffect(() => {
@@ -11262,7 +11270,6 @@ const DiffViewport = ({
           <PinnedOverlay
             key={navKey}
             ref={pinnedRows}
-            pane={container}
             capacity={rooms.capacity}
             hasPins={paneBlocks.hasPins}
             pinsOf={paneBlocks.pinsOf}
@@ -11288,9 +11295,7 @@ const DiffViewport = ({
                               <PaneBlocksContext.Provider value={paneBlocks}>
                                 <PaneRoomsContext.Provider value={rooms}>
                                   <LateRoomsContext.Provider value={lateRooms.add}>
-                                    <PinnedPaneContext.Provider value={pinnedPane}>
-                                      <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
-                                    </PinnedPaneContext.Provider>
+                                    <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
                                   </LateRoomsContext.Provider>
                                 </PaneRoomsContext.Provider>
                               </PaneBlocksContext.Provider>

@@ -959,23 +959,6 @@ describe("the pinned rows", () => {
     expect(await call("markedPins")).toEqual(["{ while (busy(item)) {"]);
   });
 
-  it("wait for the reader's own scroll after a jump", async () => {
-    await mount({ files: [fileOf(A, DEEP, [[1, 119]], [60])] });
-    await scrollTo(300);
-    expect(await pinLines()).toHaveLength(5);
-    await call("hold");
-    expect(await pinLines()).toEqual([]);
-    await scrollTo(320);
-    expect(await pinLines()).toEqual([]);
-    await chrome.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseWheel", x: 300, y: 300, deltaX: 0, deltaY: 20 },
-      sessionId,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(await pinLines()).toHaveLength(5);
-  });
-
   it.each([0, 150])("say how far down a line is clear of them, wanted at %s", async (wanted) => {
     await mount({
       files: [
@@ -1013,30 +996,17 @@ describe("the pinned rows", () => {
     }
   });
 
-  it("keep a comment clear together with its line", async () => {
+  it("say the same of a comment, wherever its line is", async () => {
     await mount({
-      files: [
-        fileOf(
-          A,
-          DEEP,
-          [
-            [10, 45],
-            [90, 119],
-          ],
-          [12],
-        ),
-      ],
+      files: [fileOf(A, DEEP, [[10, 45]], [12])],
       threads: [20],
+      height: 420,
     });
     const places = await call<Record<string, number>>("rowPlaces");
-    await scrollTo(100);
     const top = await call<number>("clearTopOfComment", "RIGHT:20", A, 0);
     await scrollTo(places[`${A} RIGHT:20`]! + 20 - top);
-    const strips = await call<Strip[]>("strips", CODE_X);
-    expect(strips.find(({ kind, line }) => kind === "row" && line === "RIGHT:20")).toMatchObject({
-      height: 20,
-      rowTop: top - 20,
-    });
+    const pins = await call<PinBox[]>("pins");
+    expect(top).toBe(pins.at(-1)!.top + 20);
   });
 
   it("are right again when rows change under them", async () => {
@@ -1112,5 +1082,234 @@ describe("the pinned rows", () => {
     await call("setUi", { pinOpeningLines: true });
     await scrollTo(250);
     expect(await pinLines()).toHaveLength(5);
+  });
+});
+
+/** With lines that wrap, above the others and among them. */
+const WRAPPED = DEEP.map((text, index) =>
+  [10, 15, 20, 24, 39, 94, 104].includes(index)
+    ? text.replace(";", ` // ${"long ".repeat(50)}`)
+    : text,
+);
+
+const wheel = (deltaY: number): Promise<unknown> =>
+  chrome.send(
+    "Input.dispatchMouseEvent",
+    { type: "mouseWheel", x: 300, y: 150, deltaX: 0, deltaY },
+    sessionId,
+  );
+const settled = (ms = 300): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("the reader's place under the pinned rows", () => {
+  interface Read {
+    line: string;
+    top: number;
+    isUnderPin: boolean;
+  }
+  /** Changes of the layout, each of which leaves the next what it starts from. */
+  const CHANGES: [what: string, change: () => Promise<unknown>][] = [
+    ["more context", () => call("setUi", { context: 25 })],
+    ["less context", () => call("setUi", { context: 3 })],
+    ["wrapping off", () => call("setUi", { wrap: false })],
+    ["wrapping on", () => call("setUi", { wrap: true })],
+    ["whitespace hidden", () => call("setUi", { hideWhitespace: true })],
+    ["whitespace shown", () => call("setUi", { hideWhitespace: false })],
+    ["split view", () => call("setUi", { view: "split" })],
+    ["a divider drag", () => dragDivider()],
+    ["unified view", () => call("setUi", { view: "unified" })],
+    ["the scope line off", () => call("setUi", { showCurrentBlock: false })],
+    ["the pins off", () => call("setUi", { pinOpeningLines: false })],
+    ["the pins on", () => call("setUi", { pinOpeningLines: true })],
+  ];
+  const dragDivider = async (): Promise<void> => {
+    for (const [type, target, x] of [
+      ["pointerdown", `document.querySelector('[role="separator"]')`, 450],
+      ["pointermove", "document", 380],
+      ["pointerup", "document", 380],
+    ] as const)
+      await evaluate(
+        `${target}.dispatchEvent(new PointerEvent("${type}", { bubbles: true, button: 0, pointerId: 1, clientX: ${x} }))`,
+      );
+    await call("frames", 6);
+  };
+  const page = (height: number): TestPage => {
+    const made = fileOf(
+      A,
+      WRAPPED,
+      [
+        [8, 45],
+        [50, 70],
+        [88, 119],
+      ],
+      [12, 60, 95],
+    );
+    return {
+      files: [
+        {
+          ...made,
+          wider: fileOf(
+            A,
+            WRAPPED,
+            [
+              [2, 72],
+              [74, 119],
+            ],
+            [12, 60, 95],
+          ).file,
+          withoutWhitespace: fileOf(
+            A,
+            WRAPPED,
+            [
+              [8, 45],
+              [88, 119],
+            ],
+            [12, 95],
+          ).file,
+        },
+      ],
+      height,
+    };
+  };
+
+  /** The line is where it was, or right below what would cover it there. */
+  const expectKept = async (read: Read, what: string): Promise<boolean> => {
+    const now = await call<{ top: number; painted: number }>("lineAt", read.line);
+    const said = `${read.line} after ${what}: ${read.top} to ${now.top}`;
+    expect(now.painted, said).toBeGreaterThanOrEqual(19);
+    if (Math.abs(now.top - read.top) < 1) return false;
+    expect(now.top, said).toBeGreaterThan(read.top);
+    expect(await call<Read>("readLine"), said).toMatchObject({ line: read.line, isUnderPin: true });
+    read.top = now.top;
+    return true;
+  };
+
+  it.each([800, 240])("is kept by every change of the layout in %s px", async (height) => {
+    await mount(page(height));
+    let moved = 0;
+    for (const top of [330, 500]) {
+      await scrollTo(top);
+      let read = await call<Read>("readLine");
+      for (const [what, change] of CHANGES) {
+        await change();
+        if (await expectKept(read, what)) moved++;
+        if (what !== "the pins off") continue;
+        // The reader goes on without them.
+        await scrollTo((await evaluate<number>("purrPinsTest.pane().scrollTop")) + 10);
+        read = (await call<Read>("readLine"))!;
+      }
+    }
+    // The pins coming back are over the line that was read without them.
+    expect(moved).toBeGreaterThan(0);
+  });
+
+  it("is kept by a pane that gets room for more of them, or for fewer", async () => {
+    await mount(page(380));
+    await scrollTo(420);
+    const read = await call<Read>("readLine");
+    let moved = 0;
+    for (const height of [800, 380, 420, 390]) {
+      await call("resize", 900, height);
+      await settled();
+      if (await expectKept(read, `a height of ${height}`)) moved++;
+    }
+    expect(moved).toBeGreaterThan(0);
+  });
+
+  it("stays half under them where it was", async () => {
+    await mount(page(600));
+    await scrollTo(330);
+    const { line } = await call<Read>("readLine");
+    await call("setUi", { focusLine: line, focusPath: A });
+    await scrollTo(340);
+    const before = await call("lineAt", line);
+    expect(before).toEqual({ top: 118, painted: 10 });
+    for (const ui of [{ context: 25 }, { view: "split" }]) {
+      await call("setUi", ui);
+      expect(await call("lineAt", line), JSON.stringify(ui)).toEqual(before);
+    }
+  });
+
+  it("is kept when the pins it waits for come later than the change", async () => {
+    await mount({
+      ...page(600),
+      late: true,
+      ui: { pinOpeningLines: false, showCurrentBlock: false },
+    });
+    await scrollTo(330);
+    const read = await call<Read>("readLine");
+    await call("setUi", { pinOpeningLines: true });
+    expect(await pinLines()).toEqual([]);
+    await call("answerBlocks");
+    for (const seen of await call<Seen[]>("framesDuring", {}, CODE_X, 30)) {
+      const own = seen.strips.find((strip) => strip.kind === "row" && strip.line === read.line);
+      expect(own?.height, `${pinCount(seen)} pins at ${seen.top}`).toBeGreaterThanOrEqual(19);
+    }
+    expect(await pinLines()).toHaveLength(5);
+    expect(await expectKept(read, "the blocks came")).toBe(true);
+    // Not once the reader has moved on.
+    await mount({
+      ...page(600),
+      late: true,
+      ui: { pinOpeningLines: false, showCurrentBlock: false },
+    });
+    await scrollTo(330);
+    await call("setUi", { pinOpeningLines: true });
+    await wheel(40);
+    await settled();
+    const top = await evaluate("purrPinsTest.pane().scrollTop");
+    expect(top).toBe(370);
+    await call("answerBlocks");
+    await settled();
+    expect(await pinLines()).toHaveLength(5);
+    expect(await evaluate("purrPinsTest.pane().scrollTop")).toBe(top);
+  });
+
+  it.each([800, 240])("is clear of them after a jump, a find and Back in %s px", async (height) => {
+    // In the short pane the file's own header takes room too.
+    await mount({ ...page(height), threads: [25], ...(height < 400 ? { dir: "src" } : {}) });
+    const expectLanded = async (line: number, what: string): Promise<void> => {
+      const { top, painted } = await call<{ top: number; painted: number }>(
+        "lineAt",
+        `RIGHT:${line}`,
+      );
+      expect(painted, `${what} to ${line}, at ${top}`).toBeGreaterThanOrEqual(19);
+    };
+    // The long ones are more than half of a short pane.
+    for (const line of [25, 11, 44, 95, 16, 32, 105, 21, 88]) {
+      await call("jumpTo", line, A);
+      await expectLanded(line, "a jump");
+    }
+    await call("find", "long long");
+    for (let count = 0; count < 4; count++) {
+      const line = await call<number>("foundLine");
+      await expectLanded(line, "a match");
+      await call("find");
+    }
+    await scrollTo(470);
+    const read = await call<Read>("readLine");
+    await call("jumpTo", 100, A);
+    await call("back");
+    await settled();
+    expect(await expectKept(read, "Back")).toBe(false);
+  });
+
+  it("has no pins after a jump to where they came late, until the reader scrolls", async () => {
+    const { files } = page(600);
+    const other = fileOf("src/b.ts", DEEP, [[1, 20]], [2]);
+    await mount({ files: [other, ...files], late: true });
+    // As it opens the file.
+    await call("jumpTo", 32, A);
+    await call("answerBlocks");
+    await settled(500);
+    expect(await pinLines()).toEqual([]);
+    await scrollTo(400);
+    expect(await pinLines()).toEqual([]);
+    await wheel(20);
+    await settled();
+    expect(await pinLines()).not.toEqual([]);
+    // With room they can show at once.
+    await mount({ files });
+    await call("jumpTo", 32, A);
+    expect(await pinLines()).not.toEqual([]);
   });
 });

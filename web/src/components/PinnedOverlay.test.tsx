@@ -1,7 +1,7 @@
 // What the pinned rows do with the page's own elements, over made-up rectangles (jsdom has no
 // layout). Where they are painted is pins.browser.test.ts's.
 import { act, cleanup, render } from "@testing-library/react";
-import { createRef, Profiler, useRef, type ReactNode } from "react";
+import { createRef, Profiler, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { blockTable } from "../lib/blockTable.ts";
@@ -28,14 +28,20 @@ let rowHeight: number;
 let pins: PinnedHunk | null;
 let commits: number;
 let measure: MockInstance<Element["getBoundingClientRect"]>;
+let rerender: ReturnType<typeof render>["rerender"];
 const handle = createRef<PinnedRows>();
 
-const Page = (): ReactNode => {
-  const pane = useRef<HTMLDivElement>(null);
+/** What a parent hears of the pinned rows in the commit that brings them. */
+let bottomAtCommit: number | undefined;
+
+const Page = ({ capacity = 5 }: { capacity?: number }): ReactNode => {
+  useLayoutEffect(() => {
+    bottomAtCommit = handle.current?.bottom();
+  }, [capacity]);
   return (
     <Profiler id="page" onRender={() => void commits++}>
-      <div data-testid="pane" ref={pane}>
-        <PinnedOverlay ref={handle} pane={pane} capacity={5} hasPins={hasPins} pinsOf={pinsOf} />
+      <div data-testid="pane">
+        <PinnedOverlay ref={handle} capacity={capacity} hasPins={hasPins} pinsOf={pinsOf} />
         <div data-testid="wrap">
           <table data-path="src/a.ts" className="diff-table">
             <colgroup>
@@ -91,7 +97,7 @@ beforeEach(async () => {
     if (this.hasAttribute("data-hunk-head")) return new DOMRect(0, 0, 800, HEAD);
     return this === pane() ? new DOMRect(0, 0, 800, 600) : new DOMRect(0, -at, 800, all);
   });
-  render(<Page />);
+  ({ rerender } = render(<Page />));
   await frame();
 });
 afterEach(() => {
@@ -199,28 +205,50 @@ describe("the pinned rows", () => {
       document.querySelector("tbody[data-chunk-rows]")!.hasAttribute("data-pins-over-room");
     scrollTo(20);
     expect(isCovered()).toBe(true);
-    handle.current!.holdUntilScroll();
+    pins = null;
+    handle.current!.laidOut();
     expect(isCovered()).toBe(false);
-    handle.current!.gesture();
+    pins = pinned;
     scrollTo(21);
     expect(isCovered()).toBe(true);
     scrollTo(HEAD + ROWS * 20 + 1);
     expect(isCovered()).toBe(false);
   });
 
-  it("are held until the reader scrolls, not until the pane does", () => {
+  it("are held after a jump they weren't there for, until the reader scrolls", () => {
     const top = deepRow(3) * 20;
     scrollTo(top);
     const before = shown();
     handle.current!.holdUntilScroll();
-    expect(shown()).toEqual([]);
-    scrollTo(top + 1);
+    expect(shown()).toEqual(before);
+    pins = null;
+    handle.current!.holdUntilScroll();
+    pins = pinned;
     handle.current!.laidOut();
+    expect(shown()).toEqual([]);
+    expect(handle.current!.bottom()).toBe(0);
+    // The pane's own scroll, not the reader's.
+    scrollTo(top + 1);
     expect(shown()).toEqual([]);
     handle.current!.gesture();
     expect(shown()).toEqual([]);
     scrollTo(top);
     expect(shown()).toEqual(before);
+    expect(handle.current!.bottom()).toBe(HEAD + before.length * 20);
+  });
+
+  it("are there for what moves the pane in the same commit", () => {
+    scrollTo(deepRow(5) * 20);
+    rerender(<Page capacity={2} />);
+    expect(bottomAtCommit).toBe(HEAD + 40);
+  });
+
+  it("are looked up by the layout as it is, before they hear that it changed", () => {
+    const row = document.querySelector(`[data-row="${deepRow(3)}"]`)!;
+    rowHeight = 32;
+    const before = handle.current!.over(row, 30);
+    handle.current!.laidOut();
+    expect(before).toEqual(handle.current!.over(row, 30));
   });
 
   it("offer nothing to press or focus", () => {

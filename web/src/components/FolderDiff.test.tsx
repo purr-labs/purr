@@ -1862,7 +1862,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     const header = document.querySelector(".file-section-head");
     expect(header).not.toBeNull();
-    // Read as covering the rows under it (`stickyTopEdge`) by its mark, first in its section.
+    // Read as covering the rows under it (`coveredTop`) by its mark, first in its section.
     expect(header!.parentElement!.firstElementChild).toBe(header);
     expect(header!.hasAttribute(SECTION_HEAD_ATTRIBUTE)).toBe(true);
     expect(header!.querySelector("input[type='checkbox']")).toBeNull();
