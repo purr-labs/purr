@@ -110,4 +110,4 @@
 (directive "#endif" @directive.if.end)
 
 ; The start of a merge conflict, which can parse here: as an operator.
-((custom_operator) @reject (#match? @reject "^<<<<<<<$"))
+((custom_operator) @misread (#match? @misread "^<<<<<<<$"))

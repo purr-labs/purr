@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "0ff3b7265274327c8a878763ee8179d68df7fe05f0d9244930a1f54ee8864898";
+  "f0c5c616ae465cb38191a198433b08179789761a7dacedf913ce1f1c0328ac11";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -426,10 +426,9 @@ const arePaired = (misread: readonly Misread[]): boolean => {
 };
 
 /**
- * The blocks a block query matched, outermost first, or null past a limit or when a parse error, a
- * misread word or a `@reject` puts the whole file in doubt. A block an error could make wrong is
- * left out, and what it held moves to the nearest block left around it. The captures are in
- * docs/language-support.md.
+ * The blocks a block query matched, outermost first, or null past a limit or when a parse error or a
+ * misread word puts the whole file in doubt. A block an error could make wrong is left out, and what
+ * it held moves to the nearest block left around it. The captures are in docs/language-support.md.
  */
 export const extractBlocks = (
   matches: BlockQueryMatch[],
@@ -466,7 +465,6 @@ export const extractBlocks = (
         captures[name] = node;
       }
     }
-    if (captures.reject) return null;
     const { block: node, body, open, close } = captures;
     if (directive) directives.push({ ...directive, head: captures.head });
     if (!kind || !node) continue;
