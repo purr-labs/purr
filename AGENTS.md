@@ -94,7 +94,7 @@ Scroll position and line focus must hold steady at **0px visual drift** across c
 4. **Anchors Predate Geometry Changes:** Anchors must be captured _before_ layout commits. Clicking a gutter number sets `focusLine` without scrolling; `DiffPane` must refresh its anchor immediately on focus change so subsequent context/layout cycles hold the clicked line.
 5. **Self-Sufficient Imperative Writes:** Never assume React will re-render after an imperative style write if the state value didn't change (e.g. clicking or double-clicking a split divider). Always restore canonical DOM styles synchronously.
 6. **Fully-Visible-First Anchor Precedence:** When capturing visible anchors at the top of the viewport, fully visible rows must precede straddling rows from preceding files.
-7. **Complete Display Preference Pipeline:** `context`, `view`, `wrap`, and `hideWhitespace` must all participate in `contentKey`, pre-commit anchor capture, and scroll-restore bypass guards.
+7. **Complete Display Preference Pipeline:** `context`, `view`, `wrap`, `hideWhitespace`, and `pinOpeningLines` must all participate in `contentKey`, pre-commit anchor capture, and scroll-restore bypass guards.
 
 ---
 
