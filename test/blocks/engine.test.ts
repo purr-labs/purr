@@ -216,6 +216,14 @@ void test("the node types of annotations are skipped where a block starts", asyn
     { annotations: ["annotation", "marker_annotation"] },
   ))!;
   assert.equal(openerText(only!, bare), "void e() {");
+  const commented = bare.toSpliced(2, 0, "  // why", "  /* not */");
+  const [same] = (await blocksByQuery(
+    "java",
+    `(method_declaration body: (_) @body) @block.method`,
+    commented,
+    { annotations: ["annotation", "marker_annotation"] },
+  ))!;
+  assert.equal(openerText(same!, commented), "void e() {");
 });
 
 // An error far from the first block, with `inside` in it.

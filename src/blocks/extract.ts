@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "3383e77b2a307d160cb61cf6632c9d8df4fe481aee25ea96aa4184340b12bc41";
+  "c6c922aafe4ce1aa477dc49167930a58908e8f9e83fbfe122c45d601d8eda29a";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -115,12 +115,13 @@ const lastRow = (token: BlockSyntaxNode): number =>
 
 /** Where the node starts after its annotations, which can share a node with words like `public`. */
 const startOf = (node: BlockSyntaxNode, annotations: readonly string[]): BlockSyntaxNode => {
-  const first = node.children.find((c) => !c.isExtra && !annotations.includes(c.type));
-  if (!first) return node;
-  const holds = first.children.some((c) => annotations.includes(c.type));
-  if (!holds) return first;
-  const inner = startOf(first, annotations);
-  return inner.id === first.id ? (first.nextSibling ?? first) : inner;
+  for (const part of node.children) {
+    if (!isCode(part) || annotations.includes(part.type)) continue;
+    if (!part.children.some((c) => annotations.includes(c.type))) return part;
+    const inner = startOf(part, annotations);
+    if (inner.id !== part.id) return inner;
+  }
+  return node;
 };
 
 const CLOSERS: Record<string, string> = { "{": "}", "[": "]" };
