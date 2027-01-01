@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "a7abfff62e96c0aef6fbb06218f5aeeb9a59767035a2084996920f7f0500867c";
+  "93f3dfcc168bb326c56015e9d31afbcdfdd083fdc8c62e42a80398495f7ddca5";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -441,7 +441,7 @@ const blockOf = (
       damage,
       from,
       to,
-      !pair || kind === "case" || grammar.misread.includes(kind),
+      !pair || kind === "case" || grammar.inDoubtBeforeError.includes(kind),
     ),
     key,
   };

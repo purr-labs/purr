@@ -297,11 +297,11 @@ outline.
    - `exemptions`: blocks around a parse error are dropped. When the grammar
      reports an error in code that is right, write a rule in
      `src/blocks/exemptions.ts` and list it here. It goes by node types,
-     never by text, and matches that one shape only.
-   - `incomplete`: the same for a node with a part missing that right code
-     doesn't have either, such as Swift's `()`.
-   - `misread`: kinds that the braces of something else can be read as when
-     an error comes right after them. They are then left out.
+     never by text, and matches that one shape only. It is asked about every
+     node with an error in it, so it checks for itself whether that is an
+     ERROR or, like Swift's `()`, a node with a part missing.
+   - `inDoubtBeforeError`: kinds that the braces of something else can be
+     read as when an error comes right after them. They are then left out.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
    can differ, so cached ones are not served, and set
    `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.

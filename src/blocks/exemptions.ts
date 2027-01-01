@@ -1,10 +1,10 @@
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
- * Whether an error is a known gap in the grammar, in code that is right. It is given an ERROR node,
- * or one with a part missing, with its parent and its place there: a node asked for its neighbours
- * searches the tree for itself. It goes by the types of nodes, never by their text, which can be
- * made to look like anything.
+ * Whether an error is a known gap in the grammar, in code that is right. It is given every node with
+ * an error in it, an ERROR or any other, with its parent and its place there: a node asked for its
+ * neighbours searches the tree for itself. It goes by the types of nodes, never by their text, which
+ * can be made to look like anything.
  */
 export type Exemption = (error: BlockSyntaxNode, parent: BlockSyntaxNode, index: number) => boolean;
 
@@ -40,6 +40,7 @@ const isEmptyParameters = (node: BlockSyntaxNode | undefined): boolean =>
  * when the statement after it was read as part of the comparison.
  */
 export const typeofImportArgument: Exemption = (error, parent, index) => {
+  if (!error.isError) return false;
   const siblings = parent.children;
   const types = typesOf(error);
   if (types === "> formal_parameters") {
@@ -63,6 +64,7 @@ export const typeofImportArgument: Exemption = (error, parent, index) => {
 export const importType: Exemption = (error, parent, index) => {
   const member = error.children[0];
   return (
+    error.isError &&
     parent.type === "type_annotation" &&
     parent.children[index - 1]?.type === ":" &&
     parent.children[index + 1]?.type === "tuple_type" &&
@@ -74,15 +76,19 @@ export const importType: Exemption = (error, parent, index) => {
 
 /** `<p>Salt & pepper</p>`: the error is the `&` and the words after it. */
 export const ampersandInText: Exemption = (error, parent, index) =>
+  error.isError &&
   parent.children[index - 1]?.type === "jsx_text" &&
   parent.type === "jsx_element" &&
   error.childCount > 0 &&
   error.children.every((c, i) => c.type === (i === 0 ? "&" : "identifier"));
 
 /** `()` as a value: Swift's grammar reads it as the operator `(!)`, with its `!` missing. */
-export const emptyTuple: Exemption = (bang, parent) =>
-  bang.type === "bang" &&
-  parent.type === "tuple_expression" &&
-  typesOf(parent) === "( bang )" &&
-  !parent.children[0]!.isMissing &&
-  !parent.children[2]!.isMissing;
+export const emptyTuple: Exemption = (error, parent) => {
+  if (error.type !== "bang" || parent.type !== "tuple_expression") return false;
+  const parts = parent.children.filter((c) => !c.isExtra);
+  return (
+    parts.map((c) => c.type).join(" ") === "( bang )" &&
+    !parts[0]!.isMissing &&
+    !parts[2]!.isMissing
+  );
+};

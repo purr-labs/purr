@@ -1,3 +1,4 @@
+import type { Exemption } from "./exemptions.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
@@ -78,6 +79,8 @@ const codeEnd = (node: BlockSyntaxNode): number => {
 /** Which parts of a file its parse errors make untrustworthy. */
 export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): ParseDamage => {
   const ranges: DamageRange[] = [];
+  const isExempt: Exemption = (error, parent, index) =>
+    grammar.exemptions.some((exempt) => exempt(error, parent, index));
   if (root.isError) {
     return upsetsFile(root, grammar) ? REJECTED : { rejected: false, ranges: [rangeOf(root, 0)] };
   }
@@ -97,10 +100,8 @@ export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): Parse
         ranges.push(rangeOf(child, after));
       } else if (child.isError) {
         if (upsetsFile(child, grammar)) return REJECTED;
-        if (!grammar.exemptions.some((exempt) => exempt(child, node, index))) {
-          ranges.push(rangeOf(child, after));
-        }
-      } else if (!grammar.incomplete.some((exempt) => exempt(child, node, index))) {
+        if (!isExempt(child, node, index)) ranges.push(rangeOf(child, after));
+      } else if (!isExempt(child, node, index)) {
         pending.push({ node: child, after });
       }
     }

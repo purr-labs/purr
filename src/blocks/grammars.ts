@@ -10,10 +10,8 @@ import {
 
 /** What the block code has to know of a grammar besides its query, all of it by node type. */
 export interface BlockGrammar {
-  /** Only these ERROR nodes are left out of the reckoning; any other counts. */
+  /** Only these errors are left out of the reckoning; any other counts. */
   readonly exemptions: readonly Exemption[];
-  /** The same for nodes with a part missing that the language does not ask for. */
-  readonly incomplete: readonly Exemption[];
   /**
    * What opens a block, a list or a value, with what closes it. An error with one and not the other
    * in it can put the rest of the file out of step.
@@ -22,10 +20,10 @@ export interface BlockGrammar {
   /** Tags, or tokens only they have: an error with one in it does the same. */
   readonly tags: readonly string[];
   /**
-   * Kinds the braces of something else can be read as, with an error right after them: in Swift, those
-   * of `if a.b { … } els { … }` are an argument of `a.b`.
+   * Kinds that an error right after a block puts in doubt, as the braces can be those of something
+   * else: in Swift, those of `if a.b { … } els { … }` are read as an argument of `a.b`.
    */
-  readonly misread: readonly BlockKind[];
+  readonly inDoubtBeforeError: readonly BlockKind[];
   /** What can be written before a declaration, on lines of its own. A block starts after them. */
   readonly annotations: readonly string[];
 }
@@ -35,10 +33,9 @@ const BRACKETS = { "(": ")", "[": "]", "{": "}", "${": "}", "{|": "|}" };
 
 const DEFAULT: BlockGrammar = {
   exemptions: [],
-  incomplete: [],
   closers: BRACKETS,
   tags: [],
-  misread: [],
+  inDoubtBeforeError: [],
   annotations: [],
 };
 
@@ -54,7 +51,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   kotlin: { annotations: ["annotation"] },
   python: { annotations: ["decorator"] },
-  swift: { incomplete: [emptyTuple], misread: ["callback"], annotations: ["attribute"] },
+  swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
   tsx: {
     exemptions: [importType, typeofImportArgument, ampersandInText],
     tags: JSX_TAGS,
