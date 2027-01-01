@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { Node } from "web-tree-sitter";
 
+import { missingToken } from "../../src/blocks/exemptions.ts";
 import { blocksByQuery, blocksOf, markedText, openerText, outlineOf } from "../helpers/blocks.ts";
 
 // What a query can ask of the engine, whatever the language. The queries here are made up: they
@@ -255,6 +256,69 @@ void test("directives of two sorts close their own only", async () => {
     "if 1-4\n  namespace 2-3",
   );
   assert.equal(await outlined(["#if A", "#elseif B", "#endif", "#else"]), "");
+});
+
+// C's braces and its directives cross: an `#endif` can be a statement, or be missing from the tree.
+const CROSSED = `
+  "#ifndef" @directive.if
+  "#ifdef" @directive.if
+  "#endif" @directive.if.end
+  ((preproc_directive) @directive.if.end (#eq? @directive.if.end "#endif"))
+  (preproc_ifdef ["#ifdef" "#ifndef"] @directive.if name: (_) @head)
+  (linkage_specification body: (_) @body) @block.namespace`;
+const HEADER = `#ifndef A
+#define A
+#ifdef CPP
+extern "C" {
+#endif
+int a;
+#ifdef CPP
+}
+#endif
+#endif`.split("\n");
+
+void test("a directive missing from the tree is none, and one captured twice is one", async () => {
+  const blocks = (await blocksByQuery("c", CROSSED, HEADER, {
+    exemptions: [missingToken("#endif")],
+  }))!;
+  assert.equal(outlineOf(blocks), "if 1-10\n  if 3-5\n  namespace 4-8\n  if 7-9");
+  // The later pattern is the one that counts, and it has the name.
+  assert.equal(openerText(blocks[1]!, HEADER), "#ifdef CPP");
+});
+
+void test("a silent directive has its closer, and makes no block", async () => {
+  const query = `${CROSSED}
+    (translation_unit . (preproc_ifdef "#ifndef" @directive.if.silent))`;
+  const blocks = (await blocksByQuery("c", query, HEADER, {
+    exemptions: [missingToken("#endif")],
+  }))!;
+  assert.equal(outlineOf(blocks), "if 3-5\nnamespace 4-8\nif 7-9");
+});
+
+void test("a silent pattern wins over another, and makes no block", async () => {
+  const query = `
+    (labeled_statement ":" @open body: (_) @body) @block.entry
+    (labeled_statement label: (_) @_label ":" @open body: (_) @body) @block.entry.silent
+    (statement_block) @block.scope @body`;
+  const code = ["a: {", "  go();", "}", "{", "  go();", "}"];
+  assert.equal(
+    outlineOf((await blocksByQuery("javascript", query, code))!),
+    "scope 1-3\nscope 4-6",
+  );
+});
+
+void test("a missing token the grammar data exempts costs nothing", async () => {
+  const query = `(function_definition body: (_) @body) @block.function`;
+  const outlined = async (code: string[], types: string[]): Promise<string | null> => {
+    const exemptions = [missingToken(...types)];
+    const blocks = await blocksByQuery("c", query, code, { exemptions });
+    return blocks && outlineOf(blocks);
+  };
+  const macro = ["void f() {", '  MACRO("a")', "  go();", "}"];
+  assert.equal(await outlined(macro, []), null);
+  assert.equal(await outlined(macro, [";"]), "function 1-4");
+  const unclosed = ["void f() {", "  go();", "}", "void g() {", "  go();"];
+  assert.equal(await outlined(unclosed, [";"]), null);
 });
 
 void test("an error between two directives drops their block", async () => {

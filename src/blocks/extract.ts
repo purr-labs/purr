@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "006c90e9edef3178783080b40cfbfb0a3461a7f2ef168e7cf06a133f11aa74be";
+  "6681cf745f13a9c50fbbada7a16e87e723ddf2df8b3513a7d1eb12c1facc63d4";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -41,6 +41,8 @@ interface Candidate {
   /** Of two directives: whether nothing but space is between them. */
   isEmpty?: boolean;
   named: boolean;
+  /** Found only to win over another pattern, whose block would be wrong. */
+  isSilent: boolean;
   pattern: number;
 }
 
@@ -50,6 +52,9 @@ interface Directive {
   node: BlockSyntaxNode;
   head: BlockSyntaxNode | undefined;
   isEnd: boolean;
+  /** It says nothing about the code in it, as an include guard. */
+  isSilent: boolean;
+  pattern: number;
 }
 
 /** Where the line of a directive ends, and for one that closes a chain where that starts. */
@@ -333,6 +338,7 @@ const addDirectives = (
     const from = chains.get(node.startIndex) ?? node.startIndex;
     if (next === "else") chains.set(close.startIndex, from);
     else lines.get(close.startIndex)!.from = from;
+    if (opening.isSilent) continue;
     candidates.set(`${node.id}`, {
       kind,
       node,
@@ -343,6 +349,7 @@ const addDirectives = (
       until: undefined,
       isEmpty: text.slice(lineEnd(opening) - offset, close.startIndex - offset).trim() === "",
       named: false,
+      isSilent: false,
       pattern: 0,
     });
     if (next === "else") before.set(`${close.id}`, `${node.id}`);
@@ -432,7 +439,8 @@ const blockOf = (
   lines: DirectiveLines,
   tokens: LastTokens,
 ): Found | null => {
-  const { kind, node, body, named } = candidate;
+  const { kind, node, body, named, isSilent } = candidate;
+  if (isSilent) return null;
   const start = startOf(node, grammar.annotations);
   // Most candidates fit on one line: leave them before looking any further.
   const extent = candidate.close ?? candidate.until ?? body;
@@ -616,7 +624,8 @@ export const extractBlocks = (
   const catches = new Set<number>();
   /** Of each statement whose branches are inside one another: the first one, and the last one's end. */
   const chains: [first: BlockSyntaxNode, end: BlockSyntaxNode][] = [];
-  const directives: Directive[] = [];
+  /** By the directive's node: several patterns can find one. */
+  const directivesById = new Map<number, Directive>();
   const misread: Misread[] = [];
   /** The keys of the blocks that are misread unless a pattern finds what closes them. */
   const toClose = new Set<string>();
@@ -626,6 +635,7 @@ export const extractBlocks = (
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
+    let isSilent = false;
     let directive: Directive | undefined;
     let heading: Heading | undefined;
     const captures: Record<string, BlockSyntaxNode> = {};
@@ -633,8 +643,10 @@ export const extractBlocks = (
       if (name === "misread") return null;
       if (name === "misread.open" || name === "misread.close") misread.push({ name, node });
       if (name.startsWith("block.")) {
+        const [, type, role] = name.split(".");
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the queries name only block kinds
-        kind = name.slice("block.".length) as BlockKind;
+        kind = type as BlockKind;
+        isSilent = role === "silent";
         captures.block = node;
       } else if (name === "section.apart") {
         apart.push(node);
@@ -645,9 +657,16 @@ export const extractBlocks = (
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
         heading = { kind: type as BlockKind, node, head: undefined, rank: Number(rank) };
       } else if (name.startsWith("directive.")) {
-        const [, type, end] = name.split(".");
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-        directive = { kind: type as BlockKind, node, head: undefined, isEnd: end === "end" };
+        const [, type, role] = name.split(".");
+        directive = {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+          kind: type as BlockKind,
+          node,
+          head: undefined,
+          isEnd: role === "end",
+          isSilent: role === "silent",
+          pattern: match.patternIndex,
+        };
       } else {
         captures[name] = node;
       }
@@ -655,7 +674,13 @@ export const extractBlocks = (
     const { block: node, body, open, close } = captures;
     const { "else.first": first, "else.end": end } = captures;
     if (first && end) chains.push([first, end]);
-    if (directive) directives.push({ ...directive, head: captures.head });
+    // A query for `#endif` finds missing ones too.
+    if (directive && !directive.node.isMissing) {
+      const other = directivesById.get(directive.node.id);
+      if (!other || directive.pattern > other.pattern) {
+        directivesById.set(directive.node.id, { ...directive, head: captures.head });
+      }
+    }
     if (heading) headings.push({ ...heading, head: captures.head });
     if (!kind || !node) continue;
     const key = keyOf(node, { body, open, close });
@@ -679,7 +704,8 @@ export const extractBlocks = (
       const { head } = captures;
       const pattern = match.patternIndex;
       const until = other?.until;
-      candidates.set(key, { kind, node, body, open, close, head, until, named, pattern });
+      const found = { kind, node, body, open, close, head, until, named, isSilent, pattern };
+      candidates.set(key, found);
     }
     const candidate = candidates.get(key)!;
     const { until } = captures;
@@ -700,6 +726,7 @@ export const extractBlocks = (
     if (candidate) candidate.close ??= end;
   }
   const before = branchesBefore(statements.values(), elses, catches, candidates);
+  const directives = [...directivesById.values()];
   const lines = linesOf(directives);
   addDirectives(directives, candidates, before, lines, root);
 

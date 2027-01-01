@@ -11,7 +11,7 @@ import {
   iniLine,
   instructionLine,
   leadingCombinator,
-  missingParenthesis,
+  missingToken,
   nestingSelector,
   trailingComma,
   typeofImportArgument,
@@ -124,7 +124,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   // Parentheses open and close no block, and the grammar loses count of them in maps.
   scss: {
-    exemptions: [cssStatement, cssHead, leadingCombinator, missingParenthesis],
+    exemptions: [cssStatement, cssHead, leadingCombinator, missingToken(")")],
     closers: { "{": "}", "#{": "}" },
   },
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },

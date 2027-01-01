@@ -178,9 +178,6 @@ export const nestingSelector: Exemption = (error, parent) =>
   (parent.type === "rule_set" || parent.type.endsWith("_selector")) &&
   typesOf(error) === "nesting_selector";
 
-/** A `)` that is missing ends no block, as in a map over several lines: only braces do. */
-export const missingParenthesis: Exemption = (error) => error.isMissing && error.type === ")";
-
 /** `@layer base.reset {`: read as `@layer base;` with its `;` missing, and a rule for `.reset`. */
 export const dottedLayer: Exemption = (error, parent, index) => {
   const next = parent.children[index + 1];
@@ -246,3 +243,12 @@ export const bareOption: Exemption = (error, parent, index) => {
     (typesOf(error) === "," && before === "mount_param");
   return error.isError && isOption && after?.startPosition.row === error.endPosition.row;
 };
+
+/**
+ * Tokens that open and close no block, and that right code can be read as missing: the `;` after a C
+ * macro. Any other missing token is one a block may need.
+ */
+export const missingToken =
+  (...types: string[]): Exemption =>
+  (error) =>
+    error.isMissing && types.includes(error.type);

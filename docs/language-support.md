@@ -264,6 +264,11 @@ outline.
      wins, then the one written later. Only the winner's captures count. The
      exception is a body that is a block itself, as in `() => [`: an
      `@open` alone before it makes that a second block around it.
+   - **A silent pattern makes no block.** `@block.<kind>.silent` wins over
+     another pattern with the same `@body`, where that one's block would be
+     wrong. `@directive.<kind>.silent` has its closer like any other, and
+     says nothing worth showing: an include guard. Of two patterns for the
+     same directive, the one written later wins.
    - **Two blocks never open at the same bracket**: the one that starts
      first is kept. A `case 1: {` and a pattern for bare braces make one
      block.
@@ -312,8 +317,9 @@ outline.
      `src/blocks/exemptions.ts` and list it here. It goes by node types,
      never by text, and matches that one shape only. It is asked about every
      node with an error in it, so it checks for itself whether that is an
-     ERROR or, like Swift's `()`, a node with a part missing. It is
-     asked before brackets and missing tokens are looked at, so a rule that
+     ERROR, a node with a part missing, like Swift's `()`, or the missing
+     part, like the `;` C's grammar wants after a macro. It is asked
+     before brackets and missing tokens are looked at, so a rule that
      doesn't look for those itself can let a wrong block through.
    - `inDoubtBeforeError`: kinds that the braces of something else can be
      read as when an error comes right after them. They are then left out.
