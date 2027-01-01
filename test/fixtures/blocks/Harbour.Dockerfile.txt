@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1
+ARG VERSION=3
+FROM debian:stable AS build
+
+ENV BOATS=3 \
+  CREW="ann bob" \
+  PATH=/opt/ferry:$PATH
+
+RUN apt-get update \
+  && apt-get install -y \
+    # for the engine
+    gcc \
+
+    make \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,target=/root/.cache <<EOT
+if [ -n "$BOATS" ]; then
+  RUN=1 ./configure
+fi
+EOT
+
+RUN <<-"SCRIPT" bash
+	for boat in 1 2 3; do
+	  echo "$(uname) $boat"
+	done
+	SCRIPT
+
+COPY <<ONE <<TWO /etc/ferry/
+name = one
+ONE
+name = two
+TWO
+
+COPY --chown=ferry . .
+RUN make
+
+FROM debian:stable
+LABEL org.example.name="ferry" \
+  org.example.version="${VERSION}"
+COPY --from=build /opt/ferry /opt/ferry
+ONBUILD RUN ldconfig \
+  && ferry --check
+HEALTHCHECK --interval=5m \
+  CMD ferry --health \
+    || exit 1
+ENTRYPOINT ["/opt/ferry/bin", \
+  "--boats", \
+  "3"]
+CMD ["--verbose"]

@@ -4,6 +4,7 @@ import { grammarForLanguage, type GrammarId } from "../highlight/policy.ts";
 import ecmascriptQuery from "./queries/ecmascript.scm" with { type: "text" };
 import bashQuery from "./queries/bash.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
+import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
@@ -19,6 +20,7 @@ import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
 const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   bash: bashQuery,
   csharp: csharpQuery,
+  dockerfile: dockerfileQuery,
   go: goQuery,
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),

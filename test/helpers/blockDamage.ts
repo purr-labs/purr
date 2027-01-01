@@ -34,6 +34,10 @@ export const PUNCTUATION: Damage[] = [
 ];
 
 export const LESS_INDENTATION = "less indentation";
+/** What makes a block go on over the next line, such as a backslash. */
+export const CONTINUATION = "continuation";
+/** Damage that does end a block where it is. */
+const ENDING = new Set([LESS_INDENTATION, CONTINUATION]);
 
 export const misspelt = (words: string): Damage[] => [
   ["misspelt keyword", new RegExp(`\\b(?:${words})\\b`, "g"), misspell],
@@ -58,6 +62,8 @@ export interface DamageFixture {
   file: string;
   language: string;
   damages: Damage[];
+  /** How deep its blocks are in one another, for a language where that is less than five. */
+  depth?: number;
 }
 
 export const fixture = (file: string): string =>
@@ -100,7 +106,7 @@ const depthOf = (blocks: CodeBlock[]): number => {
   return Math.max(...depths);
 };
 
-const testDamage = ({ file, language, damages }: DamageFixture): void => {
+const testDamage = ({ file, language, damages, depth = 5 }: DamageFixture): void => {
   void test(`${file}: damage never shows a block that isn't there`, async () => {
     const text = fixture(file);
     const parser = await parserFor(language);
@@ -109,7 +115,7 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
     const braces = bracesIn(whole.rootNode);
     whole.delete();
     const original = (await engine.extractBlocks(text, language))!;
-    assert.ok(depthOf(original) >= 5, "the fixture must nest five deep");
+    assert.ok(depthOf(original) >= depth, `the fixture must nest ${depth} deep`);
     assert.deepEqual(strayMarks(text, original), []);
     const closes = new Map(original.map((block) => [nameOf(block), block.close]));
 
@@ -153,7 +159,7 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
             block.close === close ||
             isPair ||
             spans.has(linesOf(block)) ||
-            (name === LESS_INDENTATION && close !== undefined && block.close < close);
+            (ENDING.has(name) && close !== undefined && block.close < close);
           if (!right) {
             wrong.push(
               `${file}:${line}: ${name} ${JSON.stringify(token)}: ${nameOf(block)}-${block.close}, not ${close}`,
