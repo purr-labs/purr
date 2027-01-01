@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "77b4a1a1738c827386349e7c5e4bbeed0c36b0bcf1c9ef7321ff2c7a2701bcec";
+  "6d78744837b5637484b1c859b2d35b32216c2c0de4ba0dfbeb8e88bd35192f79";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -160,11 +160,12 @@ const lastRow = (token: BlockSyntaxNode): number =>
  */
 const startOf = (node: BlockSyntaxNode, grammar: BlockGrammar): BlockSyntaxNode => {
   const { annotations, isApart } = grammar;
-  const parts = node.children;
+  // An error is an extra to the grammar. One that is exempt can be `void`, after a macro.
+  const parts = node.children.filter((part) => part.isError || isCode(part));
   for (const [index, part] of parts.entries()) {
-    if (!isCode(part) || annotations.includes(part.type)) continue;
-    const next = isApart && parts.find((other, i) => i > index && isCode(other));
-    if (next && isApart(part, next)) continue;
+    if (annotations.includes(part.type)) continue;
+    const next = parts[index + 1];
+    if (next && isApart?.(part, next)) continue;
     if (!part.children.some((c) => annotations.includes(c.type))) return part;
     const inner = startOf(part, grammar);
     if (inner.id !== part.id) return inner;

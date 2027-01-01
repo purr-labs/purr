@@ -398,6 +398,7 @@ void test("what the grammar data says is apart from a block is not its start", a
   const query = `(function_definition body: (_) @body) @block.function`;
   const startIn = async (lines: string[]): Promise<number> => {
     const blocks = await blocksByQuery("cpp", query, lines, {
+      exemptions: [(error) => error.isError],
       isApart: (part, next) =>
         part.type === "type_identifier" && next.startPosition.row > part.endPosition.row + 1,
     });
@@ -405,6 +406,8 @@ void test("what the grammar data says is apart from a block is not its start", a
   };
   assert.equal(await startIn(code), 4);
   assert.equal(await startIn(["a_type", "go() {", "  a();", "}"]), 1);
+  // The grammar takes `void` for an error here, and that is where the function starts.
+  assert.equal(await startIn(["A_MACRO", "", "void", "go() {", "  a();", "}"]), 3);
 });
 
 // An error far from the first block, with `inside` in it.
