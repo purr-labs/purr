@@ -358,7 +358,7 @@ const cutTo = (path: Path, count: number, capacity: number): PinnedRow[] => {
 
 /**
  * `offset`: slot 0's top, from the first row's top; negative while room is still showing.
- * `late`: the file has no room, so only `offset` px of scrolled-away code may be covered.
+ * `late`: the hunk has less room than it needs, so only `offset` px of scrolled-away code may be covered.
  */
 export const pinnedRows = (
   pins: HunkPins,

@@ -249,6 +249,34 @@ describe("the pinned rows", () => {
     expect(await call("lastPins")).toEqual([lastOf("LEFT"), lastOf("RIGHT")]);
   });
 
+  it("cover no more than was scrolled away of a side with less room than rows", async () => {
+    const { file, old } = oneSided("LEFT");
+    const [hunk] = file.file.hunks;
+    // It starts inside three blocks on the left, and one on the right.
+    const lines = hunk!.lines.slice(10);
+    const { oldNumber, newNumber } = lines[0]!;
+    file.file.hunks = [{ ...hunk!, oldStart: oldNumber!, newStart: newNumber!, lines }];
+    await mount({ files: [file], width: 1100, ui: { view: "split" }, failed: "LEFT" });
+    const rooms = (): Promise<number> =>
+      evaluate("document.querySelectorAll('tr[data-pin-room]').length");
+    expect(await rooms()).toBe(1);
+    await call("answerBlocks");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await rooms()).toBe(1);
+    // Only the room was scrolled away.
+    await scrollTo(40);
+    expect(await call("readLine", "LEFT")).toMatchObject({ line: `LEFT:${oldNumber}` });
+    const places = Object.fromEntries(
+      await evaluate<[string, number][]>(
+        `[...document.querySelectorAll("tr[data-left-key]")].map((row) => ["${A} " + row.dataset.leftKey, row.getBoundingClientRect().top + purrPinsTest.pane().scrollTop])`,
+      ),
+    );
+    const seen = await sweep(0, 300, 200);
+    expect(faultsOf(seen, { lines: old, places, late: true })).toEqual([]);
+    expect(Math.max(...pinCounts(seen))).toBe(3);
+    for (const each of seen) expect(pinCount(each)).toBeLessThanOrEqual(each.top / 20);
+  });
+
   describe("of blocks that come late", () => {
     it("stay away from a file that fits in the pane", async () => {
       await mount({ files: [fileOf(A, DEEP, [[20, 24]], [22])], late: true });

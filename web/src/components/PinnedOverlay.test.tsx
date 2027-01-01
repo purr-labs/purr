@@ -20,7 +20,7 @@ const pinned: PinnedHunk = {
   left: null,
   right: hunkPins(hunk, tables, null),
   content: pinContents([hunk], tables, lines, []),
-  room: false,
+  room: 0,
   columns: { view: "unified", blame: false, moveLane: false },
 };
 
@@ -263,10 +263,31 @@ describe("the pinned rows", () => {
     pins = pinned;
     handle.current!.laidOut();
     expect(shown()).toEqual([]);
-    pins = { ...pinned, room: true };
+    pins = { ...pinned, room: 20 };
     handle.current!.laidOut();
     expect(shown()).not.toEqual([]);
     expect(handle.current!.bottom()).toBeGreaterThan(HEAD);
+  });
+
+  it("are held, and not in the room's place, where their hunk has less room than they need", () => {
+    const right = { ...pinned.right!, hiddenCount: 3 };
+    const isCovered = (): boolean => document.querySelector("[data-pins-over-room]") !== null;
+    const at = (top: number, room: number): (string | null)[] => {
+      pins = { ...pinned, right, room };
+      handle.current!.laidOut();
+      scrollTo(top);
+      return shown();
+    };
+    const top = deepRow(3) * 20;
+    expect(at(1, 60)).toHaveLength(1);
+    expect(isCovered()).toBe(true);
+    expect(at(1, 20)).toEqual([]);
+    expect(isCovered()).toBe(false);
+    expect(at(top, 20).length).toBeGreaterThan(0);
+    handle.current!.holdUntilScroll();
+    expect(shown()).toEqual([]);
+    expect(handle.current!.bottom()).toBe(0);
+    expect(at(top, 60)).not.toEqual([]);
   });
 
   it("are as many as there is room for without a scroll", async () => {

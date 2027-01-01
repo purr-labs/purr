@@ -61,6 +61,8 @@ export interface TestPage {
   threads?: number[];
   /** The blocks are left out until `answerBlocks`. */
   late?: boolean;
+  /** Asking for this side's failed before the page is opened, and works after `answerBlocks`. */
+  failed?: Side;
 }
 
 let answerAll: () => void = () => undefined;
@@ -82,7 +84,7 @@ export const mount = async (page: TestPage): Promise<void> => {
   root?.unmount();
   queryClient.clear();
   asked = [];
-  const { files, dir = null, theme = "light", late = false } = page;
+  const { files, dir = null, theme = "light", late = false, failed } = page;
   document.documentElement.dataset.theme = theme;
   const path = files[0]!.file.displayPath!;
   const blocksOf = new Map<string, BlocksPayload>();
@@ -154,7 +156,11 @@ export const mount = async (page: TestPage): Promise<void> => {
       queryClient.setQueryData(highlightKey(fixtureRef, blob, rev, at), highlighting);
       const answer: BlocksPayload = { blob, language: "typescript", blocks };
       blocksOf.set(`${rev} ${at}`, answer);
-      if (!late) queryClient.setQueryData(blocksKey(fixtureRef, blob, rev, at), answer);
+      const queryKey = blocksKey(fixtureRef, blob, rev, at);
+      const fail = (): Promise<never> => Promise.reject(new Error("no blocks"));
+      if (side === failed)
+        await queryClient.prefetchQuery({ queryKey, queryFn: fail, retry: false });
+      else if (!late) queryClient.setQueryData(queryKey, answer);
     }
   }
   document.body.replaceChildren(document.createElement("div"));

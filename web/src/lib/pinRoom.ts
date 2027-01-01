@@ -157,8 +157,8 @@ export interface PinnedHunk {
   left: HunkPins | null;
   right: HunkPins | null;
   content: (row: PinnedRow) => PinRowContent;
-  /** Whether the hunk has room above it. */
-  room: boolean;
+  /** In px, the height of the room above it. */
+  room: number;
   columns: PinColumns;
 }
 

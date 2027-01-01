@@ -38,9 +38,6 @@ const SIDES = ["LEFT", "RIGHT"] as const;
 /** What the pane's sideways scrollbars set on a file, for its rows to follow. */
 const SIDEWAYS = ["--split-scroll-left", "--split-scroll-right"] as const;
 
-/** Whether its hunk's room is missing: its rows may only cover code that was scrolled away. */
-const isLate = (pins: HunkPins, { room }: PinnedHunk): boolean => !room && pins.hiddenCount > 0;
-
 /** What a jump waits for before these rows show: the reader's gesture, then the scroll it makes. */
 type Hold = "gesture" | "scroll" | null;
 
@@ -113,6 +110,15 @@ const createPinnedRows = (
   /** The file in a folder that these belong to: those after it are painted over them. */
   const markFile = marker("data-pins-in");
 
+  /**
+   * Whether its hunk has less room than it needs: its rows may only cover code that was scrolled
+   * away. In split view the room can have been made for the other side alone.
+   */
+  const isLate = (pins: HunkPins, { room }: PinnedHunk): boolean =>
+    room < Math.min(pins.hiddenCount, capacity) * ROW_HEIGHT;
+  const isAnyLate = (pins: PinnedHunk): boolean =>
+    [pins.left, pins.right].some((side) => side && isLate(side, pins));
+
   const choose = (pins: PinnedHunk, { tops, offset }: StuckHunk): Record<Side, PinChoice> => {
     const choiceOf = (side: HunkPins | null) =>
       side ? pinnedRows(side, tops, offset, capacity, isLate(side, pins)) : NO_PINS;
@@ -166,8 +172,9 @@ const createPinnedRows = (
     const pins = stuck && pinsIn(stuck);
     return pins && { stuck, pins };
   };
-  /** Whether a jump holds a hunk's rows back. With room they cover nothing that it landed on. */
-  const isHeld = (pins: PinnedHunk): boolean => hold.current !== null && !pins.room;
+  /** Whether a jump holds a hunk's rows back. With enough room they cover nothing that it landed on. */
+  const isHeld = (pins: PinnedHunk): boolean =>
+    hold.current !== null && (pins.room === 0 || isAnyLate(pins));
   /** The same now, but for what is held back. */
   const pinnedNow = (): ReturnType<typeof pinnedAt> => {
     const now = pinnedAt(pane.scrollTop);
@@ -200,8 +207,10 @@ const createPinnedRows = (
     }
     const { stuck, pins } = now;
     const { head, path, top, tableWidth } = stuck;
+    const choices = choose(pins, stuck);
     followSource(head.closest("table"));
-    coverRoom(head);
+    // The room's own stay where these are late.
+    coverRoom(SIDES.some((side) => choices[side].rows.length > 0) ? head : null);
     markFile(head.closest("[data-section-path]"));
     if (table.dataset.pinPath !== path) table.dataset.pinPath = path;
     const topPx = `${top}px`;
@@ -210,7 +219,7 @@ const createPinnedRows = (
     const isWide = pins.columns.view !== "split" && table.classList.contains("nowrap");
     const minWidth = isWide ? `${tableWidth}px` : "";
     if (table.style.minWidth !== minWidth) table.style.minWidth = minWidth;
-    draw(pins, choose(pins, stuck));
+    draw(pins, choices);
   };
   // A row of the room can have the focus too, and these cover it.
   const update = (): void => changePins(pane, redraw);
@@ -279,10 +288,8 @@ const createPinnedRows = (
     setHold: (on) => setHold(on ? "gesture" : null),
     holdUntilScroll: () => {
       const now = pinnedAt(pane.scrollTop);
-      // With room, and without needing it, they were there to land clear of.
-      const isThere =
-        now && ![now.pins.left, now.pins.right].some((it) => it && isLate(it, now.pins));
-      setHold(isThere ? null : "gesture");
+      // With enough room, and without needing it, they were there to land clear of.
+      setHold(now && !isAnyLate(now.pins) ? null : "gesture");
     },
     dispose: () => {
       pane.removeEventListener("scroll", update);

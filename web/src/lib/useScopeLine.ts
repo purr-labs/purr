@@ -122,7 +122,7 @@ const createPaneBlocks = (): PaneBlocks => {
         left: isSplit ? hunkPins(hunk, tables, "LEFT") : null,
         right: hunkPins(hunk, tables, isSplit ? "RIGHT" : null),
         content,
-        room: (room?.heights[index] ?? 0) > 0,
+        room: room?.heights[index] ?? 0,
         columns,
       };
     },
