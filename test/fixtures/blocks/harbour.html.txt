@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Harbour</title>
+    <link
+      rel="stylesheet"
+      href="harbour.css">
+    <style>
+      .a > .b { color: red }
+    </style>
+    <script>
+      if (a < b) ring("</b>");
+    </script>
+  </head>
+  <body class="day">
+    <!-- <main> -->
+    <main id="dock">
+      <section class="berths">
+        <h2>Berths</h2>
+        <ul class="list">
+          <li class="berth">
+            <a
+              href="#gull"
+              title="Gull">
+              Gull
+            </a>
+          </li>
+          <li class="berth">
+            <img
+              src="tern.png"
+              alt="Tern"
+            />
+          </li>
+        </ul>
+        <div>
+          <p class="note">
+            High &amp; dry.<br>
+            Mind the <b>gap</b>.
+          </p>
+        </div>
+      </section>
+      <table id="tides">
+        <tr>
+          <td>High</td>
+          <td>4.2</td>
+        </tr>
+      </table>
+    </main>
+    <footer>
+      <pre>
+ ~~~
+      </pre>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE harbour [
+  <!ELEMENT harbour ANY>
+]>
+<harbour xmlns="urn:harbour"
+         xmlns:b="urn:bells">
+  <!-- <berths> -->
+  <berths>
+    <berth id="1">
+      <boat>
+        <name>Gull</name>
+        <crew>
+          <sailor>Ada</sailor>
+          <sailor
+            rank="mate"
+            watch="2"/>
+        </crew>
+      </boat>
+    </berth>
+    <berth id="2"/>
+  </berths>
+  <b:bell size="3">
+    <b:sound>
+      Ding &amp; dong
+    </b:sound>
+    <b:script><![CDATA[
+      if (a < b) { </b:bell> }
+    ]]></b:script>
+  </b:bell>
+  <?ring
+    twice?>
+  <tides>
+    <tide>high</tide>
+  </tides>
+</harbour>

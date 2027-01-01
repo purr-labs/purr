@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "1ad9a2539d5fd9c90787ffda3841405958d08cc7a69f9dbaac35902fe11d612e";
+  "465c6b20d72a0e077caec25beb48704799af96a8615ece64b3a035b797166b05";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an

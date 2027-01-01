@@ -8,6 +8,7 @@ import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import cssQuery from "./queries/css.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
+import htmlQuery from "./queries/html.scm" with { type: "text" };
 import iniQuery from "./queries/ini.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
@@ -22,6 +23,7 @@ import sqlQuery from "./queries/sql.scm" with { type: "text" };
 import swiftQuery from "./queries/swift.scm" with { type: "text" };
 import tomlQuery from "./queries/toml.scm" with { type: "text" };
 import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
+import xmlQuery from "./queries/xml.scm" with { type: "text" };
 import yamlQuery from "./queries/yaml.scm" with { type: "text" };
 
 const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
@@ -31,6 +33,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   css: cssQuery,
   dockerfile: dockerfileQuery,
   go: goQuery,
+  html: htmlQuery,
   ini: iniQuery,
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),
@@ -45,6 +48,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   toml: tomlQuery,
   tsx: [ecmascriptQuery, typescriptQuery, jsxQuery].join("\n"),
   typescript: [ecmascriptQuery, typescriptQuery].join("\n"),
+  xml: xmlQuery,
   yaml: yamlQuery,
 };
 

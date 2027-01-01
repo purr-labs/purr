@@ -68,6 +68,9 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   css: { exemptions: [cssStatement, cssHead, dottedLayer] },
+  html: {
+    tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
+  },
   ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
@@ -123,6 +126,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     exemptions: [importType, typeofImportArgument],
     annotations: ["decorator"],
   },
+  xml: { tags: ["STag", "ETag", "EmptyElemTag", "<", "</", "/>"] },
 };
 
 export const blockGrammarFor = (grammar: GrammarId): BlockGrammar => ({
