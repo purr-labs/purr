@@ -61,6 +61,28 @@ enum class D {
   ]);
 });
 
+void test("a comment between an annotation and its declaration", async () => {
+  const code = `@B
+// why
+@C("d")
+/* not */
+fun f() {
+  go()
+}
+class A {
+  @B
+  // why
+  fun g() {
+    go()
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'function 5-7 "fun f() {" }',
+    'class 8-14 "class A {" }',
+    '  method 11-13 "fun g() {" }',
+  ]);
+});
+
 void test("getters and setters start at their property", async () => {
   const code = `class C {
   val a: Int

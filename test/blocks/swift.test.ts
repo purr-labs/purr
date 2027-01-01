@@ -70,6 +70,30 @@ protocol P {
   ]);
 });
 
+void test("a comment between an attribute and its declaration", async () => {
+  const code = `@A
+// why
+@B(c)
+/* not */
+func f() {
+  go()
+}
+@A
+// why
+class C {
+  @D
+  // why
+  func g() {
+    go()
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'function 5-7 "func f() {" }',
+    'class 10-16 "class C {" }',
+    '  method 13-15 "func g() {" }',
+  ]);
+});
+
 void test("computed and observed properties", async () => {
   const code = `struct S {
   var a: Int {

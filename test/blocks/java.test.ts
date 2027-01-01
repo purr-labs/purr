@@ -39,6 +39,26 @@ record R(int a) {
   ]);
 });
 
+void test("a comment between an annotation and its declaration", async () => {
+  const code = `class A {
+  @B
+  // why
+  @C("d")
+  /* not */
+  void f() {
+    go();
+  }
+  @B /* in */ void g() {
+    go();
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-12 "class A {" }',
+    '  method 6-8 "void f() {" }',
+    '  method 9-11 "void g() {" }',
+  ]);
+});
+
 void test("lambdas, with a name or without", async () => {
   const code = `class A {
   final F f = (x, y) -> {

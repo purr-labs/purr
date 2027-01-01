@@ -82,6 +82,26 @@ void test("methods, constructors and operators, after their attributes", async (
   ]);
 });
 
+void test("a comment between an attribute and its declaration", async () => {
+  const code = `[A]
+// why
+class B
+{
+    [C]
+    // why
+    [D("e")]
+    /* not */
+    void F()
+    {
+        Go();
+    }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 3-13 "class B / {" }',
+    '  method 9-12 "void F() / {" }',
+  ]);
+});
+
 void test("properties, indexers and events, with their accessors", async () => {
   const code = `class C
 {
