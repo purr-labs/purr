@@ -251,6 +251,20 @@ describe("the pinned rows", () => {
     expect(shown()).toHaveLength(2);
   });
 
+  it("aren't held any longer where a change gave their hunk room", () => {
+    const top = deepRow(3) * 20;
+    pins = null;
+    scrollTo(top);
+    handle.current!.holdUntilScroll();
+    pins = pinned;
+    handle.current!.laidOut();
+    expect(shown()).toEqual([]);
+    pins = { ...pinned, room: true };
+    handle.current!.laidOut();
+    expect(shown()).not.toEqual([]);
+    expect(handle.current!.bottom()).toBeGreaterThan(HEAD);
+  });
+
   it("are as many as there is room for without a scroll", async () => {
     scrollTo(deepRow(5) * 20);
     expect(shown()).toHaveLength(5);

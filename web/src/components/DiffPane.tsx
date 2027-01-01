@@ -10851,6 +10851,7 @@ const DiffViewport = ({
       bottom: () => pinnedRows.current?.bottom() ?? 0,
       over: (element, wanted) =>
         pinnedRows.current?.over(element, wanted) ?? { bottom: 0, clear: wanted },
+      endHold: () => pinnedRows.current?.endHold(),
       holdUntilScroll: () => pinnedRows.current?.holdUntilScroll(),
     }),
     [],
@@ -11219,12 +11220,16 @@ const DiffViewport = ({
     });
   };
 
-  const revealFindMarkX = useCallback(
+  const revealFindMark = useCallback(
     (row: Element): void => {
-      const { wrap, view } = useUi.getState();
-      if (wrap) return;
       const mark = row.querySelector('[data-find="current"]');
       if (!mark) return;
+      // A row's start goes clear of what is pinned, which can put a long one's end below the pane.
+      const end = container.current?.getBoundingClientRect().bottom ?? 0;
+      const below = mark.getBoundingClientRect().bottom - end;
+      if (below > 0) placeKeeper.scrollPaneBy(below);
+      const { wrap, view } = useUi.getState();
+      if (wrap) return;
       const table = row.closest("table");
       const isSplit = view === "split" && (table?.classList.contains("split") ?? true);
       if (isSplit) {
@@ -11285,10 +11290,10 @@ const DiffViewport = ({
       }
       reader.release();
       placeKeeper.revealInPane(row, { block: "center" });
-      revealFindMarkX(row);
+      revealFindMark(row);
       controller.ackReveal(id);
     });
-  }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMarkX, reader]);
+  }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMark, reader]);
 
   useEffect(() => {
     return () => {

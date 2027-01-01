@@ -766,12 +766,16 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   // A Back/Forward restore (spec 2026-10-05 §3.7): the saved place becomes
   // the pane's, reshaped so alignment picks exactly the restore anchor, and
   // the restore phase holds it until the anchor sits at its saved offset.
-  const restore = useCallback((intent: RestoreIntent): void => {
-    restoreRef.current = { intent };
-    placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
-    uncutRef.current = null;
-    dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
-  }, []);
+  const restore = useCallback(
+    (intent: RestoreIntent): void => {
+      pins?.endHold();
+      restoreRef.current = { intent };
+      placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
+      uncutRef.current = null;
+      dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
+    },
+    [pins],
+  );
 
   // A restore ends with its request: once the store no longer carries it (a
   // newer command, or this one moving on or ending), the pane stops holding

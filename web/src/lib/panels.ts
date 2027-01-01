@@ -642,6 +642,8 @@ export interface PinnedPane {
    * from there down where no header and no pinned row is over it. Reads the layout again.
    */
   over(element: Element, wanted: number): { bottom: number; clear: number };
+  /** Before the pane is taken elsewhere: what an earlier jump held back is over its rows again. */
+  endHold(): void;
   /** After a jump: pins that came later than their hunk's rows stay away until the reader scrolls. */
   holdUntilScroll(): void;
 }

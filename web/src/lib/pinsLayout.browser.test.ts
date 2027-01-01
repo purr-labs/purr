@@ -588,4 +588,95 @@ describe("the reader's place under the pinned rows", () => {
     await call("jumpTo", 32, A);
     expect(await pinLines()).not.toEqual([]);
   });
+
+  /** After a jump into a file whose pins came late. */
+  const jumpLate = async (to: () => Promise<unknown>, height: number): Promise<void> => {
+    await mount({ ...page(height), late: true });
+    await call("answerBlocks");
+    await settled(500);
+    await to();
+    expect(await pinLines()).toEqual([]);
+  };
+
+  it("makes no room for pins that are held back", async () => {
+    await jumpLate(() => call("find", "step(20)"), 800);
+    let read = await call<Read>("readLine");
+    await call("setUi", { wrap: false });
+    await settled();
+    expect(await expectKept(read, "wrapping off")).toBe(false);
+    expect(await pinLines()).toEqual([]);
+    await jumpLate(() => call("jumpTo", 32, A), 200);
+    read = await call<Read>("readLine");
+    await call("resize", 900, 800);
+    await settled();
+    expect(await expectKept(read, "a height of 800")).toBe(false);
+    expect(await pinLines()).toEqual([]);
+  });
+
+  it("is clear of the pins that the next jump brings back", async () => {
+    const file = fileOf(
+      A,
+      WRAPPED,
+      [
+        [10, 45],
+        [86, 119],
+      ],
+      [12, 95],
+    );
+    await mount({ files: [file], late: true, width: 400, height: 240 });
+    await call("answerBlocks");
+    await settled(500);
+    await call("jumpTo", 30, A);
+    expect(await pinLines()).toEqual([]);
+    // All openers are in this hunk, so its pins aren't late.
+    await call("find", "more(17)");
+    expect(await call("foundLine")).toBe(105);
+    expect(await pinLines()).toHaveLength(2);
+    expect(await call("lineAt", "RIGHT:105")).toMatchObject({ painted: 20 });
+  });
+
+  it("has the pins it had after a jump and Back", async () => {
+    await mount({ ...page(600), late: true });
+    await scrollTo(330);
+    await call("answerBlocks");
+    await settled(500);
+    const before = await pinLines();
+    expect(before.length).toBeGreaterThan(1);
+    const top = await evaluate("purrPinsTest.pane().scrollTop");
+    await call("jumpTo", 30, A);
+    expect(await pinLines()).toEqual([]);
+    await call("back");
+    await settled();
+    expect(await evaluate("purrPinsTest.pane().scrollTop")).toBe(top);
+    expect(await pinLines()).toEqual(before);
+  });
+
+  it("is clear of them where its line is centred, as the pane is too short for its old place", async () => {
+    await mount({ ...page(800), width: 400 });
+    await scrollTo((await call<{ top: number }>("lineAt", "RIGHT:21")).top - 500);
+    await call("setUi", { focusLine: "RIGHT:21", focusPath: A });
+    await call("resize", 400, 240);
+    await settled();
+    expect(await pinLines()).toHaveLength(2);
+    expect(await call("lineAt", "RIGHT:21")).toMatchObject({ painted: 20 });
+  });
+
+  it.each(["first", "last"])("has a match on the %s line of a long row in view", async (at) => {
+    const long = `// ${"long ".repeat(50)}`;
+    const text = at === "first" ? `/* needle */ step(13); ${long}` : `step(13); ${long} needle`;
+    const lines = DEEP.with(19, `          ${text}`);
+    await mount({ files: [fileOf(A, lines, [[8, 45]], [12])], width: 320, height: 240 });
+    await call("find", "needle");
+    const match = await evaluate<{ top: number; bottom: number; row: number }>(`(() => {
+      const from = purrPinsTest.pane().getBoundingClientRect().top;
+      const mark = document.querySelector('[data-find="current"]');
+      const { top, bottom } = mark.getBoundingClientRect();
+      return { top: top - from, bottom: bottom - from, row: mark.closest("tr").getBoundingClientRect().height };
+    })()`);
+    expect(match.row).toBeGreaterThan(160);
+    const pins = await call<PinBox[]>("pins");
+    expect(pins).toHaveLength(2);
+    expect(match.top).toBeGreaterThanOrEqual(pins.at(-1)!.top + 20 - 1);
+    expect(match.bottom).toBeLessThanOrEqual(240);
+  });
 });

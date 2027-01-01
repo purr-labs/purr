@@ -164,10 +164,12 @@ const createPinnedRows = (
     const pins = stuck && pinsIn(stuck);
     return pins && { stuck, pins };
   };
-  /** The same now, but for what a jump holds back. */
+  /** Whether a jump holds a hunk's rows back. With room they cover nothing that it landed on. */
+  const isHeld = (pins: PinnedHunk): boolean => hold.current !== null && !pins.room;
+  /** The same now, but for what is held back. */
   const pinnedNow = (): ReturnType<typeof pinnedAt> => {
     const now = pinnedAt(pane.scrollTop);
-    return hold.current && !now?.pins.room ? null : now;
+    return now && isHeld(now.pins) ? null : now;
   };
   const bottomOf = (stuck: StuckHunk, choices: Record<Side, PinChoice>): number => {
     const px = Math.max(
@@ -240,8 +242,9 @@ const createPinnedRows = (
       if (!found) return { bottom: 0, clear: wanted };
       const { stuck, pins } = found;
       const { tops } = stuck;
-      const bottom = bottomOf(stuck, choose(pins, stuck));
       const least = Math.max(wanted, stuck.top);
+      if (isHeld(pins)) return { bottom: 0, clear: least };
+      const bottom = bottomOf(stuck, choose(pins, stuck));
       const y = stuck.offset + wanted - stuck.top;
       // Above the hunk's rows, or in a hunk below it.
       if (y < 0 || y >= tops.end) return { bottom, clear: least };
@@ -256,6 +259,11 @@ const createPinnedRows = (
         at = clearOf(pins.right, clearOf(pins.left, at));
       }
       return { bottom, clear: at + stuck.top };
+    },
+    endHold: () => {
+      if (!hold.current) return;
+      hold.current = null;
+      update();
     },
     holdUntilScroll: () => {
       const now = pinnedAt(pane.scrollTop);

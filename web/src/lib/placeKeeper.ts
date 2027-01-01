@@ -733,6 +733,7 @@ export const createPlaceKeeper = ({
     },
     revealInPane: (element, options) => {
       rebase();
+      pins?.endHold();
       element.scrollIntoView(options);
       const pane = scroller();
       if (pane === null || !pins) return;
