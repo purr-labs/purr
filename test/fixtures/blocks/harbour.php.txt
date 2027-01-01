@@ -1,0 +1,132 @@
+<?php
+// The boats, and who is on them.
+declare(strict_types=1);
+
+namespace Ferry;
+
+use Ferry\Boats\{Boat, Raft};
+
+interface Floats
+{
+    public function seats(): int;
+}
+
+enum Kind: string
+{
+    case Rowing = 'rowing';
+    case Sailing = 'sailing';
+
+    public function label(): string
+    {
+        return match ($this) {
+            self::Rowing => 'oars',
+            self::Sailing => sprintf(
+                '%s',
+                'sails',
+            ),
+        };
+    }
+}
+
+#[Entity]
+final class Harbour extends Place implements Floats
+{
+    use Logs {
+        Logs::write as log;
+    }
+
+    private const SEATS = [
+        'small' => 40,
+        'large' => [
+            60,
+            80,
+        ],
+    ];
+
+    public string $name {
+        get {
+            return strtoupper($this->name);
+        }
+        set(string $value) {
+            $this->name = $value;
+        }
+    }
+
+    public function __construct(
+        private array $boats = [],
+    ) {
+        $this->open();
+    }
+
+    /** Everyone who fits. */
+    #[Pure]
+    public function board(array $groups, Weather $weather): int
+    {
+        $taken = 0;
+        foreach ($groups as $name => $group) {
+            if ($group->isEmpty()) {
+                continue;
+            } elseif ($weather->isBad()) {
+                for ($i = 0; $i < count($group); $i++) {
+                    while (!$group->isReady($i)) {
+                        switch ($weather->kind) {
+                            case 'wind':
+                                $group->hold($i);
+                                break;
+                            case 'rain': {
+                                $group->shelter("{$i} {");
+                            }
+                            default:
+                                return $taken;
+                        }
+                    }
+                }
+            } else {
+                try {
+                    $boat = $this->find(function (Boat $boat) use ($group): bool {
+                        return $boat->seats() >= count($group);
+                    });
+                    $taken += $boat->take($group);
+                } catch (Full | Closed $error) {
+                    $this->log($error);
+                } finally {
+                    $group->leave();
+                }
+            }
+        }
+        do {
+            $taken--;
+        } while ($taken > self::SEATS['small']);
+        return $taken;
+    }
+
+    public function sign(): string
+    {
+        $text = <<<EOT
+        { {$this->name} "
+        EOT;
+        $draw = fn (string $line) => trim(
+            $line,
+        );
+        $place = new class($text) extends Sign {
+            public $edge = '}';
+        };
+        return $draw($place . $text);
+    }
+}
+
+function open(array $names = array(
+    'north',
+)): void {
+    if ($names):
+        foreach ($names as $name):
+            print $name;
+        endforeach;
+    elseif (closed()):
+        while (waiting()):
+            print 1;
+        endwhile;
+    else:
+        print 2;
+    endif;
+}

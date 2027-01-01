@@ -108,6 +108,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       define: "endef",
     },
   },
+  php: { annotations: ["attribute_list"] },
   python: { annotations: ["decorator"] },
   ruby: {
     heredocs: ["heredoc_body"],

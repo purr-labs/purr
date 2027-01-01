@@ -218,7 +218,7 @@ block of a file, `if`s and loops included, so they have queries of their
 own. Showing nothing is better than showing a wrong block.
 
 Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java,
-Kotlin, C#, Swift, Ruby, Bash, SQL, Make, Dockerfile, C, C++, Rust,
+Kotlin, C#, Swift, Ruby, Bash, SQL, Make, Dockerfile, C, C++, Rust, PHP,
 blood, JSON, YAML, TOML, INI, CSS, SCSS, HTML, XML, GraphQL and
 Markdown. A language without a query shows neither; there is no fallback
 to the outline.

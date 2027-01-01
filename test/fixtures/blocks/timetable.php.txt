@@ -1,0 +1,58 @@
+<?php
+/** @var Boat[] $boats */
+$title = 'Today';
+?>
+<!doctype html>
+<style>
+  body { color: navy; }
+</style>
+<h1><?= $title ?></h1>
+<?php if (count($boats) > 0): // any ?>
+  <ul>
+  <?php foreach ($boats as $boat): ?>
+    <li class="<?= $boat->kind ?>">
+      <?php if ($boat->isFull()): ?>
+        <em>Full {</em>
+      <?php elseif ($boat->isLate()) : ?>
+        <em>Late</em>
+        <?php for ($i = 0; $i < 3; $i++): ?>
+          <i>!</i>
+        <?php endfor; ?>
+        <?php while ($boat->waits()): ?>
+          <i>.</i>
+        <?php endwhile ?>
+      <?php else: ?>
+        <?php switch ($boat->side): ?>
+<?php case 'left': ?>
+            <b>Left</b>
+            <?php break; ?>
+          <?php default: ?>
+            <b>Right</b>
+            <?php break; ?>
+        <?php endswitch; ?>
+      <?php endif; ?>
+      <?php if ($boat->name) { ?>
+        <b><?= $boat->name ?></b>
+      <?php } else { ?>
+        <b>No name</b>
+      <?php } ?>
+    </li>
+  <?php endforeach; ?>
+  </ul>
+<?php else: ?>
+  <p>None }</p>
+<?php endif; ?>
+<script>
+  if (late) { reload(); }
+</script>
+<?php
+function footer(): void
+{
+    ?>
+    <footer>
+      <?php if (open()): ?>
+        Open
+      <?php endif ?>
+    </footer>
+    <?php
+}

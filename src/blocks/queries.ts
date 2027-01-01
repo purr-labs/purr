@@ -21,6 +21,7 @@ import jsxQuery from "./queries/jsx.scm" with { type: "text" };
 import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
 import makeQuery from "./queries/make.scm" with { type: "text" };
 import markdownQuery from "./queries/markdown.scm" with { type: "text" };
+import phpQuery from "./queries/php.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import rubyQuery from "./queries/ruby.scm" with { type: "text" };
 import scssQuery from "./queries/scss.scm" with { type: "text" };
@@ -50,6 +51,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   kotlin: kotlinQuery,
   make: makeQuery,
   markdown: markdownQuery,
+  php: phpQuery,
   python: pythonQuery,
   ruby: rubyQuery,
   scss: [cssQuery, scssQuery].join("\n"),
