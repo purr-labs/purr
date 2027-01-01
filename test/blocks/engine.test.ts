@@ -498,3 +498,11 @@ void test("a block without a closer can end with the text of a heredoc, not with
   assert.equal(await ends(["heredoc_body"]), "case 2-5");
   assert.equal(await ends([]), "case 2-3");
 });
+
+void test("a block can end before its body does, at the last of the nodes the query names", async () => {
+  const code = ["a: b", "\tgo", "", "ifdef C", "\tstop", "endif", "ifdef D", "E = 1", "endif", ""];
+  const query = (until: string): string =>
+    `(rule ":" @open (recipe [(recipe_line) (conditional (recipe_line))] ${until}) @body) @block.entry`;
+  assert.equal(outlineOf((await blocksByQuery("make", query("@until"), code))!), "entry 1-6");
+  assert.equal(outlineOf((await blocksByQuery("make", query(""), code))!), "entry 1-9");
+});

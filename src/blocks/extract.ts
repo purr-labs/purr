@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "af5569688e3617356097257b804ae70ebbb71e6cad9a8e2e5563364850e1325f";
+  "3c6710fa60c8fd9eaf15d5962c7022ba7f691f926d071edc38d3ab143df07f64";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -36,6 +36,8 @@ interface Candidate {
   close: BlockSyntaxNode | undefined;
   /** What the opener ends with, where a query says so. The block then has to have a closer. */
   head: BlockSyntaxNode | undefined;
+  /** What the block ends with, where `body` goes on after it. */
+  until: BlockSyntaxNode | undefined;
   /** Of two directives: whether nothing but space is between them. */
   isEmpty?: boolean;
   named: boolean;
@@ -314,6 +316,7 @@ const addDirectives = (
       open: node,
       close,
       head: head ?? node,
+      until: undefined,
       isEmpty: text.slice(lineEnd(opening) - offset, close.startIndex - offset).trim() === "",
       named: false,
       pattern: 0,
@@ -407,7 +410,7 @@ const blockOf = (
   const { kind, node, body, named } = candidate;
   const start = startOf(node, grammar.annotations);
   // Most candidates fit on one line: leave them before looking any further.
-  const extent = candidate.close ?? body;
+  const extent = candidate.close ?? candidate.until ?? body;
   if (!extent || extent.endPosition.row <= start.startPosition.row) return null;
   const edges = edgesOf(candidate, candidates);
   if (!edges) return null;
@@ -535,8 +538,12 @@ export const extractBlocks = (
       const named = captures.name !== undefined;
       const { head } = captures;
       const pattern = match.patternIndex;
-      candidates.set(key, { kind, node, body, open, close, head, named, pattern });
+      const until = other?.until;
+      candidates.set(key, { kind, node, body, open, close, head, until, named, pattern });
     }
+    const candidate = candidates.get(key)!;
+    const { until } = captures;
+    if (until && until.endIndex > (candidate.until?.endIndex ?? 0)) candidate.until = until;
   }
 
   if (!arePaired(misread)) return null;
