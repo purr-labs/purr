@@ -273,8 +273,9 @@ describe("the pinned rows", () => {
     expect(before).toEqual(handle.current!.over(row, 30));
   });
 
-  it("offer nothing to press or focus", () => {
+  it("offer nothing to press or focus, nor another table to read", () => {
     scrollTo(deepRow(3) * 20);
+    expect(overlay().querySelector("table")!.getAttribute("role")).toBe("presentation");
     const buttons = [...overlay().querySelectorAll("button")];
     expect(buttons.length).toBeGreaterThan(1);
     expect(buttons.every((button) => button.disabled)).toBe(true);

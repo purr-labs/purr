@@ -54,6 +54,8 @@ const createPinnedRows = (
   const geometry = createPinGeometry(pane);
   // In the page only while something is pinned.
   const table = document.createElement("table");
+  // Its rows are in the file's own table too.
+  table.setAttribute("role", "presentation");
   const colgroup = table.appendChild(document.createElement("colgroup"));
   const body = table.createTBody();
   const slots = Array.from({ length: capacity }, () => ({
