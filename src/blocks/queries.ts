@@ -6,6 +6,7 @@ import goQuery from "./queries/go.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
 import jsxQuery from "./queries/jsx.scm" with { type: "text" };
+import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
 
@@ -13,6 +14,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   go: goQuery,
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),
+  kotlin: kotlinQuery,
   python: pythonQuery,
   tsx: [ecmascriptQuery, typescriptQuery, jsxQuery].join("\n"),
   typescript: [ecmascriptQuery, typescriptQuery].join("\n"),

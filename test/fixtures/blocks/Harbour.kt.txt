@@ -1,0 +1,142 @@
+package ferry
+
+import kotlinx.coroutines.launch
+
+/** The boats, and who is on them. */
+@Service("harbour")
+class Harbour(
+  private val seats: Map<String, Int>,
+  private val weather: Weather,
+) : AutoCloseable {
+  private val boats = mutableListOf<Boat>()
+
+  val north = seats["north"] ?: MAX
+
+  val free: Int
+    get() {
+      return boats.sumOf { it.free }
+    }
+
+  var bell: String = "north"
+    private set(value) {
+      field = value
+      ring()
+    }
+
+  init {
+    boats += Boat("north")
+  }
+
+  constructor(weather: Weather) : this(emptyMap(), weather) {
+    ring()
+  }
+
+  @Synchronized
+  override fun close() {
+    boats.clear()
+  }
+
+  fun board(groups: List<Group>): Int {
+    var taken = 0
+    outer@ for (group in groups) {
+      if (group.isEmpty()) {
+        continue
+      } else if (weather.isBad()) {
+        for (i in 0 until group.size) {
+          while (!group.isReady(i)) {
+            when (weather.kind) {
+              Kind.WIND -> group.hold(i)
+              Kind.RAIN, Kind.SNOW -> {
+                group.shelter(i)
+              }
+              else -> {
+                break@outer
+              }
+            }
+          }
+        }
+      } else {
+        taken += group.size
+      }
+    }
+    return taken
+  }
+
+  private fun describe(thing: Any) = when (thing) {
+    is Boat -> {
+      "boat ${thing.name.ifEmpty { "nameless" }}"
+    }
+    else ->
+      listOf(
+        "a",
+        "thing",
+      ).joinToString()
+  }
+
+  fun names() =
+    boats
+      .filter { it.free > 0 }
+      .map { boat ->
+        boat.name
+      }
+
+  suspend fun load(path: Path) {
+    try {
+      withReader(
+        path,
+        strict = true,
+      ) { reader ->
+        boats.forEach { boat ->
+          if (boat.isFull()) {
+            reader.skip(boat)
+          }
+        }
+        do {
+          reader.next()
+        } while (reader.hasNext())
+      }
+    } catch (e: ParseException) {
+      log.warn("lost", e)
+    } finally {
+      val listener = object : Listener {
+        override fun heard() {
+          ring()
+        }
+      }
+      bells.add(listener)
+    }
+  }
+
+  private val ringer = { times: Int ->
+    repeat(times) {
+      ring()
+    }
+  }
+
+  companion object {
+    const val MAX = 40
+  }
+}
+
+enum class Side(val sign: Int) {
+  LEFT(-1) {
+    override fun name(): String {
+      return "left"
+    }
+  },
+  RIGHT(1);
+
+  abstract fun name(): String
+}
+
+sealed interface Weather {
+  val kind: Kind
+
+  fun isBad(): Boolean {
+    return kind != Kind.SUN
+  }
+}
+
+object Clear : Weather {
+  override val kind = Kind.SUN
+}

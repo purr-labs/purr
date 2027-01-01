@@ -30,6 +30,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: JSX_TAGS,
     annotations: ["decorator"],
   },
+  kotlin: { annotations: ["annotation"] },
   python: { annotations: ["decorator"] },
   tsx: {
     exemptions: [importType, typeofImportArgument, ampersandInText],
