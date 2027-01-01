@@ -57,6 +57,29 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   kotlin: { annotations: ["annotation"] },
   python: { annotations: ["decorator"] },
+  ruby: {
+    heredocs: ["heredoc_body"],
+    closers: {
+      ...BRACKETS,
+      "%w(": ")",
+      "%i(": ")",
+      ...Object.fromEntries(
+        [
+          "def",
+          "class",
+          "module",
+          "do",
+          "if",
+          "unless",
+          "while",
+          "until",
+          "for",
+          "case",
+          "begin",
+        ].map((word) => [word, "end"]),
+      ),
+    },
+  },
   swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
   tsx: {
     exemptions: [importType, typeofImportArgument, ampersandInText],

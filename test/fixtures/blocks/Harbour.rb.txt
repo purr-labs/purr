@@ -1,0 +1,109 @@
+require "set"
+
+# The boats, and who is on them.
+module Ferry
+  SEATS = [
+    40,
+    60,
+  ].freeze
+
+  FullError = Class.new(StandardError) do
+    def message
+      "no seats"
+    end
+  end
+
+  class Harbour
+    attr_reader :boats
+
+    COLOURS = {
+      north: "red",
+      south: "blue",
+    }.freeze
+
+    def initialize(seats, ring: -> { puts "ding" })
+      @boats = Set.new
+      @seats = seats
+      @ring = ring
+    end
+
+    def close = @boats.clear
+
+    def board(groups,
+              weather)
+      taken = 0
+      groups.each_with_index do |group, index|
+        next if group.empty?
+
+        if weather.bad? &&
+           group.small?
+          while group.waiting?
+            case weather.kind
+            when :wind
+              group.hold(index)
+            when :rain, :snow
+              group.each { |person|
+                person.shelter unless person.dry?
+              }
+            else
+              break
+            end
+          end
+        elsif weather.end?
+          group.cheer
+        else
+          until group.ready?
+            group.wait
+          end
+        end
+        taken += group.size
+      end
+      taken
+    rescue FullError => e
+      warn <<~TEXT
+        if #{e.message}
+        end
+      TEXT
+      raise
+    else
+      @ring.call
+    ensure
+      close
+    end
+
+    def sail(boat)
+      result = begin
+        boat.leave
+      rescue IOError, SystemCallError => e
+        log(e)
+      ensure
+        boat.log
+      end
+      for stop in boat.stops do
+        unless stop.open?
+          boat.skip(stop)
+        else
+          boat.visit(stop)
+        end
+      end
+      loop do
+        break if boat.home?
+        boat.move
+      end
+      case result
+      in {status: :late, minutes:} if minutes > 5
+        warn(minutes)
+      in [first, *]
+        log(first)
+      end
+    end
+
+    class << self
+      def open(*)
+        new(*).tap do |harbour|
+          yield harbour
+        end
+      end
+    end
+  end
+end

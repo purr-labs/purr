@@ -217,7 +217,7 @@ Pinned opening lines and the line down the current block need every
 block of a file, `if`s and loops included, so they have queries of their
 own. Showing nothing is better than showing a wrong block.
 
-Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java, Kotlin, C# and Swift. A
+Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java, Kotlin, C#, Swift and Ruby. A
 language without a query shows neither; there is no fallback to the
 outline.
 
