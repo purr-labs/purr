@@ -67,6 +67,48 @@ describe.each(["light", "dark"] as const)("the pinned rows in %s", (theme) => {
     }
   });
 
+  it.each(["unified", "split"] as const)(
+    "take over from the lines themselves in %s view, a pixel after their slots",
+    async (view) => {
+      // A new file that starts with five openers.
+      const lines = DEEP.slice(1);
+      await mount({
+        files: [fileOf(A, lines, [[1, 118]], [60])],
+        theme,
+        ui: { view },
+        width: 1100,
+      });
+      // Right at their slots, as they are at the top of a pane with nothing above the hunk.
+      const [start] = await call<number[]>("hunkStarts");
+      await scrollTo(start!);
+      expect(await pinLines()).toEqual([]);
+      // Buttons don't come while the pane scrolls.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      for (const line of ["RIGHT:1", "RIGHT:2", "RIGHT:3"]) {
+        const { x, y } = await call<{ x: number; y: number }>("placeOf", line, A);
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await expect.poll(() => call("outOfReach", line, A), { message: line }).toEqual([]);
+      }
+      const own = new Map<string, { top: number; number: number; code: number }>();
+      for (const side of view === "split" ? ["LEFT", "RIGHT"] : ["RIGHT"])
+        for (let line = 1; line <= 5; line++) {
+          const key = `${side}:${line}`;
+          const { number, code } = await call<PinBox>("ownRow", key, A);
+          own.set(key, { top: (await call<{ top: number }>("lineAt", key)).top, number, code });
+        }
+      await scrollTo(start! + 1);
+      const pinned = await call<PinBox[]>("pins");
+      expect(pinned.map(({ line }) => line).toSorted()).toEqual([...own.keys()].toSorted());
+      // Their text is where it was.
+      for (const { line, top, number, code } of pinned) {
+        const was = own.get(line)!;
+        expect(top).toBe(was.top);
+        expect(number).toBeCloseTo(was.number, 1);
+        expect(code).toBeCloseTo(was.code, 1);
+      }
+    },
+  );
+
   it.each([
     ["unified", false],
     ["unified", true],
@@ -468,16 +510,18 @@ describe.each(["reactionMenu", "nestedProviders"] as const)("the pinned rows ove
       const [first] = await call<PinBox[]>("pins");
       const { top } = await call<{ top: number }>("lineAt", `RIGHT:${line}`, path);
       const at = await evaluate<number>("purrPinsTest.pane().scrollTop");
-      // Right under as many rows as it is to have.
-      await scrollTo(at + top - first!.top - 20 * openers.length);
+      // Right under as many rows as it is to have, and 1 px for the last of them to be past its slot.
+      await scrollTo(at + top - first!.top - 20 * openers.length + 1);
 
-      expect(await call("readLine")).toMatchObject({ line: `RIGHT:${line}`, isUnderPin: true });
       expect(
         decodeHtmlText(SOURCES[name].lines[line - 1]!)
           .trim()
           .startsWith(text),
       ).toBe(true);
-      const painted = (await call<Strip[]>("strips", CODE_X)).filter(({ kind }) => kind === "pin");
+      const strips = await call<Strip[]>("strips", CODE_X);
+      const painted = strips.filter(({ kind }) => kind === "pin");
+      const under = strips[strips.indexOf(painted.at(-1)!) + 1];
+      expect(under).toMatchObject({ kind: "row", line: `RIGHT:${line}` });
       expect(painted.map((strip) => [strip.line, strip.height])).toEqual(
         openers.map((opener) => [`RIGHT:${opener}`, 20]),
       );

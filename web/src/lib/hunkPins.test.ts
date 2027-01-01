@@ -251,18 +251,17 @@ const brutePinned = (
 ) => {
   const capacity = late ? Math.min(most, Math.floor(offset / 20)) : most;
   if (capacity <= 0) return { rows: [], push: 0 };
-  const slot = (n: number) => offset + 20 * Math.min(n, capacity - 1);
+  // Half a pixel past a slot is still at it.
+  const slot = (n: number) => offset + 20 * Math.min(n, capacity - 1) - 0.5;
   // A closer below the hunk never passes.
   const closerTop = ({ closeRow }: BruteBlock) =>
     tops.topOf(closeRow) === tops.end ? Infinity : tops.topOf(closeRow);
   const passing = blocks.filter(
     (block) =>
-      (block.openRow === null || tops.topOf(block.openRow) <= slot(block.depth)) &&
+      (block.openRow === null || tops.topOf(block.openRow) < slot(block.depth)) &&
       closerTop(block) >= slot(block.depth),
   );
-  const pinned = passing
-    .filter((a) => !passing.some((b) => b !== a && b.openRow === a.closeRow))
-    .toSorted((a, b) => a.depth - b.depth);
+  const pinned = passing.toSorted((a, b) => a.depth - b.depth);
   const shown = pinned.slice(-capacity);
   const named = pinned.findLast((block) => block.named);
   if (named && capacity > 1 && !shown.includes(named)) shown[0] = named;
@@ -275,17 +274,16 @@ const brutePinned = (
   const bottom = offset + 20 * rows.length;
   const arriving = blocks.find(({ openRow, depth }) => {
     const top = openRow === null ? -Infinity : tops.topOf(openRow);
-    return top > slot(depth) && top > bottom - 20 && top < bottom;
+    return top >= slot(depth) && top >= bottom - 20.5 && top < bottom - 0.5;
   });
   const last = shown[rows.length - 1];
   // With enough blocks still open after that row, one of them takes the last slot in its place.
   const staying = pinned.filter((block) => last && closerTop(block) > closerTop(last)).length;
   const isClosing = last && staying < capacity && closerTop(last) < bottom;
   const pushedTo = arriving ? tops.topOf(arriving.openRow!) : isClosing ? closerTop(last) : bottom;
-  return {
-    rows,
-    push: rows.length > 0 ? bottom - pushedTo : 0,
-  };
+  const push = rows.length > 0 ? bottom - pushedTo : 0;
+  // All the way out.
+  return push < 20 ? { rows, push } : { rows: rows.slice(0, -1), push: 0 };
 };
 
 const keyed = ({ rows, push }: PinChoice) => ({
@@ -543,7 +541,7 @@ describe("against the rule read off every block", () => {
   });
 
   it("agrees on random hunks", () => {
-    for (let seed = 1; seed <= 50; seed++) expectTheRule(randomCase(seed), 5);
+    for (let seed = 1; seed <= 50; seed++) expectTheRule(randomCase(seed), 4.75);
   });
 });
 
@@ -576,12 +574,12 @@ describe("the pinned rows' lower edge", () => {
             for (let offset = start + 1; offset <= tops.end; offset++) {
               const choice = pinnedRows(pins, tops, offset, capacity, late);
               const now = coveredTo(offset, choice);
-              // An opener pinned exactly over its own row hides nothing.
+              // An opener that has just been pinned hides little but its own row.
               let most = before + 1;
               for (const [at, { block }] of choice.rows.entries()) {
                 const top = offset + at * 20;
-                const isOnItself = block.openRow !== null && tops.topOf(block.openRow) === top;
-                if (isOnItself && most >= top) most = Math.max(most, top + 20);
+                const isNew = block.openRow !== null && tops.topOf(block.openRow) === top - 1;
+                if (isNew && most >= top) most = Math.max(most, top + 20);
               }
               // The hunk's end takes the rows off one by one.
               const least = offset + 20 * capacity > tops.end ? offset : before;
@@ -901,17 +899,20 @@ describe("pinnedRows", () => {
       const of = caseOf(unchanged([...code, "}", "}"]));
       const inside = pinsOf(of);
       const all = Array.from({ length: 81 }, (_, at) =>
-        names(of, pinnedRows(inside, even(inside), at + 20, 2, false)).join(" "),
+        names(of, pinnedRows(inside, even(inside), at + 21, 2, false)).join(" "),
       );
       return all.filter((one, at) => one !== all[at - 1]);
     };
+    // Right at its slot, the second one's own row is there.
     expect(seen([...outer, ...first, ...second])).toEqual([
       "… for (b) { if (c) {",
+      "… for (b) {",
       "… for (b) { if (d) {",
     ]);
     expect(seen([...outer, ...first, "", ...second])).toEqual([
       "… for (b) { if (c) {",
       "for (a) { for (b) {",
+      "for (a) {",
       "… for (b) { if (d) {",
     ]);
   });
@@ -938,7 +939,7 @@ describe("pinnedRows", () => {
   it("covers nothing at the top of a hunk that got its blocks late", () => {
     expect(pinnedRows(pins, tops, 0, 5, true)).toBe(NO_PINS);
     expect(pinnedRows(pins, tops, 19, 5, true).rows).toHaveLength(0);
-    expect(pinnedRows(pins, tops, 20, 5, true).rows).toHaveLength(1);
+    expect(pinnedRows(pins, tops, 21, 5, true).rows).toHaveLength(1);
   });
 
   it("shows one readable copy of an opener all the way under the last row", () => {
@@ -947,14 +948,32 @@ describe("pinnedRows", () => {
     const sixTops = even(six);
     const pushes: number[] = [];
     // The sixth opener, from just under the last slot until it is pinned there.
-    for (let top = 100; top >= 80; top--) {
+    for (let top = 100; top >= 79; top--) {
       const { rows, push } = pinnedRows(six, sixTops, 100 - top, 5, false);
       pushes.push(push);
       const pinned = rows.filter(({ block }) => block.openRow === 5).length;
       const readable = top >= rows.length * 20 - push ? 1 : 0;
       expect({ top, copies: pinned + readable }).toEqual({ top, copies: 1 });
     }
-    expect(pushes).toEqual([...Array.from({ length: 20 }, (_, px) => px), 0]);
+    expect(pushes).toEqual([...Array.from({ length: 20 }, (_, px) => px), 0, 0]);
+  });
+
+  it("leaves an opener's own row alone until it is past the top of its slot", () => {
+    const of = caseOf(unchanged(["if (a) {", "try {", "x();", "y();", "z();"]), [], closing(2));
+    const own = pinsOf(of);
+    const at = (offset: number) => names(of, pinnedRows(own, even(own), offset, 5, false));
+    expect(at(0)).toEqual([]);
+    expect(at(0.5)).toEqual([]);
+    expect(at(0.75)).toEqual(["if (a) {", "try {"]);
+    // One after a sibling, which makes way for it.
+    const two = caseOf(unchanged(["if (a) {", "x();", "} else {", "y();", "z();"]), [], ["}"]);
+    const both = pinsOf(two);
+    const choice = (offset: number) => pinnedRows(both, even(both), offset, 5, false);
+    expect(choice(39.5).push).toBe(19.5);
+    expect(names(two, choice(39.5))).toEqual(["if (a) {"]);
+    for (const offset of [40, 40.5]) expect(choice(offset)).toEqual({ rows: [], push: 0 });
+    expect(names(two, choice(40.75))).toEqual(["} else {"]);
+    expect(choice(40.75).push).toBe(0);
   });
 
   it("depends on the place alone, not on how the reader got there", () => {
@@ -1013,10 +1032,7 @@ describe("roomRows", () => {
       for (const capacity of [5, 2]) {
         const room = roomRows(pins, capacity);
         const { rows } = pinnedRows(pins, even(pins), -20 * room.length, capacity, false);
-        // Openers on the first rows can be pinned there too, each exactly over itself.
-        expect(rows.slice(0, room.length)).toEqual(room);
-        for (const [row, { block }] of rows.slice(room.length).entries())
-          expect(block.openRow).toBe(row);
+        expect(rows).toEqual(room);
       }
     }
   });
@@ -1047,6 +1063,14 @@ describe("leastUncovered", () => {
         }
       }
     }
+  });
+
+  it("finds the slot of an opener from between two pixels", () => {
+    const of = caseOf(unchanged(["if (a) {", "try {", "x();", "y();", "z();"]), [], closing(2));
+    const pins = pinsOf(of);
+    expect(leastUncovered(pins, even(pins), 0, -0.5, 5, false)).toBe(0);
+    expect(leastUncovered(pins, even(pins), 1, 3.25, 5, false)).toBe(20);
+    expect(leastUncovered(pins, even(pins), 1, 20.5, 5, false)).toBe(20.5);
   });
 
   it("moves a covered line just below the pinned rows, and no other", () => {

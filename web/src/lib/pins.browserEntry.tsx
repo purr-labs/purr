@@ -280,8 +280,8 @@ export const strips = (x: number, depth = 170): Strip[] => {
   return found;
 };
 
-const rowOf = (line: string, path: string): HTMLElement | null =>
-  document.querySelector<HTMLElement>(
+const rowOf = (line: string, path: string): HTMLTableRowElement | null =>
+  document.querySelector<HTMLTableRowElement>(
     `table[data-path="${path}"] tr[data-${line.startsWith("LEFT") ? "left" : "right"}-key="${line}"]`,
   );
 
@@ -626,6 +626,19 @@ export const focusedOn = (): string => {
   if (element === pane()) return "the pane";
   const cell = element.closest<HTMLElement>("[data-pin-line]");
   return cell ? `${cell.dataset.pinSide}:${cell.dataset.pinLine}` : element.tagName;
+};
+
+/** The cells and buttons of a line's row that something else is over. */
+export const outOfReach = (line: string, path: string): string[] => {
+  const row = rowOf(line, path)!;
+  const buttons = [...row.querySelectorAll("button")];
+  if (buttons.length === 0) return ["it has no buttons"];
+  return [...row.cells, ...buttons].flatMap((each) => {
+    const { left, top, width, height } = each.getBoundingClientRect();
+    if (width === 0) return [];
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    return hit?.closest("tr") === row ? [] : [each.getAttribute("aria-label") ?? each.tagName];
+  });
 };
 
 /** Where a line's row is in the window. */

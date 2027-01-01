@@ -18,6 +18,9 @@ export const SHORT_PANE_PX = 400;
  */
 const MAX_PARTING_ROWS = 3;
 
+/** The browser scrolls to whole pixels: a row put at a slot can be this much past it. */
+const AT_PX = 0.5;
+
 export const pinCapacity = (paneHeight: number): 2 | 5 =>
   paneHeight < SHORT_PANE_PX ? MAX_PINS_SHORT : MAX_PINS;
 
@@ -369,26 +372,27 @@ export const pinnedRows = (
   const most = late ? Math.min(capacity, Math.floor(offset / ROW_HEIGHT)) : capacity;
   if (most <= 0 || rowCount === 0) return NO_PINS;
 
-  // A block is pinned while the top of its slot is between its opener's top and its closer's.
-  // An outer block opens a row or more above and has the slot above, so it is pinned too: the
-  // deepest slot with a block of its own gives them all.
+  /** The last row that starts above `y`, or -1. Not one that is painted at it: see `AT_PX`. */
+  const rowAbove = (y: number): number => {
+    const above = y - AT_PX;
+    if (above <= 0) return -1;
+    if (above >= end) return rowCount - 1;
+    const row = tops.rowAt(above);
+    return tops.topOf(row) === above ? row - 1 : row;
+  };
+
+  // A block is pinned from when the top of its slot is past its opener's top until it is past its
+  // closer's. Right at its opener, that row is there itself, with its buttons. An outer block opens
+  // a row or more above and has the slot above, so it is pinned too: the deepest slot with a block
+  // of its own gives them all.
   let path = NO_PATH;
   let count = 0;
   for (let slot = most - 1; slot >= 0; slot--) {
-    const y = offset + slot * ROW_HEIGHT;
     // Past the end are the blocks that close below the hunk: there only its end hides rows.
-    const row = y < 0 ? -1 : y >= end ? rowCount : tops.rowAt(y);
-    path = row < 0 ? pins.hidden : pins.pathAtRow(Math.min(row, rowCount - 1));
+    const row = rowAbove(offset + slot * ROW_HEIGHT);
+    path = row < 0 ? pins.hidden : pins.pathAtRow(row);
     count = path.length;
-    // At the very top of the row a block closes on, it is still pinned, unless one that opens
-    // there is. An opener with a slot further up isn't pinned yet.
-    const isTop = row >= 0 && tops.topOf(row) === y;
-    if (isTop && row > 0 && count <= slot) {
-      path = pins.pathAtRow(row - 1);
-      count = path.length;
-    }
-    const from = isTop || row < 0 || row === rowCount ? row : row + 1;
-    while (count > slot && path[count - 1]!.closeRow < from) count--;
+    while (count > slot && path[count - 1]!.closeRow <= row) count--;
     if (count > slot) {
       // The last slot is every deeper block's too.
       if (slot < most - 1) count = slot + 1;
@@ -404,20 +408,22 @@ export const pinnedRows = (
   if (rows.length > fitting) rows.length = fitting;
 
   const bottom = offset + rows.length * ROW_HEIGHT;
-  // Its closer pushes the last row out, or that would be covered and then uncovered. Not when
-  // enough blocks stay open after it: one that was left out then takes the row's place.
   const { closeRow } = rows.at(-1)!.block;
   const closerTop = tops.topOf(closeRow);
-  if (closerTop < bottom && (count <= most || path[most - 1]!.closeRow <= closeRow))
-    return { rows, push: bottom - closerTop };
-  if (bottom <= 0 || bottom === end) return { rows, push: 0 };
-  const row = tops.rowAt(bottom);
-  const top = tops.topOf(row);
-  const under = pins.pathAtRow(row).at(-1);
-  // One that isn't pinned yet: its row is still below its own slot.
+  const next = rowAbove(bottom);
+  const under = next < 0 ? undefined : pins.pathAtRow(next).at(-1);
+  // One that isn't pinned yet: its row isn't past its own slot.
   const isArriving =
-    under?.openRow === row && top > offset + Math.min(under.depth, most - 1) * ROW_HEIGHT;
-  return { rows, push: isArriving ? bottom - top : 0 };
+    under?.openRow === next &&
+    tops.topOf(next) >= offset + Math.min(under.depth, most - 1) * ROW_HEIGHT - AT_PX;
+  // Its closer pushes the last row out too, or that would be covered and then uncovered. Not when
+  // enough blocks stay open after it: one that was left out then takes the row's place.
+  const isClosing = closerTop < bottom && (count <= most || path[most - 1]!.closeRow <= closeRow);
+  const push = isArriving ? bottom - tops.topOf(next) : isClosing ? bottom - closerTop : 0;
+  // All the way out: what pushes it is there itself.
+  if (push < ROW_HEIGHT) return { rows, push };
+  rows.pop();
+  return rows.length > 0 ? { rows, push: 0 } : NO_PINS;
 };
 
 /** The static rows above the hunk: `hidden`, cut to `capacity` as the pinned rows are. */
@@ -429,7 +435,7 @@ export const roomRows = (pins: HunkPins, capacity: number): readonly PinnedRow[]
 /**
  * Where to put `row`'s top, in px down from slot 0: the smallest value >= `wanted` at which no
  * pinned row covers it. What is pinned changes with the place, so it tries one pixel after the
- * other. For layout changes and jumps, not for every frame.
+ * other: whole ones, as the slots are at those. For layout changes and jumps, not for every frame.
  *
  * A row they cover only the top of counts as covered. Right for a jump, and for a row that was seen
  * whole; one the reader had scrolled half under them is to stay there.
@@ -452,6 +458,6 @@ export const leastUncovered = (
     return at < rows.length * ROW_HEIGHT - push;
   };
   let at = wanted;
-  while (isCovered(at)) at++;
+  while (isCovered(at)) at = Math.floor(at) + 1;
   return at;
 };

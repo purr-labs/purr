@@ -324,7 +324,9 @@ const faults = (seen: Seen, { lines, places, most = 5, late = false }: Reader): 
   for (const { start } of blocksAround(lines, line).slice(-most)) {
     const shown = copies.get(`${first.path} ${start.line}`) ?? [];
     const px = shown.reduce((sum, { height }) => sum + height, 0);
-    if (px < 20) say(`${px} px of line ${start.line} are painted, above line ${line}`);
+    // Its own row at its slot can be half a pixel past it.
+    const least = shown.every(({ rowTop }) => Number.isInteger(rowTop ?? 0)) ? 20 : 19;
+    if (px < least) say(`${px} px of line ${start.line} are painted, above line ${line}`);
   }
   return wrong;
 };
