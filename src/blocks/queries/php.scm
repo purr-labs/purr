@@ -23,6 +23,29 @@
 (if_statement alternative: (else_clause body: (compound_statement) @body) @block.else) @else.in
 (if_statement
   alternative: (else_clause body: (if_statement body: (_) @body)) @block.else) @else.in
+; Of `if (…) if (…) { … } else { … }` the grammar gives the `else` to the first, so what one follows is
+; not known after a body that can end in an `if`.
+(if_statement
+  body: [
+    (if_statement)
+    (foreach_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+    (for_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+    (while_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+  ] @body) @block.if.silent
+(if_statement
+  alternative: (else_if_clause
+    body: [
+    (if_statement)
+    (foreach_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+    (for_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+    (while_statement
+      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+  ] @body) @block.else.silent) @else.in
 ; With `:`, a branch ends at the word the next one starts with.
 (if_statement
   body: (colon_block ":" @open) @body

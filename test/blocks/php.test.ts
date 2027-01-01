@@ -401,6 +401,46 @@ if ($a) {
   assert.deepEqual(await details(code), ['if 2-9 "if ($a) {" }']);
 });
 
+void test("an else the grammar gives to the wrong if does not say what it follows", async () => {
+  const chain = (opener: string): string[] =>
+    `<?php
+${opener}
+    if ($b) {
+        go();
+    } else {
+        go();
+    }`.split("\n");
+  for (const opener of [
+    "if ($a)",
+    "if ($a) foreach ($c as $d)",
+    "if ($a) while ($c) for (;;)",
+    "if ($a) foreach ($c as $d) while ($e)",
+  ]) {
+    const inner = ['if 3-5 "if ($b) {" }', 'else 5-7 "else {" } after ?'];
+    assert.deepEqual(await details(chain(opener)), inner, opener);
+  }
+  const longer = `<?php
+if ($z) {
+    go();
+} elseif ($a)
+    for (;;)
+        if ($b) {
+            go();
+        } elseif ($c) {
+            go();
+        } else {
+            go();
+        }`.split("\n");
+  assert.deepEqual(await details(longer), [
+    'if 2-4 "if ($z) {" }',
+    'if 6-8 "if ($b) {" }',
+    'else 8-10 "elseif ($c) {" } after 6',
+    'else 10-12 "else {" } after ?',
+  ]);
+  const clear = chain("if ($a) go(); if ($a)").toSpliced(2, 1, "{");
+  assert.deepEqual(await details(clear), ['if 2-5 "if ($a) / {" }', 'else 5-7 "else {" } after 2']);
+});
+
 testDamagedCode([
   {
     file: "harbour.php",
