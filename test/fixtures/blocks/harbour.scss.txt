@@ -1,0 +1,52 @@
+@use "ropes";
+
+$tide: 4px;
+
+// Rings { once.
+@mixin bell($size, $loud: 1) {
+  width: $size;
+  @if $loud == 1 {
+    color: red;
+  } @else if $loud == 2 {
+    color: orange;
+    &:hover {
+      color: yellow;
+    }
+  } @else {
+    color: grey;
+  }
+  @content;
+}
+
+@function knots($speed) {
+  @return $speed;
+}
+
+.dock {
+  @include bell(2px) {
+    .clapper {
+      @each $name in $names {
+        .#{$name} {
+          top: knots(4);
+          @media (min-width: 40rem) {
+            left: $tide;
+          }
+        }
+      }
+    }
+  }
+  @for $i from 1 through 3 {
+    .berth {
+      width: $tide;
+    }
+  }
+  @while $tide > 0 {
+    .low {
+      height: 1px;
+    }
+  }
+  &-wide,
+  &-long {
+    width: 100%;
+  }
+}

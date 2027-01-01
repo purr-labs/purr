@@ -1,0 +1,47 @@
+@import "ropes.css";
+
+:root {
+  --tide: 4px;
+  --bell: "a } b";
+}
+
+@media (min-width: 40rem) and
+  (orientation: landscape) {
+  @supports (display: grid) {
+    .dock,
+    .dock > .berth {
+      display: grid;
+      gap: calc(var(--tide) * 2);
+
+      &:hover {
+        color: navy;
+
+        .bell {
+          transform: rotate(4deg);
+          /* rings { */
+        }
+      }
+    }
+  }
+  .quay { color: grey }
+}
+
+@keyframes swell {
+  from {
+    top: 0;
+  }
+  50% {
+    top: 4px;
+  }
+}
+
+@font-face {
+  font-family: "Harbour";
+  src: url("harbour.woff2");
+}
+
+@layer boats {
+  .boat[data-name="gull"]::after {
+    content: "~";
+  }
+}

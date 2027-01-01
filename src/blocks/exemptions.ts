@@ -93,6 +93,86 @@ export const emptyTuple: Exemption = (error, parent) => {
   );
 };
 
+/** Whether a token of one of these types is in `node`. */
+const hasToken = (node: BlockSyntaxNode, types: RegExp): boolean => {
+  const cursor = node.walk();
+  try {
+    for (;;) {
+      if (types.test(cursor.nodeType)) return true;
+      if (cursor.gotoFirstChild()) continue;
+      while (!cursor.gotoNextSibling()) if (!cursor.gotoParent()) return false;
+    }
+  } finally {
+    cursor.delete();
+  }
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: statements
+const CSS_STATEMENTS: ReadonlySet<string> = new Set([
+  "declaration",
+  "forward_statement",
+  "import_statement",
+  "include_statement",
+  "return_statement",
+  "use_statement",
+]);
+
+/**
+ * `aspect-ratio: 1 / 1.5;`, `@use "a" as b;`, `@extend %c;`: only braces open and close a block, and
+ * these have none. The `)` of `url(../a.png)` can be in an error after the declaration.
+ */
+export const cssStatement: Exemption = (error, parent, index) => {
+  if (parent.type !== "block" && parent.type !== "stylesheet") return false;
+  const siblings = parent.children;
+  const next = siblings[index + 1];
+  const last = error.lastChild;
+  const isParenthesis = (node: BlockSyntaxNode | undefined): boolean =>
+    node?.isError === true && typesOf(node) === ")";
+  if (isParenthesis(error)) return siblings[index - 1]?.type === "declaration";
+  if (!CSS_STATEMENTS.has(error.type) && !error.isError) return false;
+  const isEnded =
+    (last?.type === ";" && !last.isMissing) ||
+    /^[;}]$/.test(next?.type ?? "") ||
+    isParenthesis(next);
+  return isEnded && !hasToken(error, /^#?[{}]$/);
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: what has a head before its braces
+const CSS_HEADS: ReadonlySet<string> = new Set([
+  "at_rule",
+  "each_statement",
+  "else_if_clause",
+  "for_statement",
+  "function_statement",
+  "if_statement",
+  "include_statement",
+  "keyframe_block",
+  "media_statement",
+  "mixin_statement",
+  "supports_statement",
+  "while_statement",
+]);
+
+/** `@media (width >= 40rem) {`, `@container card (…) {`: what an at-rule has before its braces. */
+export const cssHead: Exemption = (error, parent) =>
+  CSS_HEADS.has(parent.type) &&
+  error.type !== "block" &&
+  /^(block|else_clause|else_if_clause)$/.test(parent.lastChild?.type ?? "") &&
+  // With a `;` in it, it is a statement, and the braces are those of something after it.
+  !hasToken(error, /^(#?[{}]|;)$/);
+
+/** `@layer base.reset {`: read as `@layer base;` with its `;` missing, and a rule for `.reset`. */
+export const dottedLayer: Exemption = (error, parent, index) => {
+  const next = parent.children[index + 1];
+  return (
+    error.type === "at_rule" &&
+    typesOf(error) === "at_keyword keyword_query ;" &&
+    error.lastChild!.isMissing &&
+    next?.type === "rule_set" &&
+    next.startIndex === error.endIndex
+  );
+};
+
 /** The comma after the last entry of a JSON file that can have comments: a `tsconfig.json`. */
 export const trailingComma: Exemption = (error, parent, index) => {
   const siblings = parent.children;

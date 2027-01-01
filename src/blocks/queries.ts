@@ -5,6 +5,7 @@ import ecmascriptQuery from "./queries/ecmascript.scm" with { type: "text" };
 import bashQuery from "./queries/bash.scm" with { type: "text" };
 import bloodQuery from "./queries/blood.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
+import cssQuery from "./queries/css.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
 import iniQuery from "./queries/ini.scm" with { type: "text" };
@@ -16,6 +17,7 @@ import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
 import makeQuery from "./queries/make.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import rubyQuery from "./queries/ruby.scm" with { type: "text" };
+import scssQuery from "./queries/scss.scm" with { type: "text" };
 import sqlQuery from "./queries/sql.scm" with { type: "text" };
 import swiftQuery from "./queries/swift.scm" with { type: "text" };
 import tomlQuery from "./queries/toml.scm" with { type: "text" };
@@ -26,6 +28,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   bash: bashQuery,
   blood: bloodQuery,
   csharp: csharpQuery,
+  css: cssQuery,
   dockerfile: dockerfileQuery,
   go: goQuery,
   ini: iniQuery,
@@ -36,6 +39,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   make: makeQuery,
   python: pythonQuery,
   ruby: rubyQuery,
+  scss: [cssQuery, scssQuery].join("\n"),
   sql: sqlQuery,
   swift: swiftQuery,
   toml: tomlQuery,

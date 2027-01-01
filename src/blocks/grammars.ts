@@ -2,6 +2,9 @@ import type { BlockKind } from "@purr/api-types";
 import type { GrammarId } from "../highlight/policy.ts";
 import {
   ampersandInText,
+  cssHead,
+  cssStatement,
+  dottedLayer,
   emptyTuple,
   importType,
   iniLine,
@@ -64,6 +67,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
+  css: { exemptions: [cssStatement, cssHead, dottedLayer] },
   ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
@@ -107,6 +111,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       ),
     },
   },
+  scss: { exemptions: [cssStatement, cssHead] },
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },
   swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
   tsx: {
