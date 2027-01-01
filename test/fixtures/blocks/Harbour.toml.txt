@@ -1,0 +1,37 @@
+# The harbour's packages.
+name = "harbour"
+
+[package]
+name = "harbour"
+keywords = [
+  "boats",
+  "tides",
+]
+
+[dependencies]
+bell = "1.0"
+rope = { version = "2", features = ["long"] }
+
+[target.'cfg(unix)'.dependencies]
+dock = "0.3"
+
+# The crews.
+[[crew]]
+name = "Ada"
+watches = [
+  [
+    1,
+    2,
+  ],
+  [3, 4],
+]
+
+[[crew]]
+name = "Grace"
+notes = """
+Keeps the log.
+[not a table]
+"""
+
+[profile.release]
+opt-level = 3
