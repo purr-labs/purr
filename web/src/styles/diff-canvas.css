@@ -2005,6 +2005,12 @@ table.diff-table.split.nowrap td[data-pin-side="RIGHT"] [data-pin-body] {
   pointer-events: none;
 }
 
+/* The browser scrolls before they can follow: the next file's header goes over them then. */
+[data-section-path][data-pins-in] ~ [data-section-path] {
+  position: relative;
+  z-index: 6;
+}
+
 /* In their place, the room keeps its height and isn't drawn. */
 [data-pins-over-room] > tr[data-pin-room] {
   visibility: hidden;

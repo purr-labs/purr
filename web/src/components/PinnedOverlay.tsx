@@ -96,14 +96,20 @@ const createPinnedRows = (
     if (columns) sourceObserver.observe(columns, { ...attributes, childList: true, subtree: true });
   };
 
-  /** The hunk whose static rows aren't drawn, as these are in their place. */
-  let covered: HTMLElement | null = null;
-  const coverRoom = (head: HTMLElement | null): void => {
-    if (covered === head) return;
-    covered?.removeAttribute("data-pins-over-room");
-    head?.setAttribute("data-pins-over-room", "");
-    covered = head;
+  /** Keeps an attribute on one element at a time. */
+  const marker = (name: string): ((next: Element | null) => void) => {
+    let marked: Element | null = null;
+    return (next) => {
+      if (marked === next) return;
+      marked?.removeAttribute(name);
+      next?.setAttribute(name, "");
+      marked = next;
+    };
   };
+  /** The hunk whose static rows aren't drawn, as these are in their place. */
+  const coverRoom = marker("data-pins-over-room");
+  /** The file in a folder that these belong to: those after it are painted over them. */
+  const markFile = marker("data-pins-in");
 
   const choose = (pins: PinnedHunk, { tops, offset }: StuckHunk): Record<Side, PinChoice> => {
     const choiceOf = (side: HunkPins | null) =>
@@ -178,6 +184,7 @@ const createPinnedRows = (
     const now = pinnedNow();
     if (!now) {
       coverRoom(null);
+      markFile(null);
       table.remove();
       return;
     }
@@ -185,6 +192,7 @@ const createPinnedRows = (
     const { head, path, top, tableWidth } = stuck;
     followSource(head.closest("table"));
     coverRoom(head);
+    markFile(head.closest("[data-section-path]"));
     if (table.dataset.pinPath !== path) table.dataset.pinPath = path;
     const topPx = `${top}px`;
     if (root.style.top !== topPx) root.style.top = topPx;
@@ -261,6 +269,7 @@ const createPinnedRows = (
       if (frame !== null) cancelAnimationFrame(frame);
       followSource(null);
       coverRoom(null);
+      markFile(null);
       table.remove();
     },
   };

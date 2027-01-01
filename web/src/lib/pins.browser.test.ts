@@ -549,6 +549,37 @@ describe("the pinned rows", () => {
     expect(await neverRead()).toEqual([]);
   });
 
+  it("stay under the next file when the browser scrolls ahead of them", async () => {
+    await mount({
+      files: [
+        fileOf("src/a.ts", DEEP, [[8, 30]], [9]),
+        fileOf("src/b.ts", DEEP, [[50, 80]], [51]),
+        fileOf("src/c.ts", DEEP, [[90, 119]], [95]),
+      ],
+      dir: "src",
+      height: 420,
+    });
+    const marked = (): Promise<string[]> =>
+      evaluate(
+        `[...document.querySelectorAll("[data-pins-in]")].map((file) => file.dataset.sectionPath)`,
+      );
+    const startOf = (path: string): Promise<number> =>
+      evaluate(
+        `document.querySelector('[data-section-path="${path}"]').getBoundingClientRect().top - purrPinsTest.pane().getBoundingClientRect().top + purrPinsTest.pane().scrollTop`,
+      );
+    const next = await startOf("src/b.ts");
+    await scrollTo(next - 170);
+    expect(await pinLines()).toHaveLength(5);
+    expect(await marked()).toEqual(["src/a.ts"]);
+    // Its header is then where the last of them are.
+    expect(await call("coveredAhead", next - 90, CODE_X)).toEqual([]);
+    await scrollTo((await startOf("src/c.ts")) + 100);
+    expect(await pinLines()).toHaveLength(2);
+    expect(await marked()).toEqual(["src/c.ts"]);
+    await call("setUi", { pinOpeningLines: false });
+    expect(await marked()).toEqual([]);
+  });
+
   it("keep to their own side in split view", async () => {
     const step = (depth: number, name: string, count: number) =>
       calls(depth, name, count).map((text) => [" ", text] as const);

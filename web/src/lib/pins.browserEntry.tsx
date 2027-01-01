@@ -289,6 +289,12 @@ const coveredHeads = (x: number): string[] => {
   });
 };
 
+/** The same right after the browser scrolled, when the pane hasn't heard of it. */
+export const coveredAhead = (top: number, x: number): string[] => {
+  pane().scrollTop = top;
+  return coveredHeads(x);
+};
+
 export interface Seen {
   top: number;
   strips: Strip[];
