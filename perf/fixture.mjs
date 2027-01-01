@@ -1,7 +1,8 @@
 // perf/fixture.mjs — the benchmark's fixture: a deterministic repo with one
 // 10,000-line file, a 60-file folder of mixed sizes and a generated lockfile,
-// every file changed between base and head, served by purr against the in-process
-// fake GitHub fetch (.smoke/fakeGitHubFetch.ts). Nothing here can reach GitHub.
+// every file changed between base and head, and a file of nested blocks in a PR of
+// its own, served by purr against the in-process fake GitHub fetch
+// (.smoke/fakeGitHubFetch.ts). Nothing here can reach GitHub.
 import cp from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,6 +12,16 @@ export const BIG_FILE = "src/engine/engine.ts";
 export const BIG_MD = "release-notes.md";
 export const APP_DIR = "src/app";
 export const LOCKFILE = "pnpm-lock.yaml";
+/**
+ * The PR for pinned opening lines and the scope line: one file of nested blocks. It has a base
+ * branch of its own, so that no other PR's tree or diff has that file.
+ */
+export const NESTED_PR = 44;
+export const NESTED_DIR = "src/nested";
+export const NESTED_FILE = `${NESTED_DIR}/settle.ts`;
+const NESTED_BASE = "nested-base";
+export const NESTED_LINES = 10_000;
+const NESTED_HUNKS = 40;
 /** The PR whose commits carry artifacts (spec §7's artifact scenarios); #42 has none by default. */
 export const ARTIFACT_PR = 43;
 export const ARTIFACT_LOG = "Build log";
@@ -95,6 +106,78 @@ const lockText = (lines, seed) => {
         : `  resolution: {integrity: sha512-${Math.floor(rand() * 1e12).toString(36)}${i}}`,
     ).join("\n") + "\n"
   );
+};
+
+const DEEPEST = " ".repeat(16);
+
+/**
+ * Valid TypeScript: one function around all of it, and in it one section after another that goes
+ * down to blocks 8 deep. The lines two spaces in are in the function alone.
+ */
+export const nestedText = (lines, seed) => {
+  const rand = seeded(seed);
+  const w = () => WORDS[Math.floor(rand() * WORDS.length)];
+  let id = 0;
+  const calls = (depth, most) =>
+    Array.from(
+      { length: 1 + Math.floor(rand() * most) },
+      () => `${"  ".repeat(depth)}${w()}.${w()}(${w()}, ${++id});`,
+    );
+  const section = () => [
+    ...calls(1, 3),
+    `  for (const ${w()}${++id} of ${w()}.${w()}) {`,
+    ...calls(2, 2),
+    `    if (${w()}.${w()} > ${++id}) {`,
+    `      ${w()}.forEach((${w()}, index) => {`,
+    ...calls(4, 2),
+    `        while (${w()}.${w()} < index) {`,
+    "          try {",
+    `            if (${w()}.${w()} === ${++id}) {`,
+    `              ${w()}.${w()}(() => {`,
+    ...calls(8, 8),
+    "              });",
+    `            } else if (${w()}.${w()}) {`,
+    ...calls(7, 3),
+    "            } else {",
+    ...calls(7, 2),
+    "            }",
+    "          } catch (error) {",
+    ...calls(6, 2),
+    "          }",
+    "        }",
+    "      });",
+    `    } else if (${w()}.${w()} < ${++id}) {`,
+    ...calls(3, 3),
+    "    } else {",
+    ...calls(3, 2),
+    "    }",
+    "  }",
+  ];
+  const out = [`export function settle(${WORDS.map((word) => `${word}: any`).join(", ")}) {`];
+  for (let next = section(); out.length + next.length < lines; next = section()) out.push(...next);
+  while (out.length < lines - 1) out.push(`  ${w()}.${w()}(${++id});`);
+  return [...out, "}"].join("\n") + "\n";
+};
+
+/**
+ * Its head version: `NESTED_HUNKS` of the deepest lines changed, far apart, half of them with a
+ * line added. Half are the fourth in their block, so that the hunk starts inside all 8.
+ */
+export const nestedChanged = (text) => {
+  const lines = text.trimEnd().split("\n");
+  const apart = lines.length / NESTED_HUNKS;
+  for (let hunk = NESTED_HUNKS - 1; hunk >= 0; hunk--) {
+    const from = Math.floor((hunk + 0.25) * apart);
+    const above = hunk % 4 < 2 ? 3 : 0;
+    const at = lines.findIndex(
+      (_, index) =>
+        index >= from &&
+        lines.slice(index - above, index + 1).every((line) => line.startsWith(DEEPEST)),
+    );
+    const added = hunk % 2 === 0 ? [] : [`${DEEPEST}widget.settled(${hunk});`];
+    lines.splice(at, 1, lines[at].replace(");", ", true);"), ...added);
+  }
+  return lines.join("\n") + "\n";
 };
 
 const mdSection = (rand, secIdx, isHead) => {
@@ -364,12 +447,29 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   // Its final tree is #42's head (git exits non-zero, and this throws, if not).
   git(clone, "diff", "--quiet", head, artifactHead);
   git(clone, "push", "-q", "origin", `${artifactHead}:refs/pull/${ARTIFACT_PR}/head`);
+
+  git(clone, "checkout", "-qB", NESTED_BASE, base);
+  const nested = nestedText(NESTED_LINES, 4);
+  write(clone, NESTED_FILE, nested);
+  git(clone, "add", ".");
+  git(clone, "commit", "-qm", "Add the nested file");
+  const nestedBase = git(clone, "rev-parse", "HEAD").trim();
+  write(clone, NESTED_FILE, nestedChanged(nested));
+  git(clone, "commit", "-aqm", "Rework the nested file");
+  const nestedHead = git(clone, "rev-parse", "HEAD").trim();
+  git(clone, "push", "-q", "origin", `${nestedBase}:refs/heads/${NESTED_BASE}`);
+  git(clone, "push", "-q", "origin", `${nestedHead}:refs/pull/${NESTED_PR}/head`);
+
   git(clone, "checkout", "-qB", "main", base);
-  const numstat = git(clone, "diff", "--numstat", base, head).trim().split("\n");
-  const changedFiles = numstat.map((row) => {
-    const [additions, deletions, file] = row.split("\t");
-    return { path: file, additions: Number(additions), deletions: Number(deletions) };
-  });
+  const filesBetween = (from, to) =>
+    git(clone, "diff", "--numstat", from, to)
+      .trim()
+      .split("\n")
+      .map((row) => {
+        const [additions, deletions, file] = row.split("\t");
+        return { path: file, additions: Number(additions), deletions: Number(deletions) };
+      });
+  const changedFiles = filesBetween(base, head);
 
   const extraPrEntries = {};
   const modFiles = files.filter(([rel]) => rel.startsWith(`${APP_DIR}/mod-`));
@@ -397,11 +497,7 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
     const prHead = git(clone, "rev-parse", "HEAD").trim();
     git(clone, "push", "-q", "origin", `${prHead}:refs/pull/${prNum}/head`);
 
-    const prNumstat = git(clone, "diff", "--numstat", prBase, prHead).trim().split("\n");
-    const prChangedFiles = prNumstat.map((row) => {
-      const [additions, deletions, file] = row.split("\t");
-      return { path: file, additions: Number(additions), deletions: Number(deletions) };
-    });
+    const prChangedFiles = filesBetween(prBase, prHead);
     extraPrEntries[prNum] = {
       base: prBase,
       head: prHead,
@@ -420,6 +516,7 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
     files: changedFiles,
     extraPrs: extraPrEntries,
     artifactPr: { head: artifactHead, commits: artifactCommits },
+    nestedPr: { base: nestedBase, head: nestedHead, files: filesBetween(nestedBase, nestedHead) },
   };
 }
 
@@ -476,6 +573,13 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
           changedFiles: fixture.files.length,
           title: "Rework the engine in steps",
         },
+        [NESTED_PR]: {
+          head: fixture.nestedPr.head,
+          baseRefName: NESTED_BASE,
+          files: fixture.nestedPr.files,
+          changedFiles: fixture.nestedPr.files.length,
+          title: "Rework the nested file",
+        },
       },
     }),
   );
@@ -487,7 +591,7 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
     artifacts[42] = artifactsFor([fixture.head]);
   }
   fs.writeFileSync(path.join(dir, "artifacts.json"), JSON.stringify(artifacts));
-  for (const prNum of [42, ARTIFACT_PR]) {
+  for (const prNum of [42, ARTIFACT_PR, NESTED_PR]) {
     fs.writeFileSync(
       path.join(stateDir, `octo__smoke__${prNum}.json`),
       JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",

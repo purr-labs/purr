@@ -14,6 +14,9 @@ import {
   BIG_FILE,
   BIG_MD,
   LOCKFILE,
+  NESTED_DIR,
+  NESTED_FILE,
+  NESTED_PR,
   bootFixture,
 } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
@@ -26,6 +29,8 @@ const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
 /** The artifact PR (#43: #42's change in four commits, with artifacts) on the big file. */
 const ARTIFACT_HASH = `#pr=${encodeURIComponent(locatorOf(ARTIFACT_PR))}&file=${encodeURIComponent(BIG_FILE)}&view=split`;
+/** The PR whose one file is blocks inside blocks (#44). */
+const NESTED_HASH = `#pr=${encodeURIComponent(locatorOf(NESTED_PR))}&file=${encodeURIComponent(NESTED_FILE)}&view=split`;
 /** The Inspector's minimum width (`INSPECTOR_WIDTH_MIN` in `web/src/App.tsx`). */
 const INSPECTOR_MIN_PX = 280;
 
@@ -97,12 +102,12 @@ const unmeasuredScrollProbe = async (sc) => {
   stop();
   return { maxScrollJumpPx, scrollFrames: frames };
 };
-const scrollProbe = async (pxPerFrame, maxFrames) => {
+const scrollProbe = async (pxPerFrame, maxFrames, onFrame) => {
   const sc = pane(); sc.scrollTop = 0; await wait(800);
   const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
   const intervals = []; let maxRows = rows(); let prev = await frame(); const startTop = sc.scrollTop;
   for (let i = 0; i < maxFrames && sc.scrollTop + sc.clientHeight < sc.scrollHeight - 2; i++) {
-    sc.scrollTop += pxPerFrame; const now = await frame(); intervals.push(now - prev); prev = now; maxRows = Math.max(maxRows, rows());
+    sc.scrollTop += pxPerFrame; const now = await frame(); intervals.push(now - prev); prev = now; maxRows = Math.max(maxRows, rows()); onFrame?.();
   }
   await wait(300); po.disconnect();
   return { scrolledPx: sc.scrollTop - startTop, maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length, maxMountedRows: maxRows };
@@ -496,6 +501,42 @@ const artifactsCommitStepping = async ({ send, evaluate, url }) => {
     readerReadyMs: withReader.readerReadyMs,
   };
 };
+
+/**
+ * In-page, for the scenarios on the nested file. Each throws unless opening lines are pinned and
+ * the scope line is drawn while it measures. The line's block is the one around the whole file,
+ * the costliest: it is on every mounted row then, and on a few when it is an inner block's.
+ */
+const NESTED_HELPERS = String.raw`
+const pinnedRows = () => [...document.querySelectorAll("[data-pin-overlay] tr[data-pin-row]")].filter((tr) => !tr.hidden);
+const isFileBlockShown = () => document.querySelectorAll("td[data-scope-line]").length > rows() / 2;
+/** The file with all its lines, scrolled by the reader: a jump into a folder holds the pinned rows back until then. */
+const openNested = async () => {
+  await until(() => pane() && rows() > 0);
+  await setContext("Full");
+  await until(() => document.querySelectorAll("tr[data-hunk-head]").length === 1);
+  pane().dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+  pane().scrollTop = 300;
+  await until(() => pinnedRows().length > 0);
+  const view = pane().getBoundingClientRect();
+  for (const tr of pinnedRows()) { const box = tr.getBoundingClientRect(); if (box.height === 0 || box.top < view.top || box.bottom > view.bottom) throw new Error("a pinned row is out of view"); }
+};
+/** Focuses a line that is in the file's outermost block alone. */
+const focusFileBlock = async () => {
+  pane().scrollTop = 0;
+  await until(() => document.querySelector('tr[data-right-key="RIGHT:2"]'));
+  const cell = document.querySelector('tr[data-right-key="RIGHT:2"] td.num[data-side="RIGHT"]');
+  cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
+  await until(isFileBlockShown);
+};
+const nestedScroll = async () => {
+  let frames = 0; let pinned = 0; let scoped = 0;
+  const probe = await scrollProbe(100, 300, () => { frames++; if (pinnedRows().length > 0) pinned++; if (isFileBlockShown()) scoped++; });
+  // Nothing is pinned for a few frames where one hunk gives way to the next.
+  if (frames < 100 || pinned < frames * 0.75 || scoped < frames * 0.95) throw new Error("of " + frames + " frames, " + pinned + " had pinned rows and " + scoped + " the scope line");
+  return { maxFrameMs: probe.maxFrameMs, p95FrameMs: probe.p95FrameMs };
+};
+`;
 
 export const SCENARIOS = [
   {
@@ -2038,6 +2079,86 @@ export const SCENARIOS = [
       `}\n})()`,
       );
       return { maxDriftPx: result.max };
+    },
+  },
+  {
+    // The three on the nested file come last: they open a PR that the others must not find open.
+    // This one scrolls one hunk of 10,000 rows. Without a budget: `blocksReadyMs`, from opening the
+    // page to the last of the two blocks answers (the server has them cached after the first run),
+    // and `blocksGzipKB`, what both would be compressed (the server sends them as they are).
+    name: "pins-scroll",
+    hash: NESTED_HASH,
+    body: String.raw`
+      ${NESTED_HELPERS}
+      await openNested();
+      await focusFileBlock();
+      const frames = await nestedScroll();
+      const answers = performance.getEntriesByType("resource").filter((entry) => entry.name.includes("/blocks?"));
+      const gzipped = await Promise.all(answers.map(async ({ name }) => new Response((await fetch(name)).body.pipeThrough(new CompressionStream("gzip"))).arrayBuffer()));
+      return { ...frames, blocksReadyMs: Math.max(...answers.map((entry) => entry.responseEnd)), blocksGzipKB: gzipped.reduce((sum, { byteLength }) => sum + byteLength, 0) / 1000 };`,
+  },
+  {
+    // 40 hunks that start inside blocks, each with room for its opening lines, in folder view.
+    name: "pins-folder-scroll",
+    hash: `${NESTED_HASH}&dir=${encodeURIComponent(NESTED_DIR)}`,
+    body: String.raw`
+      ${NESTED_HELPERS}
+      await openNested();
+      // While its line is there. It stays the focused one when that is folded away.
+      await focusFileBlock();
+      await setContext("3 lines");
+      await until(() => document.querySelectorAll("tr[data-pin-room]").length > 0 && isFileBlockShown());
+      return nestedScroll();`,
+  },
+  {
+    // The pointer goes back and forth, at most a move a frame, between a line of the outermost
+    // block and one eight blocks deep: the scope line changes at each.
+    name: "scope-hover",
+    hash: NESTED_HASH,
+    run: async ({ send, evaluate }) => {
+      const inPage = (body) =>
+        evaluate(`(async () => { ${HELPERS}\n${NESTED_HELPERS}\n${body}\n})()`);
+      const points = await inPage(String.raw`
+        await openNested();
+        pane().scrollTop = Math.round(pane().scrollHeight / 2);
+        await wait(1500);
+        const code = (tr) => tr.querySelector('td[data-code-cell][data-side="RIGHT"]');
+        const view = pane().getBoundingClientRect();
+        const centre = view.top + view.height / 2;
+        const top = (tr) => tr.getBoundingClientRect().top;
+        const linesAt = (indent) => [...document.querySelectorAll("tr[data-right-key]")].filter((tr) => { const text = code(tr)?.textContent ?? ""; return text.endsWith(";") && text.length - text.trimStart().length === indent; });
+        const outer = linesAt(2).reduce((a, b) => (Math.abs(top(b) - centre) < Math.abs(top(a) - centre) ? b : a));
+        pane().scrollTop += top(outer) - centre;
+        await wait(1000);
+        const deep = linesAt(16).find((tr) => top(tr) > top(outer));
+        if (!deep || top(deep) > view.bottom - 40) throw new Error("no line eight blocks deep in view");
+        window.__outerCell = code(outer);
+        return [outer, deep].map((tr) => { const box = code(tr).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + 10) }; });`);
+      const moveTo = (point) => send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+      await moveTo(points[0]);
+      await inPage(String.raw`
+        await until(isFileBlockShown, 3000);
+        window.__hover = { intervals: [], changes: 0, unpinned: 0, stopped: false };
+        window.__hover.done = (async () => {
+          const hover = window.__hover;
+          const isOuter = () => window.__outerCell.hasAttribute("data-scope-line");
+          let was = isOuter(); let prev = await frame();
+          while (!hover.stopped) {
+            const now = await frame(); hover.intervals.push(now - prev); prev = now;
+            if (pinnedRows().length === 0) hover.unpinned++;
+            const is = isOuter(); if (is !== was) hover.changes++; was = is;
+          }
+        })();`);
+      const moves = 200;
+      for (let move = 1; move <= moves; move++) {
+        await moveTo(points[move % 2]);
+        await evaluate("new Promise((resolve) => requestAnimationFrame(() => resolve()))");
+      }
+      return inPage(String.raw`
+        const hover = window.__hover; hover.stopped = true; await hover.done;
+        if (hover.unpinned > 0) throw new Error(hover.unpinned + " frames without pinned rows");
+        if (hover.changes < ${moves} / 2) throw new Error("the scope line changed " + hover.changes + " times in ${moves} moves");
+        return { maxFrameMs: Math.max(0, ...hover.intervals), p95FrameMs: pct(hover.intervals, 0.95) };`);
     },
   },
 ];

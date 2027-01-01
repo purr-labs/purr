@@ -1,12 +1,23 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
-// @ts-expect-error — a plain .mjs module without types
-import { APP_DIR, BIG_FILE, LOCKFILE, buildFixture } from "../perf/fixture.mjs";
+import type { CodeBlock } from "@purr/api-types";
+
+import {
+  APP_DIR,
+  BIG_FILE,
+  LOCKFILE,
+  NESTED_FILE,
+  buildFixture,
+  // @ts-expect-error — a plain .mjs module without types
+} from "../perf/fixture.mjs";
+import { parseDiff } from "../src/git.ts";
+import { createEngine } from "../src/highlight/engine.ts";
 
 const tree = (clone: string, rev: string): string =>
   execFileSync("git", ["-C", clone, "rev-parse", `${rev}^{tree}`], { encoding: "utf8" }).trim();
@@ -40,6 +51,59 @@ void test("the perf fixture has a 10k-line file, a 60-file folder and a lockfile
   const again = buildFixture(mkdtempSync(join(tmpdir(), "purr-perf-fixture-")));
   assert.equal(tree(again.clone, again.head), tree(fixture.clone, fixture.head));
   rmSync(join(again.clone, ".."), { recursive: true, force: true });
+});
+
+void test("the perf fixture's nested file is valid, 8 blocks deep, and has 40 hunks inside them", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-perf-fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { clone, base, head, nestedPr } = buildFixture(dir, { extraPrs: 0 });
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", clone, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+
+  // In a PR of its own: the others, and their trees, don't have it.
+  assert.deepEqual(
+    nestedPr.files.map(({ path }: { path: string }) => path),
+    [NESTED_FILE],
+  );
+  for (const rev of [base, head]) assert.equal(git("ls-tree", "-r", rev, "--", NESTED_FILE), "");
+
+  const engine = createEngine({ grammarsDir: join(process.cwd(), "grammars", "dist") });
+  const blocksAt = async (rev: string): Promise<CodeBlock[]> => {
+    const text = git("show", `${rev}:${NESTED_FILE}`);
+    // Loading it is its syntax check.
+    const copy = join(dir, `${rev}.ts`);
+    writeFileSync(copy, text);
+    await import(pathToFileURL(copy).href);
+    const blocks = await engine.extractBlocks(text, "typescript");
+    assert.ok(blocks);
+    return blocks;
+  };
+  const depthsOf = (blocks: CodeBlock[]): number[] => {
+    const depths: number[] = [];
+    for (const { parent } of blocks) depths.push(parent === null ? 1 : depths[parent]! + 1);
+    return depths;
+  };
+  const old = git("show", `${nestedPr.base}:${NESTED_FILE}`).trimEnd().split("\n");
+  assert.equal(old.length, 10_000);
+  const blocks = await blocksAt(nestedPr.head);
+  for (const each of [blocks, await blocksAt(nestedPr.base)]) {
+    assert.equal(Math.max(...depthsOf(each)), 8);
+    // One around the whole file.
+    assert.equal(depthsOf(each).filter((depth) => depth === 1).length, 1);
+    assert.equal(each[0]!.start.line, 1);
+    assert.ok(each[0]!.close >= 10_000);
+    for (const kind of ["callback", "else", "try", "loop"] as const)
+      assert.ok(each.filter((block) => block.kind === kind).length > 200, kind);
+  }
+
+  const [file] = parseDiff(git("diff", "-U3", nestedPr.base, nestedPr.head));
+  assert.equal(file!.hunks.length, 40);
+  const around = file!.hunks.map(
+    ({ newStart }) =>
+      blocks.filter(({ start, close }) => start.line < newStart && close >= newStart).length,
+  );
+  assert.ok(Math.min(...around) >= 5, around.join(" "));
+  assert.ok(around.filter((count) => count === 8).length >= 20, around.join(" "));
 });
 
 // Git exports GIT_DIR (and friends) to hooks: inherited from one, it pointed

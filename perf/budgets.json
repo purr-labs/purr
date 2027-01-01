@@ -100,5 +100,17 @@
   },
   "conversation-drift": {
     "maxDriftPx": 0.5
+  },
+  "pins-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33
+  },
+  "pins-folder-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33
+  },
+  "scope-hover": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33
   }
 }

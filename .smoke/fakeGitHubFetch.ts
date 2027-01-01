@@ -191,7 +191,7 @@ function buildRawPr(
     isDraft: st.isDraft ?? false,
     assignees: { nodes: assignees, totalCount: assignees.length },
     reviewDecision: st.reviewDecision ?? "APPROVED",
-    baseRefName: "main",
+    baseRefName: prInfo?.baseRefName ?? "main",
     mergedAt: lifecycle.mergedAt,
     mergedBy: lifecycle.mergedBy,
     mergeCommit: lifecycle.mergeCommit,
@@ -318,7 +318,7 @@ function buildMergeBox(
           state: st.merged ? "MERGED" : "OPEN",
           isDraft: st.isDraft ?? false,
           headRefOid: HEAD,
-          baseRefName: "main",
+          baseRefName: st.prs?.[prNumber]?.baseRefName ?? "main",
           mergeStateStatus: st.mergeStateStatus ?? "CLEAN",
           mergeable: st.mergeable ?? "MERGEABLE",
           headRef: st.headRefDeleted

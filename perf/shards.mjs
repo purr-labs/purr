@@ -16,10 +16,10 @@ export const SHARDS = [
   ["artifacts-commit-stepping"],
   // 11 (the same), 14
   ["artifacts-commit-stepping-control", "request-focus"],
-  // 7 (nearly always the same), 10
-  ["time-to-colour", "hover-scroll"],
-  // 7 (nearly always the same), 7
-  ["artifacts-initial-load", "context-switch"],
+  // 7 (nearly always the same), 10, not measured yet (about 12)
+  ["time-to-colour", "hover-scroll", "pins-scroll"],
+  // 7 (nearly always the same), 7, not measured yet (about 12, 12)
+  ["artifacts-initial-load", "context-switch", "pins-folder-scroll", "scope-hover"],
   // 14, 8, 14, 14
   ["single-full-scroll", "markdown-scroll", "find-scroll", "folder-full-scroll"],
   // 15, 18, 11, 10, 10
