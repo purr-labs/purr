@@ -1029,6 +1029,48 @@ const COMMENTED = `  /* start */ if (
   }
 `;
 
+/** Openers whose lines can't be joined, as a line break or an indentation is part of a literal. */
+const TEMPLATES = [
+  "if (a === `foo",
+  "   bar`) {",
+  "  one();",
+  "} else if (",
+  "  b === `",
+  "",
+  "${x}",
+  "// no comment`",
+  ") {",
+  "  two();",
+  "} else if (`${x}` &&",
+  '  c === "y") {',
+  "  three();",
+  "} else if (d === css`color: red;",
+  "  margin: 0;",
+  "`) {",
+  "  four();",
+  '} else if (e === "one \\',
+  '   two") {',
+  "  five();",
+  "} else {",
+  "  six();",
+  "}",
+  "",
+].join("\n");
+const ATTRIBUTES = `if (a === <Item title="one
+   two" />) {
+  one();
+} else {
+  two();
+}
+const item = (
+  <Item
+    title="one
+   two">
+    {a}
+  </Item>
+);
+`;
+
 const OPENERS: Record<string, { language: string; text: string }> = {
   typescript: {
     language: "typescript",
@@ -1120,6 +1162,53 @@ func f(
 \t\tone()
 \t} else { // last
 \t\ttwo()
+\t}
+}
+`,
+  },
+  literalsTypescript: { language: "typescript", text: TEMPLATES },
+  literalsTsx: { language: "tsx", text: TEMPLATES + ATTRIBUTES },
+  literalsJavascript: { language: "javascript", text: TEMPLATES },
+  literalsJsx: { language: "jsx", text: TEMPLATES + ATTRIBUTES },
+  literalsPython: {
+    language: "python",
+    text: `if a == """foo
+   bar""":
+    one()
+elif b == f"""{x}
+{y}""":
+    two()
+elif c == """
+
+#fff""":
+    three()
+elif d == ("one"
+           "two"):
+    four()
+elif e == f"""{x +
+    y}""":
+    five()
+else:
+    six()
+`,
+  },
+  literalsGo: {
+    language: "go",
+    text: `package p
+
+func f() {
+\tif a == \`foo
+   bar\` {
+\t\tone()
+\t} else if b == \`
+
+// no comment\` {
+\t\ttwo()
+\t} else if c == "x" +
+\t\t"y" {
+\t\tthree()
+\t} else {
+\t\tfour()
 \t}
 }
 `,

@@ -12,7 +12,8 @@ export interface PinRowContent {
   line: number;
   /**
    * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element, whose
-   * value is the bracket's `line:column`. Ends in `…` where a very long one is cut.
+   * value is the bracket's `line:column`. Ends in `…` where a very long one is cut, and after the
+   * first line when a literal goes on in the next.
    */
   html: string;
   /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
@@ -75,6 +76,42 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
+/** A string, or an interpolation: its braces are keywords, which no other brace is. */
+const ENDS_IN_LITERAL = /<span class="hl-(?:string">[^<]*|keyword">\})<\/span>$/;
+const STARTS_IN_LITERAL =
+  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">\$?\{<)/;
+
+/**
+ * Whether a template literal seems to be open after the line, by its backticks. Its text can have
+ * the colours of another language (`css`), which don't say that it is a literal.
+ */
+const hasOddBackticks = (html: string): boolean => {
+  let count = 0;
+  for (const [, text] of html.matchAll(/<span class="hl-string">([^<]*)<\/span>/g))
+    count += text!.replaceAll(/\\./g, "").split("`").length - 1;
+  return count % 2 === 1;
+};
+
+/**
+ * The last of the opener's lines to show. All are joined, unless the break after one is part of a
+ * string or a template: a space instead would show another value, so the first line is all there is.
+ * That is told by the colours on both sides of the break. In doubt, as between two strings with no
+ * indentation, and in an interpolation over several lines of a template in backticks, it is too.
+ */
+const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
+  let before = lines[start.line - 1];
+  for (let number = start.line + 1; number <= openerEnd.line; number++) {
+    const after = lines[number - 1];
+    if (before === undefined || after === undefined) break;
+    // A blank line has no colour, and can be in a literal too.
+    if (after.trim() === "") continue;
+    const isInside = ENDS_IN_LITERAL.test(before) && STARTS_IN_LITERAL.test(after);
+    if (isInside || hasOddBackticks(before)) return start.line;
+    before = after;
+  }
+  return openerEnd.line;
+};
+
 /** Between two parts, as if they had been written on one line: `if (` and `a` make `if (a`. */
 const spaceBetween = (before: string, after: string): "" | " " =>
   before === "" || /[([]$/.test(before) || /^[)\],]/.test(after) ? "" : " ";
@@ -83,17 +120,19 @@ const spaceBetween = (before: string, after: string): "" | " " =>
 const MAX_OPENER = 1_000;
 
 /**
- * The opener's whole lines, joined. It stops at a line that isn't there: with the rest after it,
- * `if (a && b)` could read `if (b)`.
+ * The opener's whole lines, joined, or the first one and `…` (`lastToJoin`). It stops at a line
+ * that isn't there: with the rest after it, `if (a && b)` could read `if (b)`.
  */
 const joinLines = (
-  { start, openerEnd, marks }: CodeBlock,
+  block: CodeBlock,
   lines: readonly string[],
 ): Pick<PinRowContent, "html" | "fullText"> => {
+  const { start, openerEnd, marks } = block;
+  const last = lastToJoin(block, lines);
   let html = "";
   let fullText = "";
   const mark = marks?.[0];
-  for (let number = start.line; number <= openerEnd.line; number++) {
+  for (let number = start.line; number <= last; number++) {
     const line = lines[number - 1];
     // Past the limit the rest is cut off anyway.
     if (line === undefined || fullText.length > MAX_OPENER) break;
@@ -119,6 +158,10 @@ const joinLines = (
       fullText += space + plain;
     }
   }
+  if (last < openerEnd.line) {
+    html += "…";
+    fullText += "…";
+  }
   const shown = decodeHtmlText(html);
   const kept = clip(shown, MAX_OPENER);
   if (kept !== shown) html = `${sliceHtml(html, 0, kept.length - 1)}…`;
@@ -126,11 +169,14 @@ const joinLines = (
 };
 
 /** `else if (a) {` as `else if (a)`, or null when one of its lines isn't there. */
-const conditionOf = ({ start, openerEnd }: Opener, lines: readonly string[]): string | null => {
+const conditionOf = (opener: Opener, lines: readonly string[]): string | null => {
+  const { start, openerEnd } = opener;
+  const last = lastToJoin(opener, lines);
   let condition = "";
   for (let number = start.line; number <= openerEnd.line; number++) {
     const line = lines[number - 1];
     if (line === undefined) return null;
+    if (number > last) continue;
     const text = decodeHtmlText(line);
     const from = number === start.line ? start.column : 0;
     const to = number === openerEnd.line ? openerEnd.column : text.length;
@@ -141,7 +187,7 @@ const conditionOf = ({ start, openerEnd }: Opener, lines: readonly string[]): st
         condition += spaceBetween(condition, plain) + plain;
       }
   }
-  return condition.replace(/[{:]$/, "").trimEnd();
+  return last < openerEnd.line ? `${condition}…` : condition.replace(/[{:]$/, "").trimEnd();
 };
 
 /** About as many characters as a row has room for, and a tooltip or a screen reader is bearable at. */
