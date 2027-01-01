@@ -38,14 +38,26 @@
 (if_statement
   alternative: (else_if_clause
     body: [
-    (if_statement)
-    (foreach_statement
-      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
-    (for_statement
-      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
-    (while_statement
-      [(if_statement) (foreach_statement) (for_statement) (while_statement)])
-  ] @body) @block.else.silent) @else.in
+      (if_statement)
+      (foreach_statement
+        [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+      (for_statement
+        [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+      (while_statement
+        [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+    ] @body) @block.else.silent) @else.in
+(if_statement
+  alternative: (else_clause
+    body: (if_statement
+      body: [
+        (if_statement)
+        (foreach_statement
+          [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+        (for_statement
+          [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+        (while_statement
+          [(if_statement) (foreach_statement) (for_statement) (while_statement)])
+      ] @body)) @block.else.silent) @else.in
 ; With `:`, a branch ends at the word the next one starts with.
 (if_statement
   body: (colon_block ":" @open) @body

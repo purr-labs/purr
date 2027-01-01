@@ -437,6 +437,23 @@ if ($z) {
     'else 8-10 "elseif ($c) {" } after 6',
     'else 10-12 "else {" } after ?',
   ]);
+  // `else if` in two words is an `if` in an `else`.
+  for (const opener of ["", "foreach ($d as $e)", "while ($d) for (;;)"]) {
+    const nested = `<?php
+if ($a) {
+    go();
+} else if ($b) ${opener}
+    if ($c) {
+        go();
+    } else {
+        go();
+    }`.split("\n");
+    assert.deepEqual(
+      await details(nested),
+      ['if 2-4 "if ($a) {" }', 'if 5-7 "if ($c) {" }', 'else 7-9 "else {" } after ?'],
+      opener,
+    );
+  }
   const clear = chain("if ($a) go(); if ($a)").toSpliced(2, 1, "{");
   assert.deepEqual(await details(clear), ['if 2-5 "if ($a) / {" }', 'else 5-7 "else {" } after 2']);
 });
