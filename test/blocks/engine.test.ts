@@ -330,9 +330,13 @@ void test("the same word in code without an error, inside one, upsets nothing", 
 
 void test("a missing word leaves the file without blocks, also where words are named nodes", async () => {
   const query = `(column_definitions "(" @open ")" @close) @block.entry @body`;
+  const without = { closers: { "(": ")" } };
   const grammar = { closers: { "(": ")", keyword_case: "keyword_end" } };
   const code = (select: string): string[] => ["CREATE TABLE a (", "  b int", ");", select];
-  const outlined = async (select: string, given?: typeof grammar): Promise<string | null> => {
+  const outlined = async (
+    select: string,
+    given: typeof without | typeof grammar,
+  ): Promise<string | null> => {
     const blocks = await blocksByQuery("sql", query, code(select), given);
     return blocks && outlineOf(blocks);
   };
@@ -340,7 +344,7 @@ void test("a missing word leaves the file without blocks, also where words are n
     "SELECT CASE WHEN a THEN 1 FROM x;",
     "BEGIN; SELECT (CASE WHEN a THEN 1);",
   ]) {
-    assert.equal(await outlined(select), "entry 1-3", select);
+    assert.equal(await outlined(select, without), "entry 1-3", select);
     assert.equal(await outlined(select, grammar), null, select);
   }
   assert.equal(await outlined("SELECT CASE WHEN a THEN 1 END FROM x;", grammar), "entry 1-3");

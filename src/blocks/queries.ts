@@ -11,6 +11,7 @@ import jsxQuery from "./queries/jsx.scm" with { type: "text" };
 import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import rubyQuery from "./queries/ruby.scm" with { type: "text" };
+import sqlQuery from "./queries/sql.scm" with { type: "text" };
 import swiftQuery from "./queries/swift.scm" with { type: "text" };
 import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
 
@@ -23,6 +24,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   kotlin: kotlinQuery,
   python: pythonQuery,
   ruby: rubyQuery,
+  sql: sqlQuery,
   swift: swiftQuery,
   tsx: [ecmascriptQuery, typescriptQuery, jsxQuery].join("\n"),
   typescript: [ecmascriptQuery, typescriptQuery].join("\n"),

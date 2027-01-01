@@ -1,0 +1,70 @@
+-- The boats, and who is on them.
+CREATE TYPE weather AS ENUM (
+  'wind',
+  'rain'
+);
+
+CREATE TABLE boats (
+  id INT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT 'end;',
+  seats INT,
+  CONSTRAINT boats_seats CHECK (seats > 0)
+);
+
+INSERT INTO boats (id, name, seats) VALUES
+  (1, 'north', 40),
+  (
+    2,
+    'south',
+    60
+  );
+
+CREATE VIEW full_boats AS
+SELECT
+  b.id,
+  CASE
+    WHEN b.seats > 50 THEN 'big'
+    ELSE 'small'
+  END AS size
+FROM boats b
+WHERE b.id IN (
+  SELECT boat_id
+  FROM trips
+);
+
+CREATE FUNCTION waiting(harbour INT) RETURNS INT AS $$
+  WITH open_trips AS (
+    SELECT
+      t.id,
+      CASE
+        WHEN t.late THEN (
+          SELECT max(
+            CASE
+              WHEN d.minutes > 5 THEN d.minutes
+              ELSE 0
+            END
+          )
+          FROM delays d
+        )
+        ELSE 0
+      END AS minutes
+    FROM trips t
+  ), groups_left AS (
+    SELECT id
+    FROM passenger_groups
+  )
+  SELECT count(*)
+  FROM open_trips
+  JOIN groups_left ON groups_left.id = open_trips.id;
+$$ LANGUAGE sql;
+
+CREATE PROCEDURE close_harbour AS
+BEGIN
+  UPDATE boats SET seats = 0
+  DELETE FROM trips
+END;
+
+BEGIN;
+UPDATE boats SET seats = 40 WHERE id = 1;
+DELETE FROM trips WHERE boat_id = 1;
+COMMIT;

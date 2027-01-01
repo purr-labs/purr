@@ -92,6 +92,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       ),
     },
   },
+  sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },
   swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
   tsx: {
     exemptions: [importType, typeofImportArgument, ampersandInText],
