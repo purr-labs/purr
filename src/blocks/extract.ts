@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "1f2260d35acd1630add74dd46f0e0b664abaeacef6b5b1b9921b2d2c7ea46292";
+  "b8cf8fdf911dd2362a01a30d6c21a5be42034b85f6fecf3ef6d6bea5fcac6fc6";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -372,8 +372,13 @@ const blockOf = (
   };
   if (named && (kind === "function" || kind === "method")) block.named = true;
   if (pair) block.marks = [markOf(pair.open), markOf(pair.close)];
-  // An error before the block on its first line may be part of how it opens.
-  const from = Math.min(node.startIndex, start.startIndex - start.startPosition.column);
+  // An error before the block on its first line may be part of how it opens. One right before
+  // brackets alone may be the head they belong to, also when that is on the line above.
+  const from = Math.min(
+    node.startIndex,
+    start.startIndex - start.startPosition.column,
+    (kind === "scope" ? partBefore(node)?.endIndex : undefined) ?? node.startIndex,
+  );
   const to = Math.max(node.endIndex, last.endIndex);
   return {
     block,

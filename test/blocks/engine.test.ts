@@ -258,3 +258,16 @@ void test("a missing word leaves the file without blocks, also where words are n
   }
   assert.equal(await outlined("SELECT CASE WHEN a THEN 1 END FROM x;", grammar), "entry 1-3");
 });
+
+void test("braces alone under an error may be those of its statement", async () => {
+  const query = `
+    (block (block) @block.scope @body)
+    (if_statement consequence: (block) @body) @block.if`;
+  const outlined = async (before: string): Promise<string> => {
+    const code = ["class A { void f() {", before, "{", "  go();", "}", "if (a)", "{", "  go();"];
+    return outlineOf((await blocksByQuery("java", query, [...code, "}", "} }"]))!);
+  };
+  assert.equal(await outlined("go();"), "scope 3-5\nif 6-9");
+  assert.equal(await outlined("a b # c"), "if 6-9");
+  assert.equal(await outlined("a b # c // why"), "if 6-9");
+});
