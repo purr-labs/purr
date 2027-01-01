@@ -140,3 +140,6 @@
 (preproc_if "#endif" @directive.if.end)
 (preproc_region "#region" @directive.namespace) @head
 (preproc_endregion "#endregion" @directive.namespace.end)
+
+; Broken code that parses: in `() => { a() }`, without its semicolon, a lambda's body is read as a list.
+(lambda_expression body: (initializer_expression)) @misread

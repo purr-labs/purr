@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
-import { blocksOf, detailsOf } from "../helpers/blocks.ts";
+import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
   detailsOf(await blocksOf("csharp", code), code);
@@ -691,6 +691,18 @@ void test("braces in strings and comments", async () => {
     'class 1-16 "class C / {" }',
     '  method 12-15 "void M() / {" }',
   ]);
+});
+
+void test("a lambda whose body lost its semicolon is no list", async () => {
+  const code = `class A
+{
+    B b = () =>
+    {
+        go();
+    };
+}`;
+  assert.equal(await outline("csharp", code), "class 1-7\n  function 3-6");
+  assert.equal(await outline("csharp", code.replace("go();", "go()")), null);
 });
 
 testDamagedCode([
