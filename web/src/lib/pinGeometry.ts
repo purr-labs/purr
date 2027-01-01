@@ -17,7 +17,6 @@ export interface StuckHunk {
   /** For `pinnedRows`: slot 0's top from the first row's top, at this scroll position. */
   offset: number;
   tops: RowTops;
-  roomPx: number;
   /** The overlay's top in the pane: under the file head, toolbar and hunk header. */
   top: number;
   tableWidth: number;
@@ -132,7 +131,6 @@ const measureTable = (
         hunkCount: firsts.length,
         rowCount: row,
         head: chunks[first]!,
-        roomPx,
         top: heads + headHeight,
         tableWidth: tableRect.width,
         tops: { topOf: (at) => tops[at]!, rowAt: (y) => lastAtMost(tops, y), end: tops[row]! },

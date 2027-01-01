@@ -339,13 +339,11 @@ export const hunkStarts = (): number[] => {
 export interface PinBox {
   slot: number;
   line: string;
-  text: string;
   top: number;
   height: number;
   number: number;
   code: number;
   cells: number[];
-  background: string;
 }
 
 /**
@@ -423,13 +421,11 @@ export const pins = (): PinBox[] =>
             return {
               slot,
               line: `${side}:${cell.dataset.pinLine}`,
-              text: cell.querySelector("[data-pin-code]")!.textContent,
               top: box.top - pane().getBoundingClientRect().top,
               height: box.height,
               number: textLeft(gutter, "right"),
               code: textLeft(cell.querySelector("[data-pin-code]")!, "left"),
               cells: [...row.cells].map((each) => each.getBoundingClientRect().left),
-              background: getComputedStyle(cell).backgroundColor,
             };
           },
         ),

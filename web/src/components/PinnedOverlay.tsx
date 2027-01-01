@@ -68,9 +68,8 @@ const createPinnedRows = (
   /** The file's table whose columns and sideways scrolling these rows have. */
   let source: HTMLTableElement | null = null;
   let columnsCopied = "";
-  /** Answers whether the columns changed. */
-  const copySource = (): boolean => {
-    if (!source) return false;
+  const copySource = (): void => {
+    if (!source) return;
     if (table.className !== source.className) table.className = source.className;
     const { style } = source.parentElement!;
     for (const name of SIDEWAYS) {
@@ -78,15 +77,12 @@ const createPinnedRows = (
       if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
     }
     const columns = source.querySelector("colgroup")?.innerHTML ?? "";
-    if (columns === columnsCopied) return false;
+    if (columns === columnsCopied) return;
     columnsCopied = columns;
     colgroup.innerHTML = columns;
-    return true;
   };
   // A divider drag and the sideways scrollbars write to the page without React or a scroll event.
-  const sourceObserver = new MutationObserver(() => {
-    if (copySource()) layoutChanged();
-  });
+  const sourceObserver = new MutationObserver(copySource);
   const followSource = (next: HTMLTableElement | null): void => {
     if (source === next) return;
     source = next;

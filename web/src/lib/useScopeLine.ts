@@ -50,7 +50,7 @@ export interface PaneBlocks {
   textOf: (path: string, side: Side, line: number) => string | null;
   /** Whether any file can have something pinned. */
   hasPins: () => boolean;
-  /** What is pinned in a file's hunk; null without its blocks, or the highlighting they show. */
+  /** What is pinned in a file's hunk; null without its blocks, which come after its lines. */
   pinsOf: (path: string, hunk: number) => PinnedHunk | null;
   /** Called with a file's path when its blocks or rows changed. Returns the unsubscription. */
   onChange: (listener: (path: string) => void) => () => void;
@@ -98,8 +98,7 @@ const createPaneBlocks = (): PaneBlocks => {
       const published = files.get(path);
       const hunk = published?.file.hunks[index];
       if (!hunk || !isBuilt(published)) return null;
-      const { file, room, columns, blocks, lines } = published;
-      if ((blocks.LEFT && !lines.LEFT) || (blocks.RIGHT && !lines.RIGHT)) return null;
+      const { file, room, columns, lines } = published;
       const tables = { left: tableOf(path, "LEFT"), right: tableOf(path, "RIGHT") };
       let content = contents.get(published);
       if (!content) {

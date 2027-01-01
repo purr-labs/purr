@@ -410,7 +410,7 @@ describe("which hunk's header is stuck", () => {
       top: HUNK_HEAD,
     });
     expect(pins.at(next - 0.5)!.tops.end).toBe(800);
-    expect(scrolledTo(pins, next)).toMatchObject({ hunk: 1, offset: 0, roomPx: 0 });
+    expect(scrolledTo(pins, next)).toMatchObject({ hunk: 1, offset: 0 });
   });
 
   it("is none before the first one, nor after the last one's rows", async () => {
@@ -440,9 +440,9 @@ describe("which hunk's header is stuck", () => {
     layOut();
     const pins = geometry();
     const second = boxes.get(chunks()[1]!)!.top;
-    expect(scrolledTo(pins, 0)).toMatchObject({ hunk: 0, offset: 0, roomPx: 0 });
+    expect(scrolledTo(pins, 0)).toMatchObject({ hunk: 0, offset: 0 });
     expect(scrolledTo(pins, second - 1)!.hunk).toBe(0);
-    expect(scrolledTo(pins, second)).toMatchObject({ hunk: 1, offset: -100, roomPx: 100 });
+    expect(scrolledTo(pins, second)).toMatchObject({ hunk: 1, offset: -100 });
     expect(pins.at(second + 100)!.offset).toBe(0);
     const mounted = topsIn(pins, second, [0, 1, 2]);
     expect(mounted).toEqual([0, 20, 40]);
@@ -456,7 +456,7 @@ describe("which hunk's header is stuck", () => {
     await waitFor(() => expect(chunk.className).toBe("row-chunk-placeholder"));
     layOut(new Map([[chunk.rows[1]!, height - HUNK_HEAD]]));
     pins.stale();
-    expect(scrolledTo(pins, second)).toMatchObject({ hunk: 1, offset: -100, roomPx: 100 });
+    expect(scrolledTo(pins, second)).toMatchObject({ hunk: 1, offset: -100 });
     expect(topsIn(pins, second, [0, 1, 2])).toEqual(mounted);
   });
 
