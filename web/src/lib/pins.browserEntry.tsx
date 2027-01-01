@@ -316,6 +316,26 @@ export interface PinBox {
   background: string;
 }
 
+/**
+ * The lines whose rows have the 1 px at their bottom that ends the pinned ones: in all of their
+ * cells, or it is said.
+ */
+export const lastPins = (isRoom = false): string[] => {
+  const ends: string[] = [];
+  for (const row of document.querySelectorAll(
+    isRoom ? "tr[data-pin-room]" : "[data-pin-overlay] tr",
+  ))
+    for (const side of ["LEFT", "RIGHT"]) {
+      const cells = [...row.querySelectorAll<HTMLElement>(`td[data-pin-side="${side}"]`)];
+      const ended = cells.filter((cell) => getComputedStyle(cell).boxShadow.includes("inset"));
+      if (ended.length > 0)
+        ends.push(
+          `${side}:${cells[0]!.dataset.pinLine}${ended.length < cells.length ? " in part" : ""}`,
+        );
+    }
+  return ends;
+};
+
 const textLeft = (node: Element, edge: "left" | "right"): number => {
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {

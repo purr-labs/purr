@@ -463,6 +463,10 @@ describe.each(THEMES)("the pinned rows in %s", (theme) => {
       const room = await screenshot();
       await call("showRoom", false);
       expect(pinned === room).toBe(true);
+      const lines = await pinLines();
+      const innermost = lines.slice(view === "split" ? -2 : -1);
+      expect(await call("lastPins")).toEqual(innermost);
+      expect((await call<string[]>("lastPins", true)).join()).toContain(innermost.join());
       // And nothing before it: the room is then in its own place.
       await scrollTo(start - 1);
       expect(await pinLines()).toEqual([]);
@@ -490,6 +494,7 @@ describe.each(THEMES)("the pinned rows in %s", (theme) => {
     };
     const shot = async (): Promise<string> =>
       (await chrome.send<{ data: string }>("Page.captureScreenshot", { clip }, sessionId)).data;
+    expect(await call("lastPins")).toHaveLength(view === "split" ? 2 : 1);
     const before = await shot();
     await call("paintUnder", true);
     const after = await shot();
@@ -576,6 +581,12 @@ describe("the pinned rows", () => {
     expect(faultsOf(onLeft, { lines: old, places: left })).toEqual([]);
     expect(faultsOf(onRight, { lines: now, places: right })).toEqual([]);
     expect(Math.max(...pinCounts(onLeft))).toBeLessThan(Math.max(...pinCounts(onRight)));
+    // Each side ends where its own last one does.
+    await scrollTo(200);
+    const shown = await pinLines();
+    const lastOf = (side: string) => shown.findLast((line) => line.startsWith(side))!;
+    expect(shown.filter((line) => line.startsWith("LEFT"))).toHaveLength(1);
+    expect(await call("lastPins")).toEqual([lastOf("LEFT"), lastOf("RIGHT")]);
   });
 
   describe("line up with the rows below", () => {

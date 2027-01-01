@@ -1858,6 +1858,19 @@ table.diff-table.split
   background: var(--bg);
 }
 
+/* Where they end: inside the last row of each side, so that it takes no room. */
+table.diff-table:not(.split)
+  tr[data-pin-row]:not(:has(+ tr > td[data-pin-line]))
+  > td[data-pin-line],
+table.diff-table.split
+  tr[data-pin-row]:not(:has(+ tr > td[data-pin-side="LEFT"]))
+  > td[data-pin-side="LEFT"],
+table.diff-table.split
+  tr[data-pin-row]:not(:has(+ tr > td[data-pin-side="RIGHT"]))
+  > td[data-pin-side="RIGHT"] {
+  box-shadow: inset 0 -1px var(--border);
+}
+
 /* The tints of the diff's own added and deleted lines, which are opaque in every theme. */
 table.diff-table tr[data-pin-row] > td[data-pin-tint="add"]:not([data-pin-cell="blame"]) {
   --pin-bg: var(--add-bg);
