@@ -2853,8 +2853,14 @@
       "<span class=\"hl-keyword\">elif</span> h == <span class=\"hl-string\">f&quot;&quot;&quot;</span><span class=\"hl-keyword\">{</span>x",
       "  =<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&quot;&quot;&quot;</span>:",
       "    <span class=\"hl-fn\">seven</span>()",
+      "<span class=\"hl-keyword\">elif</span> i == <span class=\"hl-string\">f&#39;&#39;&#39;start</span>",
+      "<span class=\"hl-keyword\">{not</span> y<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&#39;&#39;&#39;</span>:",
+      "    <span class=\"hl-fn\">eight</span>()",
+      "<span class=\"hl-keyword\">elif</span> j == <span class=\"hl-string\">f&#39;&#39;&#39;</span><span class=\"hl-keyword\">{not</span> x",
+      "=<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&#39;&#39;&#39;</span>:",
+      "    <span class=\"hl-fn\">nine</span>()",
       "<span class=\"hl-keyword\">else</span>:",
-      "    <span class=\"hl-fn\">eight</span>()"
+      "    <span class=\"hl-fn\">ten</span>()"
     ],
     "blocks": [
       {
@@ -2961,12 +2967,40 @@
           "column": 0
         },
         "openerEnd": {
-          "line": 23,
-          "column": 5
+          "line": 24,
+          "column": 11
         },
-        "close": 24,
+        "close": 25,
         "parent": null,
         "elseOf": 6
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 26,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 27,
+          "column": 6
+        },
+        "close": 28,
+        "parent": null,
+        "elseOf": 7
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 29,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 29,
+          "column": 5
+        },
+        "close": 30,
+        "parent": null,
+        "elseOf": 8
       }
     ]
   },

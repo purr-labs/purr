@@ -1225,8 +1225,14 @@ elif g == f"""{x:{w}
 elif h == f"""{x
   =}""":
     seven()
-else:
+elif i == f'''start
+{not y}''':
     eight()
+elif j == f'''{not x
+=}''':
+    nine()
+else:
+    ten()
 `,
   },
   literalsGo: {

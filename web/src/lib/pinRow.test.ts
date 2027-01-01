@@ -154,6 +154,9 @@ describe("an opener's text", () => {
     ["literalsPython", 14, 'elif e == f"""{x +…'],
     ["literalsPython", 17, 'elif g == f"""{x:{w}…'],
     ["literalsPython", 20, 'elif h == f"""{x…'],
+    // A brace has the colour of the keyword beside it.
+    ["literalsPython", 23, "elif i == f'''start…"],
+    ["literalsPython", 26, "elif j == f'''{not x…"],
     ["literalsGo", 4, "if a == `foo…"],
     ["literalsGo", 7, "} else if b == `…"],
     ["literalsGo", 11, '} else if c == "x" + "y" {'],
@@ -309,9 +312,10 @@ describe("what an else is the alternative to", () => {
       expect(contentAt(name, 21).elseOf).toBe(templates);
     expect(contentAt("literalsWrapped", 8).elseOf).toBe("if (a && b === `foo…");
     expect(contentAt("literalsTsx", 27).elseOf).toBe('if (a === <Item title="one…');
-    expect(contentAt("literalsPython", 23).elseOf).toBe(
+    expect(contentAt("literalsPython", 29).elseOf).toBe(
       'if a == """foo…, elif b == f"""{x}…, elif c == """…, elif d == ("one" "two"), ' +
-        'elif e == f"""{x +…, elif g == f"""{x:{w}…, elif h == f"""{x…',
+        'elif e == f"""{x +…, elif g == f"""{x:{w}…, elif h == f"""{x…, ' +
+        "elif i == f'''start…, elif j == f'''{not x…",
     );
     expect(contentAt("literalsGo", 14).elseOf).toBe(
       'if a == `foo…, else if b == `…, else if c == "x" + "y"',

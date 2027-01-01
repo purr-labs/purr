@@ -76,15 +76,16 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-/** A string, or a Python interpolation: its braces are keywords, which no other brace is. */
-const ENDS_IN_LITERAL = /<span class="hl-(?:string">[^<]*|keyword">\})<\/span>$/;
-const STARTS_IN_LITERAL =
-  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">\{<)/;
+const ENDS_IN_STRING = /<span class="hl-string">[^<]*<\/span>$/;
+/** In a string, or at an interpolation in one. */
+const STARTS_IN_STRING =
+  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}])/;
 
-/** A line break in an f-string's braces can be part of a format, or of what `=` shows. */
-const isInterpolationOpen = (html: string): boolean =>
-  html.split('<span class="hl-keyword">{<').length >
-  html.split('<span class="hl-keyword">}<').length;
+/**
+ * An f-string's braces are keywords, which no other brace is, and share an element with one beside
+ * them: `{not`. A line break in them can be part of a format, or of what `=` shows.
+ */
+const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
 /** Outside comments. A template can go on after it in any colours, or in none when it is a type. */
 const hasBacktick = (html: string): boolean => {
@@ -96,7 +97,7 @@ const hasBacktick = (html: string): boolean => {
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. That is told by the colours
- * on both sides of the break. In doubt it is one: after any backtick, in an f-string's braces, and
+ * on both sides of the break. In doubt it is one: after any backtick or f-string's brace, and
  * between two strings with no indentation.
  */
 const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
@@ -107,8 +108,8 @@ const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): num
     if (before === undefined || after === undefined) break;
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
-    const isInside = ENDS_IN_LITERAL.test(before) && STARTS_IN_LITERAL.test(after);
-    if (isInside || isInterpolationOpen(before) || hasBacktick(before)) return last;
+    const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
+    if (isInside || INTERPOLATION.test(before) || hasBacktick(before)) return last;
     last = number;
     before = after;
   }
