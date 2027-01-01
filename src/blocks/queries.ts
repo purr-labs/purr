@@ -8,6 +8,7 @@ import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import cssQuery from "./queries/css.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
+import graphqlQuery from "./queries/graphql.scm" with { type: "text" };
 import htmlQuery from "./queries/html.scm" with { type: "text" };
 import iniQuery from "./queries/ini.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
@@ -33,6 +34,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   css: cssQuery,
   dockerfile: dockerfileQuery,
   go: goQuery,
+  graphql: graphqlQuery,
   html: htmlQuery,
   ini: iniQuery,
   java: javaQuery,

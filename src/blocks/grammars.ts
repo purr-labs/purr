@@ -71,6 +71,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   html: {
     tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
   },
+  graphql: { annotations: ["description"] },
   ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {

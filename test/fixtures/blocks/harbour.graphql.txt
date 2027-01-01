@@ -1,0 +1,73 @@
+"""
+A place for { boats.
+"""
+type Harbour implements Node & Place @key(fields: "id") {
+  id: ID!
+  "How many."
+  berths(
+    first: Int = 10
+    free: Boolean
+  ): [Berth!]!
+  """
+  The bells.
+  """
+  bells: [Bell]
+}
+
+input BerthInput {
+  length: Int!
+  names: [String!]
+}
+
+enum Tide {
+  HIGH
+  LOW
+}
+
+interface Node {
+  id: ID!
+}
+
+union Thing =
+  | Harbour
+  | Bell
+
+extend type Bell {
+  sound: String
+}
+
+schema {
+  query: Query
+}
+
+query Harbours($first: Int, $tide: Tide) {
+  harbours(
+    first: $first
+    where: {
+      tide: $tide
+      names: [
+        "a"
+        "b"
+      ]
+    }
+  ) {
+    berths(first: 1) {
+      boat {
+        ... on Gull {
+          crew {
+            name
+          }
+        }
+        ...Papers
+      }
+    }
+  }
+}
+
+fragment Papers on Boat {
+  owner
+}
+
+mutation {
+  ring
+}
