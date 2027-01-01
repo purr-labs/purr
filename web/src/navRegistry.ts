@@ -3,8 +3,11 @@ import { queryClient } from "./queryClient.ts";
 // registers its own synchronous capture (and, for Back/Forward, its restore)
 // under its reader-place memory key, `${locator}|${panelId}`.
 
+import type { CommitRefPayload } from "@purr/api-types";
+
 import { parseDraftKey } from "./lib/drafts.ts";
 import type { CapturedContext } from "./lib/panels.ts";
+import { COMMIT_MAIN_PANEL_ID } from "./lib/reviewModels.ts";
 import { pinPlace, recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
 import type { NavTx } from "./navTransaction.ts";
 import { diffQuery, sessionQuery } from "./queries.ts";
@@ -37,6 +40,12 @@ export const paneKey = (panelId: string): string | null => {
   const { pr } = useUi.getState();
   return pr ? `${pr.locator}|${panelId}` : null;
 };
+
+/** The same of a commit tab's diff. */
+export const commitPaneKey = (
+  { repoPath, oid, parent }: CommitRefPayload,
+  panelId: string = COMMIT_MAIN_PANEL_ID,
+): string => `commit:${repoPath}@${oid}^${parent ?? ""}|${panelId}`;
 
 /** The active panel's id, `main` when there is no split. */
 export const activePanelId = (): string => useUi.getState().panels.active;

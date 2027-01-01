@@ -1231,11 +1231,12 @@ describe("DiffPane notes", () => {
     expect(row?.getAttribute("data-pin")).toBe("true");
   });
 
-  it("toasts when the flash target's line isn't rendered in the current diff, instead of silently no-oping", () => {
+  it("toasts when the flash target's line isn't rendered in the current diff, instead of silently no-oping", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     // No row anywhere carries this key — out of range for this diff/context.
     act(() => useUi.setState({ flashLine: "RIGHT:99999" }));
-    expect(useUi.getState().toast?.message).toMatch(/not visible/i);
+    // Lines that are being added to the diff get a moment to come.
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/not visible/i));
   });
 });
 

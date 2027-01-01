@@ -15,6 +15,7 @@ import { effectiveContext, useUi } from "../store.ts";
 import { blockTable } from "./blockTable.ts";
 import { isGestureActive, onGestureIdle } from "./gesture.ts";
 import { MAX_PINS, pinCapacity } from "./hunkPins.ts";
+import { useOpenerPieces } from "./openerJump.ts";
 import {
   createFileRoom,
   createRoomDecisions,
@@ -173,6 +174,7 @@ export const useFileRoom = ({
   const { left, right } = next.given?.blocks ?? NO_BLOCKS;
   const capacity = after === NO_HUNK ? 0 : next.capacity;
   const { hunks } = file;
+  const { failed } = useOpenerPieces(file, hunks);
   const { lines } = next;
   return useMemo(
     () =>
@@ -184,9 +186,10 @@ export const useFileRoom = ({
             capacity,
             after,
             isSplit,
+            failed,
           })
         : null,
-    [capacity, after, hunks, left, right, lines, isSplit],
+    [capacity, after, hunks, left, right, lines, isSplit, failed],
   );
 };
 

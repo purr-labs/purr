@@ -995,6 +995,20 @@ const HunkSymbolSegment = ({
   );
 };
 
+/** Why a hunk has lines that the server's diff hasn't; empty when it has none. */
+const addedLinesNote = ({ expanded, opener }: DiffHunk): string =>
+  [
+    expanded && "context expanded around a comment",
+    opener && "Added to show where this block starts",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+export const AddedLinesNote = ({ hunk }: { hunk: DiffHunk }): ReactNode => {
+  const note = addedLinesNote(hunk);
+  return note && <span className="hunk-head-note">{note}</span>;
+};
+
 export const HunkHeaderContent = ({
   hunk,
   hideHeaderText,
@@ -1006,9 +1020,7 @@ export const HunkHeaderContent = ({
 }): ReactNode => {
   const ctx = useContext(FileSymbolsContext);
   if (hideHeaderText) {
-    return hunk.expanded ? (
-      <span className="hunk-head-note">context expanded around a comment</span>
-    ) : null;
+    return <AddedLinesNote hunk={hunk} />;
   }
   if (
     !ctx.loaded &&
@@ -1019,7 +1031,7 @@ export const HunkHeaderContent = ({
     return (
       <span className="hunk-head-text">
         {`@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`}
-        {hunk.expanded && <span className="hunk-head-note">context expanded around a comment</span>}
+        <AddedLinesNote hunk={hunk} />
       </span>
     );
   }
@@ -1141,7 +1153,8 @@ const HunkHeaderVisibleContent = ({
     [hunk.lines, formattingOnlyRuns],
   );
 
-  const hasNote = formattingOnly || expandedInHunk.length > 0 || Boolean(hunk.expanded);
+  const added = addedLinesNote(hunk);
+  const hasNote = formattingOnly || expandedInHunk.length > 0 || added !== "";
   const note = hasNote ? (
     <span
       className="hunk-head-note"
@@ -1178,8 +1191,8 @@ const HunkHeaderVisibleContent = ({
           ))}
         </>
       )}
-      {(formattingOnly || expandedInHunk.length > 0) && hunk.expanded && " · "}
-      {hunk.expanded && "context expanded around a comment"}
+      {(formattingOnly || expandedInHunk.length > 0) && added && " · "}
+      {added}
     </span>
   ) : null;
 

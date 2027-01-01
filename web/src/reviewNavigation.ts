@@ -43,6 +43,7 @@ import {
 } from "./navReady.ts";
 import {
   beginNav,
+  cancelNav,
   currentNav,
   endNav,
   isCurrent,
@@ -68,8 +69,10 @@ import {
   setActivePanelPath,
   toast,
   useUi,
+  type CommitReturn,
   type NavCursor,
   type RevealRequest,
+  type UiState,
 } from "./store.ts";
 
 const FAILED_TOAST = "Couldn't load the next change — try again";
@@ -388,6 +391,11 @@ export type JumpDestination =
       split?: boolean;
       /** Explicit panel to land in (e.g. hunk header button in an inactive/specific panel). */
       panelId?: string;
+      /**
+       * For a line of the file on screen, lines added to it included: a commit tab goes to it as it
+       * is, and Back then goes to this line, the one being read.
+       */
+      returnTo?: CommitReturn | null;
       /** Whether to auto-load a gated large/generated diff; defaults to `true` for jumps. */
       loadGated?: boolean;
       /** UI state to apply atomically once the target panel/file is active (e.g. composer, replyTo). */
@@ -445,6 +453,12 @@ export const jump = (
       navMutate(() => {
         if (dest.kind === "blob") {
           openBlobPanel(dest.path, dest.rev, dest.line);
+          return;
+        }
+        const { returnTo } = dest;
+        if (returnTo !== undefined && dest.target.kind === "line") {
+          if (returnTo) useUi.setState((s) => ({ commitReturns: [...s.commitReturns, returnTo] }));
+          flashCommitFocus(dest.target.side, dest.target.line);
           return;
         }
         if (dest.split && (dest.target.kind !== "line" || dest.target.side !== "LEFT")) {
@@ -860,9 +874,24 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
   }
 };
 
+/** What a commit tab shows: a return is a line of that. */
+const shownCommitFile = ({ activeCommit }: UiState): string =>
+  [activeCommit?.tab, activeCommit?.oid, activeCommit?.parent, activeCommit?.path].join("\0");
+useUi.subscribe((state, prev) => {
+  if (state.commitReturns.length > 0 && shownCommitFile(state) !== shownCommitFile(prev))
+    useUi.setState({ commitReturns: [] });
+});
+
 export const goBack = (): Promise<void> => {
   const state = useUi.getState();
   if (state.activeCommit !== null) {
+    const back = state.commitReturns.at(-1);
+    if (back) {
+      cancelNav();
+      useUi.setState({ commitReturns: state.commitReturns.slice(0, -1) });
+      flashCommitFocus(back.side, back.line);
+      return Promise.resolve();
+    }
     if (state.tabs.length > 0 || state.lastReviewRef !== null) {
       returnToPrReview();
     }

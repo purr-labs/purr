@@ -1023,10 +1023,22 @@ export const contextRegions = (
   return merged;
 };
 
+/** An opening line that a pinned row was pressed for. */
+export interface OpenerPiece {
+  side: Side;
+  line: number;
+  /** What the pinned row showed: its first line. */
+  text: string;
+  /** It couldn't be loaded, or isn't what the row showed. */
+  failed?: true;
+}
+
 /** A fetched region: `lines[i]` is new-side line `from + i` of the scope's blob. */
 export interface FilledRegion {
   from: number;
   lines: readonly string[];
+  /** The opener it was asked for, when it isn't there for a comment. */
+  opener?: OpenerPiece;
 }
 
 /**
@@ -1039,7 +1051,7 @@ export interface FilledRegion {
  * appended/prepended), so the table never shows a line twice and hunk heads
  * stay where the diff has them. Hunks made only of spliced rows carry
  * `synthetic: true`; any hunk that gained spliced rows carries
- * `expanded: true`, so its head can say so. Returns `file` itself when
+ * `expanded: true`, or `opener: true`, so its head can say so. Returns `file` itself when
  * nothing needed splicing.
  */
 export const spliceContext = <
@@ -1090,7 +1102,7 @@ export const spliceContext = <
           newStart: n,
           lines: [row],
           synthetic: true,
-          expanded: true,
+          ...(region.opener ? { opener: true } : { expanded: true }),
         };
         synthetic.push(current);
       }
@@ -1128,6 +1140,7 @@ export const spliceContext = <
         // Either side of a merge may be the spliced one; the head says
         // "context expanded" for both.
         if (hunk.expanded) last.expanded = true;
+        if (hunk.opener) last.opener = true;
         continue;
       }
     }

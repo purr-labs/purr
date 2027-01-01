@@ -6,6 +6,7 @@ import type { DiffFile, DiffHunk, Side } from "@purr/api-types";
 import { hunkPins, roomRows, type HunkPins, type HunkTables, type PinnedRow } from "./hunkPins.ts";
 import { pinRowContent, type PinColumns, type PinRowContent } from "./pinRow.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
+import type { OpenerPiece } from "./threadPlacement.ts";
 
 /** The hunks of a file that have room: those that start after `after`, going by `hunkStart`. */
 export interface GivenRoom<T> {
@@ -87,7 +88,7 @@ export const roomFileKey = ({
   path,
   oldBlob,
   newBlob,
-}: Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">): string =>
+}: Partial<Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">>): string =>
   [oldPath, path, oldBlob, newBlob].join("\0");
 
 /** Each hunk's room, from its pins: one in unified view, one for each side in split view. */
@@ -126,6 +127,7 @@ export const pinContents = (
   hunks: readonly DiffHunk[],
   tables: HunkTables,
   lines: SideLines,
+  failed: readonly OpenerPiece[],
 ): ((row: PinnedRow) => PinRowContent) => {
   const made = new Map<string, PinRowContent>();
   return (row) => {
@@ -136,7 +138,11 @@ export const pinContents = (
       const isLeft = side === "LEFT";
       const { blocks } = (isLeft ? tables.left : tables.right)!;
       const tint = tintOf(hunks, side, blocks[block]!.start.line);
-      content = pinRowContent(row, blocks, (isLeft ? lines.left : lines.right) ?? [], tint);
+      const { line } = blocks[block]!.start;
+      content = {
+        ...pinRowContent(row, blocks, (isLeft ? lines.left : lines.right) ?? [], tint),
+        failed: failed.some((piece) => piece.side === side && piece.line === line),
+      };
       made.set(key, content);
     }
     return content;
@@ -173,6 +179,7 @@ export const createFileRoom = ({
   capacity,
   after = EVERY_HUNK,
   isSplit,
+  failed = [],
 }: {
   hunks: readonly DiffHunk[];
   tables: HunkTables;
@@ -181,12 +188,14 @@ export const createFileRoom = ({
   /** See `GivenRoom`. */
   after?: number;
   isSplit: boolean;
+  /** The openers that couldn't be shown. */
+  failed?: readonly OpenerPiece[];
 }): FileRoom => {
   const sides = isSplit ? (["LEFT", "RIGHT"] as const) : [null];
   const pins = hunks.map((hunk) =>
     hunkStart(hunk) > after ? sides.map((side) => hunkPins(hunk, tables, side)) : [],
   );
-  const contentOf = pinContents(hunks, tables, lines);
+  const contentOf = pinContents(hunks, tables, lines, failed);
   const drawn = new Map<number, readonly RoomRow[]>();
   const contentsOf = (hunk: number): readonly RoomRow[] => {
     const rows: PinRowContent[][] = [];

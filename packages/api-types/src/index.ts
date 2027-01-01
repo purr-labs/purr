@@ -317,6 +317,8 @@ export interface DiffHunk {
    * rows are the diff's). The hunk head says "context expanded around a comment" for both.
    */
   expanded?: boolean;
+  /** Client-side only: as `expanded`, for rows that show where a block starts. */
+  opener?: boolean;
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */

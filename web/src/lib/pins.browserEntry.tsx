@@ -34,6 +34,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { findController } from "./findController.ts";
+import { decodeHtmlText } from "./markRanges.ts";
 import { createPinGeometry } from "./pinGeometry.ts";
 
 const REVS = { left: "base-sha", right: "head-sha" };
@@ -68,6 +69,10 @@ export const answerBlocks = (): void => answerAll();
 
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
 
+let asked: string[] = [];
+/** The lines asked for since the page was mounted. */
+export const askedLines = (): string[] => asked;
+
 let root: Root | null = null;
 let commits = 0;
 /** How many times React has changed the pane since it was mounted. */
@@ -76,6 +81,7 @@ export const reactCommits = (): number => commits;
 export const mount = async (page: TestPage): Promise<void> => {
   root?.unmount();
   queryClient.clear();
+  asked = [];
   const { files, dir = null, theme = "light", late = false } = page;
   document.documentElement.dataset.theme = theme;
   const path = files[0]!.file.displayPath!;
@@ -88,6 +94,14 @@ export const mount = async (page: TestPage): Promise<void> => {
     if (url.pathname.endsWith("/blocks")) {
       await answered;
       return json(blocksOf.get(`${url.searchParams.get("rev")} ${url.searchParams.get("path")}`));
+    }
+    if (url.pathname.endsWith("/lines")) {
+      const of = (name: string): string => url.searchParams.get(name)!;
+      const [from, to] = [Number(of("from")), Number(of("to"))];
+      asked.push(`${from}-${to}`);
+      const own = files.find(({ file }) => file.path === of("path"))!.sides.RIGHT.lines;
+      const lines = own.slice(from - 1, to).map(decodeHtmlText);
+      return json({ rev: of("rev"), path: of("path"), from, to, lines });
     }
     // Everything else the page asks for is in the cache, or nothing these tests look at.
     return new Promise(() => undefined);
@@ -590,6 +604,29 @@ export const markedPins = (): string[] =>
   [...(overlay()?.querySelectorAll("[data-pin-bracket][data-scope-pin]") ?? [])].map(
     (mark) => `${mark.textContent} ${mark.closest("[data-pin-code]")!.textContent.trim()}`,
   );
+
+/** Where a pinned line is in the window: the one that is drawn. */
+export const pinPlace = (line: string): { x: number; y: number } => {
+  const [side, number] = line.split(":");
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-pin-cell="code"][data-pin-side="${side}"][data-pin-line="${number}"]`,
+    ),
+  ].find((cell) => getComputedStyle(cell).visibility === "visible")!;
+  const box = found.getBoundingClientRect();
+  return { x: box.left + 150, y: box.top + box.height / 2 };
+};
+export const focusPin = (line: string): void => {
+  const { x, y } = pinPlace(line);
+  document.elementFromPoint(x, y)!.closest("button")!.focus();
+};
+/** What the focus is on. */
+export const focusedOn = (): string => {
+  const element = document.activeElement!;
+  if (element === pane()) return "the pane";
+  const cell = element.closest<HTMLElement>("[data-pin-line]");
+  return cell ? `${cell.dataset.pinSide}:${cell.dataset.pinLine}` : element.tagName;
+};
 
 /** Where a line's row is in the window. */
 export const placeOf = (line: string, path: string): { x: number; y: number } => {

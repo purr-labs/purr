@@ -203,18 +203,6 @@ describe("the pinned rows", () => {
     ).toBe(true);
   });
 
-  it("can't be focused or pressed", async () => {
-    await mount({ files: [fileOf(A, DEEP, [[1, 119]], [60])] });
-    await scrollTo(300);
-    expect(await pinLines()).toHaveLength(5);
-    expect(
-      await evaluate(`[...document.querySelectorAll("[data-pin-overlay] button")].map((button) => {
-        button.focus();
-        return [button.disabled, document.activeElement === button, getComputedStyle(button).cursor];
-      })`),
-    ).toEqual(Array.from({ length: 5 }, () => [true, false, "default"]));
-  });
-
   it("mark the bracket of the block the pointer is in", async () => {
     await mount({ files: [fileOf(A, DEEP, [[1, 119]], [60])], ui: { showCurrentBlock: true } });
     await scrollTo(300);

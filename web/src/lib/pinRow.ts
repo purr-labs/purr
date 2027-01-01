@@ -24,6 +24,8 @@ export interface PinRowContent {
    */
   elseOf: string | null;
   omittedBefore: boolean;
+  /** Its line was asked for and couldn't be shown. */
+  failed?: boolean;
 }
 
 /** The columns of the diff table the row lines up with (`DiffPane`'s `<colgroup>`s). */
@@ -200,6 +202,7 @@ export const pinRowContent = (
   };
 };
 
+const FAILURE = "Couldn't show this line";
 const MARKERS = { add: "+", del: "−" };
 
 interface Gutter {
@@ -212,6 +215,7 @@ interface Gutter {
 interface Code {
   button: HTMLButtonElement;
   tooltip: HTMLElement;
+  failure: HTMLElement;
   marker: HTMLElement;
   code: HTMLElement;
   alternatives: HTMLElement;
@@ -292,6 +296,7 @@ const buildCode = (): Code => {
     button,
     tooltip,
     marker: span(body, "marker"),
+    failure: span(body, "failure"),
     code: span(body, "code"),
     alternatives: span(body, "else"),
   };
@@ -322,7 +327,7 @@ export const fillPinRow = (
   if (!shown) part.cells.at(-1)!.append(code.button);
   part.shown = content;
 
-  const { side, line, tint, html, fullText, elseOf, omittedBefore } = content;
+  const { side, line, tint, html, fullText, elseOf, omittedBefore, failed } = content;
   const isMoved = shown?.side !== side || shown.line !== line;
   if (isMoved) {
     for (const cell of part.cells) {
@@ -349,11 +354,18 @@ export const fillPinRow = (
   }
   if (shown?.html !== html) code.code.innerHTML = html;
   if (!shown || shown.elseOf !== elseOf) code.alternatives.textContent = elseOf ?? "";
-  if (isMoved || shown.fullText !== fullText || shown.elseOf !== elseOf) {
+  if (!shown || shown.failed !== failed) code.failure.textContent = failed ? FAILURE : "";
+  if (
+    isMoved ||
+    shown.fullText !== fullText ||
+    shown.elseOf !== elseOf ||
+    shown.failed !== failed
+  ) {
     // In words: right after the `{`, a condition would seem to be inside the block.
     const name = elseOf ? `${fullText}, after: ${elseOf}` : fullText;
     code.tooltip.title = name;
-    code.button.setAttribute("aria-label", `Go to line ${line}${name && `: ${name}`}`);
+    const label = `Go to line ${line}${name && `: ${name}`}`;
+    code.button.setAttribute("aria-label", failed ? `${FAILURE}. ${label}` : label);
   }
 };
 
@@ -374,4 +386,36 @@ export const emptyPinRow = (tr: HTMLTableRowElement, side: Side): void => {
   }
   // Out of the page, so that it can't be focused or read out.
   part.code?.button.remove();
+};
+
+/** Gives the focus to the pane around `element`, which a pinned row in it had. */
+export const focusPane = (element: Element): void => {
+  const pane = element.closest<HTMLElement>("[data-diff-root]");
+  if (!pane) return;
+  // Only while it has the focus: a press on the code is no press on the pane.
+  pane.tabIndex = -1;
+  pane.addEventListener("blur", () => pane.removeAttribute("tabindex"), { once: true });
+  pane.focus({ preventScroll: true });
+};
+
+/** The line a pinned row's button goes to; null for one that isn't shown. */
+const leadsTo = (button: Element): string | null => {
+  const cell = button.isConnected && button.closest<HTMLElement>("[data-pin-line]");
+  if (!cell || cell.closest("[data-pins-over-room] > [data-pin-room]")) return null;
+  const { pinPath, path } = cell.closest("table")!.dataset;
+  const code = button.querySelector("[data-pin-code]")!.textContent;
+  return [pinPath ?? path, cell.dataset.pinSide, cell.dataset.pinLine, code].join("\0");
+};
+
+/**
+ * Changes the pinned rows in `root`. A focused one that goes, or that leads to another line, gives
+ * the focus to the pane, so that Enter goes nowhere the reader didn't choose.
+ */
+export const changePins = (root: HTMLElement, change: () => void): void => {
+  const button = root.contains(document.activeElement)
+    ? document.activeElement!.closest("[data-pin-row] button")
+    : null;
+  const before = button && leadsTo(button);
+  change();
+  if (before !== null && leadsTo(button!) !== before) focusPane(root);
 };

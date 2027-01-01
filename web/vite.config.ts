@@ -40,6 +40,7 @@ const NEEDS_FULL_WORKER = [
   "src/mermaidFrame/build.test.ts",
   "src/lib/mermaidFrame.browser.test.ts",
   "src/lib/pins.browser.test.ts",
+  "src/lib/pinsJump.browser.test.ts",
   "src/lib/pinsLayout.browser.test.ts",
   "src/lib/readerPlace.browser.test.ts",
   "src/lib/scopeLine.browser.test.ts",

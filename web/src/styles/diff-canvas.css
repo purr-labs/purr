@@ -1844,10 +1844,9 @@ table.diff-table tr[data-pin-row] > td {
   pointer-events: none;
 }
 
-/* They lead nowhere yet, so the pointer doesn't say they do. */
 table.diff-table tr[data-pin-row] > td[data-pin-line] {
   background: var(--pin-bg);
-  cursor: default;
+  cursor: pointer;
   pointer-events: auto;
 }
 
@@ -1941,7 +1940,7 @@ table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] 
   tab-size: inherit;
   user-select: none;
   overflow: clip;
-  cursor: default;
+  cursor: inherit;
 }
 
 [data-pin-row] button:focus-visible {
@@ -1977,6 +1976,11 @@ table.diff-table.split.nowrap td[data-pin-side="RIGHT"] [data-pin-body] {
 [data-pin-marker]:not(:empty) {
   display: inline-block;
   width: 1ch;
+}
+
+[data-pin-failure]:not(:empty) {
+  margin-right: 2ch;
+  color: var(--red);
 }
 
 [data-pin-else]:not(:empty) {

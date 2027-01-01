@@ -157,6 +157,7 @@ import {
 } from "./lib/searchTabs.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
+import type { OpenerPiece } from "./lib/threadPlacement.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
@@ -402,6 +403,8 @@ export interface PrSnapshot {
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
   symbolView: Readonly<Record<string, SymbolFileViewState>>;
+  /** The openers asked for that the diff doesn't show, by their file (`roomFileKey`). */
+  openerPieces: Readonly<Record<string, readonly OpenerPiece[]>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -532,6 +535,7 @@ export const freshSnapshot = (): PrSnapshot => {
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
     symbolView: {},
+    openerPieces: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -578,6 +582,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
   symbolView: state.symbolView,
+  openerPieces: state.openerPieces,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -709,6 +714,14 @@ export interface ArtifactsOpenRequest {
   readonly fingerprint?: string;
 }
 
+/** A line that was being read in a commit tab. */
+export interface CommitReturn {
+  oid: string;
+  path: string;
+  side: Side;
+  line: number;
+}
+
 export interface UiState extends PrSnapshot {
   /** Ephemeral snapshot notices and in-progress Refresh holds per PR key. */
   snapshotUi: Readonly<Record<string, SnapshotUiRecord>>;
@@ -742,6 +755,8 @@ export interface UiState extends PrSnapshot {
   commitBlobPanelId: string | null;
   /** Which pane inside CommitViewer currently holds keyboard focus for Find / F12. */
   commitActiveSurface: "diff" | "blob";
+  /** Where Back goes within the file a commit tab shows, newest last. */
+  commitReturns: readonly CommitReturn[];
   /**
    * Transient target for "Return to review" in Browse mode. Remembers the last
    * foreground review session visited in memory. Cleared when that PR is closed
@@ -1309,6 +1324,7 @@ export const useUi = create<UiState>(() => ({
   commitTabs: [],
   commitBlobPanelId: null,
   commitActiveSurface: "diff",
+  commitReturns: [],
   lastReviewRef: initialPr,
   // A restored active tab is PROVISIONAL until `GET /api/launch` says whether
   // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
@@ -4599,6 +4615,21 @@ export const toggleSymbolFold = (
       },
     };
   });
+};
+
+/** Keeps `piece` for its file, instead of what was known of the same line. */
+export const setOpenerPiece = (file: string, piece: OpenerPiece): void => {
+  useUi.setState(({ openerPieces }) => ({
+    openerPieces: {
+      ...openerPieces,
+      [file]: [
+        ...(openerPieces[file] ?? []).filter(
+          ({ side, line }) => side !== piece.side || line !== piece.line,
+        ),
+        piece,
+      ],
+    },
+  }));
 };
 
 /** Opens a trace. In the bottom dock it takes the slot from this tab's search, which keeps its query. */

@@ -414,15 +414,11 @@ describe("the room above a hunk", () => {
     expect(roomCount()).toBe(0);
   });
 
-  it("offers nothing to press yet", () => {
-    show("split");
-    const buttons = [...document.querySelectorAll<HTMLButtonElement>("tr[data-pin-row] button")];
-    expect(buttons.length).toBeGreaterThan(0);
-    expect(buttons.every((button) => button.disabled)).toBe(true);
+  it("looks as if it can be pressed", () => {
     const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
     const rules = css.match(/^[^{}]*\[data-pin-(row|line)\][^{}]*\{[^}]*\}/gm)!;
-    expect(rules.filter((rule) => rule.includes("cursor: default"))).toHaveLength(2);
-    expect(rules.filter((rule) => rule.includes("cursor: pointer"))).toEqual([]);
+    expect(rules.filter((rule) => rule.includes("cursor: pointer"))).toHaveLength(1);
+    expect(rules.filter((rule) => rule.includes("cursor: default"))).toEqual([]);
   });
 });
 

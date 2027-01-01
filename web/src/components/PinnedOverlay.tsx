@@ -19,7 +19,7 @@ import {
 import type { PinnedPane } from "../lib/panels.ts";
 import { createPinGeometry, type StuckHunk } from "../lib/pinGeometry.ts";
 import type { PinnedHunk } from "../lib/pinRoom.ts";
-import { emptyPinRow, fillPinRow, type PinRowContent } from "../lib/pinRow.ts";
+import { changePins, emptyPinRow, fillPinRow, type PinRowContent } from "../lib/pinRow.ts";
 import { ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 
 /** What the pane tells its pinned rows, besides scrolling, which they listen for. */
@@ -132,12 +132,8 @@ const createPinnedRows = (
         // A side without a line is pushed all the way out: what both share goes with the other.
         pushes[side] = !content ? ROW_HEIGHT : slot === rows.length - 1 ? push : 0;
         if (content === shown[side]) continue;
-        if (content) {
-          fillPinRow(tr, content, pins.columns);
-          // They lead nowhere yet, so they aren't offered as buttons, and never have focus.
-          for (const button of tr.querySelectorAll("button:enabled"))
-            button.setAttribute("disabled", "");
-        } else emptyPinRow(tr, side);
+        if (content) fillPinRow(tr, content, pins.columns);
+        else emptyPinRow(tr, side);
         shown[side] = content;
       }
       const isEmpty = !shown.LEFT && !shown.RIGHT;
@@ -180,12 +176,15 @@ const createPinnedRows = (
     return px > 0 ? stuck.top + px : 0;
   };
 
-  const update = (): void => {
+  const clear = (): void => {
+    coverRoom(null);
+    markFile(null);
+    table.remove();
+  };
+  const redraw = (): void => {
     const now = pinnedNow();
     if (!now) {
-      coverRoom(null);
-      markFile(null);
-      table.remove();
+      clear();
       return;
     }
     const { stuck, pins } = now;
@@ -202,6 +201,8 @@ const createPinnedRows = (
     if (table.style.minWidth !== minWidth) table.style.minWidth = minWidth;
     draw(pins, choose(pins, stuck));
   };
+  // A row of the room can have the focus too, and these cover it.
+  const update = (): void => changePins(pane, redraw);
 
   const laidOut = (): void => {
     geometry.stale();
@@ -268,9 +269,7 @@ const createPinnedRows = (
       pane.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
       followSource(null);
-      coverRoom(null);
-      markFile(null);
-      table.remove();
+      changePins(pane, clear);
     },
   };
 };

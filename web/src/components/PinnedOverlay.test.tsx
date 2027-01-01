@@ -19,7 +19,7 @@ const pinned: PinnedHunk = {
   hunkCount: 1,
   left: null,
   right: hunkPins(hunk, tables, null),
-  content: pinContents([hunk], tables, lines),
+  content: pinContents([hunk], tables, lines, []),
   room: false,
   columns: { view: "unified", blame: false, moveLane: false },
 };
@@ -40,7 +40,7 @@ const Page = ({ capacity = 5 }: { capacity?: number }): ReactNode => {
   }, [capacity]);
   return (
     <Profiler id="page" onRender={() => void commits++}>
-      <div data-testid="pane">
+      <div data-testid="pane" data-diff-root="">
         <PinnedOverlay ref={handle} capacity={capacity} hasPins={hasPins} pinsOf={pinsOf} />
         <div data-testid="wrap">
           <table data-path="src/a.ts" className="diff-table">
@@ -273,11 +273,64 @@ describe("the pinned rows", () => {
     expect(before).toEqual(handle.current!.over(row, 30));
   });
 
-  it("offer nothing to press or focus, nor another table to read", () => {
+  it("aren't read as another table", () => {
     scrollTo(deepRow(3) * 20);
     expect(overlay().querySelector("table")!.getAttribute("role")).toBe("presentation");
-    const buttons = [...overlay().querySelectorAll("button")];
-    expect(buttons.length).toBeGreaterThan(1);
-    expect(buttons.every((button) => button.disabled)).toBe(true);
+  });
+});
+
+describe("a focused one", () => {
+  /** Focuses the innermost of three, and says what it leads to. */
+  const focusLast = (): string => {
+    scrollTo(deepRow(3) * 20);
+    const button = [...overlay().querySelectorAll("button")].at(-1)!;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    return button.getAttribute("aria-label")!;
+  };
+
+  it("keeps the focus while it leads to the same line", () => {
+    const label = focusLast();
+    scrollTo(pane().scrollTop + 1);
+    act(() => handle.current!.laidOut());
+    expect(document.activeElement!.getAttribute("aria-label")).toBe(label);
+  });
+
+  it("gives it to the pane, without a scroll, once its place has another line or none", () => {
+    for (const top of [ROWS * 20, 0]) {
+      const label = focusLast();
+      const focused = vi.spyOn(HTMLElement.prototype, "focus");
+      let now = pane().scrollTop;
+      const way = Math.sign(top - now);
+      while (now !== top && document.activeElement !== pane()) {
+        scrollTo((now += way));
+        if (document.activeElement !== pane())
+          expect(document.activeElement!.getAttribute("aria-label")).toBe(label);
+      }
+      expect(document.activeElement).toBe(pane());
+      expect(focused.mock.calls).toEqual([[{ preventScroll: true }]]);
+      focused.mockRestore();
+      pane().blur();
+      expect(pane().hasAttribute("tabindex")).toBe(false);
+    }
+  });
+
+  it("gives it to the pane when new data takes its line away", () => {
+    focusLast();
+    pins = null;
+    handle.current!.laidOut();
+    expect(document.activeElement).toBe(pane());
+    pins = pinned;
+    focusLast();
+    rerender(<Page capacity={2} />);
+    expect(document.activeElement).toBe(pane());
+  });
+
+  it("gives it to the pane when new data changes what its line says", () => {
+    focusLast();
+    const changed = { ...lines, right: lines.right.map((html) => `${html} changed`) };
+    pins = { ...pinned, content: pinContents([hunk], tables, changed, []) };
+    handle.current!.laidOut();
+    expect(document.activeElement).toBe(pane());
   });
 });

@@ -15,10 +15,12 @@ import { useUi, type UiState } from "../store.ts";
 import { blockTable, builtBlockTable, type BlockTable } from "./blockTable.ts";
 import { onGestureIdle } from "./gesture.ts";
 import { hunkPins } from "./hunkPins.ts";
+import { useOpenerPieces } from "./openerJump.ts";
 import { decodeHtmlText } from "./markRanges.ts";
 import { pinContents, roomFileKey, type FileRoom, type PinnedHunk } from "./pinRoom.ts";
 import type { PinColumns } from "./pinRow.ts";
 import { createScopeLine, pointedAt, type ScopeSpot } from "./scopeLine.ts";
+import type { OpenerPiece } from "./threadPlacement.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
 import { useFileBlocks } from "./useFileBlocks.ts";
 import { useLateRoom } from "./useLateRooms.ts";
@@ -33,6 +35,7 @@ interface PublishedFile extends FileSides {
   file: DiffFile;
   room: FileRoom | null;
   columns: PinColumns;
+  failed: readonly OpenerPiece[];
 }
 
 /** Whether the tables of the file's blocks are built, by this pane or another showing it. */
@@ -98,11 +101,12 @@ const createPaneBlocks = (): PaneBlocks => {
       const published = files.get(path);
       const hunk = published?.file.hunks[index];
       if (!hunk || !isBuilt(published)) return null;
-      const { file, room, columns, lines } = published;
+      const { file, room, columns, lines, failed } = published;
       const tables = { left: tableOf(path, "LEFT"), right: tableOf(path, "RIGHT") };
       let content = contents.get(published);
       if (!content) {
-        content = pinContents(file.hunks, tables, { left: lines.LEFT, right: lines.RIGHT });
+        const sides = { left: lines.LEFT, right: lines.RIGHT };
+        content = pinContents(file.hunks, tables, sides, failed);
         contents.set(published, content);
       }
       const isSplit = columns.view === "split";
@@ -159,6 +163,7 @@ export const FileBlocksSource = ({
   const blocks = useFileBlocks(file, revs, highlighted, { placeholder, enabled, repo });
   const { left, right } = blocks;
   useLateRoom({ path, file, revs, highlighted, placeholder, repo, blocks });
+  const { failed } = useOpenerPieces(file, file.hunks);
   const key = roomFileKey(file);
   const known = useRef<(FileSides & { key: string }) | null>(null);
   // `file` too: other rows in the same cells need painting again, whatever the blocks.
@@ -173,8 +178,22 @@ export const FileBlocksSource = ({
     }
     const { lines, blocks: shown } = known.current;
     const columns = { view, blame, moveLane };
-    return pane?.publish(path, { lines, blocks: shown, file, room, columns });
-  }, [pane, path, key, file, placeholder, highlighted, left, right, room, view, blame, moveLane]);
+    return pane?.publish(path, { lines, blocks: shown, file, room, columns, failed });
+  }, [
+    pane,
+    path,
+    key,
+    file,
+    placeholder,
+    highlighted,
+    left,
+    right,
+    room,
+    view,
+    blame,
+    moveLane,
+    failed,
+  ]);
   // Not in the layout effect, which the rows' paint waits for, nor in the first pointer event.
   useEffect(() => pane?.prepare(path), [pane, path, left, right]);
   return null;

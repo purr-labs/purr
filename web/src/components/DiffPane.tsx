@@ -32,6 +32,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
@@ -906,6 +907,8 @@ import {
   progressLabel,
 } from "../lib/reviewProgress.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
+import { goToOpener, openerRequest, spliceOpener, useOpenerPieces } from "../lib/openerJump.ts";
+import { focusPane } from "../lib/pinRow.ts";
 import { PaneRoomsContext, useFileRoom, usePaneRooms } from "../lib/useFileRoom.ts";
 import { FileBlocksSource, PaneBlocksContext, useScopeLine } from "../lib/useScopeLine.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
@@ -1098,6 +1101,7 @@ import {
   annotationsAt,
   type AnnotationPlacements,
   type FilledRegion,
+  type OpenerPiece,
   type PlacedAnnotationItem,
   type UnplacedAnnotation,
   type Placement,
@@ -1177,7 +1181,7 @@ import {
 } from "../queries.ts";
 import { useCapability } from "../queries/session.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
-import { paneApi } from "../navRegistry.ts";
+import { commitPaneKey, paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
@@ -3536,12 +3540,17 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
  * (`scope: "head"`), so the two can never disagree about a thread's row.
  */
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
-  Partial<Pick<DiffFile, "hunks" | "binary">> & { present?: ReadonlySet<string> };
+  Partial<Pick<DiffFile, "hunks" | "binary" | "oldBlob" | "newBlob">> & {
+    present?: ReadonlySet<string>;
+  };
 
-const NO_REGIONS: BlobLinesRequest[] = [];
+/** Lines to add to a diff, for a comment or for an opener. */
+type RegionRequest = BlobLinesRequest & { opener?: OpenerPiece };
+
+const NO_REGIONS: RegionRequest[] = [];
 
 const useSettledBlobLines = (
-  lineRequests: readonly BlobLinesRequest[],
+  lineRequests: readonly RegionRequest[],
   rightBlob: { rev: string; path: string } | null,
 ): {
   linesFor: ReturnType<typeof useBlobLines>;
@@ -3553,7 +3562,13 @@ const useSettledBlobLines = (
       lineRequests.flatMap((request) => {
         const state = linesFor(request);
         return state.status === "loaded"
-          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          ? [
+              {
+                from: state.payload.from,
+                lines: state.payload.lines,
+                ...(request.opener ? { opener: request.opener } : {}),
+              },
+            ]
           : [];
       }),
     [lineRequests, linesFor],
@@ -3657,19 +3672,32 @@ export const useThreadPlacements = <F extends PlacementFile>(
       firstDrafts.hidden.length === 0 ? first.hidden : [...first.hidden, ...firstDrafts.hidden],
     [first.hidden, firstDrafts.hidden],
   );
-  const lineRequests = useMemo((): BlobLinesRequest[] => {
-    if (!expandable || !hunks || !rightBlob || hiddenWithDrafts.length === 0) return NO_REGIONS;
-    return contextRegions(hunks, hiddenWithDrafts).map((region) => ({
+  const { added: openers } = useOpenerPieces(file, hunks);
+  const lineRequests = useMemo((): RegionRequest[] => {
+    if (!expandable || !hunks || !rightBlob) return NO_REGIONS;
+    if (hiddenWithDrafts.length === 0 && openers.length === 0) return NO_REGIONS;
+    const regions: RegionRequest[] = contextRegions(hunks, hiddenWithDrafts).map((region) => ({
       rev: rightBlob.rev,
       path: rightBlob.path,
       from: region.from,
       to: region.to,
     }));
-  }, [expandable, hunks, rightBlob, hiddenWithDrafts]);
+    for (const opener of openers) {
+      const request = openerRequest(opener, hunks, rightBlob);
+      if (!regions.some(({ from, to }) => from === request.from && to === request.to))
+        regions.push({ ...request, opener });
+    }
+    return regions;
+  }, [expandable, hunks, rightBlob, hiddenWithDrafts, openers]);
   const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
-    return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
+    if (filled.length === 0) return file;
+    const comments = filled.filter(({ opener }) => !opener);
+    return filled.reduce(
+      (next, region) => (region.opener ? spliceOpener(next, region.opener, region) : next),
+      spliceContext({ ...file, hunks }, comments),
+    );
   }, [file, hunks, lineRequests, filled]);
   // `shown` is `file` itself unless context actually got spliced in (no hidden
   // threads to expand -> nothing to splice), and `presentRows` is a walk over
@@ -6138,7 +6166,7 @@ const HunkHead = memo(function HunkHead({
             `HunkHeaderContent` so "formatting only" and "context expanded around a comment"
             join with " · " into a single `.hunk-head-note` span. */}
         {hideHeaderText ? (
-          hunk.expanded && <span className="hunk-head-note">context expanded around a comment</span>
+          <AddedLinesNote hunk={hunk} />
         ) : (
           <HunkHeaderContent hunk={hunk} path={path} />
         )}
@@ -10633,6 +10661,10 @@ const DEFAULT_DIFF_LOADING = (
     <KrakenLoadingLine text="Loading diff…" />
   </EmptyState>
 );
+/** A press that moves further than this selects, and isn't a click. */
+const DRAG_PX = 4;
+/** How long a commit tab waits for the line it goes to. */
+const FLASH_DEADLINE_MS = 500;
 const NOOP_PREFETCH_FILES = (_files: readonly FileView[]): void => {};
 
 const useMovesContextProjection = (
@@ -11151,12 +11183,41 @@ const DiffViewport = ({
   // review jump goes through `usePaneReveal` above.
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
-    if (!flashLine || !active || !hasFileRows || !container.current) return;
-    if (useUi.getState().revealRequest !== null) return;
-    const target = queryLineElement(container.current, flashLine, focusSectionPath);
-    if (target) placeKeeper.revealInPane(target, { block: "center" });
-    else toast("Target line not visible");
+    if (!flashLine || !active || !hasFileRows || !container.current) return undefined;
+    if (useUi.getState().revealRequest !== null) return undefined;
+    const find = (): Element | null =>
+      container.current && queryLineElement(container.current, flashLine, focusSectionPath);
+    // Lines added for the jump come a few frames after it. The flash ends before a later deadline.
+    return whenPresent(find, FLASH_DEADLINE_MS, (target) => {
+      if (!target) {
+        toast("Target line not visible");
+        return;
+      }
+      stopOpening();
+      reader.release();
+      placeKeeper.revealInPane(target, { block: "center" });
+    });
   }, [flashLine, active, hasFileRows, focusSectionPath, placeKeeper]);
+
+  const pressedAt = useRef<{ x: number; y: number } | null>(null);
+  /** For the rows in the diff and those that follow scrolling alike. */
+  const onPinClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    const cell =
+      event.target instanceof Element && event.target.closest<HTMLElement>("[data-pin-line]");
+    const table = cell && cell.closest<HTMLElement>("[data-pin-path], table[data-path]");
+    const shownPath = table && (table.dataset.pinPath ?? table.dataset.path);
+    if (!shownPath) return;
+    // A key's click has no count, and no place.
+    const from = event.detail > 0 ? pressedAt.current : null;
+    if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) > DRAG_PX) return;
+    const side = cell.dataset.pinSide === "LEFT" ? "LEFT" : "RIGHT";
+    const line = Number(cell.dataset.pinLine);
+    const text = paneBlocks.textOf(shownPath, side, line) ?? "";
+    void goToOpener(shownPath, { side, line, text }).then(() => {
+      if (useUi.getState().focusLine === `${side}:${line}` && cell.contains(document.activeElement))
+        focusPane(cell);
+    });
+  };
 
   const revealFindMarkX = useCallback(
     (row: Element): void => {
@@ -11254,13 +11315,15 @@ const DiffViewport = ({
         ref={container}
         onWheelCapture={reader.gesture}
         onTouchStartCapture={reader.gesture}
-        onPointerDownCapture={() => {
+        onPointerDownCapture={(event) => {
+          pressedAt.current = { x: event.clientX, y: event.clientY };
           reader.gesture();
           onActivate?.();
         }}
         onClickCapture={() => {
           onActivate?.();
         }}
+        onClick={onPinClick}
         onScroll={(event) => {
           reader.onScroll(event.currentTarget.scrollTop);
           onScrollNote?.();
@@ -11697,7 +11760,7 @@ export const CommitDiffPane = ({
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line arrival
   }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view]);
 
-  const memoryKey = `commit:${commit.repoPath}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
+  const memoryKey = commitPaneKey(commit, pane);
   const navKey = `commit:${commit.oid} ${path ?? ""}`;
   const hasContent = currentFile !== undefined || gate.collapsed;
 
@@ -11804,6 +11867,7 @@ import { useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
 import {
   FileSymbolsContext,
+  AddedLinesNote,
   HunkHeaderContent,
   isNarrowHunkWidth,
   useDiffFileSymbols,
