@@ -507,6 +507,18 @@ void test("a block can end before its body does, at the last of the nodes the qu
   assert.equal(outlineOf((await blocksByQuery("make", query(""), code))!), "entry 1-9");
 });
 
+void test("an exemption is asked about brackets on their own and missing ones too", async () => {
+  const query = `(object) @block.object @body`;
+  for (const code of [
+    ["{", '  "a": {', '    "b": 1 ]', "  }", "}"],
+    ["{", '  "a": {', '    "b": [1', "  }", "}"],
+  ]) {
+    assert.equal(await blocksByQuery("json", query, code, { exemptions: [] }), null);
+    const blocks = await blocksByQuery("json", query, code, { exemptions: [() => true] });
+    assert.equal(outlineOf(blocks!), "object 1-5\n  object 2-4");
+  }
+});
+
 void test("the code before a body is not looked for from the top of the file", async () => {
   const own = Object.getOwnPropertyDescriptor(Node.prototype, "parent")!;
   let reads = 0;

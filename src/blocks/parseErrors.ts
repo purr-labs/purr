@@ -94,14 +94,16 @@ export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): Parse
       if (!child.isExtra) previous = child;
       if (!child.hasError) continue;
       located = true;
+      // First: code that is right can have a bracket on its own in an error.
+      if (isExempt(child, node, index)) continue;
       const after = before ? codeEnd(before) : next.after;
       if (child.isMissing) {
         if (!child.isNamed || isPaired(child.type, grammar)) return REJECTED;
         ranges.push(rangeOf(child, after));
       } else if (child.isError) {
         if (upsetsFile(child, grammar)) return REJECTED;
-        if (!isExempt(child, node, index)) ranges.push(rangeOf(child, after));
-      } else if (!isExempt(child, node, index)) {
+        ranges.push(rangeOf(child, after));
+      } else {
         pending.push({ node: child, after });
       }
     }

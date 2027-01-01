@@ -305,7 +305,9 @@ outline.
      `src/blocks/exemptions.ts` and list it here. It goes by node types,
      never by text, and matches that one shape only. It is asked about every
      node with an error in it, so it checks for itself whether that is an
-     ERROR or, like Swift's `()`, a node with a part missing.
+     ERROR or, like Swift's `()`, a node with a part missing. It is
+     asked before brackets and missing tokens are looked at, so a rule that
+     doesn't look for those itself can let a wrong block through.
    - `inDoubtBeforeError`: kinds that the braces of something else can be
      read as when an error comes right after them. They are then left out.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
