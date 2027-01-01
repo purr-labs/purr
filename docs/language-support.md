@@ -268,7 +268,7 @@ to the outline.
      `@open` alone before it makes that a second block around it.
    - **A silent pattern makes no block.** `@block.<kind>.silent` wins over
      another pattern with the same `@body`, where that one's block would be
-     wrong. `@directive.<kind>.silent` has its closer like any other, and
+     wrong. An `else` after it doesn't say what it follows. `@directive.<kind>.silent` has its closer like any other, and
      says nothing worth showing: an include guard. Of two patterns for the
      same directive, the one written later wins.
    - **Two blocks never open at the same bracket**: the one that starts

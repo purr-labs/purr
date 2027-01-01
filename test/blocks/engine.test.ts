@@ -316,6 +316,21 @@ void test("a silent pattern wins over another, and makes no block", async () => 
   );
 });
 
+void test("an else does not say that it follows a branch that is silent", async () => {
+  const query = `
+    (if_statement consequence: (_) @body) @block.if
+    (if_statement condition: (parenthesized_expression (call_expression))
+      consequence: (_) @body) @block.if.silent
+    (if_statement alternative: (else_clause (statement_block) @body) @block.else) @else.in`;
+  const elseOf = async (condition: string): Promise<(number | boolean | undefined)[]> => {
+    const code = [`if (${condition}) {`, "  b();", "} else {", "  c();", "}"];
+    const block = (await blocksByQuery("javascript", query, code))!.at(-1)!;
+    return [block.elseOf, block.elseCut, block.elsePast?.length];
+  };
+  assert.deepEqual(await elseOf("a"), [0, undefined, undefined]);
+  assert.deepEqual(await elseOf("a()"), [undefined, true, undefined]);
+});
+
 void test("a missing token the grammar data exempts costs nothing", async () => {
   const query = `(function_definition body: (_) @body) @block.function`;
   const outlined = async (code: string[], types: string[]): Promise<string | null> => {

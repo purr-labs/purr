@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "4eada914ea7719af53dc1c21c19aa0b1d2e46564bd401f7d8b854e159c53c1c6";
+  "77b4a1a1738c827386349e7c5e4bbeed0c36b0bcf1c9ef7321ff2c7a2701bcec";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -358,14 +358,18 @@ const addDirectives = (
   }
 };
 
-/** Where a branch that is not a block opens, or null when an error could make that wrong. */
+/**
+ * Where a branch that is not a block opens, or null when an error could make that wrong, or a query
+ * calls it silent: what it is may not be known.
+ */
 const openerOf = (
   candidate: Candidate,
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
 ): Pick<CodeBlock, "start" | "openerEnd"> | null => {
-  const { node } = candidate;
+  const { node, isSilent } = candidate;
+  if (isSilent) return null;
   const body = candidate.body ?? (candidate.head && candidate.close);
   if (!body) return null;
   const edges = edgesOf(candidate, candidates);
