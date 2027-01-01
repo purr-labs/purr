@@ -1,0 +1,70 @@
+# The harbour's jobs.
+name: harbour
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * *"
+
+env: &env
+  TIDE: high
+  BELLS: 'three: two'
+
+jobs:
+  # Runs first.
+  moor:
+    runs-on: dock
+    strategy:
+      matrix:
+        berth: [
+          1,
+          2
+        ]
+        include:
+          - berth: 1
+            boat: gull
+          - berth: 2
+            boat: tern
+
+    steps:
+      - name: Ring the bell
+        run: |
+          for b in 1 2; do
+            ring: "$b"
+
+            # not a comment
+          done
+
+      - uses: harbour/lines@v2
+        with:
+          count: 4
+          knots: {
+            bowline: true,
+            hitch: [a, b]
+          }
+      - run: >-
+          echo moored
+          and dry
+        env:
+          <<: *env
+          LATE: "no"
+
+  # Runs last.
+  leave:
+    needs: moor
+    steps:
+      - spec:
+          tide: low
+          wind: none
+        when: later
+      -
+        - a
+        - b
+---
+kind: Log
+entries:
+- at: dawn
+  text: fog
+- at: noon
+  text: "sun
+    and wind"
