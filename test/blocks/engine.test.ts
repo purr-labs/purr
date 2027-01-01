@@ -279,3 +279,72 @@ void test("braces alone under an error may be those of its statement", async () 
   assert.equal(await outlined("a b # c"), "if 6-9");
   assert.equal(await outlined("a b # c // why"), "if 6-9");
 });
+
+// What these grammars make of a stray word is no error: a command, or a name.
+const BASH = `
+  (if_statement "then" @open "fi" @close) @block.if @body
+  (for_statement body: (do_group "do" @open "done" @close) @body) @block.loop
+  (function_definition body: (_) @body) @block.function`;
+const BASH_MISREAD = `
+  ((command name: (command_name (word) @_word)) @misread.open (#any-of? @_word "then" "do"))
+  ((command name: (command_name (word) @_word)) @misread.close (#any-of? @_word "fi" "done"))
+  ((command_name (word) @misread) (#any-of? @misread "elif" "else" "esac" "}"))`;
+const RUBY = `
+  (method "def" @open body: (_) @body "end" @close) @block.method
+  (do_block "do" @open body: (_) @body "end" @close) @block.callback
+  (class "class" @open body: (_) @body "end" @close) @block.class`;
+const RUBY_MISREAD = `
+  ([(program (identifier) @misread)
+    (body_statement (identifier) @misread)
+    (binary (identifier) @misread)]
+    (#any-of? @misread "do" "end"))`;
+
+void test("a word the query calls misread leaves the file without blocks", async () => {
+  const outlined = async (
+    language: string,
+    query: string,
+    code: string[],
+  ): Promise<string | null> => {
+    const blocks = await blocksByQuery(language, query, code);
+    return blocks && outlineOf(blocks);
+  };
+  const script = ["if a; then", "  if b; then", "    c", "  fi", "  d", "fi"];
+  assert.equal(await outlined("bash", BASH + BASH_MISREAD, script), "if 1-6\n  if 2-4");
+  const noIf = script.with(1, "  b; then");
+  // The outer block would end at the inner one's word.
+  assert.equal(await outlined("bash", BASH, noIf), "if 1-4");
+  assert.equal(await outlined("bash", BASH + BASH_MISREAD, noIf), null);
+
+  const ruby = ["class A", "  def b", "    c.each do |d|", "      e", "    end", "  end", "end"];
+  const whole = "class 1-7\n  method 2-6\n    callback 3-5";
+  assert.equal(await outlined("ruby", RUBY + RUBY_MISREAD, ruby), whole);
+  const noDo = ruby.with(2, "    c.each |d|");
+  assert.equal(await outlined("ruby", RUBY, noDo), "class 1-6\n  method 2-5");
+  assert.equal(await outlined("ruby", RUBY + RUBY_MISREAD, noDo), null);
+});
+
+void test("misread words that are a pair side by side cost only their own block", async () => {
+  const query = BASH + BASH_MISREAD;
+  const outlined = async (code: string[]): Promise<string | null> => {
+    const blocks = await blocksByQuery("bash", query, code);
+    return blocks && outlineOf(blocks);
+  };
+  // On the line after two assignments the grammar takes `for` for a command.
+  const loop = ["if b; then", "  a=1 x=2", "  for c in d; do", "    e", "  done", "fi"];
+  assert.equal(await outlined(loop), "if 1-6");
+  assert.equal(await outlined(loop.with(1, "  a=1")), "if 1-6\n  loop 3-5");
+  // One of the two alone, or each in another block.
+  assert.equal(await outlined(loop.toSpliced(4, 1)), null);
+  assert.equal(await outlined(["if b; then", "  c", "fi", "done", "do"]), null);
+  const inLoop = ["for a in b; do", "  c in d; do", "    e", "  done", "  f", "done"];
+  assert.equal(await outlined(inLoop), null);
+});
+
+void test("a word the query calls misread can be used where it is right", async () => {
+  const script = ["f() {", "  echo done fi", "  done=then", '  "$done"', "}"];
+  const [f] = (await blocksByQuery("bash", BASH + BASH_MISREAD, script))!;
+  assert.equal(f!.close, 5);
+  const ruby = ["def end(a)", "  a.end", "  (1..2).end", "  b(end: :end)", "end", "alias end f"];
+  const [method] = (await blocksByQuery("ruby", RUBY + RUBY_MISREAD, ruby))!;
+  assert.equal(method!.close, 5);
+});

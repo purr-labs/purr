@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "c6c922aafe4ce1aa477dc49167930a58908e8f9e83fbfe122c45d601d8eda29a";
+  "d22bc49092f464a795fd9f2cd709a14c912152a99e4b7fcad6bf8ac76daf105a";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -404,10 +404,32 @@ const blockOf = (
   };
 };
 
+/** Code around a word that opens or closes a block, which the grammar took for a name or a command. */
+interface Misread {
+  name: "misread.open" | "misread.close";
+  node: BlockSyntaxNode;
+}
+
 /**
- * The blocks a block query matched, outermost first, or null past a limit or when a parse error or
- * a `@reject` puts the whole file in doubt. A block an error could make wrong is left out, and what
- * it held moves to the nearest block left around it. The captures are in docs/language-support.md.
+ * Whether every misread opening word has its closing one beside it. Then only their own block is
+ * lost. One without the other took, or left, the word of a block around it.
+ */
+const arePaired = (misread: readonly Misread[]): boolean => {
+  const open = new Map<number | undefined, number>();
+  for (const { name, node } of misread.toSorted((a, b) => a.node.startIndex - b.node.startIndex)) {
+    const beside = node.parent?.id;
+    const count = (open.get(beside) ?? 0) + (name === "misread.open" ? 1 : -1);
+    if (count < 0) return false;
+    open.set(beside, count);
+  }
+  return [...open.values()].every((count) => count === 0);
+};
+
+/**
+ * The blocks a block query matched, outermost first, or null past a limit or when a parse error, a
+ * misread word or a `@reject` puts the whole file in doubt. A block an error could make wrong is
+ * left out, and what it held moves to the nearest block left around it. The captures are in
+ * docs/language-support.md.
  */
 export const extractBlocks = (
   matches: BlockQueryMatch[],
@@ -423,12 +445,15 @@ export const extractBlocks = (
   const elses = new Map<number, string>();
   const catches = new Set<number>();
   const directives: Directive[] = [];
+  const misread: Misread[] = [];
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
     let directive: Directive | undefined;
     const captures: Record<string, BlockSyntaxNode> = {};
     for (const { name, node } of match.captures) {
+      if (name === "misread") return null;
+      if (name === "misread.open" || name === "misread.close") misread.push({ name, node });
       if (name.startsWith("block.")) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the queries name only block kinds
         kind = name.slice("block.".length) as BlockKind;
@@ -464,6 +489,8 @@ export const extractBlocks = (
       candidates.set(key, { kind, node, body, open, close, named, pattern: match.patternIndex });
     }
   }
+
+  if (!arePaired(misread)) return null;
 
   const before = branchesBefore(statements.values(), elses, catches, candidates);
   addDirectives(directives, candidates, before);

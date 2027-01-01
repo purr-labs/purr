@@ -226,16 +226,18 @@ outline.
    types can share a file. The engine knows no language: what it can't
    see in the tree, a capture tells it.
 
-   | Capture              | What it is                                                                                                                                                                                                                      |
-   | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `@block.<kind>`      | The node the block starts at. The kinds are those of `BlockKind` (`packages/api-types`); which ones are pinned is in `web/src/lib/blockTable.ts`.                                                                               |
-   | `@body`              | What the block holds. If it starts and ends with `{}` or `[]`, those are the block's brackets and nothing else is needed. It can be the same node as `@block.<kind>`.                                                           |
-   | `@open` and `@close` | The tokens or tags that open and close the block, where the brackets of `@body` don't: `do` and `done`, `{` and `}` after the value of a `switch`, a start tag and an end tag.                                                  |
-   | `@open` alone        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win.                     |
-   | `@name`              | The name of a function or method.                                                                                                                                                                                               |
-   | `@else.in`           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
-   | `@directive.<kind>`  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
-   | `@reject`            | Code that can't be right though it parses, such as conflict markers that are read as operators. The file then has no blocks.                                                                                                    |
+   | Capture                              | What it is                                                                                                                                                                                                                      |
+   | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `@block.<kind>`                      | The node the block starts at. The kinds are those of `BlockKind` (`packages/api-types`); which ones are pinned is in `web/src/lib/blockTable.ts`.                                                                               |
+   | `@body`                              | What the block holds. If it starts and ends with `{}` or `[]`, those are the block's brackets and nothing else is needed. It can be the same node as `@block.<kind>`.                                                           |
+   | `@open` and `@close`                 | The tokens or tags that open and close the block, where the brackets of `@body` don't: `do` and `done`, `{` and `}` after the value of a `switch`, a start tag and an end tag.                                                  |
+   | `@open` alone                        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win.                     |
+   | `@name`                              | The name of a function or method.                                                                                                                                                                                               |
+   | `@else.in`                           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
+   | `@directive.<kind>`                  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
+   | `@reject`                            | Code that can't be right though it parses, such as conflict markers that are read as operators. The file then has no blocks.                                                                                                    |
+   | `@misread`                           | A word of a block that the grammar took for something else, without an error. The file then has no blocks.                                                                                                                      |
+   | `@misread.open` and `@misread.close` | The same, for the node a stray opening or closing word became. A pair of them side by side, with one parent, costs only the block they would have been.                                                                         |
    - **Opener.** It ends at `@open`, or at the last code before `@body` if
      `@body` starts after `@open`: with `if` … `end`, the condition is part
      of the opener.
@@ -257,8 +259,18 @@ outline.
    - **Two blocks never open at the same bracket**: the one that starts
      first is kept. A `case 1: {` and a pattern for bare braces make one
      block.
-   - A block with nothing between its two tokens, or on one line, is left
-     out.
+   - A block on one line is left out, and one with a `@body` and nothing
+     between its two tokens. Without a `@body`, as for tags, an empty one is
+     kept.
+   - **Misread words.** Where a grammar reads any word as a command or a
+     name, code without its `if` can parse without an error, and every block
+     around it then ends at the wrong `fi` or `end`. No error means that
+     `closers` are never asked, so the query has to find the stray words.
+     Match only where the word can't be right: `echo done`, `range.end` and
+     a method called `end` are fine. Use the pair where valid code can be
+     misread too (Bash takes a `for` on the line after `a=1 b=2` for a command), and plain
+     `@misread` for the words in between, such as `else`. Try it on real
+     files: none should lose blocks that were right.
    - Names that must match, such as those of two tags, are compared in the
      query, with `#eq?`.
    - **Write children in the order they have in the code.** A pattern with
