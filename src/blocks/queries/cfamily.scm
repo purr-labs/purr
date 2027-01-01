@@ -16,6 +16,15 @@
 (if_statement alternative: (else_clause (compound_statement) @body) @block.else) @else.in
 (if_statement
   alternative: (else_clause (if_statement consequence: (_) @body)) @block.else) @else.in
+; With a directive before the braces, as in `#ifdef A if (a) #else if (b) #endif {`, they can be those
+; of another one too.
+(if_statement
+  condition: (_) . (ERROR [(preproc_directive) "#endif" "#else" "#if" "#ifdef" "#ifndef"]) . consequence: (_) @body) @block.if.silent
+(if_statement
+  alternative: (else_clause
+    (if_statement
+      condition: (_) . (ERROR [(preproc_directive) "#endif" "#else" "#if" "#ifdef" "#ifndef"]) . consequence: (_) @body)) @block.else.silent)
+  @else.in
 
 (for_statement body: (compound_statement) @body) @block.loop
 (while_statement body: (compound_statement) @body) @block.loop
@@ -34,11 +43,19 @@
 (case_statement ":" @open (_)) @block.case @body
 (case_statement
   ":" . (comment)* . (compound_statement "{" @open "}" @close) .) @block.case @body
-; A directive ends the statements the grammar gives a case, so where that one ends is not known. With
-; a case of its own in the directive, it is.
+; A directive ends the statements the grammar gives a case, and so does what it can't read among them:
+; `DBG(a) else b();` is a declaration to it. Where the case ends is then not known. With a case of its
+; own in the directive, it is.
 ((case_statement ":" @open (_)) @block.case.silent @body
-  . [(preproc_if) (preproc_ifdef) (preproc_call)])
+  . (comment)*
+  . [
+    (preproc_if) (preproc_ifdef) (preproc_call) (declaration) (type_definition)
+    (function_definition) (expression_statement) (compound_statement) (labeled_statement)
+    (if_statement) (switch_statement) (for_statement) (while_statement) (do_statement)
+    (break_statement) (continue_statement) (goto_statement) (return_statement)
+  ])
 ((case_statement ":" @open (_)) @block.case @body
+  . (comment)*
   . [
     (preproc_if condition: (_) . (case_statement))
     (preproc_ifdef name: (_) . (case_statement))

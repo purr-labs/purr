@@ -4,8 +4,10 @@ import {
   ampersandInText,
   bareOption,
   caseRange,
+  closingParenthesis,
   cssHead,
   cssStatement,
+  definedInCode,
   directiveInCode,
   dottedLayer,
   emptyTuple,
@@ -13,10 +15,13 @@ import {
   iniLine,
   instructionLine,
   leadingCombinator,
+  macroBeforeCall,
   macroInDeclaration,
   missingToken,
   nestingSelector,
+  offsetofMember,
   trailingComma,
+  typeArgument,
   typeofImportArgument,
   type Exemption,
 } from "./exemptions.ts";
@@ -66,8 +71,31 @@ const DEFAULT: BlockGrammar = {
 
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
+/**
+ * `A_MACRO` above a function, read as the type of it. It is no type when anything but lines of space
+ * or comments, or another type, comes before the name: `a_type` above `go() {` is one.
+ */
+const macroOnItsLine = (part: BlockSyntaxNode, next: BlockSyntaxNode): boolean => {
+  const rows = next.startPosition.row - part.endPosition.row;
+  return (
+    ["type_identifier", "macro_type_specifier"].includes(part.type) &&
+    (rows > 1 || (rows === 1 && !next.type.endsWith("declarator")))
+  );
+};
+
 const C_FAMILY: Partial<BlockGrammar> = {
-  exemptions: [missingToken(";", "::", "#endif"), macroInDeclaration, caseRange, directiveInCode],
+  exemptions: [
+    missingToken(";", "::", "#endif"),
+    macroInDeclaration,
+    macroBeforeCall,
+    caseRange,
+    directiveInCode,
+    definedInCode,
+    closingParenthesis,
+    offsetofMember,
+    typeArgument,
+  ],
+  isApart: macroOnItsLine,
   annotations: ["attribute_declaration", "attribute_specifier"],
 };
 

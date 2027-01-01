@@ -276,15 +276,69 @@ export const macroInDeclaration: Exemption = (error, parent) => {
 };
 
 /** `case 1 ... 5:`, a range, which compilers take and the grammars of C and C++ don't. */
-export const caseRange: Exemption = (error, parent, index) =>
-  error.isError &&
-  parent.type === "case_statement" &&
-  (error.childCount === 1
-    ? parent.children[index - 1]?.type === "parameter_pack_expansion"
-    : error.childCount === 2 && error.children[0]!.type === "...");
+export const caseRange: Exemption = (error, parent, index) => {
+  if (!error.isError || parent.type !== "case_statement") return false;
+  const [first, second] = error.children;
+  // The error is all of `...` and one end, or only the second end.
+  return error.childCount === 1
+    ? first!.type === "parameter_pack_expansion" ||
+        parent.children[index - 1]?.type === "parameter_pack_expansion"
+    : error.childCount === 2 &&
+        (first!.type === "..." || (second!.type === "..." && first!.isNamed));
+};
 
 const DIRECTIVES = /^((#(if|ifdef|ifndef)( identifier)?|#(else|endif)|preproc_directive)( |$))+$/;
 
 /** `#if`, `#else` and `#endif` between the parts of a condition or a call. */
 export const directiveInCode: Exemption = (error) =>
   error.isError && DIRECTIVES.test(typesOf(error));
+
+/**
+ * `#if defined(A)` in a list or a call, as a second error has the `)`: that is `closingParenthesis`.
+ */
+export const definedInCode: Exemption = (error) =>
+  error.isError &&
+  /^((#endif|preproc_directive) )*(#if|preproc_directive) defined \($/.test(typesOf(error));
+
+/**
+ * The `)` of a call or a condition whose start the grammar took for something else, as in
+ * `#if defined(A)`, `offsetof(struct a, b[c])` and `MACRO(struct a, b);`.
+ */
+export const closingParenthesis: Exemption = (error, parent, index) => {
+  if (!error.isError || typesOf(error) !== ")") return false;
+  const before = parent.children[index - 1]?.type;
+  const after = parent.children[index + 1]?.type;
+  return (
+    (parent.type === "expression_statement" && after === ";") ||
+    (parent.type === "initializer_list" && before === "initializer_pair" && after !== undefined) ||
+    (["binary_expression", "field_expression"].includes(parent.type) &&
+      index === 1 &&
+      before === "identifier")
+  );
+};
+
+/** `offsetof(struct a, b[c])`: the `[c]` is read as after it, and its `)` as missing. */
+export const offsetofMember: Exemption = (error, parent) =>
+  error.isMissing && error.type === ")" && parent.type === "offsetof_expression";
+
+/** `MACRO(struct a, b);`: a type among the arguments, which makes them operands of a `,`. */
+export const typeArgument: Exemption = (error, parent, index) =>
+  error.isError &&
+  parent.type === "comma_expression" &&
+  index === 1 &&
+  parent.children[0]!.type === "identifier" &&
+  typesOf(error) === "( type_descriptor";
+
+/**
+ * `for_each(a) go(b);` and `module_init(a) MODULE_LICENSE("b");`: the macro is read as a type, and
+ * the call after it as its name and an expression.
+ */
+export const macroBeforeCall: Exemption = (error, parent, index) => {
+  const next = parent.children[index + 1];
+  return (
+    error.isError &&
+    /^macro_type_specifier( function_declarator)* identifier \($/.test(typesOf(error)) &&
+    next?.type === "expression_statement" &&
+    typesOf(next).endsWith("ERROR ;")
+  );
+};

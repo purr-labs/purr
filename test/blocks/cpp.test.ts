@@ -10,7 +10,7 @@ import {
   PUNCTUATION,
   testDamagedCode,
 } from "../helpers/blockDamage.ts";
-import { blocksOf, detailsOf } from "../helpers/blocks.ts";
+import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
   detailsOf(await blocksOf("cpp", code), code);
@@ -548,7 +548,7 @@ CATALOG(a,1,b)
 {
   int c;
 }`.split("\n");
-  assert.deepEqual(await details(code), ['function 1-6 "BEGIN_STRUCT / CATALOG(a,1,b) / {" }']);
+  assert.deepEqual(await details(code), ['function 3-6 "CATALOG(a,1,b) / {" }']);
 });
 
 void test("a lambda that is not the first declared", async () => {
@@ -571,6 +571,117 @@ public:
   }
 };`.split("\n");
   assert.deepEqual(await details(code), ['array 1-3 "{" }', 'method 8-10 "void f() {" }']);
+});
+
+void test("a macro on a line of its own is not of the function below it", async () => {
+  const starts = async (code: string[]): Promise<number[]> =>
+    (await blocksOf("cpp", code)).map(({ start }) => start.line);
+  const body = ["{", "	go();", "}"];
+  assert.deepEqual(await starts(["A_MACRO", "", "// why", "static int f(void)", ...body]), [4]);
+  assert.deepEqual(await starts(["A_MACRO", "", "void f()", ...body]), [3]);
+  assert.deepEqual(await starts(["A_MACRO(a)", "", "static int f(void)", ...body]), [3]);
+  assert.deepEqual(await starts(["A_MACRO", "static int f(void)", ...body]), [2]);
+  // A type on a line of its own is, and so is a macro beside one.
+  assert.deepEqual(await starts(["a_type", "f(int a)", ...body]), [1]);
+  assert.deepEqual(await starts(["static a_type *", "f(int a)", ...body]), [1]);
+  assert.deepEqual(await starts(["A_MACRO int", "f(int a)", ...body]), [1]);
+});
+
+void test("a case does not end before what the grammar can't read among its statements", async () => {
+  const code = `switch (a) {
+case 1:
+  if (b)
+    DBG(x)
+  else
+    y();
+  z();
+  break;
+case 2:
+  y();
+  z();
+  // why
+case 3:
+  y();
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'switch 1-15 "switch (a) {" }',
+    '  case 9-11 "case 2:"',
+    '  case 13-14 "case 3:"',
+  ]);
+});
+
+void test("braces after the ifs of two directives are not those of one", async () => {
+  const code = `#ifdef A
+if (a)
+#else
+if (b)
+#endif
+{
+  go();
+} else {
+  go();
+}
+if (c) {
+  go();
+} else if (d)
+#endif
+{
+  go();
+} else {
+  go();
+}`.split("\n");
+  const blocks = await details(code);
+  assert.deepEqual(
+    blocks.filter((line) => !/^ *(if|else) \d+-\d+ "#/.test(line)),
+    ['else 8-10 "else {" } after ?', 'if 11-13 "if (c) {" }', 'else 17-19 "else {" } after ?'],
+  );
+});
+
+void test("ranges of cases", async () => {
+  const code = `switch (a) {
+case '0' ... '9':
+  go();
+case A ... B:
+  go();
+case 1 ... 5:
+  go();
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'switch 1-8 "switch (a) {" }',
+    `  case 2-3 "case '0' ... '9':"`,
+    '  case 4-5 "case A ... B:"',
+    '  case 6-7 "case 1 ... 5:"',
+  ]);
+});
+
+void test("a call or a list whose parentheses the grammar splits", async () => {
+  const whole = async (line: string): Promise<void> => {
+    const code = [
+      "void f(int a)",
+      "{",
+      "	go(a);",
+      `	${line}`,
+      "	if (a) {",
+      "		go();",
+      "	}",
+      "}",
+    ];
+    const blocks = await details(code);
+    assert.deepEqual(blocks, ['function 1-8 "void f(int a) / {" }', '  if 5-7 "if (a) {" }'], line);
+  };
+  await whole("a = offsetof(struct b, c[d]);");
+  await whole("while (a) go(a, offsetof(struct b, c[d]));");
+  const list = `struct a b = {
+	.c = d,
+#if defined(E)
+	.f = g,
+#endif
+	.h = offsetof(struct i, j[2]),
+};`.split("\n");
+  assert.deepEqual(await details(list), ['object 1-7 "{" }']);
+  // With one too many, or one missing, nothing else is sure.
+  assert.equal(await outline("cpp", "void f() {\n  if (a)) {\n    go();\n  }\n}"), null);
+  assert.equal(await outline("cpp", "void f() {\n  a = (b;\n  go();\n}"), null);
 });
 
 testDamagedCode([
