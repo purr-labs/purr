@@ -1219,8 +1219,14 @@ elif d == ("one"
 elif e == f"""{x +
     y}""":
     five()
-else:
+elif g == f"""{x:{w}
+  >8}""":
     six()
+elif h == f"""{x
+  =}""":
+    seven()
+else:
+    eight()
 `,
   },
   literalsGo: {

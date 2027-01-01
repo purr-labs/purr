@@ -81,6 +81,11 @@ const ENDS_IN_LITERAL = /<span class="hl-(?:string">[^<]*|keyword">\})<\/span>$/
 const STARTS_IN_LITERAL =
   /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">\{<)/;
 
+/** A line break in an f-string's braces can be part of a format, or of what `=` shows. */
+const isInterpolationOpen = (html: string): boolean =>
+  html.split('<span class="hl-keyword">{<').length >
+  html.split('<span class="hl-keyword">}<').length;
+
 /** Outside comments. A template can go on after it in any colours, or in none when it is a type. */
 const hasBacktick = (html: string): boolean => {
   const text = decodeHtmlText(html);
@@ -91,8 +96,8 @@ const hasBacktick = (html: string): boolean => {
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. That is told by the colours
- * on both sides of the break. In doubt it is one: after any backtick, and between two strings with
- * no indentation.
+ * on both sides of the break. In doubt it is one: after any backtick, in an f-string's braces, and
+ * between two strings with no indentation.
  */
 const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
   let last = start.line;
@@ -103,7 +108,7 @@ const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): num
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
     const isInside = ENDS_IN_LITERAL.test(before) && STARTS_IN_LITERAL.test(after);
-    if (isInside || hasBacktick(before)) return last;
+    if (isInside || isInterpolationOpen(before) || hasBacktick(before)) return last;
     last = number;
     before = after;
   }
