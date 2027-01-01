@@ -136,15 +136,15 @@ with the merge box at the foot of it.
 - See which block you're in. Both parts work in TypeScript, JavaScript, JSX,
   Python and Go, and not around code that doesn't parse; a bracket or tag
   without its pair turns them off for the whole file.
-  - The lines that open the blocks around your code (functions, callbacks,
-    `if`s, loops, `try`s, `switch`es) show above a hunk that starts inside them,
-    and stay under its header while you scroll. There is room for five, or two
-    in a short pane; `⋯` marks where some were left out, and an `else` also says
-    which conditions it follows. Click one to go to its line, which is added to
-    the diff if it was hidden; Back (`g`) returns to the line you were reading.
-    The first time you open a file, the hunks already on screen can show none:
-    go to another file and back to see them. "Pin opening lines" in Settings
-    turns this off.
+  - As you scroll, the lines that open the blocks you're in (functions,
+    callbacks, `if`s, loops, `try`s, `switch`es) stay under the hunk's header. A
+    hunk that starts inside blocks shows them above its first line. There is
+    room for five, or two in a short pane; `⋯` marks where some were left out,
+    and an `else` also says which conditions it follows. Click one to go to its
+    line, which is added to the diff if it was hidden; Back (`g`) returns to the
+    line you were reading. The first time you open a file or folder, the hunks
+    already on screen can show none; they do when you come back to it. "Pin
+    opening lines" in Settings turns this off.
   - Point at a line of code and a thin line runs down its block, from the
     opening line to the closing one, with both brackets (or JSX tags) marked
     where the block has them. In split view it is on the side you point at, and

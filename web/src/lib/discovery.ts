@@ -193,8 +193,8 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
   {
     id: "current-block",
     title: "See which block you're in",
-    summary: "Its opening lines stay in view, and a line runs down it.",
-    body: "The lines that open the blocks around your code, such as a function, an if or a loop, show above a hunk that starts inside them and stay under its header while you scroll. Click one to go to it; Back returns to the line you were reading. Point at a line of code and a thin line runs from the start of its block to the end. Both work in TypeScript, JavaScript, JSX, Python and Go. Pin opening lines and Show the current block in Settings turn them off.",
+    summary: "Keep its opening lines in view, and point at it to see where it ends.",
+    body: "As you scroll, the lines that open the blocks you're in, such as a function, an if or a loop, stay under the hunk's header. A hunk that starts inside blocks shows them above its first line. Click one to go to it; Back returns to the line you were reading. Point at a line of code and a thin line runs from the start of its block to the end. Both work in TypeScript, JavaScript, JSX, Python and Go. Pin opening lines and Show the current block in Settings turn them off.",
     shortcutIds: ["pr.goBack", "global.settings"],
   },
   {
@@ -239,7 +239,7 @@ export const RELEASES: readonly ReleaseHighlight[] = [
     date: "Dec 2026",
     title: "See which block you're in",
     description:
-      "The lines that open the blocks around your code stay under the hunk's header while you scroll. Click one to go to it; Back returns to the line you were reading. Point at a line and a thin line runs down its block. Turn them off with Pin opening lines and Show the current block in Settings.",
+      "As you scroll, the lines that open the blocks you're in, such as a function, an if or a loop, stay under the hunk's header. A hunk that starts inside blocks shows them above its first line. Click one to go to it; Back returns to the line you were reading. Point at a line and a thin line runs down its block. Turn them off with Pin opening lines and Show the current block in Settings.",
     shortcutIds: ["pr.goBack", "global.settings"],
   },
   {
