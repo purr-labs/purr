@@ -166,9 +166,11 @@ describe("an opener's text", () => {
     // The row shows where the lines were joined.
     expect(decodeHtmlText(content.html).trim().replace("( ", "(")).toBe(plain);
     const tr = rowOf(content);
-    expect(tooltipOf(tr)!.startsWith(plain)).toBe(true);
+    // Python's colon is left out before the conditions.
+    const named = content.elseOf ? plain.replace(/:$/, "") : plain;
+    expect(tooltipOf(tr)!.startsWith(named)).toBe(true);
     expect(
-      buttonIn(tr).getAttribute("aria-label")!.startsWith(`Go to line ${line}: ${plain}`),
+      buttonIn(tr).getAttribute("aria-label")!.startsWith(`Go to line ${line}: ${named}`),
     ).toBe(true);
   });
 
