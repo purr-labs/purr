@@ -78,14 +78,15 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
 
 /** In a string, or after a name in one: Kotlin's `$a`, whose `$` is a keyword and `a` any colour. */
 const ENDS_IN_STRING =
-  /<span class="hl-(?:string">[^<]*|keyword">\$<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$/;
+  /<span class="hl-(?:string">[^<]*|keyword">\$+<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$/;
 /** In a string, or at an interpolation in one. */
 const STARTS_IN_STRING =
   /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}$])/;
 
 /**
- * An f-string's braces are keywords, which no other brace is, and share an element with one beside
- * them: `{not`. A line break in them can be part of a format, or of what `=` shows.
+ * The braces in Python's f-strings, in C#'s `$"…"` and after Kotlin's `$` are keywords, which no other
+ * brace is, and share an element with one beside them: `{not`. In Python, a line break in them can
+ * be part of a format, or of what `=` shows.
  */
 const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
@@ -96,13 +97,27 @@ const hasBacktick = (html: string): boolean => {
   return parts.some(({ start, end }) => text.slice(start, end).includes("`"));
 };
 
+/** Whether only the opener's bracket is left from line `from` on: no literal can go on to it. */
+const isOnlyBracket = ({ openerEnd }: Opener, lines: readonly string[], from: number): boolean => {
+  let rest = "";
+  for (let number = from; number <= openerEnd.line && rest.length < 2; number++) {
+    const line = lines[number - 1];
+    if (line === undefined) return false;
+    const text = decodeHtmlText(line);
+    const to = number === openerEnd.line ? openerEnd.column : text.length;
+    for (const { start, end } of partsToJoin(line, text, 0, to)) rest += text.slice(start, end);
+  }
+  return rest === "{" || rest === "[";
+};
+
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. That is told by the colours
  * on both sides of the break. In doubt it is one: after any backtick or f-string's brace, and
  * between two strings with no indentation.
  */
-const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
+const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
+  const { start, openerEnd } = opener;
   let last = start.line;
   let before = lines[last - 1];
   for (let number = start.line + 1; number <= openerEnd.line; number++) {
@@ -111,7 +126,9 @@ const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): num
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
     const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
-    if (isInside || INTERPOLATION.test(before) || hasBacktick(before)) return last;
+    if (isInside || INTERPOLATION.test(before) || hasBacktick(before)) {
+      return isOnlyBracket(opener, lines, number) ? openerEnd.line : last;
+    }
     last = number;
     before = after;
   }

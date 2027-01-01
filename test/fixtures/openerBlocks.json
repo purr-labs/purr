@@ -3270,6 +3270,18 @@
       "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (g == <span class=\"hl-string\">&quot;</span><span class=\"hl-keyword\">$</span>x<span class=\"hl-string\">&quot;</span> ||",
       "    h == <span class=\"hl-string\">&quot;y&quot;</span>) {",
       "    <span class=\"hl-fn\">six</span>()",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (i == <span class=\"hl-string\">$$&quot;&quot;&quot;foo </span><span class=\"hl-keyword\">$$</span>x",
+      "<span class=\"hl-string\">    bar&quot;&quot;&quot;</span>) {",
+      "    <span class=\"hl-fn\">seven</span>()",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (j == <span class=\"hl-string\">$$&quot;&quot;&quot;foo</span>",
+      "<span class=\"hl-keyword\">$$</span>x<span class=\"hl-string\">&quot;&quot;&quot;</span>) {",
+      "    <span class=\"hl-fn\">eight</span>()",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (k == <span class=\"hl-string\">$$&quot;&quot;&quot;</span><span class=\"hl-keyword\">$${</span>x<span class=\"hl-keyword\">}</span>",
+      "<span class=\"hl-string\">    bar&quot;&quot;&quot;</span>) {",
+      "    <span class=\"hl-fn\">nine</span>()",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (l == <span class=\"hl-string\">&quot;</span><span class=\"hl-keyword\">${</span>x<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&quot;</span>)",
+      "  {",
+      "    <span class=\"hl-fn\">ten</span>()",
       "  } <span class=\"hl-keyword\">else</span> {",
       "    <span class=\"hl-fn\">seven</span>()",
       "  }",
@@ -3286,7 +3298,7 @@
           "line": 1,
           "column": 9
         },
-        "close": 23,
+        "close": 35,
         "parent": null,
         "named": true,
         "marks": [
@@ -3296,7 +3308,7 @@
             "length": 1
           },
           {
-            "line": 23,
+            "line": 35,
             "column": 0,
             "length": 1
           }
@@ -3464,24 +3476,128 @@
           "column": 4
         },
         "openerEnd": {
-          "line": 20,
-          "column": 10
+          "line": 21,
+          "column": 13
         },
-        "close": 22,
+        "close": 23,
         "parent": 0,
         "marks": [
           {
-            "line": 20,
-            "column": 9,
+            "line": 21,
+            "column": 12,
             "length": 1
           },
           {
-            "line": 22,
+            "line": 23,
             "column": 2,
             "length": 1
           }
         ],
         "elseOf": 6
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 23,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 24,
+          "column": 9
+        },
+        "close": 26,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 24,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 26,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 7
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 26,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 27,
+          "column": 13
+        },
+        "close": 29,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 27,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 29,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 8
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 29,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 30,
+          "column": 3
+        },
+        "close": 32,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 30,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 32,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 9
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 32,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 32,
+          "column": 10
+        },
+        "close": 34,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 32,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 34,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 10
       }
     ]
   },
@@ -3500,6 +3616,17 @@
       "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (d == <span class=\"hl-string\">&quot;x&quot;</span> +",
       "    <span class=\"hl-string\">&quot;y&quot;</span>) {",
       "  Four();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (e == <span class=\"hl-string\">$&quot;</span><span class=\"hl-keyword\">{</span>x<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&quot;</span>)",
+      "{",
+      "  Five();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (f == <span class=\"hl-string\">$&quot;</span><span class=\"hl-keyword\">{</span>x<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&quot;</span>) <span class=\"hl-comment\">// why {</span>",
+      "  <span class=\"hl-comment\">/* this */</span>",
+      "{",
+      "  Six();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (g == <span class=\"hl-string\">$&quot;</span><span class=\"hl-keyword\">{</span>x<span class=\"hl-keyword\">}</span><span class=\"hl-string\">&quot;</span> &amp;&amp;",
+      "  h)",
+      "{",
+      "  Seven();",
       "} <span class=\"hl-keyword\">else</span> {",
       "  Five();",
       "}"
@@ -3615,24 +3742,102 @@
           "column": 2
         },
         "openerEnd": {
-          "line": 14,
-          "column": 8
+          "line": 15,
+          "column": 1
         },
-        "close": 16,
+        "close": 17,
         "parent": null,
         "marks": [
           {
-            "line": 14,
-            "column": 7,
+            "line": 15,
+            "column": 0,
             "length": 1
           },
           {
-            "line": 16,
+            "line": 17,
             "column": 0,
             "length": 1
           }
         ],
         "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 17,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 19,
+          "column": 1
+        },
+        "close": 21,
+        "parent": null,
+        "marks": [
+          {
+            "line": 19,
+            "column": 0,
+            "length": 1
+          },
+          {
+            "line": 21,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 21,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 23,
+          "column": 1
+        },
+        "close": 25,
+        "parent": null,
+        "marks": [
+          {
+            "line": 23,
+            "column": 0,
+            "length": 1
+          },
+          {
+            "line": 25,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 5
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 25,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 25,
+          "column": 8
+        },
+        "close": 27,
+        "parent": null,
+        "marks": [
+          {
+            "line": 25,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 27,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 6
       }
     ]
   },

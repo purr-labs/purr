@@ -1468,6 +1468,18 @@ $Y""") {
   } else if (g == "$x" ||
     h == "y") {
     six()
+  } else if (i == $$"""foo $$x
+    bar""") {
+    seven()
+  } else if (j == $$"""foo
+$$x""") {
+    eight()
+  } else if (k == $$"""$\${x}
+    bar""") {
+    nine()
+  } else if (l == "\${x}")
+  {
+    ten()
   } else {
     seven()
   }
@@ -1489,6 +1501,17 @@ $Y""") {
 } else if (d == "x" +
     "y") {
   Four();
+} else if (e == $"{x}")
+{
+  Five();
+} else if (f == $"{x}") // why {
+  /* this */
+{
+  Six();
+} else if (g == $"{x}" &&
+  h)
+{
+  Seven();
 } else {
   Five();
 }
