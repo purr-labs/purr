@@ -189,11 +189,18 @@
     (field_initializer_list)
     body: (compound_statement) @body)
   (#match? @_macro "^[A-Z][A-Z0-9_]*$"))
-; `void f() { go() }`, which without its `;` is read as a name and its value.
+; `void f() { go() }`, which without its `;` is read as a name and its value. Only with a plain name:
+; `int (*table[])(int) = {` has a list.
 (declaration
   declarator: (init_declarator
-    declarator: (function_declarator declarator: (_) @name)
+    declarator: (function_declarator
+      declarator: [(identifier) (qualified_identifier) (operator_name)] @name)
     value: (initializer_list) @body)) @block.function
+; `enum a TYPE(uint8_t) {`
+(declaration
+  type: (enum_specifier)
+  declarator: (init_declarator
+    declarator: (function_declarator) value: (initializer_list) @body)) @block.class
 ; `void f(char *restrict_ a, int b) {`: with a macro among them, the parameters are arguments.
 ((declaration
   declarator: (init_declarator
@@ -217,9 +224,8 @@
     declarator: (function_declarator declarator: (identifier) @_macro)
     body: (compound_statement) @body)
   (#match? @_macro "^[A-Z][A-Z0-9_]*$"))
-; Functions are not nested. Among statements these are a declaration or a call without its `;`, as in
-; `Lock a(b) { … }`. Only what holds statements for certain is here: the grammar reads the braces of
-; `MACRO namespace a {` as statements too.
+; Functions are not nested. Right in a function or a lambda these are a declaration or a call without
+; its `;`, as in `Lock a(b) { … }`. In other braces they still show: more patterns take long to load.
 (function_definition
   declarator: [(function_declarator) (pointer_declarator) (reference_declarator) (operator_cast)]
   body: (compound_statement
@@ -228,114 +234,34 @@
         type: (_)
         declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
         body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
+      ((declaration (MISSING ";")) @block.function.silent
+        . [
+          (compound_statement) @body
+          (function_definition body: (compound_statement) @body)
+          ((expression_statement (MISSING ";")) . (compound_statement) @body)
+        ])
+      ((expression_statement
+        (call_expression function: (qualified_identifier)) (MISSING ";")) @block.function.silent
         . [
           (function_definition body: (compound_statement) @body)
           ((expression_statement (MISSING ";")) . (compound_statement) @body)
         ])
     ]))
-(lambda_expression body: (compound_statement
+(lambda_expression
+  body: (compound_statement
     [
       (function_definition
         type: (_)
         declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
         body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
+      ((declaration (MISSING ";")) @block.function.silent
         . [
+          (compound_statement) @body
           (function_definition body: (compound_statement) @body)
           ((expression_statement (MISSING ";")) . (compound_statement) @body)
         ])
-    ]))
-(if_statement consequence: (compound_statement
-    [
-      (function_definition
-        type: (_)
-        declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
-        body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
-        . [
-          (function_definition body: (compound_statement) @body)
-          ((expression_statement (MISSING ";")) . (compound_statement) @body)
-        ])
-    ]))
-(else_clause (compound_statement
-    [
-      (function_definition
-        type: (_)
-        declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
-        body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
-        . [
-          (function_definition body: (compound_statement) @body)
-          ((expression_statement (MISSING ";")) . (compound_statement) @body)
-        ])
-    ]))
-(for_statement body: (compound_statement
-    [
-      (function_definition
-        type: (_)
-        declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
-        body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
-        . [
-          (function_definition body: (compound_statement) @body)
-          ((expression_statement (MISSING ";")) . (compound_statement) @body)
-        ])
-    ]))
-(for_range_loop body: (compound_statement
-    [
-      (function_definition
-        type: (_)
-        declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
-        body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
-        . [
-          (function_definition body: (compound_statement) @body)
-          ((expression_statement (MISSING ";")) . (compound_statement) @body)
-        ])
-    ]))
-(while_statement body: (compound_statement
-    [
-      (function_definition
-        type: (_)
-        declarator: [(function_declarator) (pointer_declarator) (reference_declarator)]
-        body: (compound_statement) @body) @block.function.silent
-      ((declaration (MISSING ";")) @block.function.silent . (compound_statement) @body)
-      ([
-        (declaration (MISSING ";"))
-        (expression_statement
-          (call_expression function: (qualified_identifier)) (MISSING ";"))
-      ] @block.function.silent
+      ((expression_statement
+        (call_expression function: (qualified_identifier)) (MISSING ";")) @block.function.silent
         . [
           (function_definition body: (compound_statement) @body)
           ((expression_statement (MISSING ";")) . (compound_statement) @body)

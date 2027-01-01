@@ -686,13 +686,7 @@ void test("a call or a list whose parentheses the grammar splits", async () => {
 
 void test("a statement without its semicolon is no function", async () => {
   for (const statement of ["Lock l(mutex)", "Lock l(&mutex)", "a::b(c)\n  FOREACH(x, y)"]) {
-    for (const holder of [
-      "",
-      "if (a) {",
-      "while (a) {",
-      "for (auto& a : b) {",
-      "auto c = []() {",
-    ]) {
+    for (const holder of ["", "auto c = []() {"]) {
       const inner = `${holder}\n  ${statement}\n  {\n    z();\n    z();\n  }\n`;
       const code = `void f() {${inner}${holder && "};"}}`;
       const kinds = (await blocksOf("cpp", code)).filter(({ start }) => start.line > 1);
@@ -703,6 +697,12 @@ void test("a statement without its semicolon is no function", async () => {
       );
     }
   }
+  // A class with a macro before its name is read as a function too.
+  const local = ["void f() {", "  struct EXPORT A {", "    int b;", "  };", "  go();", "}"];
+  assert.deepEqual(await details(local), [
+    'function 1-6 "void f() {" }',
+    '  class 2-4 "struct EXPORT A {" }',
+  ]);
   // The braces of a namespace after a macro are not among statements.
   const named = `A_MACRO
 namespace a {
@@ -764,6 +764,25 @@ void test("methods of every shape", async () => {
     '  method 10-12 "A *g() {" }',
     '  function 13-15 "void h() {" }',
   ]);
+});
+
+void test("a table of functions is a list, and an enum with a macro an enum", async () => {
+  const rows = ["  a,", "  b,", "};"];
+  for (const table of [
+    "static int (*const table[])(int) = {",
+    "int (*table)(int) = {",
+    "void (*table[2])(int) {",
+  ]) {
+    assert.deepEqual(await details([table, ...rows]), ['array 1-4 "{" }'], table);
+  }
+  assert.deepEqual(await details(["enum side SIDE_TYPE(uint32_t) {", "  A = 1,", "  B,", "};"]), [
+    'class 1-4 "enum side SIDE_TYPE(uint32_t) {" }',
+  ]);
+  // Without the `;` of its only statement, a function is read the same way.
+  for (const opener of ["void f(int a) {", "void A::f(int a) {", "bool operator==(int a) {"]) {
+    const code = [opener, "  go(a)", "}"];
+    assert.deepEqual(await details(code), [`function 1-3 "${opener}" }`]);
+  }
 });
 
 testDamagedCode([
