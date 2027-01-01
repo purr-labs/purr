@@ -13,7 +13,7 @@ change, not language work.
 | 2. Proven peek     | Confident `local`/`import`/`member` answers                           | 1–2 days               |
 | 3. Moves           | Symbol-level move detection                                           | free with tier 1       |
 | 4. Formatting-only | The "formatting only" hunk note                                       | half a day to a day    |
-| 5. Blocks          | The line down the block you point at                                  | depends on the grammar |
+| 5. Blocks          | Pinned opening lines, and the line down the block you point at        | depends on the grammar |
 
 Tiers 2, 4 and 5 are optional and independent of each other. Each
 section below says what to add, which tests prove it, and when it
@@ -213,12 +213,12 @@ is classified as formatting only.
 
 ## Tier 5: blocks
 
-The line down the current block needs every block of a file, `if`s and
-loops included, so it has queries of its own. Showing nothing is better
-than showing a wrong block.
+Pinned opening lines and the line down the current block need every
+block of a file, `if`s and loops included, so they have queries of their
+own. Showing nothing is better than showing a wrong block.
 
 Supported today: TypeScript, TSX, JavaScript, JSX, Python and Go. A
-language without a query shows no line; there is no fallback to the
+language without a query shows neither; there is no fallback to the
 outline.
 
 1. **Query.** Write `src/blocks/queries/<grammar>.scm` and register it in

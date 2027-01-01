@@ -133,14 +133,24 @@ with the merge box at the foot of it.
   Split view's halves are always equal width; drag the divider to rebalance
   (double-click resets), and a Wrap toggle switches between wrapped lines and
   horizontal scrolling per side.
-- See which block you're in: point at a line of code and a thin line runs down
-  its block, from the opening line to the closing one, with both brackets (or
-  JSX tags) marked where the block has them. In split view it is on the side
-  you point at, and it runs to the edge of the hunk when an end of the block is
-  hidden. Off the diff, it goes back to the focused line. It works in
-  TypeScript, JavaScript, JSX, Python and Go, and not around code that doesn't
-  parse; a bracket or tag without its pair turns it off for the whole file.
-  "Show the current block" in Settings turns it off.
+- See which block you're in. Both parts work in TypeScript, JavaScript, JSX,
+  Python and Go, and not around code that doesn't parse; a bracket or tag
+  without its pair turns them off for the whole file.
+  - The lines that open the blocks around your code (functions, callbacks,
+    `if`s, loops, `try`s, `switch`es) show above a hunk that starts inside them,
+    and stay under its header while you scroll. There is room for five, or two
+    in a short pane; `⋯` marks where some were left out, and an `else` also says
+    which conditions it follows. Click one to go to its line, which is added to
+    the diff if it was hidden; Back (`g`) returns to the line you were reading.
+    The first time you open a file, the hunks already on screen can show none:
+    go to another file and back to see them. "Pin opening lines" in Settings
+    turns this off.
+  - Point at a line of code and a thin line runs down its block, from the
+    opening line to the closing one, with both brackets (or JSX tags) marked
+    where the block has them. In split view it is on the side you point at, and
+    it runs to the edge of the hunk when an end of the block is hidden. Off the
+    diff, it goes back to the focused line. "Show the current block" in Settings
+    turns this off.
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
   mode every directory has its own checkbox — checked, unchecked, or
   indeterminate — that marks or unmarks the whole visible subtree at once.
@@ -691,8 +701,9 @@ directory: the open PR tabs, which was active, and each one's identity snapshot
 makes a restored tab readable, and correctly grouped, before anything is
 fetched), and per PR the scope, the file,
 the folder view, and the split layout — plus the app-wide display prefs (theme,
-colour-vision palette, unified/split, wrap, whitespace, the current block's line,
-tree/flat, file sort, sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
+colour-vision palette, unified/split, wrap, whitespace, pinned opening lines, the
+current block's line, tree/flat, file sort, sidebar and rail sizes, search mode and
+context). Close purr, reopen it, and you
 are back where you were. (It sits in its own subdirectory because the top level of
 the state dir is a namespace keyed `owner__repo__N.json`, and anything else there
 gets reverse-parsed into a phantom PR by the recents list.)

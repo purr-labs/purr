@@ -193,9 +193,9 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
   {
     id: "current-block",
     title: "See which block you're in",
-    summary: "A line down the block you point at.",
-    body: "Point at a line of code and a thin line runs from the start of its block to the end, with its brackets marked where it has them. It works in TypeScript, JavaScript, JSX, Python and Go. Show the current block in Settings turns it off.",
-    shortcutIds: ["global.settings"],
+    summary: "Its opening lines stay in view, and a line runs down it.",
+    body: "The lines that open the blocks around your code, such as a function, an if or a loop, show above a hunk that starts inside them and stay under its header while you scroll. Click one to go to it; Back returns to the line you were reading. Point at a line of code and a thin line runs from the start of its block to the end. Both work in TypeScript, JavaScript, JSX, Python and Go. Pin opening lines and Show the current block in Settings turn them off.",
+    shortcutIds: ["pr.goBack", "global.settings"],
   },
   {
     id: "inbox-and-notes",
@@ -239,8 +239,8 @@ export const RELEASES: readonly ReleaseHighlight[] = [
     date: "Dec 2026",
     title: "See which block you're in",
     description:
-      "Point at a line in a diff and a thin line runs down the block it is in, from its opening line to its closing one. Turn it off with Show the current block in Settings.",
-    shortcutIds: ["global.settings"],
+      "The lines that open the blocks around your code stay under the hunk's header while you scroll. Click one to go to it; Back returns to the line you were reading. Point at a line and a thin line runs down its block. Turn them off with Pin opening lines and Show the current block in Settings.",
+    shortcutIds: ["pr.goBack", "global.settings"],
   },
   {
     id: "release-discussion-search",
