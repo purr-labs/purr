@@ -14,12 +14,12 @@ export const SHARDS = [
   ["artifacts-inspector-drift", "conversation-drift"],
   // 24, and on a slower runner often measured again beside the base
   ["artifacts-commit-stepping"],
-  // 11 (the same), 14
-  ["artifacts-commit-stepping-control", "request-focus"],
+  // 11 (the same), 14, not measured yet (about 12)
+  ["artifacts-commit-stepping-control", "request-focus", "scope-hover"],
   // 7 (nearly always the same), 10, not measured yet (about 12)
   ["time-to-colour", "hover-scroll", "pins-scroll"],
-  // 7 (nearly always the same), 7, not measured yet (about 12, 12)
-  ["artifacts-initial-load", "context-switch", "pins-folder-scroll", "scope-hover"],
+  // 7 (nearly always the same), 7, not measured yet (about 12)
+  ["artifacts-initial-load", "context-switch", "pins-folder-scroll"],
   // 14, 8, 14, 14
   ["single-full-scroll", "markdown-scroll", "find-scroll", "folder-full-scroll"],
   // 15, 18, 11, 10, 10

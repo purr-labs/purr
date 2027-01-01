@@ -510,14 +510,20 @@ const artifactsCommitStepping = async ({ send, evaluate, url }) => {
 const NESTED_HELPERS = String.raw`
 const pinnedRows = () => [...document.querySelectorAll("[data-pin-overlay] tr[data-pin-row]")].filter((tr) => !tr.hidden);
 const isFileBlockShown = () => document.querySelectorAll("td[data-scope-line]").length > rows() / 2;
-/** The file with all its lines, scrolled by the reader: a jump into a folder holds the pinned rows back until then. */
+/**
+ * The file with all its lines, scrolled by the reader: a jump into a folder holds the pinned rows
+ * back until then. Again and again, as the jump can land after a scroll.
+ */
 const openNested = async () => {
   await until(() => pane() && rows() > 0);
   await setContext("Full");
   await until(() => document.querySelectorAll("tr[data-hunk-head]").length === 1);
-  pane().dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
-  pane().scrollTop = 300;
-  await until(() => pinnedRows().length > 0);
+  await until(() => {
+    if (pinnedRows().length > 0) return true;
+    pane().dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+    pane().scrollTop = pane().scrollTop === 300 ? 400 : 300;
+    return false;
+  });
   const view = pane().getBoundingClientRect();
   for (const tr of pinnedRows()) { const box = tr.getBoundingClientRect(); if (box.height === 0 || box.top < view.top || box.bottom > view.bottom) throw new Error("a pinned row is out of view"); }
 };
@@ -529,11 +535,11 @@ const focusFileBlock = async () => {
   cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
   await until(isFileBlockShown);
 };
-const nestedScroll = async () => {
+/** pinnedShare: of the frames, how many must have pinned rows. */
+const nestedScroll = async (pinnedShare) => {
   let frames = 0; let pinned = 0; let scoped = 0;
   const probe = await scrollProbe(100, 300, () => { frames++; if (pinnedRows().length > 0) pinned++; if (isFileBlockShown()) scoped++; });
-  // Nothing is pinned for a few frames where one hunk gives way to the next.
-  if (frames < 100 || pinned < frames * 0.75 || scoped < frames * 0.95) throw new Error("of " + frames + " frames, " + pinned + " had pinned rows and " + scoped + " the scope line");
+  if (frames < 100 || pinned < frames * pinnedShare || scoped < frames * 0.95) throw new Error("of " + frames + " frames, " + pinned + " had pinned rows and " + scoped + " the scope line");
   return { maxFrameMs: probe.maxFrameMs, p95FrameMs: probe.p95FrameMs };
 };
 `;
@@ -2083,19 +2089,14 @@ export const SCENARIOS = [
   },
   {
     // The three on the nested file come last: they open a PR that the others must not find open.
-    // This one scrolls one hunk of 10,000 rows. Without a budget: `blocksReadyMs`, from opening the
-    // page to the last of the two blocks answers (the server has them cached after the first run),
-    // and `blocksGzipKB`, what both would be compressed (the server sends them as they are).
+    // This one scrolls one hunk of 10,000 rows.
     name: "pins-scroll",
     hash: NESTED_HASH,
     body: String.raw`
       ${NESTED_HELPERS}
       await openNested();
       await focusFileBlock();
-      const frames = await nestedScroll();
-      const answers = performance.getEntriesByType("resource").filter((entry) => entry.name.includes("/blocks?"));
-      const gzipped = await Promise.all(answers.map(async ({ name }) => new Response((await fetch(name)).body.pipeThrough(new CompressionStream("gzip"))).arrayBuffer()));
-      return { ...frames, blocksReadyMs: Math.max(...answers.map((entry) => entry.responseEnd)), blocksGzipKB: gzipped.reduce((sum, { byteLength }) => sum + byteLength, 0) / 1000 };`,
+      return nestedScroll(0.95);`,
   },
   {
     // 40 hunks that start inside blocks, each with room for its opening lines, in folder view.
@@ -2108,7 +2109,8 @@ export const SCENARIOS = [
       await focusFileBlock();
       await setContext("3 lines");
       await until(() => document.querySelectorAll("tr[data-pin-room]").length > 0 && isFileBlockShown());
-      return nestedScroll();`,
+      // Nothing is pinned for a few frames where one hunk gives way to the next.
+      return nestedScroll(0.75);`,
   },
   {
     // The pointer goes back and forth, at most a move a frame, between a line of the outermost

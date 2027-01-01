@@ -14,7 +14,8 @@ import { cpuMs } from "./helpers/reviewWritePerfFixture.ts";
 // Not from a run of this file. This repository's DiffPane.tsx, half as large again with half as
 // many blocks, took 224 ms, parse included, on a loaded machine when the extraction was written
 // (2026-12-29). That makes about 250 ms here, and the bound is four times that, as in
-// hideWhitespace.perf.ts. Work that grows with the square of the blocks would be far past it.
+// hideWhitespace.perf.ts. It catches an extraction several times slower, not every step that
+// grows with the square of the blocks: over some 3,000 of them a cheap one still fits.
 const BOUND_MS = 1_000;
 const RUNS = 5;
 
