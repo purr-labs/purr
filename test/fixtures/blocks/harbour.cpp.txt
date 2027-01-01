@@ -1,0 +1,126 @@
+// The boats, and who is on them.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace ferry {
+namespace {
+
+constexpr int kSeats[] = {
+    40,
+    60,
+};
+
+}  // namespace
+
+enum class Side {
+  kLeft,
+  kRight,
+};
+
+template <typename T>
+concept Floating = requires(T thing) {
+  thing.Float();
+  { thing.Seats() } -> std::same_as<int>;
+};
+
+class Harbour : public Place {
+ public:
+  explicit Harbour(std::vector<Boat> boats)
+      : boats_(std::move(boats)), seats_{kSeats[0]} {
+    Open();
+  }
+
+  ~Harbour() override {
+    Close();
+  }
+
+  int Board(const std::vector<Group>& groups, const Weather& weather) {
+    int taken = 0;
+    for (const auto& group : groups) {
+      if (group.IsEmpty()) {
+        continue;
+      } else if (weather.IsBad()) {
+        for (int i = 0; i < group.size(); i++) {
+          while (!group.IsReady(i)) {
+            switch (weather.kind()) {
+              case kWind:
+                group.Hold(i);
+                break;
+              case kRain: {
+                group.Shelter(i);
+                break;
+              }
+              default:
+                return taken;
+            }
+          }
+        }
+      } else {
+        taken += group.size();
+      }
+    }
+    return taken;
+  }
+
+  bool operator==(const Harbour& other) const {
+    return boats_ == other.boats_;
+  }
+
+  operator bool() const {
+    return !boats_.empty();
+  }
+
+ private:
+  struct Berth {
+    int number;
+  };
+
+  std::vector<Boat> boats_;
+};
+
+template <typename T>
+T& Harbour::Find(const std::string& name) {
+  auto is_it = [&name](const Boat& boat) {
+    return boat.name() == name;
+  };
+  auto found = std::find_if(boats_.begin(), boats_.end(), is_it);
+  std::for_each(boats_.begin(), boats_.end(), [](Boat& boat) {
+    if (boat.is_full()) {
+      boat.Ring();
+    }
+  });
+  return *found;
+}
+
+#ifdef _WIN32
+std::string* Load(const char* path) {
+  return nullptr;
+}
+#else
+std::string* Load(const char* path) {
+  try {
+    do {
+      Read(path);
+    } while (HasNext());
+  } catch (const std::exception& error) {
+    Log(error);
+  } catch (...) {
+    {
+      Lock lock(mutex);
+      Count();
+    }
+    throw;
+  }
+  return Options{
+      .path = path,
+  }.Get();
+}
+#endif
+
+extern "C" {
+int ferry_open(void);
+}
+
+}  // namespace ferry

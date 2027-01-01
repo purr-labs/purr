@@ -6,6 +6,7 @@ import bashQuery from "./queries/bash.scm" with { type: "text" };
 import bloodQuery from "./queries/blood.scm" with { type: "text" };
 import cQuery from "./queries/c.scm" with { type: "text" };
 import cfamilyQuery from "./queries/cfamily.scm" with { type: "text" };
+import cppQuery from "./queries/cpp.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import cssQuery from "./queries/css.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
@@ -34,6 +35,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   bash: bashQuery,
   blood: bloodQuery,
   c: [cfamilyQuery, cQuery].join("\n"),
+  cpp: [cfamilyQuery, cppQuery].join("\n"),
   csharp: csharpQuery,
   css: cssQuery,
   dockerfile: dockerfileQuery,

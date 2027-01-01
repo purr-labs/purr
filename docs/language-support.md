@@ -218,9 +218,10 @@ block of a file, `if`s and loops included, so they have queries of their
 own. Showing nothing is better than showing a wrong block.
 
 Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java,
-Kotlin, C#, Swift, Ruby, Bash, SQL, Make, Dockerfile, C, blood, JSON,
-YAML, TOML, INI, CSS, SCSS, HTML, XML, GraphQL and Markdown. A language
-without a query shows neither; there is no fallback to the outline.
+Kotlin, C#, Swift, Ruby, Bash, SQL, Make, Dockerfile, C, C++, blood,
+JSON, YAML, TOML, INI, CSS, SCSS, HTML, XML, GraphQL and Markdown. A
+language without a query shows neither; there is no fallback to the
+outline.
 
 1. **Query.** Write `src/blocks/queries/<grammar>.scm` and register it in
    `BLOCK_QUERIES` (`src/blocks/queries.ts`). Grammars that share node

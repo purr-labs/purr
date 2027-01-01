@@ -80,6 +80,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   blood: { annotations: ["attribute", "pin"] },
   c: C_FAMILY,
+  cpp: C_FAMILY,
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   css: { exemptions: [cssStatement, cssHead, dottedLayer, nestingSelector] },
   // Brackets are in pairs in one argument only, and end nothing that a line does not.
