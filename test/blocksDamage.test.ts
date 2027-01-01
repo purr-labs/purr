@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { engine } from "./helpers/blocks.ts";
+import { engine, outline } from "./helpers/blocks.ts";
 import {
   cut,
   fixture,
@@ -67,6 +67,23 @@ testDamagedCode([
     ],
   },
 ]);
+
+// Blocks the whole file doesn't have that are right for the code as broken. The places the damage
+// trial picks don't include them.
+void test("damage that makes other code, with the blocks of that code", async () => {
+  // Without its `if` the body of the closure reads as an object with a method, over the same lines.
+  const script = ["a.push((b) => {", "  i (b.c) {", "    go();", "  }", "});"];
+  assert.equal(
+    await outline("typescript", script.join("\n")),
+    "callback 1-5\n  object 1-5\n    method 2-4",
+  );
+  // The space left of `if line:` indents it more than the line after, which then ends the block.
+  const python = ["if a:", "     line:", "        b = 1", "    go()"];
+  assert.equal(await outline("python", python.join("\n")), "if 1-3");
+  // A loop that lost its label, or has a conflict marker below it, starts at its own line.
+  const go = ["package p", "func f() {", "ports", "  for {", "    a()", "  }", "}"];
+  assert.equal(await outline("go", go.join("\n")), "function 2-7\n  loop 4-6");
+});
 
 void test("menu.tsx: a line break anywhere in a tag leaves every mark inside its line", async () => {
   const text = fixture("menu.tsx");
