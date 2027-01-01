@@ -507,6 +507,15 @@ void test("a block can end before its body does, at the last of the nodes the qu
   assert.equal(outlineOf((await blocksByQuery("make", query(""), code))!), "entry 1-9");
 });
 
+void test("a block that has to be closed leaves the file without blocks if nothing closes it", async () => {
+  const open = `(element . (start_tag) @open @misread.unclosed) @block.entry @body`;
+  const closed = `(element . (start_tag) @open (end_tag) @close .) @block.entry`;
+  const query = `${open}\n${closed}`;
+  const whole = ["<ul>", "  <li>", "    a", "  </li>", "</ul>"];
+  assert.equal(outlineOf((await blocksByQuery("html", query, whole))!), "entry 1-5\n  entry 2-4");
+  assert.equal(await blocksByQuery("html", query, whole.toSpliced(3, 1)), null);
+});
+
 void test("an exemption is asked about brackets on their own and missing ones too", async () => {
   const query = `(object) @block.object @body`;
   for (const code of [

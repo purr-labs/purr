@@ -240,6 +240,7 @@ outline.
    | `@directive.<kind>`                  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
    | `@misread`                           | Code that the grammar took for something else, without an error: a word of a block read as a name, or conflict markers read as operators. The file then has no blocks.                                                          |
    | `@misread.open` and `@misread.close` | The same, for the node a stray opening or closing word became. A pair of them side by side, with one parent, costs only the block they would have been.                                                                         |
+   | `@misread.unclosed`                  | The same, for a block without its closer: of the patterns that match it, none has a `@close`. It goes on a node of the pattern without one.                                                                                     |
    - **Opener.** It ends at `@open`, or at the last code before `@body` if
      `@body` starts after `@open`: with `if` … `end`, the condition is part
      of the opener.
@@ -282,6 +283,9 @@ outline.
    - **Don't nest one list of alternatives (`[…]`) inside another.**
      Tree-sitter then misses some matches and reports no error. Write
      the patterns out instead, and test each alternative.
+   - **Anchor what comes first** (`(element . (start_tag))`). A pattern that
+     goes on looking for a later child does so in everything inside the node
+     as well, and deep files then take many times as long.
    - **Two anchors that don't hold.** In `. (comment)* .` at the end of a
      pattern, the last anchor is ignored. An anchor after a token can skip
      other tokens: `"type" . (type_spec)` also matches `type (`.

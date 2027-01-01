@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "2736c9289cc81c5c5da84007e1325dcc0579d6b25d1a120b092fa7290a9353a8";
+  "a071d94262e04a45483666d1c0d0acaceb17c60271efd03404bbceb62c03fc4f";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -500,6 +500,8 @@ export const extractBlocks = (
   const chains: [first: BlockSyntaxNode, end: BlockSyntaxNode][] = [];
   const directives: Directive[] = [];
   const misread: Misread[] = [];
+  /** The keys of the blocks that are misread unless a pattern finds what closes them. */
+  const toClose = new Set<string>();
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
@@ -527,6 +529,8 @@ export const extractBlocks = (
     if (!kind || !node) continue;
     const key = keyOf(node, { body, open, close });
 
+    if (captures["misread.unclosed"]) toClose.add(key);
+
     const statement = captures["else.in"];
     if (statement) {
       statements.set(statement.id, statement);
@@ -552,6 +556,7 @@ export const extractBlocks = (
   }
 
   if (!arePaired(misread)) return null;
+  for (const key of toClose) if (!candidates.get(key)?.close) return null;
 
   for (const [first, end] of chains) {
     let last = first;
