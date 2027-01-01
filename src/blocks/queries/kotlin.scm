@@ -137,3 +137,9 @@
 (enum_entry (class_body) @body) @block.class
 
 (collection_literal) @block.array @body
+
+; Broken code that parses. An `object` without braces has lost them to what comes after it, and after
+; a `try` that is misspelt `catch` and `finally` are read as functions.
+(infix_expression . (object_literal "object" .)) @misread
+(call_expression . (object_literal) (call_suffix (annotated_lambda))) @misread
+((infix_expression (simple_identifier) @misread) (#any-of? @misread "catch" "finally"))

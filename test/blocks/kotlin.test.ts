@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
-import { blocksOf, detailsOf } from "../helpers/blocks.ts";
+import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
   detailsOf(await blocksOf("kotlin", code), code);
@@ -448,6 +448,45 @@ fun f() {
   go('{')
 }`.split("\n");
   assert.deepEqual(await details(code), ['function 9-11 "fun f() {" }']);
+});
+
+void test("the braces of an object or a try that is broken are no lambda", async () => {
+  const code = `val a = object : B {
+  override fun c() {
+    go()
+  }
+}
+fun d() {
+  try {
+    go()
+  } catch (e: E) {
+    go()
+  } finally {
+    go()
+  }
+}`.split("\n");
+  const shown = (line: number, text: string): Promise<string | null> =>
+    outline("kotlin", code.with(line - 1, text).join("\n"));
+  assert.equal(
+    await shown(1, code[0]!),
+    "class 1-5\n  method 2-4\nfunction 6-14\n  try 7-9\n  catch 9-11\n  finally 11-13",
+  );
+  assert.equal(await shown(1, "val a = object B {"), null);
+  assert.equal(await shown(2, "  override fu c() {"), null);
+  assert.equal(await shown(7, "  tr {"), null);
+  assert.equal(await shown(7, "  {"), null);
+});
+
+void test("functions called catch and finally take lambdas", async () => {
+  const code = `a.catch {
+  go()
+}.finally {
+  go()
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'callback 1-3 ".catch {" }',
+    'callback 3-5 ".finally {" }',
+  ]);
 });
 
 testDamagedCode([
