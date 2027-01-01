@@ -1,7 +1,7 @@
 import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { prApiPath } from "@purr/api-types";
 import type { BlobPayload, DiffFile, DiffResponse, SessionPayload } from "@purr/api-types";
@@ -362,7 +362,7 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
     expect(useUi.getState().mermaidDiffMode).toBe("rendered");
   });
 
-  it("reveals standalone .mmd source rows for Find-only and restorePin without threads or focus (M1/M3)", async () => {
+  const renderFlow = async () => {
     renderMock.mockResolvedValue("<svg><text>Searchable Diagram</text></svg>");
 
     const path = "docs/flow.mmd";
@@ -419,6 +419,11 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
       expect(container.querySelector("[data-mermaid-diff-2up]")).not.toBeNull();
     });
     expect(container.querySelector("table[data-path]")).toBeNull();
+    return { container, path };
+  };
+
+  it("reveals standalone .mmd source rows for Find-only and restorePin without threads or focus (M1/M3)", async () => {
+    const { container, path } = await renderFlow();
 
     // Opening per-panel Find reveals the source rows with zero threads or focus.
     useUi.setState({
@@ -428,6 +433,8 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
       expect(container.textContent).toContain("B --> C");
     });
 
+    // A scroll makes one of them the reader's place, which is no reason to keep them.
+    fireEvent.scroll(container.querySelector("[data-diff-root]")!);
     // Closing Find hides the source rows again; a Back/Forward restorePin reveals them.
     useUi.setState({ find: {}, focusLine: null });
     await waitFor(() => {
@@ -454,6 +461,15 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
       expect(container.textContent).toContain("B --> C");
     });
     expect(useUi.getState().mermaidDiffMode).toBe("rendered");
+  });
+
+  it("keeps the source rows of a line that was focused, when another pane takes the focus", async () => {
+    const { container } = await renderFlow();
+    act(() => useUi.setState({ focusLine: "RIGHT:3" }));
+    await waitFor(() => expect(container.textContent).toContain("B --> C"));
+    act(() => useUi.setState({ focusLine: null }));
+    fireEvent.scroll(container.querySelector("[data-diff-root]")!);
+    expect(container.textContent).toContain("B --> C");
   });
 
   it("renders an added .mermaid file as a single diagram with an Added badge", async () => {

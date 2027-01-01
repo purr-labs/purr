@@ -8877,7 +8877,6 @@ const MermaidRenderedWithFeedback = ({
   revs,
   canToggleRaw,
   noteGroups,
-  targetAnchor,
   children,
 }: {
   path: string;
@@ -8885,7 +8884,6 @@ const MermaidRenderedWithFeedback = ({
   revs: DiffResponse["revs"];
   canToggleRaw: boolean;
   noteGroups: Map<string, NotePayload[]>;
-  targetAnchor?: string | null;
   children: ReactNode;
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
@@ -8897,9 +8895,9 @@ const MermaidRenderedWithFeedback = ({
   const annotationPlacements = useContext(AnnotationsContext);
 
   const docKey = `${pane}\0${path}\0${revs.left}\0${revs.right}`;
-  const [retainedRestoreDoc, setRetainedRestoreDoc] = useState<string | null>(null);
+  const [retainedDoc, setRetainedDoc] = useState<string | null>(null);
 
-  const { needsSourceUi, hasRestoreTarget } = useUi(
+  const { needsSourceUi, hasLineTarget } = useUi(
     useShallow((state) => {
       const isActivePane = isCommit
         ? state.activeCommit !== null && state.commitActiveSurface === "diff"
@@ -8919,35 +8917,36 @@ const MermaidRenderedWithFeedback = ({
             state.revealRequest.panelId === pane &&
             state.revealRequest.path === path &&
             state.revealRequest.target !== undefined));
-      if (restoreMatch) return { needsSourceUi: true, hasRestoreTarget: true };
-      if (state.find[pane]?.open) return { needsSourceUi: true, hasRestoreTarget: false };
+      if (restoreMatch) return { needsSourceUi: true, hasLineTarget: true };
+      if (state.find[pane]?.open) return { needsSourceUi: true, hasLineTarget: false };
       if (state.lineSelection?.path === path) {
-        return { needsSourceUi: true, hasRestoreTarget: false };
+        return { needsSourceUi: true, hasLineTarget: false };
       }
       if (isActivePane && isTargetPath) {
-        if (state.focusLine || state.flashLine || state.noteForm) {
-          return { needsSourceUi: true, hasRestoreTarget: false };
+        if (state.focusLine || state.flashLine) {
+          return { needsSourceUi: true, hasLineTarget: true };
         }
+        if (state.noteForm) return { needsSourceUi: true, hasLineTarget: false };
         if (
           state.composer &&
           (state.composer.path === null ||
             state.composer.path === undefined ||
             state.composer.path === path)
         ) {
-          return { needsSourceUi: true, hasRestoreTarget: false };
+          return { needsSourceUi: true, hasLineTarget: false };
         }
       }
-      return { needsSourceUi: false, hasRestoreTarget: false };
+      return { needsSourceUi: false, hasLineTarget: false };
     }),
   );
 
-  // Retain source visibility for this document after Purr clears the transient
-  // restorePin/revealRequest on successful navigation acknowledgment.
+  // A line the reader was taken to, or focused, stays on screen when that state is cleared: the
+  // restorePin/revealRequest once acknowledged, the focused line once another pane is active.
   useEffect(() => {
-    if (hasRestoreTarget) {
-      setRetainedRestoreDoc(docKey);
+    if (hasLineTarget) {
+      setRetainedDoc(docKey);
     }
-  }, [hasRestoreTarget, docKey]);
+  }, [hasLineTarget, docKey]);
 
   const hasLineFeedback =
     placements.groups.size > 0 ||
@@ -8956,12 +8955,11 @@ const MermaidRenderedWithFeedback = ({
     annotationPlacements.ranges.size > 0 ||
     noteGroups.size > 0;
 
-  const showSourceBelow =
-    hasLineFeedback || Boolean(targetAnchor) || needsSourceUi || retainedRestoreDoc === docKey;
+  const showSourceBelow = hasLineFeedback || needsSourceUi || retainedDoc === docKey;
 
   const handleSelectSourceLine = useCallback(
     (side: Side, line: number) => {
-      setRetainedRestoreDoc(docKey);
+      setRetainedDoc(docKey);
       void jumpToMermaidSourceLine(file, path, side, line);
     },
     [docKey, file, path],
@@ -9434,7 +9432,6 @@ const DiffFileContent = ({
                         revs={diffRevs}
                         canToggleRaw={canToggleRaw}
                         noteGroups={noteGroups}
-                        targetAnchor={targetAnchor}
                       >
                         {diffTableWrap}
                       </MermaidRenderedWithFeedback>
