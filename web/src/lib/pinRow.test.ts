@@ -276,8 +276,8 @@ describe("what an else is the alternative to", () => {
     // The next one would not have fitted.
     expect(written.slice(0, kept.length).join(", ").length).toBeGreaterThan(300);
     const tr = rowOf(contentAt("long", 6));
-    expect(tooltipOf(tr)).toBe(`else:, after: ${elseOf}`);
-    expect(buttonIn(tr).getAttribute("aria-label")).toBe(`Go to line 6: else:, after: ${elseOf}`);
+    expect(tooltipOf(tr)).toBe(`else, after: ${elseOf}`);
+    expect(buttonIn(tr).getAttribute("aria-label")).toBe(`Go to line 6: else, after: ${elseOf}`);
   });
 
   it("cuts a first one that is too long by itself", () => {
