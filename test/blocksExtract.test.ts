@@ -848,6 +848,13 @@ void test("go: if / else if / else, for", async () => {
   assert.equal(blocks[3]!.elseOf, 2);
 });
 
+void test("go: a file can end without a line break after its last statement", async () => {
+  const code = "package p\nvar a = T{\n\tb: 1,\n}\ntype C int";
+  for (const text of [code, `${code}\n`]) {
+    assert.equal(outlineOf(await blocksOf("go", text)), "object 2-4");
+  }
+});
+
 void test("go: switch and select", async () => {
   const blocks = await blocksOf("go", [
     "package p",

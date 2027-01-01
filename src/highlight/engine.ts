@@ -1325,7 +1325,8 @@ export const createEngine = ({
       if (long) return null;
       const parser = await getParser();
       parser.setLanguage(hostGrammar.lang);
-      const tree = parser.parse(createParseCallback(input));
+      // The last line break is part of some languages' statements: without it that one is an error.
+      const tree = parser.parse(createParseCallback(`${input}\n`));
       if (!tree) return null;
       try {
         if (isTooDeep(tree.rootNode)) return null;

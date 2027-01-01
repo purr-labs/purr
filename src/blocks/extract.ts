@@ -4,11 +4,11 @@ import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
-export const BLOCKS_VERSION = "v2";
+export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "32dba4348ffd99651f3ebc686ad5454ecb2cf3cdd2ad9665518249d74c2b83e3";
+  "e6d274a44762064162da199c4450d664f314f268e1e3b9a5fc77c54a1b148190";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
