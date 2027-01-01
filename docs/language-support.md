@@ -311,6 +311,9 @@ to the outline.
    - `tags`: the types of tags. An error with a tag in it rejects the file.
    - `annotations`: what can stand on lines of its own before a declaration
      and is part of its node. The block starts after it.
+   - `isApart`: tells that the first part of a block's node is not of the
+     block, by what comes after it. A C macro on a line of its own is read as
+     the type of the function below it.
    - `heredocs`: the text of a literal that starts on the line before it, where
      the grammar puts it between other nodes as it does a comment. A block
      without a closer can end with it.

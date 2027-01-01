@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "b02d50586305a88aee1518bc817d0787b50c837fe0c7fe6e2a359bca17ce4054";
+  "4eada914ea7719af53dc1c21c19aa0b1d2e46564bd401f7d8b854e159c53c1c6";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -154,12 +154,19 @@ const lastRow = (token: BlockSyntaxNode): number =>
     ? token.endPosition.row
     : token.startPosition.row + token.text.trimEnd().split("\n").length - 1;
 
-/** Where the node starts after its annotations, which can share a node with words like `public`. */
-const startOf = (node: BlockSyntaxNode, annotations: readonly string[]): BlockSyntaxNode => {
-  for (const part of node.children) {
+/**
+ * Where the node starts after its annotations, which can share a node with words like `public`, and
+ * after what the grammar data says is apart from it.
+ */
+const startOf = (node: BlockSyntaxNode, grammar: BlockGrammar): BlockSyntaxNode => {
+  const { annotations, isApart } = grammar;
+  const parts = node.children;
+  for (const [index, part] of parts.entries()) {
     if (!isCode(part) || annotations.includes(part.type)) continue;
+    const next = isApart && parts.find((other, i) => i > index && isCode(other));
+    if (next && isApart(part, next)) continue;
     if (!part.children.some((c) => annotations.includes(c.type))) return part;
-    const inner = startOf(part, annotations);
+    const inner = startOf(part, grammar);
     if (inner.id !== part.id) return inner;
   }
   return node;
@@ -364,7 +371,7 @@ const openerOf = (
   const edges = edgesOf(candidate, candidates);
   const last = edges?.openerEnd ?? partBefore(body, node);
   if (!last) return null;
-  const start = startOf(node, grammar.annotations);
+  const start = startOf(node, grammar);
   const from = start.startIndex - start.startPosition.column;
   const to = Math.max(node.endIndex, lastToken(body).endIndex);
   if (isDamaged(damage, from, to, !edges?.pair)) return null;
@@ -437,7 +444,7 @@ const blockOf = (
 ): Found | null => {
   const { kind, node, body, named, isSilent } = candidate;
   if (isSilent) return null;
-  const start = startOf(node, grammar.annotations);
+  const start = startOf(node, grammar);
   // Most candidates fit on one line: leave them before looking any further.
   const extent = candidate.close ?? candidate.until ?? body;
   if (!extent || extent.endPosition.row <= start.startPosition.row) return null;
@@ -532,7 +539,7 @@ const sectionsOf = (
   const found: Found[] = [];
   const close = (heading: Heading, limit: number): void => {
     const { kind, node, head } = heading;
-    const start = startOf(node, grammar.annotations);
+    const start = startOf(node, grammar);
     const to = codeEndBefore(limit);
     const block: CodeBlock = {
       kind,

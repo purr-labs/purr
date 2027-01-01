@@ -378,6 +378,20 @@ void test("the node types of annotations are skipped where a block starts", asyn
   assert.equal(openerText(same!, commented), "void e() {");
 });
 
+void test("what the grammar data says is apart from a block is not its start", async () => {
+  const code = ["A_MACRO", "", "// why", "inline void go() {", "  a();", "}"];
+  const query = `(function_definition body: (_) @body) @block.function`;
+  const startIn = async (lines: string[]): Promise<number> => {
+    const blocks = await blocksByQuery("cpp", query, lines, {
+      isApart: (part, next) =>
+        part.type === "type_identifier" && next.startPosition.row > part.endPosition.row + 1,
+    });
+    return blocks![0]!.start.line;
+  };
+  assert.equal(await startIn(code), 4);
+  assert.equal(await startIn(["a_type", "go() {", "  a();", "}"]), 1);
+});
+
 // An error far from the first block, with `inside` in it.
 const withError = (inside: string): string[] => ["do {", "  go();", "} while (a);", inside];
 

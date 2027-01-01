@@ -20,6 +20,7 @@ import {
   typeofImportArgument,
   type Exemption,
 } from "./exemptions.ts";
+import type { BlockSyntaxNode } from "./syntax.ts";
 
 /** What the block code has to know of a grammar besides its query, all of it by node type. */
 export interface BlockGrammar {
@@ -39,6 +40,11 @@ export interface BlockGrammar {
   readonly inDoubtBeforeError: readonly BlockKind[];
   /** What can be written before a declaration, on lines of its own. A block starts after them. */
   readonly annotations: readonly string[];
+  /**
+   * Whether `part`, which starts the node of a block, is not of the block after all, by what comes
+   * `next` in it: a macro on a line of its own can be read as the type of the function below it.
+   */
+  readonly isApart?: (part: BlockSyntaxNode, next: BlockSyntaxNode) => boolean;
   /**
    * Text that a literal has on the lines after it, where the grammar puts that between other nodes as
    * it does a comment. A block without a closer can end with it.
