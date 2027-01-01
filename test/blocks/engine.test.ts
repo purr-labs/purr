@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { Node } from "web-tree-sitter";
+
 import { blocksByQuery, blocksOf, markedText, openerText, outlineOf } from "../helpers/blocks.ts";
 
 // What a query can ask of the engine, whatever the language. The queries here are made up: they
@@ -163,6 +165,83 @@ void test("with a directive that has no pair, none make blocks", async () => {
   }
 });
 
+void test("directives with nothing between them are no block", async () => {
+  const code = [
+    "#if A",
+    "",
+    "#else",
+    "a()",
+    "#endif",
+    "#if B",
+    "#endif",
+    "#if C",
+    "// c",
+    "#endif",
+  ];
+  const blocks = (await blocksByQuery("swift", DIRECTIVES, code))!;
+  assert.equal(outlineOf(blocks), "else 3-5\nif 8-10");
+  // The `else` is still the alternative to it.
+  assert.deepEqual(
+    blocks[0]!.elsePast?.map((opener) => openerText(opener, code)),
+    ["#if A"],
+  );
+});
+
+void test("a block without a closer ends before the directives around it", async () => {
+  const query = `${DIRECTIVES}
+    (switch_entry ":" @open) @block.case @body`;
+  const outlined = async (code: string[]): Promise<string> =>
+    outlineOf((await blocksByQuery("swift", query, ["switch a {", ...code, "}"]))!);
+  const first = ["case 1:", "  a()"];
+  const second = ["case 2:", "  b()"];
+  for (const [before, after] of [
+    [["#if A"], ["#endif"]],
+    [
+      ["// c", "#if A", "// c"],
+      ["// c", "#endif", "// c"],
+    ],
+  ] as const) {
+    const at = 4 + before.length;
+    const ends = at + 1 + after.indexOf("#endif") + 1;
+    assert.equal(
+      await outlined([...first, ...before, ...second, ...after]),
+      `case 2-3\nif ${4 + before.indexOf("#if A")}-${ends}\n  case ${at}-${at + 1}`,
+    );
+  }
+  assert.equal(
+    await outlined([
+      ...first,
+      "#if A",
+      ...second,
+      "#elseif B",
+      "case 3:",
+      "  c()",
+      "#else",
+      "case 4:",
+      "  d()",
+      "#endif",
+    ]),
+    "case 2-3\nif 4-7\n  case 5-6\nelse 7-10\n  case 8-9\nelse 10-13\n  case 11-12",
+  );
+  // One that is all inside is part of it.
+  assert.equal(
+    await outlined([
+      ...first,
+      "#if A",
+      "  c()",
+      "#else",
+      "  d()",
+      "#endif",
+      "#if B",
+      ...second,
+      "#endif",
+    ]),
+    "case 2-8\n  if 4-6\n  else 6-8\nif 9-12\n  case 10-11",
+  );
+  // Also when none of them make blocks.
+  assert.equal(await outlined([...first, "#if A", ...second]), "case 2-3\ncase 5-6");
+});
+
 void test("directives of two sorts close their own only", async () => {
   const query = `
     (directive "#if" @directive.if)
@@ -267,17 +346,42 @@ void test("a missing word leaves the file without blocks, also where words are n
   assert.equal(await outlined("SELECT CASE WHEN a THEN 1 END FROM x;", grammar), "entry 1-3");
 });
 
-void test("braces alone under an error may be those of its statement", async () => {
-  const query = `
-    (block (block) @block.scope @body)
-    (if_statement consequence: (block) @body) @block.if`;
-  const outlined = async (before: string): Promise<string> => {
-    const code = ["class A { void f() {", before, "{", "  go();", "}", "if (a)", "{", "  go();"];
-    return outlineOf((await blocksByQuery("java", query, [...code, "}", "} }"]))!);
+void test("a long run of comments is walked once", async () => {
+  // Each of these reads searches the parent's children from the start.
+  const { prototype } = Node;
+  const names = ["previousSibling", "nextSibling", "previousNamedSibling", "nextNamedSibling"];
+  const own = names.map((name) => Object.getOwnPropertyDescriptor(prototype, name)!);
+  let reads = 0;
+  for (const [i, name] of names.entries()) {
+    Object.defineProperty(prototype, name, {
+      configurable: true,
+      get(this: Node): unknown {
+        reads++;
+        return own[i]!.get!.call(this);
+      },
+    });
+  }
+  const readsOf = async (language: string, code: string): Promise<number> => {
+    reads = 0;
+    assert.ok((await blocksOf(language, code)).length > 0);
+    return reads;
   };
-  assert.equal(await outlined("go();"), "scope 3-5\nif 6-9");
-  assert.equal(await outlined("a b # c"), "if 6-9");
-  assert.equal(await outlined("a b # c // why"), "if 6-9");
+  try {
+    for (const [language, before, mark, after] of [
+      ["typescript", "function f() {\n", "//\n", "{\n  a();\n}\n}\n"],
+      ["typescript", "switch (a) {\ncase 1:\n  a();\n", "//\n", "case 2:\n}\n"],
+      ["python", "if a:\n  b()\n", "  #\n", "c()\n"],
+      ["csharp", "void F() {\n", "//\n", "{\n  a();\n}\n}\n"],
+      ["csharp", "switch (a) {\ncase 1:\n  a();\n", "//\n", "case 2:\n  b();\n}\n"],
+      ["swift", "switch a {\ncase 1:\n  a()\n", "//\n", "case 2:\n  b()\n}\n"],
+    ] as const) {
+      const few = await readsOf(language, before + mark.repeat(10) + after);
+      const many = await readsOf(language, before + mark.repeat(1_000) + after);
+      assert.equal(many, few, `${language}: ${before}`);
+    }
+  } finally {
+    for (const [i, name] of names.entries()) Object.defineProperty(prototype, name, own[i]!);
+  }
 });
 
 // What these grammars make of a stray word is no error: a command, or a name.

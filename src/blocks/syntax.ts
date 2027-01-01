@@ -9,8 +9,6 @@ export interface BlockSyntaxNode extends OutlineSyntaxNode {
   readonly isMissing: boolean;
   readonly hasError: boolean;
   readonly parent: BlockSyntaxNode | null;
-  readonly previousSibling: BlockSyntaxNode | null;
-  readonly nextSibling: BlockSyntaxNode | null;
   readonly firstChild: BlockSyntaxNode | null;
   readonly lastChild: BlockSyntaxNode | null;
   readonly childCount: number;

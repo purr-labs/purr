@@ -713,6 +713,11 @@ void test("a lambda whose body lost its semicolon is no list", async () => {
   assert.equal(await outline("csharp", code.replace("go();", "go()")), null);
 });
 
+void test("directives with nothing between them are no block", async () => {
+  const code = ["#region A", "#endregion", "class B {", "#if C", "#endif", "  int d;", "}"];
+  assert.deepEqual(await details(code), ['class 3-7 "class B {" }']);
+});
+
 testDamagedCode([
   {
     file: "Harbour.cs",

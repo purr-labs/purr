@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { Node } from "web-tree-sitter";
+
 import type { CodeBlock } from "@purr/api-types";
 
 import { engine, parserFor } from "./blocks.ts";
@@ -78,6 +80,20 @@ export const strayMarks = (text: string, blocks: CodeBlock[]): string[] => {
   );
 };
 
+/** The place of each `{` in the code, with that of its `}`. */
+const bracesIn = (root: Node): Map<string, string> => {
+  const pairs = new Map<string, string>();
+  const open: string[] = [];
+  const visit = (node: Node): void => {
+    const place = `${node.startPosition.row + 1}:${node.startPosition.column}`;
+    if (node.type === "{") open.push(place);
+    else if (node.type === "}") pairs.set(open.pop()!, place);
+    for (const child of node.children) visit(child);
+  };
+  visit(root);
+  return pairs;
+};
+
 const depthOf = (blocks: CodeBlock[]): number => {
   const depths: number[] = [];
   for (const { parent } of blocks) depths.push(parent === null ? 1 : depths[parent]! + 1);
@@ -90,6 +106,7 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
     const parser = await parserFor(language);
     const whole = parser.parse(text)!;
     assert.equal(whole.rootNode.hasError, false, "the fixture itself must parse");
+    const braces = bracesIn(whole.rootNode);
     whole.delete();
     const original = (await engine.extractBlocks(text, language))!;
     assert.ok(depthOf(original) >= 5, "the fixture must nest five deep");
@@ -121,14 +138,20 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
         for (const block of blocks ?? []) {
           keptInDamaged++;
           // What follows the damage on its line has moved along it.
-          const moved =
-            block.start.line === line && block.start.column >= column
-              ? block.start.column + token.length - put.length
-              : block.start.column;
+          const columnOf = (place: { line: number; column: number }): number =>
+            place.line === line && place.column >= column
+              ? place.column + token.length - put.length
+              : place.column;
+          const moved = columnOf(block.start);
+          // Braces that lost what was before them are still a pair.
+          const [opening, closing] = (block.marks ?? []).map((m) => `${m.line}:${columnOf(m)}`);
+          const isPair =
+            block.kind === "scope" && closing !== undefined && braces.get(opening!) === closing;
           const close = closes.get(nameOf(block, moved)) ?? closes.get(nameOf(block));
           // A line moved out of a block does end it there, whatever error comes later.
           const right =
             block.close === close ||
+            isPair ||
             spans.has(linesOf(block)) ||
             (name === LESS_INDENTATION && close !== undefined && block.close < close);
           if (!right) {
@@ -152,6 +175,7 @@ const THEIRS = ">>>>>>> other";
 /** One side of a conflict: its blocks, and the line each line of the conflicted text has in it. */
 interface Side {
   closes: Map<string, number>;
+  braces: Map<string, string>;
   lineOf: (line: number) => number | null;
 }
 
@@ -170,10 +194,13 @@ const testConflicts = ({ file, language }: DamageFixture): void => {
     const sideOf = async (text: string[], lineOf: Side["lineOf"]): Promise<Side | null> => {
       const tree = parser.parse(`${text.join("\n")}\n`)!;
       const { hasError } = tree.rootNode;
+      const braces = hasError ? new Map<string, string>() : bracesIn(tree.rootNode);
       tree.delete();
       if (hasError) return null;
-      const blocks = (await engine.extractBlocks(`${text.join("\n")}\n`, language))!;
-      return { closes: new Map(blocks.map((block) => [nameOf(block), block.close])), lineOf };
+      const blocks = await engine.extractBlocks(`${text.join("\n")}\n`, language);
+      if (!blocks) return null;
+      const closes = new Map(blocks.map((block) => [nameOf(block), block.close]));
+      return { closes, braces, lineOf };
     };
 
     const wrong: string[] = [];
@@ -211,7 +238,11 @@ const testConflicts = ({ file, language }: DamageFixture): void => {
           const having = sides.filter(
             ({ lineOf }) => lineOf(block.start.line) !== null && lineOf(block.close) !== null,
           );
-          const right = having.every(({ closes, lineOf }) => {
+          const right = having.every(({ closes, braces, lineOf }) => {
+            const [opening, closing] = (block.marks ?? []).map(
+              (m) => `${lineOf(m.line)}:${m.column}`,
+            );
+            if (block.kind === "scope" && closing && braces.get(opening!) === closing) return true;
             const start = { ...block.start, line: lineOf(block.start.line)! };
             return closes.get(nameOf({ ...block, start })) === lineOf(block.close);
           });

@@ -250,7 +250,9 @@ outline.
      whole statement as `@body`, and `@close` is the word the next branch
      starts with: `elif`, `else` or `fi`.
    - **Directives** are paired over the whole file, like brackets. If one is
-     left over, none of them make blocks.
+     left over, none of them make blocks. A block without a closer ends
+     before the directives after its last code, such as the `#endif` after a
+     `case`, unless their `#if` is in it too.
    - **Of two patterns with the same `@body`**, the one that starts first
      wins, then the one written later. Only the winner's captures count. The
      exception is a body that is a block itself, as in `() => [`: an
@@ -259,8 +261,8 @@ outline.
      first is kept. A `case 1: {` and a pattern for bare braces make one
      block.
    - A block on one line is left out, and one with a `@body` and nothing
-     between its two tokens. Without a `@body`, as for tags, an empty one is
-     kept.
+     between its two tokens, and two directives with nothing between them.
+     An empty element, whose tags have no `@body`, is kept.
    - **Misread words.** Where a grammar reads any word as a command or a
      name, code without its `if` can parse without an error, and every block
      around it then ends at the wrong `fi` or `end`. No error means that
@@ -319,7 +321,8 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   file doesn't have, also where the broken code parses without an error.
   Damage whose blocks are right for the code as broken goes in
   `parsesAsOther`: more indentation, or a missing `else`. An opening or
-  closing word rarely belongs there.
+  closing word rarely belongs there. Bare braces (`scope`) pass if they are
+  a pair in the whole file, whatever they lost before them.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and

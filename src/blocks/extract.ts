@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "f0c5c616ae465cb38191a198433b08179789761a7dacedf913ce1f1c0328ac11";
+  "a7abfff62e96c0aef6fbb06218f5aeeb9a59767035a2084996920f7f0500867c";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -36,6 +36,8 @@ interface Candidate {
   close: BlockSyntaxNode | undefined;
   /** What the opener ends with, where that is neither `open` nor the code before `body`. */
   head?: BlockSyntaxNode;
+  /** Of two directives: whether nothing but space is between them. */
+  isEmpty?: boolean;
   named: boolean;
   pattern: number;
 }
@@ -46,6 +48,12 @@ interface Directive {
   node: BlockSyntaxNode;
   head: BlockSyntaxNode | undefined;
   isEnd: boolean;
+}
+
+/** Where the line of a directive ends, and for one that closes a chain where that starts. */
+interface DirectiveLine {
+  end: number;
+  from?: number;
 }
 
 /** Where an opener ends, and the two tokens or tags around the block, if it has both. */
@@ -87,11 +95,14 @@ const positionOf = (point: { row: number; column: number }): { line: number; col
 const isCode = (node: BlockSyntaxNode): boolean =>
   !node.isExtra && node.endIndex > node.startIndex && node.type.trim() !== "";
 
+type IsPart = (node: BlockSyntaxNode) => boolean;
+
 /** The last child that is code: a comment after a `}` can be parsed as part of its block. */
-const lastPart = (node: BlockSyntaxNode): BlockSyntaxNode | null => {
-  let last = node.lastChild;
-  while (last && !isCode(last)) last = last.previousSibling;
-  return last;
+const lastPart = (node: BlockSyntaxNode, isPart: IsPart = isCode): BlockSyntaxNode | null => {
+  const last = node.lastChild;
+  if (!last || isPart(last)) return last;
+  // The children are read once: `previousSibling` searches them from the start at each step.
+  return node.children.findLast(isPart) ?? null;
 };
 
 /** Whether the node has text of its own after its last child, which some grammars leave there. */
@@ -101,9 +112,15 @@ const endsInText = (node: BlockSyntaxNode): boolean => {
 };
 
 /** The node's last token: a node can run on over the line break after it. */
-const lastToken = (node: BlockSyntaxNode): BlockSyntaxNode => {
+const lastToken = (node: BlockSyntaxNode, isPart?: IsPart): BlockSyntaxNode => {
   let last = node;
-  for (let next = lastPart(last); next && !endsInText(last); next = lastPart(last)) last = next;
+  for (
+    let next = lastPart(last, isPart);
+    next && !endsInText(last);
+    next = lastPart(last, isPart)
+  ) {
+    last = next;
+  }
   return last;
 };
 
@@ -144,18 +161,11 @@ const isEmpty = (body: BlockSyntaxNode, { open, close }: NonNullable<Edges["pair
 
 /** The code before `body`, past any comments. */
 const partBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
-  // The siblings are read once: each step of `previousSibling` searches for the node again.
+  // Read once, as in `lastPart`.
   const siblings = body.parent?.children ?? [];
   let index = siblings.findIndex((c) => c?.id === body.id) - 1;
   while (index >= 0 && !isCode(siblings[index]!)) index--;
   return siblings[index] ?? null;
-};
-
-/** The same for a node with thousands of siblings: to read them all each time is too slow. */
-const codeBefore = (node: BlockSyntaxNode): BlockSyntaxNode | null => {
-  let before = node.previousSibling;
-  while (before && !isCode(before)) before = before.previousSibling;
-  return before;
 };
 
 export const isTooDeep = (root: BlockSyntaxNode): boolean => {
@@ -240,6 +250,29 @@ const branchesBefore = (
   return before;
 };
 
+const lineEnd = ({ node, head }: Directive): number => (head ?? node).endIndex;
+
+/** By where each directive starts. */
+type DirectiveLines = Map<number, DirectiveLine>;
+
+const linesOf = (directives: readonly Directive[]): DirectiveLines =>
+  new Map(directives.map((directive) => [directive.node.startIndex, { end: lineEnd(directive) }]));
+
+/**
+ * What counts as the code of a body from `start` that has no closer: of the directives at its end,
+ * those of a chain that is all in the body. The others are around the body, or what follows it.
+ */
+const partsFrom = (start: number, lines: DirectiveLines): IsPart => {
+  const isAround = (node: BlockSyntaxNode): boolean => {
+    const line = lines.get(node.startIndex);
+    if (!line || (line.from !== undefined && line.from >= start)) return false;
+    return (
+      node.endIndex <= line.end || node.children.every((child) => !isCode(child) || isAround(child))
+    );
+  };
+  return (node) => isCode(node) && !isAround(node);
+};
+
 /**
  * Adds a block for each pair of directives, and the branch before each `else` among them to `before`.
  * They nest like brackets in code that is right. With one left over, any of the others could be
@@ -249,6 +282,8 @@ const addDirectives = (
   directives: readonly Directive[],
   candidates: Map<string, Candidate>,
   before: Map<string, string>,
+  lines: DirectiveLines,
+  root: BlockSyntaxNode,
 ): void => {
   const pairs: [opening: Directive, closing: Directive][] = [];
   const open: Directive[] = [];
@@ -262,8 +297,16 @@ const addDirectives = (
     }
     if (!directive.isEnd) open.push(directive);
   }
-  if (open.length > 0) return;
-  for (const [{ kind, node, head }, { kind: next, node: close }] of pairs) {
+  if (open.length > 0 || pairs.length === 0) return;
+  const { text, startIndex: offset } = root;
+  /** Where the chain of each `else` starts, by where the `else` does. */
+  const chains = new Map<number, number>();
+  pairs.sort(([a], [b]) => a.node.startIndex - b.node.startIndex);
+  for (const [opening, { kind: next, node: close }] of pairs) {
+    const { kind, node, head } = opening;
+    const from = chains.get(node.startIndex) ?? node.startIndex;
+    if (next === "else") chains.set(close.startIndex, from);
+    else lines.get(close.startIndex)!.from = from;
     candidates.set(`${node.id}`, {
       kind,
       node,
@@ -271,6 +314,7 @@ const addDirectives = (
       open: node,
       close,
       head: head ?? node,
+      isEmpty: text.slice(lineEnd(opening) - offset, close.startIndex - offset).trim() === "",
       named: false,
       pattern: 0,
     });
@@ -285,7 +329,8 @@ const openerOf = (
   damage: ParseDamage,
   grammar: BlockGrammar,
 ): Pick<CodeBlock, "start" | "openerEnd"> | null => {
-  const { node, body } = candidate;
+  const { node } = candidate;
+  const body = candidate.body ?? (candidate.head && candidate.close);
   if (!body) return null;
   const edges = edgesOf(candidate, candidates);
   const last = edges?.openerEnd ?? partBefore(body);
@@ -357,6 +402,7 @@ const blockOf = (
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
+  lines: DirectiveLines,
 ): Found | null => {
   const { kind, node, body, named } = candidate;
   const start = startOf(node, grammar.annotations);
@@ -366,9 +412,11 @@ const blockOf = (
   const edges = edgesOf(candidate, candidates);
   if (!edges) return null;
   const { openerEnd, pair } = edges;
-  if (pair && body && isEmpty(body, pair)) return null;
+  if (pair && (body ? isEmpty(body, pair) : candidate.isEmpty)) return null;
 
-  const last = lastToken(pair?.close ?? extent);
+  const last = pair
+    ? lastToken(pair.close)
+    : lastToken(extent, lines.size > 0 ? partsFrom(extent.startIndex, lines) : isCode);
   const close = lastRow(last) + 1;
   if (close <= start.startPosition.row + 1) return null;
   const block: CodeBlock = {
@@ -380,13 +428,8 @@ const blockOf = (
   };
   if (named && (kind === "function" || kind === "method")) block.named = true;
   if (pair) block.marks = [markOf(pair.open), markOf(pair.close)];
-  // An error before the block on its first line may be part of how it opens. One right before
-  // brackets alone may be the head they belong to, also when that is on the line above.
-  const from = Math.min(
-    node.startIndex,
-    start.startIndex - start.startPosition.column,
-    (kind === "scope" ? codeBefore(node)?.endIndex : undefined) ?? node.startIndex,
-  );
+  // An error before the block on its first line may be part of how it opens.
+  const from = Math.min(node.startIndex, start.startIndex - start.startPosition.column);
   const to = Math.max(node.endIndex, last.endIndex);
   return {
     block,
@@ -491,11 +534,12 @@ export const extractBlocks = (
   if (!arePaired(misread)) return null;
 
   const before = branchesBefore(statements.values(), elses, catches, candidates);
-  addDirectives(directives, candidates, before);
+  const lines = linesOf(directives);
+  addDirectives(directives, candidates, before, lines, root);
 
   const all: Found[] = [];
   for (const [key, candidate] of candidates) {
-    const block = blockOf(key, candidate, candidates, damage, grammar);
+    const block = blockOf(key, candidate, candidates, damage, grammar, lines);
     if (block) all.push(block);
   }
   all.sort((a, b) => a.from - b.from || b.to - a.to);
