@@ -518,7 +518,13 @@ export type BlockKind =
   | "namespace"
   | "object"
   | "array"
-  | "element";
+  | "element"
+  /** A labelled block, or a statement with a head and a body that none of the above is: `with`. */
+  | "block"
+  /** Brackets alone, as a statement. */
+  | "scope"
+  /** In data and markup: a key or a table with what is under it, a rule, an element, a section. */
+  | "entry";
 
 /** Lines are 1-based; columns and lengths are UTF-16 units in the line's text. */
 export interface BlockMark {
@@ -529,10 +535,10 @@ export interface BlockMark {
 
 export interface CodeBlock {
   kind: BlockKind;
-  /** The opener, from its first character to just after its opening bracket, `:` or `=>`. */
+  /** The opener, from its first character to just after its opening bracket, `:`, `=>` or word. */
   start: { line: number; column: number };
   openerEnd: { line: number; column: number };
-  /** The closer's line; for a block without brackets, its last line. */
+  /** The closer's line; for a block without one, its last line. */
   close: number;
   /** Index of the enclosing block, or null. Parents come before children. */
   parent: number | null;
@@ -550,7 +556,7 @@ export interface CodeBlock {
   }[];
   /** A branch before this can't be trusted, so the conditions from there back are unknown. */
   elseCut?: true;
-  /** The two brackets or tags; absent for blocks without them. */
+  /** The two brackets, tags or words; absent for a block without a closing one. */
   marks?: [BlockMark, BlockMark];
 }
 

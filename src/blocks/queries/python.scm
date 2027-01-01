@@ -26,6 +26,8 @@
 (while_statement
   alternative: (else_clause ":" @open body: (block . (_)) @body) @block.else) @else.in
 
+(with_statement ":" @open body: (block . (_)) @body) @block.block
+
 (try_statement ":" @open body: (block . (_)) @body) @block.try
 (try_statement
   (else_clause ":" @open body: (block . (_)) @body) @block.else) @else.in

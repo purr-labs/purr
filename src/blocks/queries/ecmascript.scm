@@ -65,6 +65,11 @@
 (for_in_statement body: (statement_block) @body) @block.loop
 (while_statement body: (statement_block) @body) @block.loop
 (do_statement body: (statement_block) @body) @block.loop
+; A labelled one starts at its label.
+(labeled_statement body: (for_statement body: (statement_block) @body)) @block.loop
+(labeled_statement body: (for_in_statement body: (statement_block) @body)) @block.loop
+(labeled_statement body: (while_statement body: (statement_block) @body)) @block.loop
+(labeled_statement body: (do_statement body: (statement_block) @body)) @block.loop
 
 (try_statement body: (statement_block) @body) @block.try
 (catch_clause body: (statement_block) @body) @block.catch
@@ -79,6 +84,14 @@
 (switch_default
   ":" . (comment)* . (statement_block "{" @open "}" @close) .) @block.case @body
 
+(labeled_statement body: (statement_block) @body) @block.block
+(with_statement body: (statement_block) @body) @block.block
+(class_static_block body: (statement_block) @body) @block.block
+; Braces that are a statement: those of an `if` or a function are not children of these.
+(program (statement_block) @block.scope @body)
+(statement_block (statement_block) @block.scope @body)
+(switch_case (statement_block) @block.scope @body)
+(switch_default (statement_block) @block.scope @body)
 
 (class_declaration body: (class_body) @body) @block.class
 (class body: (class_body) @body) @block.class

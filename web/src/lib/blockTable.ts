@@ -28,6 +28,8 @@ export const PINNABLE_KINDS: ReadonlySet<BlockKind> = new Set<BlockKind>([
   "finally",
   "switch",
   "case",
+  "block",
+  "entry",
 ]);
 
 /** A block and the ones pinned around it. */

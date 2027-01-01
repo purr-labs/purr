@@ -390,7 +390,10 @@ void test("switch with case and default", async () => {
     "    three();",
     "}",
   ]);
-  assert.equal(outlineOf(blocks), "switch 1-14\n  case 3-5\n  case 6-8\n  case 9-11\n  case 12-13");
+  assert.equal(
+    outlineOf(blocks),
+    "switch 1-14\n  case 3-5\n  case 6-8\n  case 9-11\n    scope 9-11\n  case 12-13",
+  );
   assert.deepEqual(blocks[1]!.openerEnd, { line: 3, column: 11 });
   assert.equal(blocks[1]!.marks, undefined);
   assert.deepEqual(blocks[2]!.openerEnd, { line: 6, column: 13 });
@@ -423,6 +426,120 @@ void test("for, while, do", async () => {
     "} while (a);",
   ]);
   assert.equal(outlineOf(blocks), "loop 1-3\nloop 4-6\nloop 7-9\nloop 10-12");
+});
+
+void test("braces that are a statement, and labelled ones", async () => {
+  const code = [
+    "function f() {",
+    "  {",
+    "    one();",
+    "  }",
+    "  load: {",
+    "    if (a) break load;",
+    "    {",
+    "      two();",
+    "    }",
+    "  }",
+    "  {",
+    "  }",
+    "}",
+    "{",
+    "  three();",
+    "}",
+  ];
+  for (const language of ["typescript", "tsx", "javascript", "jsx"]) {
+    const blocks = await blocksOf(language, code);
+    assert.equal(
+      outlineOf(blocks),
+      "function 1-13\n  scope 2-4\n  block 5-10\n    scope 7-9\nscope 14-16",
+      language,
+    );
+    assert.equal(openerText(blocks[1]!, code), "{");
+    assert.equal(openerText(blocks[2]!, code), "load: {");
+    assert.deepEqual(markedText(blocks[2]!, code), ["{", "}"]);
+  }
+});
+
+void test("the braces of another block are no block of their own, nor are an object's", async () => {
+  const code = [
+    "if (a) {",
+    "  go();",
+    "} else {",
+    "  go();",
+    "}",
+    "for (const x of xs) {",
+    "  go();",
+    "}",
+    "try {",
+    "  go();",
+    "} catch {",
+    "  go();",
+    "} finally {",
+    "  go();",
+    "}",
+    "run(() => {",
+    "  go();",
+    "});",
+    "const o = {",
+    "  a: 1,",
+    "};",
+    "function g() {",
+    "  go();",
+    "}",
+  ];
+  const kinds = (await blocksOf("typescript", code)).map((block) => block.kind);
+  const expected = "if else loop try catch finally callback object function";
+  assert.equal(kinds.join(" "), expected);
+});
+
+void test("a labelled loop is one block, starting at its label", async () => {
+  for (const head of ["for (;;)", "for (const x of xs)", "for (const x in xs)", "while (a)"]) {
+    const code = ["rows:", `  ${head} {`, "    continue rows;", "  }"];
+    const [loop, ...rest] = await blocksOf("typescript", code);
+    assert.equal(outlineOf([loop!]), "loop 1-4", head);
+    assert.equal(openerText(loop!, code), `rows:\n  ${head} {`);
+    assert.deepEqual(rest, []);
+  }
+  const blocks = await blocksOf("typescript", ["rows: do {", "  go();", "} while (a);"]);
+  assert.equal(outlineOf(blocks), "loop 1-3");
+  assert.deepEqual(blocks[0]!.start, { line: 1, column: 0 });
+});
+
+void test("a class's static block, and with", async () => {
+  const code = ["class A {", "  static {", "    go();", "  }", "}", "with (a) {", "  go();", "}"];
+  for (const language of ["typescript", "javascript"]) {
+    assert.equal(outlineOf(await blocksOf(language, code)), "class 1-5\n  block 2-4\nblock 6-8");
+  }
+});
+
+void test("interfaces, enums and object types", async () => {
+  const code = [
+    "export interface A extends B {",
+    "  x: {",
+    "    y: 1;",
+    "  };",
+    "}",
+    "declare const enum C {",
+    "  D,",
+    "}",
+    "type E = {",
+    "  f: 1;",
+    "};",
+    "interface F {}",
+    "function g({ a }: {",
+    "  a: 1;",
+    "}) {",
+    "  go();",
+    "}",
+  ];
+  for (const language of ["typescript", "tsx"]) {
+    const blocks = await blocksOf(language, code);
+    assert.equal(
+      outlineOf(blocks),
+      "class 1-5\n  class 2-4\nclass 6-8\nclass 9-11\nfunction 13-17\n  class 13-15",
+    );
+    assert.ok(blocks.every((block) => block.marks));
+  }
 });
 
 void test("class, namespace, multi-line object and array", async () => {
@@ -650,6 +767,13 @@ void test("python: try / except / else / finally", async () => {
   assert.equal(blocks[2]!.elseOf, 0);
 });
 
+void test("python: with", async () => {
+  const code = ["async def f():", "    async with (", "        a as b,", "    ):", "        go()"];
+  const blocks = await blocksOf("python", code);
+  assert.equal(outlineOf(blocks), "function 1-5\n  block 2-5");
+  assert.equal(openerText(blocks[1]!, code), "async with (\n        a as b,\n    ):");
+});
+
 void test("python: match", async () => {
   const blocks = await blocksOf("python", [
     "match v:",
@@ -771,7 +895,10 @@ void test("go: braces that are a whole case are its brackets", async () => {
     "\t}",
     "}",
   ]);
-  assert.equal(outlineOf(blocks), "function 2-12\n  switch 3-11\n    case 4-6\n    case 7-10");
+  assert.equal(
+    outlineOf(blocks),
+    "function 2-12\n  switch 3-11\n    case 4-6\n    case 7-10\n      scope 7-9",
+  );
   assert.deepEqual(blocks[2]!.openerEnd, { line: 4, column: 10 });
   assert.deepEqual(blocks[2]!.marks, [
     { line: 4, column: 9, length: 1 },
@@ -848,11 +975,74 @@ void test("go: if / else if / else, for", async () => {
   assert.equal(blocks[3]!.elseOf, 2);
 });
 
+void test("go: structs and interfaces", async () => {
+  const code = [
+    "package p",
+    "type A struct {",
+    "\tb struct {",
+    "\t\tc int",
+    "\t}",
+    "}",
+    "type (",
+    "\tD[T any] struct {",
+    "\t\te T",
+    "\t}",
+    "\tF interface {",
+    "\t\tg()",
+    "\t}",
+    ")",
+    "type H interface {",
+    "\ti(x interface {",
+    "\t\tj()",
+    "\t})",
+    "}",
+    "type K struct{}",
+  ];
+  const blocks = await blocksOf("go", code);
+  assert.equal(
+    outlineOf(blocks),
+    "class 2-6\n  class 3-5\nclass 8-10\nclass 11-13\nclass 15-19\n  class 16-18",
+  );
+  assert.deepEqual(
+    blocks.map((block) => openerText(block, code)),
+    [
+      "A struct {",
+      "struct {",
+      "D[T any] struct {",
+      "F interface {",
+      "H interface {",
+      "interface {",
+    ],
+  );
+  assert.ok(blocks.every((block) => block.marks));
+});
+
 void test("go: a file can end without a line break after its last statement", async () => {
   const code = "package p\nvar a = T{\n\tb: 1,\n}\ntype C int";
   for (const text of [code, `${code}\n`]) {
     assert.equal(outlineOf(await blocksOf("go", text)), "object 2-4");
   }
+});
+
+void test("go: bare blocks and labels", async () => {
+  const code = [
+    "package p",
+    "func f() {",
+    "\t{",
+    "\t\tone()",
+    "\t}",
+    "rows:",
+    "\tfor {",
+    "\t\tbreak rows",
+    "\t}",
+    "once: {",
+    "\t\tbreak once",
+    "\t}",
+    "}",
+  ];
+  const blocks = await blocksOf("go", code);
+  assert.equal(outlineOf(blocks), "function 2-13\n  scope 3-5\n  loop 6-9\n  block 10-12");
+  assert.equal(openerText(blocks[2]!, code), "rows:\n\tfor {");
 });
 
 void test("go: switch and select", async () => {
@@ -1275,7 +1465,7 @@ void test("openers over several lines and else chains, as the pinned rows get th
 });
 
 // The two sides of a diff whose hunks start inside blocks (web/src/test/nestedDiff.ts). The old
-// side has one block less around the inner ones: a bare `{ }` isn't pinned.
+// side has one pinned line less around the inner ones, as a bare `{ }` isn't pinned.
 const nested = (line7: string, line14: string, line21: string): string => `export function sync(
   items, opts) {
   const seen = new Set();

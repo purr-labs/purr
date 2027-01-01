@@ -16,7 +16,7 @@ import {
 const ARROW: Damage = ["arrow", /=>/g, cut];
 
 const SCRIPT_KEYWORDS =
-  "if|else|for|while|do|switch|case|default|try|catch|finally|function|class|return|const|async|new";
+  "if|else|for|while|do|switch|case|default|try|catch|finally|function|class|return|const|async|new|static|interface|enum|type|break";
 
 testDamagedCode([
   {
@@ -54,7 +54,9 @@ testDamagedCode([
     language: "go",
     damages: [
       ...PUNCTUATION,
-      ...keywords("if|else|for|range|switch|select|case|default|func|return|defer|go|type|var"),
+      ...keywords(
+        "if|else|for|range|switch|select|case|default|func|return|defer|go|type|var|struct|interface|break",
+      ),
     ],
   },
 ]);

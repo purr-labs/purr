@@ -23,6 +23,8 @@
   alternative: (if_statement consequence: (block) @body)) @else.in
 
 (for_statement body: (block) @body) @block.loop
+; A labelled one starts at its label.
+(labeled_statement (for_statement body: (block) @body)) @block.loop
 
 (expression_switch_statement "{" @open "}" @close) @block.switch @body
 (type_switch_statement "{" @open "}" @close) @block.switch @body
@@ -36,6 +38,16 @@
   (type_case ":" (statement_list . (block "{" @open "}" @close) .))
   (communication_case ":" (statement_list . (block "{" @open "}" @close) .))
   (default_case ":" (statement_list . (block "{" @open "}" @close) .))] @block.case @body)
+
+(labeled_statement (block) @body) @block.block
+; Braces that are a statement.
+(statement_list (block) @block.scope @body)
+
+; A named type starts at its name: `type` can be that of a whole list of them.
+(type_spec type: (struct_type (field_declaration_list) @body)) @block.class
+(struct_type (field_declaration_list) @body) @block.class
+(type_spec type: (interface_type "{" @open "}" @close) @body) @block.class
+(interface_type "{" @open "}" @close) @block.class @body
 
 (composite_literal
   type: [(type_identifier) (qualified_type) (generic_type) (map_type) (struct_type)]

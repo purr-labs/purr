@@ -123,6 +123,12 @@ describe("scopeAt", () => {
 });
 
 describe("pinPathAt", () => {
+  it("pins a labelled block and an entry, and not braces alone", () => {
+    const blocks = [block("entry", 1, 9), block("scope", 2, 8, 0), block("block", 3, 7, 1)];
+    expect(paths(blocks, [5])).toEqual([[0, 2]]);
+    expect(scopes(blocks, [2, 5])).toEqual([1, 2]);
+  });
+
   it("gives the same array wherever the path is the same", () => {
     const table = blockTable([block("function", 1, 9), block("if", 3, 5, 0)]);
     expect(table.pinPathAt(8)).toBe(table.pinPathAt(1));

@@ -19,6 +19,9 @@ const KINDS: Record<BlockKind, true> = {
   object: true,
   array: true,
   element: true,
+  block: true,
+  scope: true,
+  entry: true,
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

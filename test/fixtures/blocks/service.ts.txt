@@ -21,6 +21,11 @@ interface Store {
   write(key: string, value: string): Promise<void>;
 }
 
+enum Shelf {
+  Front,
+  Back,
+}
+
 namespace Limits {
   export const days = 14;
   export const perPerson = (borrower: string): number => {
@@ -48,6 +53,14 @@ export class LendingDesk {
   private readonly tools = new Map<string, Tool>();
   private readonly loans: Loan[] = [];
   private listeners: ((loan: Loan) => void)[] = [];
+
+  static opened: number;
+
+  static {
+    if (Shelf.Front === 0) {
+      LendingDesk.opened = 0;
+    }
+  }
 
   constructor(private readonly store: Store) {
     this.listeners.push((loan) => {
@@ -126,6 +139,25 @@ export class LendingDesk {
       listener(loan);
     });
     return loan;
+  }
+
+  overdue(names: string[]): string[] {
+    const late: string[] = [];
+    people: for (const name of names) {
+      search: {
+        for (const loan of this.loans) {
+          if (loan.borrower === name) {
+            break search;
+          }
+        }
+        continue people;
+      }
+      {
+        const line = `${name} has something`;
+        late.push(line);
+      }
+    }
+    return late;
   }
 
   report(): string[] {

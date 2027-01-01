@@ -191,6 +191,31 @@ func label(value any) string {
 	}
 }
 
+func (h *Harbour) seatsTo(places []string) int {
+	total := 0
+ports:
+	for _, place := range places {
+		for _, c := range h.crossings {
+			if c.To == place {
+				total += c.free()
+				continue ports
+			}
+		}
+		{
+			missing := place
+			h.log("nothing goes to %s", missing)
+		}
+	}
+count:
+	{
+		if total < 0 {
+			break count
+		}
+		h.log("%d seats", total)
+	}
+	return total
+}
+
 func retry(times int, work func() error) (err error) {
 	for times > 0 {
 		if err = work(); err == nil {
