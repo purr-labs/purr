@@ -1,0 +1,173 @@
+#region usings
+using System;
+using System.Collections.Generic;
+#endregion
+
+namespace Ferry
+{
+    /// <summary>The boats, and who is on them.</summary>
+    [Service("harbour")]
+    public sealed class Harbour : IDisposable
+    {
+        private static readonly int[] Seats =
+        {
+            40,
+            60,
+        };
+
+        private readonly List<Boat> boats = new();
+        private readonly Action ring = () =>
+        {
+            Bells.Ring();
+        };
+
+        public Harbour(Dictionary<string, int> seats)
+        {
+            boats.Add(new Boat("north")
+            {
+                Seats = seats["north"],
+            });
+        }
+
+        [Obsolete]
+        public int Free
+        {
+            get => 1;
+            set
+            {
+                if (value < 0)
+                {
+                    throw new ArgumentException();
+                }
+                free = value;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (boats)
+            {
+                boats.Clear();
+            }
+        }
+
+        public int Board(List<Group> groups, Weather weather)
+        {
+            int taken = 0;
+            foreach (var group in groups)
+            {
+                if (group.IsEmpty)
+                {
+                    continue;
+                }
+                else if (weather.IsBad)
+                {
+                    for (int i = 0; i < group.Size; i++)
+                    {
+                        while (!group.IsReady(i))
+                        {
+                            switch (weather.Kind)
+                            {
+                                case Kind.Wind:
+                                    group.Hold(i);
+                                    break;
+                                case Kind.Rain:
+                                {
+                                    group.Shelter(i);
+                                }
+                                break;
+                                default:
+                                    return taken;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    taken += group.Size;
+                }
+            }
+            return taken;
+        }
+
+#if NET
+        public string Describe(object thing) => thing switch
+        {
+            Boat { IsFull: true } => "full",
+            Boat boat when boat.Free > 1 =>
+                string.Format(
+                    "{0}: {1}",
+                    boat.Name,
+                    boat.Free),
+            _ => throw new ArgumentException(),
+        };
+#elif OLD
+        public string Describe(object thing)
+        {
+            return thing.ToString();
+        }
+#else
+        public string Describe(object thing)
+        {
+            return "a thing";
+        }
+#endif
+
+        #region loading
+        public async Task Load(string path)
+        {
+            using (var reader = Open(path))
+            {
+                try
+                {
+                    boats.ForEach(boat =>
+                    {
+                        if (boat.IsFull)
+                        {
+                            reader.Skip(boat);
+                        }
+                    });
+                    do
+                    {
+                        await reader.Next();
+                    } while (reader.HasNext);
+                }
+                catch (IOException e)
+                {
+                    Log.Warn("lost", e);
+                }
+                finally
+                {
+                    int Count(int start)
+                    {
+                        return start + 1;
+                    }
+                    unsafe
+                    {
+                        fixed (int* p = Seats)
+                        {
+                            Bells.Ring(Count(*p));
+                        }
+                    }
+                }
+            }
+        }
+        #endregion
+    }
+
+    public enum Side
+    {
+        Left,
+        Right,
+    }
+
+    public record Group(List<string> Names)
+    {
+        public bool IsEmpty => Names.Count == 0;
+    }
+
+    public interface IWeather
+    {
+        string Kind { get; }
+    }
+}
