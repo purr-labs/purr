@@ -297,19 +297,26 @@ export const coveredAhead = (top: number, x: number): string[] => {
 
 export interface Seen {
   top: number;
+  x: number;
   strips: Strip[];
   covered: string[];
 }
 
 /** Each place in turn, without waiting for frames but now and then, as chunks mount in them. */
-export const sweep = async (from: number, to: number, x: number, step = 1): Promise<Seen[]> => {
+export const sweep = async (
+  from: number,
+  to: number,
+  x: number | readonly number[],
+  step = 1,
+): Promise<Seen[]> => {
   const seen: Seen[] = [];
   const way = from <= to ? step : -step;
   await scrollTo(from);
   for (let top = from, count = 0; way > 0 ? top <= to : top >= to; top += way, count++) {
     scrollNow(top);
     if (count % 50 === 49) await frames(2);
-    seen.push({ top, strips: strips(x), covered: coveredHeads(x) });
+    for (const at of [x].flat())
+      seen.push({ top, x: at, strips: strips(at), covered: coveredHeads(at) });
   }
   return seen;
 };
@@ -568,7 +575,7 @@ export const framesDuring = async (
       requestAnimationFrame(() => {
         const observer = new ResizeObserver(() => {
           observer.disconnect();
-          seen.push({ top: pane().scrollTop, strips: strips(x), covered: coveredHeads(x) });
+          seen.push({ top: pane().scrollTop, x, strips: strips(x), covered: coveredHeads(x) });
           resolve();
         });
         observer.observe(pane());
@@ -633,6 +640,8 @@ export const compareGeometry = async (
   const max = pane().scrollHeight - pane().clientHeight;
   for (const read of reads) {
     await scrollTo(read);
+    // After a long way, a file's rows take a few more frames to be there.
+    await frames(6);
     geometry.stale();
     geometry.at(pane().scrollTop);
     for (let top = Math.max(0, read - 1100); top <= Math.min(max, read + 1100); top += step) {
