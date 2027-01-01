@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
-import type { DiffHunk } from "@purr/api-types";
+import type { DiffHunk, Side } from "@purr/api-types";
 
 import { registerPane } from "../navRegistry.ts";
 import { ackRequest, cancelNav } from "../navTransaction.ts";
@@ -31,10 +31,12 @@ import {
   scrollMemory,
   STICKY_TOLERANCE_PX,
   scrollToClear,
+  sideOfLine,
   type CapturedContext,
   type PinnedPane,
 } from "./panels.ts";
 import {
+  focusedSticky,
   INITIAL_PLACE,
   LAYOUT_CORRECTION_MS,
   cutPlace,
@@ -130,13 +132,15 @@ const effectiveAnchorOffsetTop = (
   rawOffsetTop: number,
   stickyPx: number | null,
   pins: PinnedPane | undefined,
+  /** The one side of split view it is read on, if it is. */
+  side: Side | undefined,
 ): { offsetTop: number; visibleTop: number } => {
   if (stickyPx === null) return { offsetTop: rawOffsetTop, visibleTop: containerRect.top };
   // A section holds its own headers: nothing of it is under another's.
   const isSection = targetEl.hasAttribute("data-section-path");
   const scopeEl = targetEl.closest("[data-section-path]") ?? containerEl;
   const headers = isSection ? 0 : coveredTop(scopeEl, containerRect, targetEl) - containerRect.top;
-  const pinned = isSection ? undefined : pins?.over(targetEl, rawOffsetTop);
+  const pinned = isSection ? undefined : pins?.over(targetEl, rawOffsetTop, side);
   const coveredPx = Math.max(headers, pinned?.bottom ?? 0);
   const clear = Math.max(headers, pinned?.clear ?? 0);
   const wasWhole = rawOffsetTop >= stickyPx - STICKY_TOLERANCE_PX;
@@ -307,6 +311,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       let targetOffsetTop: number | null = null;
       let preserveExactOffset = false;
       let wasCovered = false;
+      let focusedSide: Side | undefined;
 
       // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
@@ -321,6 +326,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         if (targetEl) {
           targetOffsetTop = saved.focusedOffsetTop;
           preserveExactOffset = true;
+          focusedSide = sideOfLine(focusTarget);
         }
       }
 
@@ -413,8 +419,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             targetEl,
             elRect.height,
             targetOffsetTop,
-            wasCovered ? null : (saved.stickyPx ?? 0),
+            wasCovered ? null : ((focusedSide ? focusedSticky(saved) : saved.stickyPx) ?? 0),
             pins,
+            focusedSide,
           );
           isDisplacedRef.current = effectiveOffsetTop !== targetOffsetTop;
           const newOffset = elRect.top - containerRect.top;
@@ -543,6 +550,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           px = 0;
         } else {
           const elRect = element.getBoundingClientRect();
+          const isFocus = anchor.kind === "focus";
+          const { context } = restoring.intent.place;
           const { offsetTop: desiredOffsetTop, visibleTop } = effectiveAnchorOffsetTop(
             node,
             nodeRect,
@@ -551,8 +560,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             anchor.offsetTop,
             anchor.kind === "row" && anchor.covered
               ? null
-              : (restoring.intent.place.context.stickyPx ?? 0),
+              : ((isFocus ? focusedSticky(context) : context.stickyPx) ?? 0),
             pins,
+            isFocus ? sideOfLine(anchor.key) : undefined,
           );
           const rawPx = elRect.top - nodeRect.top - desiredOffsetTop;
           if (Math.abs(rawPx) <= 0.5) {

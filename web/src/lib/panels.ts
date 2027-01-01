@@ -3,6 +3,8 @@
 // (PrDock) mirrors this state into real dockview panels; keeping the
 // transitions here keeps them testable without Dockview's DOM machinery.
 
+import type { Side } from "@purr/api-types";
+
 import { cssEscape } from "./cssEscape.ts";
 
 import type { PrTab } from "./prRef.ts";
@@ -308,6 +310,8 @@ export interface CapturedContext {
    * offset from there down was a whole row's; one above it, a row reaching out from under them.
    */
   stickyPx?: number;
+  /** The same over the focused line, where fewer lines are pinned on its side of split view. */
+  focusedStickyPx?: number;
   /** The rows on screen, those seen whole first: the reader's place is the first of them. */
   anchors: VisibleAnchor[];
   /**
@@ -633,15 +637,21 @@ const hunkHeadOver = (el: Element): Element | null => {
   return null;
 };
 
+/** The side of a line's key, `LEFT:12`. */
+export const sideOfLine = (key: string): Side => (key.startsWith("LEFT:") ? "LEFT" : "RIGHT");
+
 /** The opening lines pinned over a pane's rows (components/PinnedOverlay.tsx). */
 export interface PinnedPane {
-  /** Px from the pane's top to where the pinned rows end, as it is scrolled now; 0 with none. */
-  bottom(): number;
+  /**
+   * Px from the pane's top to where the pinned rows end, as it is scrolled now; 0 with none. Split
+   * view's sides can have more or fewer: those of one `side`, or of the one with more.
+   */
+  bottom(side?: Side): number;
   /**
    * The same if `element`'s top were `wanted` px from the pane's top, and `clear`, the nearest place
    * from there down where no header and no pinned row is over it. Reads the layout again.
    */
-  over(element: Element, wanted: number): { bottom: number; clear: number };
+  over(element: Element, wanted: number, side?: Side): { bottom: number; clear: number };
   /** Before the pane is taken elsewhere: what an earlier jump held back is over its rows again. */
   endHold(): void;
   /** After a jump: pins that came later than their hunk's rows stay away until the reader scrolls. */
@@ -711,6 +721,7 @@ export const captureContextAnchors = (
 ): CapturedContext => {
   const containerRect = containerEl.getBoundingClientRect();
   const pinsBottom = pins?.bottom() ?? 0;
+  let focusedStickyPx: number | undefined;
   let focusedOffsetTop: number | null = null;
   let focusedInView = false;
   let focusedSectionPath: string | null = null;
@@ -724,7 +735,9 @@ export const captureContextAnchors = (
       focusedSectionPath = focusScope.getAttribute("data-section-path") ?? null;
       const rect = focusedEl.getBoundingClientRect();
       if (containerRect.height > 0) {
-        const focusVisibleTop = coveredTop(focusScope, containerRect, focusedEl, pinsBottom);
+        const ownBottom = pins?.bottom(sideOfLine(currentFocusLine)) ?? 0;
+        const focusVisibleTop = coveredTop(focusScope, containerRect, focusedEl, ownBottom);
+        if (ownBottom < pinsBottom) focusedStickyPx = focusVisibleTop - containerRect.top;
         focusedOffsetTop = rect.top - containerRect.top;
         focusedInView = rect.bottom > focusVisibleTop && rect.top < containerRect.bottom;
       } else {
@@ -1025,6 +1038,7 @@ export const captureContextAnchors = (
     sectionOffsetTop,
     ...(nextSection ? { nextSection } : {}),
     ...(stickyPx === undefined ? {} : { stickyPx }),
+    ...(focusedStickyPx === undefined ? {} : { focusedStickyPx }),
     anchors: [...whole, ...partial],
     ...(covered && whole.length === 0 && partial.length === 0 ? { covered } : {}),
   };

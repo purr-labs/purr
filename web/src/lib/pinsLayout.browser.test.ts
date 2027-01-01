@@ -491,6 +491,46 @@ describe("the reader's place under the pinned rows", () => {
     expect(moved).toBeGreaterThan(0);
   });
 
+  it.each(["LEFT", "RIGHT"] as const)(
+    "is a focused line on the %s with fewer of them than the other side",
+    async (side) => {
+      const { file } = oneSided(side === "LEFT" ? "RIGHT" : "LEFT");
+      // The line right below it is long.
+      for (const line of file.file.hunks[0]!.lines)
+        if (line.text.includes("kept(8)")) line.text += ` // ${"long ".repeat(60)}`;
+      for (const { lines } of Object.values(file.sides))
+        for (const [at, text] of lines.entries())
+          if (text.includes("kept(8)")) lines[at] = `${text} // ${"long ".repeat(60)}`;
+      await mount({ files: [file], width: 1100, ui: { view: "split", wrap: false } });
+      const focused = `${side}:9`;
+      await call("setUi", { focusLine: focused, focusPath: A });
+      const putAt = async (wanted: number): Promise<void> => {
+        const { top } = await call<{ top: number }>("lineAt", focused);
+        await scrollTo((await evaluate<number>("purrPinsTest.pane().scrollTop")) + top - wanted);
+        expect(await call("lineAt", focused)).toEqual({ top: wanted, painted: 20 });
+      };
+      await putAt(58);
+      expect(await pinLines()).toHaveLength(4);
+      for (const ui of [{ wrap: true }, { wrap: false }, { pinOpeningLines: false }]) {
+        await call("setUi", ui);
+        expect(await call("lineAt", focused), JSON.stringify(ui)).toEqual({ top: 58, painted: 20 });
+      }
+      // Under where its own side's will be, which then end at 48.
+      await putAt(38);
+      await call("setUi", { pinOpeningLines: true });
+      expect(await call("lineAt", focused)).toEqual({ top: 48, painted: 20 });
+      // It was whole, so it is to be whole under the right's three in unified view.
+      await putAt(75);
+      await call("setUi", { view: "unified" });
+      await settled();
+      const shown = side === "LEFT" ? "RIGHT:11" : focused;
+      expect(await call("lineAt", shown)).toEqual({
+        top: side === "LEFT" ? 88 : 75,
+        painted: 20,
+      });
+    },
+  );
+
   it("stays half under them where it was", async () => {
     await mount(page(600));
     await scrollTo(330);

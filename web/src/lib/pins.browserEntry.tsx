@@ -400,12 +400,15 @@ const textLeft = (node: Element, edge: "left" | "right"): number => {
   return NaN;
 };
 
-/** Where the code is looked at, on the right in split view. */
-const codeX = (): number => (useUi.getState().view === "split" ? pane().clientWidth * 0.8 : 260);
+/** Where the code of a side is looked at. */
+const codeX = (side: Side): number =>
+  useUi.getState().view === "split" ? pane().clientWidth * (side === "LEFT" ? 0.3 : 0.8) : 260;
 
-/** The first line below the headers and pinned rows that is all there, as it is painted. */
-export const readLine = (): { line: string; top: number; isUnderPin: boolean } | null => {
-  const seen = strips(codeX(), pane().clientHeight);
+/** The first line of a side below the headers and pinned rows that is all there, as it is painted. */
+export const readLine = (
+  side: Side = "RIGHT",
+): { line: string; top: number; isUnderPin: boolean } | null => {
+  const seen = strips(codeX(side), pane().clientHeight);
   const at = seen.findIndex(
     ({ kind, top, height, rowTop }) =>
       kind === "row" && Math.abs(rowTop! - top) < 1 && height >= 19,
@@ -419,7 +422,8 @@ export const readLine = (): { line: string; top: number; isUnderPin: boolean } |
 export const lineAt = (line: string, path = "src/a.ts"): { top: number; painted: number } => {
   const box = pane().getBoundingClientRect();
   const top = rowOf(line, path)!.getBoundingClientRect().top - box.top;
-  const painted = strips(codeX(), pane().clientHeight)
+  const side = line.startsWith("LEFT") ? "LEFT" : "RIGHT";
+  const painted = strips(codeX(side), pane().clientHeight)
     .filter((strip) => strip.kind === "row" && strip.line === line)
     .map((strip) => top + 20 - Math.max(top, strip.top));
   return { top, painted: Math.max(0, ...painted) };

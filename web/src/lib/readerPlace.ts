@@ -71,8 +71,12 @@ export interface HeldPlace extends CapturedContext {
 }
 
 /** Where a line of `place` that is seen whole starts, at the earliest: below the sticky headers. */
-export const wholeFrom = ({ stickyPx = 0 }: CapturedContext): number =>
+export const wholeFrom = ({ stickyPx = 0 }: Pick<CapturedContext, "stickyPx">): number =>
   stickyPx - STICKY_TOLERANCE_PX;
+
+/** How much of the pane's top was covered over the focused line. */
+export const focusedSticky = ({ focusedStickyPx, stickyPx }: CapturedContext): number | undefined =>
+  focusedStickyPx ?? stickyPx;
 
 /**
  * What of `place` a pane `height` px tall shows, its text moved down by `shift`. What starts at or
@@ -88,7 +92,7 @@ export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace
   const focused = (place.focusedOffsetTop ?? 0) + shift;
   const covered = place.focusedInView && focused >= height;
   const top = wholeFrom(place);
-  const above = shift < 0 && focused < top;
+  const above = shift < 0 && focused < wholeFrom({ stickyPx: focusedSticky(place) });
   const anchors = shown(place.anchors);
   const section = (place.sectionOffsetTop ?? 0) + shift;
   const [shownThread] = thread ? shown([thread]) : [];

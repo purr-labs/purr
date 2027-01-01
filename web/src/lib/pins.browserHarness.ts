@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import pandacss from "@pandacss/vite";
-import type { BlockKind, CodeBlock, DiffFile, DiffHunk, DiffLine } from "@purr/api-types";
+import type { BlockKind, CodeBlock, DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 import react from "@vitejs/plugin-react";
 import { build, type Rollup } from "vite";
 import { afterAll, beforeAll, expect, vi } from "vitest";
@@ -200,11 +200,11 @@ const changedFile = (path: string, rows: readonly (readonly [" " | "-" | "+", st
   return { file: made, old, now };
 };
 
-/** A file whose sides have different blocks open. */
-export const oneSided = (): ReturnType<typeof changedFile> => {
+/** A file whose sides have different blocks open: one on the left and three on the right, or the other way round. */
+export const oneSided = (more: Side = "RIGHT"): ReturnType<typeof changedFile> => {
   const step = (depth: number, name: string, count: number) =>
     calls(depth, name, count).map((text) => [" ", text] as const);
-  return changedFile(A, [
+  const rows: (readonly [" " | "-" | "+", string])[] = [
     [" ", "function both(items) {"],
     ["+", "  if (items) {"],
     ["+", "    try {"],
@@ -219,7 +219,9 @@ export const oneSided = (): ReturnType<typeof changedFile> => {
     ...step(1, "then", 30),
     [" ", "}"],
     ...Array.from({ length: 40 }, (_, i) => [" ", `const after${i} = ${i};`] as const),
-  ]);
+  ];
+  const other = { " ": " ", "-": "+", "+": "-" } as const;
+  return changedFile(A, more === "RIGHT" ? rows : rows.map(([kind, text]) => [other[kind], text]));
 };
 
 /** Where the code is looked at: after the gutters, where every line has text or blank code. */

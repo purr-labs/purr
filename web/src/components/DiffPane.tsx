@@ -10843,9 +10843,9 @@ const DiffViewport = ({
   const pinnedRows = useRef<PinnedRows>(null);
   const pinnedPane = useMemo(
     (): PinnedPane => ({
-      bottom: () => pinnedRows.current?.bottom() ?? 0,
-      over: (element, wanted) =>
-        pinnedRows.current?.over(element, wanted) ?? { bottom: 0, clear: wanted },
+      bottom: (side) => pinnedRows.current?.bottom(side) ?? 0,
+      over: (element, wanted, side) =>
+        pinnedRows.current?.over(element, wanted, side) ?? { bottom: 0, clear: wanted },
       endHold: () => pinnedRows.current?.endHold(),
       holdUntilScroll: () => pinnedRows.current?.holdUntilScroll(),
     }),

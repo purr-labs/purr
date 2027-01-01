@@ -171,9 +171,16 @@ const createPinnedRows = (
     const now = pinnedAt(pane.scrollTop);
     return now && isHeld(now.pins) ? null : now;
   };
-  const bottomOf = (stuck: StuckHunk, choices: Record<Side, PinChoice>): number => {
+  /** The sides whose rows are over a line of `side`: in unified view, all. */
+  const sidesOver = (pins: PinnedHunk, side?: Side): readonly Side[] =>
+    side && pins.columns.view === "split" ? [side] : SIDES;
+  const bottomOf = (
+    stuck: StuckHunk,
+    choices: Record<Side, PinChoice>,
+    sides: readonly Side[],
+  ): number => {
     const px = Math.max(
-      ...SIDES.map((side) => choices[side].rows.length * ROW_HEIGHT - choices[side].push),
+      ...sides.map((side) => choices[side].rows.length * ROW_HEIGHT - choices[side].push),
     );
     return px > 0 ? stuck.top + px : 0;
   };
@@ -231,11 +238,12 @@ const createPinnedRows = (
     gesture: () => {
       if (hold.current) hold.current = "scroll";
     },
-    bottom: () => {
+    bottom: (side) => {
       const now = pinnedNow();
-      return now ? bottomOf(now.stuck, choose(now.pins, now.stuck)) : 0;
+      if (!now) return 0;
+      return bottomOf(now.stuck, choose(now.pins, now.stuck), sidesOver(now.pins, side));
     },
-    over: (element, wanted) => {
+    over: (element, wanted, side) => {
       geometry.stale();
       const top = element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
       const found = pinnedAt(pane.scrollTop + top - wanted);
@@ -244,19 +252,20 @@ const createPinnedRows = (
       const { tops } = stuck;
       const least = Math.max(wanted, stuck.top);
       if (isHeld(pins)) return { bottom: 0, clear: least };
-      const bottom = bottomOf(stuck, choose(pins, stuck));
+      const sides = sidesOver(pins, side);
+      const bottom = bottomOf(stuck, choose(pins, stuck), sides);
       const y = stuck.offset + wanted - stuck.top;
       // Above the hunk's rows, or in a hunk below it.
       if (y < 0 || y >= tops.end) return { bottom, clear: least };
       // In its row, for a comment.
       const index = tops.rowAt(y + 0.5);
       const below = y - tops.topOf(index);
-      const clearOf = (side: HunkPins | null, at: number): number =>
-        side ? leastUncovered(side, tops, index, at, capacity, isLate(side, pins), below) : at;
+      const clearOf = (own: HunkPins | null, at: number): number =>
+        own ? leastUncovered(own, tops, index, at, capacity, isLate(own, pins), below) : at;
       let at = least - stuck.top;
       for (let before = NaN; before !== at;) {
         before = at;
-        at = clearOf(pins.right, clearOf(pins.left, at));
+        for (const each of sides) at = clearOf(each === "LEFT" ? pins.left : pins.right, at);
       }
       return { bottom, clear: at + stuck.top };
     },
