@@ -50,6 +50,13 @@ void test("typescript: if / else if / else are siblings that know what they foll
   assert.deepEqual(blocks[2]!.openerEnd, { line: 4, column: 21 });
 });
 
+void test("an else belongs to the nearest if, also where the one around that has no braces", async () => {
+  const code = ["if (a)", "  if (b) {", "    go();", "  } else {", "    stop();", "  }"];
+  assert.deepEqual(await followedIn("typescript", code), [[4, 0, undefined]]);
+  const within = ["if (z) {", "  go();", "} else if (a)", ...code.slice(1)];
+  assert.deepEqual(await followedIn("typescript", within), [[6, 1, undefined]]);
+});
+
 void test("a multi-line opener ends at its bracket", async () => {
   const [block] = await blocksOf("typescript", "if (\n  a &&\n  b\n) {\n  go();\n}\n");
   assert.deepEqual(

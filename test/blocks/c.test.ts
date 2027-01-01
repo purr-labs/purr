@@ -633,6 +633,25 @@ int b;
   ]);
 });
 
+void test("an else belongs to the nearest if, also where the one around that has no braces", async () => {
+  const code = `void f(int a) {
+  if (a)
+    if (b) {
+      go();
+    } else if (c) {
+      go();
+    } else {
+      go();
+    }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'function 1-10 "void f(int a) {" }',
+    '  if 3-5 "if (b) {" }',
+    '  else 5-7 "else if (c) {" } after 3',
+    '  else 7-9 "else {" } after 5',
+  ]);
+});
+
 testDamagedCode([
   {
     file: "harbour.c",

@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "e0ab43fe5eaf720c4776be00e2f4b7f808a45372d9d753c85a629b58d344c0e7";
+  "b02d50586305a88aee1518bc817d0787b50c837fe0c7fe6e2a359bca17ce4054";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -256,8 +256,9 @@ const branchesBefore = (
 ): Map<string, string> => {
   const before = new Map<string, string>();
   for (const statement of statements) {
-    // Where the first branch has no node of its own, the statement is its body.
-    const isFirst = candidates.has(`${statement.id}`);
+    // Where the first branch has no node of its own, the statement is its body. A statement can also be
+    // the body of the one around it, an `if` without braces.
+    const isFirst = candidates.get(`${statement.id}`)?.node.id === statement.id;
     let branch = isFirst ? `${statement.id}` : undefined;
     for (const child of statement.children) {
       if (!child) continue;

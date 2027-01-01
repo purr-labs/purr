@@ -718,6 +718,25 @@ void test("directives with nothing between them are no block", async () => {
   assert.deepEqual(await details(code), ['class 3-7 "class B {" }']);
 });
 
+void test("an else belongs to the nearest if, also where the one around that has no braces", async () => {
+  const code = `class A {
+  void f() {
+    if (a)
+      if (b) {
+        go();
+      } else {
+        go();
+      }
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-10 "class A {" }',
+    '  method 2-9 "void f() {" }',
+    '    if 4-6 "if (b) {" }',
+    '    else 6-8 "else {" } after 4',
+  ]);
+});
+
 testDamagedCode([
   {
     file: "Harbour.cs",
