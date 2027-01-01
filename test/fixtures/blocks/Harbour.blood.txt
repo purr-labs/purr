@@ -1,0 +1,116 @@
+/// The boats, and who is on them.
+namespace harbour
+
+@derive(Eq, Copy)
+pub struct Boat {
+    pub name: String
+    pub seats: u32 = 40
+}
+
+pub enum Weather {
+    Calm,
+    Storm {
+        wind: u32,
+        from: String,
+    },
+}
+
+const PIERS: Vec<String> = [
+    "north",
+    "south",
+]
+
+pub trait Ferry {
+    fn sail(f: Self, to: String) -> u32
+    fn empty(f: Self) -> bool {
+        f.sail("sea { nowhere") == 0
+    }
+}
+
+impl Ferry for Boat {
+    fn sail(f: Self, to: String) -> u32 {
+        to.len() as u32
+    }
+    fn empty(f: Self) -> bool =
+        f.seats == 0
+}
+
+pub service Log {
+    fn write(line: String) -> ();
+}
+
+layer LogLive: Log {
+    let prefix = "harbour: "
+    fn write(line: String) -> () {
+        print("$prefix${line.trim()}")
+    }
+}
+
+@budget(max_heap_allocs: 3)
+pub fn board(boats: Vec<Boat>, groups: Vec<u32>, sky: Weather) -> Vec<String>
+    needs { Log }
+{
+    let out: Vec<String> = []
+    defer {
+        Log.write("done }")
+    }
+    for group in groups {
+        if group == 0 {
+            continue
+        } else if group > 40 {
+            let parts = boats.filter { b =>
+                b.seats > 40
+            }
+            while parts.len() > 0 {
+                match sky {
+                    .Calm => out.push("calm"),
+                    .Storm { wind, .. } if wind > 9 => {
+                        let note = Note {
+                            text: "late",
+                            to: [
+                                "ann",
+                                "bob",
+                            ],
+                        }
+                        out.push(note.text)
+                    },
+                    _ =>
+                        out.push("wait"),
+                }
+            }
+        } else {
+            let .Some(boat) = boats.first() else {
+                break
+            }
+            out.push(boat.name)
+        }
+    }
+    let seats = boats.map(|b| {
+        b.seats
+    })
+    let port = try {
+        open("harbour")?
+    } catch {
+        Closed { .. } => return out,
+        other => {
+            Log.write(other.text())
+            return out
+        }
+    }
+    scope {
+        fork {
+            port.wait()
+        }
+        loop {
+            break
+        }
+    }
+    out
+}
+
+test "nobody boards without a boat" {
+    provide { Log = LogLive } {
+        let got = board([], [1, 2], .Calm)
+        assert got.len() == 0
+    }
+}

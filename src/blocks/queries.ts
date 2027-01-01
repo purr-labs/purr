@@ -3,6 +3,7 @@ import { grammarForLanguage, type GrammarId } from "../highlight/policy.ts";
 
 import ecmascriptQuery from "./queries/ecmascript.scm" with { type: "text" };
 import bashQuery from "./queries/bash.scm" with { type: "text" };
+import bloodQuery from "./queries/blood.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
@@ -19,6 +20,7 @@ import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
 
 const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   bash: bashQuery,
+  blood: bloodQuery,
   csharp: csharpQuery,
   dockerfile: dockerfileQuery,
   go: goQuery,

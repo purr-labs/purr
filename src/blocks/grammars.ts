@@ -60,6 +60,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       case: "esac",
     },
   },
+  blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
