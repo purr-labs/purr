@@ -9,6 +9,7 @@ import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
 import jsxQuery from "./queries/jsx.scm" with { type: "text" };
 import kotlinQuery from "./queries/kotlin.scm" with { type: "text" };
+import makeQuery from "./queries/make.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import rubyQuery from "./queries/ruby.scm" with { type: "text" };
 import sqlQuery from "./queries/sql.scm" with { type: "text" };
@@ -22,6 +23,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),
   kotlin: kotlinQuery,
+  make: makeQuery,
   python: pythonQuery,
   ruby: rubyQuery,
   sql: sqlQuery,

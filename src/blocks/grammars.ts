@@ -68,6 +68,16 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     annotations: ["decorator"],
   },
   kotlin: { annotations: ["annotation"] },
+  make: {
+    closers: {
+      ...BRACKETS,
+      ifdef: "endif",
+      ifndef: "endif",
+      ifeq: "endif",
+      ifneq: "endif",
+      define: "endef",
+    },
+  },
   python: { annotations: ["decorator"] },
   ruby: {
     heredocs: ["heredoc_body"],

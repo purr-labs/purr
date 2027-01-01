@@ -1,0 +1,78 @@
+# The boats, and how to build them.
+SHELL := /bin/sh
+BOATS ?= 3
+
+SOURCES := \
+  harbour.c \
+  ferry.c \
+  $(wildcard crew/*.c)
+
+define BOARD
+  @echo "ifdef you are late"
+  @echo "$(1) boards"
+endef
+
+define PLAN =
+endif is only a word here
+  else so is this
+endef
+
+.PHONY: all clean
+all: harbour ferry
+
+ifeq ($(OS),Windows_NT)
+  EXE := .exe
+else ifeq ($(shell uname -s),Darwin)
+  EXE :=
+  ifdef UNIVERSAL
+    ARCHS := arm64 x86_64
+    ifneq ($(SIGN),)
+      ifndef IDENTITY
+        IDENTITY := -
+        ifeq "$(BOATS)" "3"
+          FLAGS += \
+            -DTHREE \
+            -DSMALL
+        else
+          FLAGS += -DMANY
+        endif
+      endif
+      FLAGS += -DSIGNED
+    else
+      FLAGS += -DPLAIN
+    endif
+  endif
+else
+  EXE :=
+endif
+
+harbour$(EXE): $(SOURCES:.c=.o) \
+  | build
+	$(call BOARD,$@)
+	@if [ -n "$(EXE)" ]; then \
+	  echo "$@: done"; \
+	else \
+	  echo none; \
+	fi
+ifdef STRIP
+	strip $@
+endif
+
+ifndef QUIET
+NOTE := loud
+endif
+
+ferry: ferry.o
+	$(CC) -o $@ $<
+
+%.o: %.c harbour.h
+	$(CC) $(FLAGS) \
+	  -c $< \
+	  -o $@
+
+build:
+	mkdir -p $@
+
+clean::
+	rm -rf build
+	rm -f harbour${EXE} ferry
