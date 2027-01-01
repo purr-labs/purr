@@ -7,6 +7,7 @@ import bloodQuery from "./queries/blood.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import dockerfileQuery from "./queries/dockerfile.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
+import iniQuery from "./queries/ini.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
 import javascriptQuery from "./queries/javascript.scm" with { type: "text" };
 import jsonQuery from "./queries/json.scm" with { type: "text" };
@@ -27,6 +28,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   csharp: csharpQuery,
   dockerfile: dockerfileQuery,
   go: goQuery,
+  ini: iniQuery,
   java: javaQuery,
   javascript: [ecmascriptQuery, javascriptQuery, jsxQuery].join("\n"),
   json: jsonQuery,

@@ -4,6 +4,7 @@ import {
   ampersandInText,
   emptyTuple,
   importType,
+  iniLine,
   trailingComma,
   typeofImportArgument,
   type Exemption,
@@ -63,6 +64,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
+  ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
     exemptions: [ampersandInText],

@@ -109,3 +109,13 @@ export const trailingComma: Exemption = (error, parent, index) => {
   const isLast = before === "pair" ? after === "}" : after === "]" && !/^[[,]$/.test(before ?? ",");
   return error.isError && typesOf(error) === "," && isLast;
 };
+
+/** A line without a `=`, as the lines of a longer value are: only a `[` before anything else counts. */
+export const iniLine: Exemption = (error, parent, index) => {
+  const next = parent.children[index + 1];
+  return (
+    error.isError &&
+    !error.children.some((c) => c.type === "[" || c.type === "]") &&
+    (next?.type !== "section" || next.startPosition.row > error.endPosition.row)
+  );
+};

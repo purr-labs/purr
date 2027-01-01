@@ -1,0 +1,22 @@
+; The harbour's settings.
+name = harbour
+
+[berths]
+count = 4
+names = north, south
+
+; Rung by hand.
+[bells]
+hourly = yes
+sound = ding
+quiet =
+
+[tide "high"]
+height = 4.2
+# at springs
+spring = 5.1
+
+[empty]
+
+[log]
+file = /var/log/harbour.log
