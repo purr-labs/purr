@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "7229bed131a6f180c56b153aa8fbd6b7595a05cda98c071da93cb07e3777992f";
+  "d7e0f6d736a6854888dfcbbd5f2c3065bcd1662953030fc3fba90f042597b007";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -161,11 +161,16 @@ const isEmpty = (body: BlockSyntaxNode, { open, close }: NonNullable<Edges["pair
   );
 };
 
-/** The code before `body`, past any comments. */
-const partBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
-  // Read once, as in `lastPart`.
-  const siblings = body.parent?.children ?? [];
-  let index = siblings.findIndex((c) => c?.id === body.id) - 1;
+/** The code before `body`, past any comments. Most often both are in `node`. */
+const partBefore = (body: BlockSyntaxNode, node: BlockSyntaxNode): BlockSyntaxNode | null => {
+  // Read once, as in `lastPart`, and from `node` if they can be: asked for its parent, a node
+  // searches the tree for itself, past all that is before it.
+  let siblings = node.children;
+  let index = siblings.findIndex((c) => c.id === body.id) - 1;
+  if (index < 0) {
+    siblings = body.parent?.children ?? [];
+    index = siblings.findIndex((c) => c.id === body.id) - 1;
+  }
   while (index >= 0 && !isCode(siblings[index]!)) index--;
   return siblings[index] ?? null;
 };
@@ -198,7 +203,7 @@ const nameOfTag = (tag: BlockSyntaxNode): BlockSyntaxNode | undefined =>
 
 /** Null when the candidate is not a block: an `if` without braces. */
 const edgesOf = (
-  { body, open, close, head }: Candidate,
+  { node, body, open, close, head }: Candidate,
   candidates: ReadonlyMap<string, Candidate>,
 ): Edges | null => {
   if (head) return open && close ? { openerEnd: head, pair: { open, close } } : null;
@@ -214,7 +219,7 @@ const edgesOf = (
   if (pair && !close) return { openerEnd: pair.open, pair };
   if (!open || (!body && !pair)) return null;
   // `if` opens a block that `end` closes, and its condition is part of the opener too.
-  return { openerEnd: (opensBefore ? partBefore(body) : null) ?? open, pair };
+  return { openerEnd: (opensBefore ? partBefore(body, node) : null) ?? open, pair };
 };
 
 /**
@@ -336,7 +341,7 @@ const openerOf = (
   const body = candidate.body ?? (candidate.head && candidate.close);
   if (!body) return null;
   const edges = edgesOf(candidate, candidates);
-  const last = edges?.openerEnd ?? partBefore(body);
+  const last = edges?.openerEnd ?? partBefore(body, node);
   if (!last) return null;
   const start = startOf(node, grammar.annotations);
   const from = start.startIndex - start.startPosition.column;

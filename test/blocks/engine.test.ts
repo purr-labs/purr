@@ -506,3 +506,21 @@ void test("a block can end before its body does, at the last of the nodes the qu
   assert.equal(outlineOf((await blocksByQuery("make", query("@until"), code))!), "entry 1-6");
   assert.equal(outlineOf((await blocksByQuery("make", query(""), code))!), "entry 1-9");
 });
+
+void test("the code before a body is not looked for from the top of the file", async () => {
+  const own = Object.getOwnPropertyDescriptor(Node.prototype, "parent")!;
+  let reads = 0;
+  Object.defineProperty(Node.prototype, "parent", {
+    configurable: true,
+    get(this: Node): unknown {
+      reads++;
+      return own.get!.call(this);
+    },
+  });
+  try {
+    await blocksOf("python", "if a:\n  b()\n".repeat(50));
+  } finally {
+    Object.defineProperty(Node.prototype, "parent", own);
+  }
+  assert.equal(reads, 0);
+});
