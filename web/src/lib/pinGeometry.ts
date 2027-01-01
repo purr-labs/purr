@@ -24,14 +24,12 @@ export interface StuckHunk {
 
 export interface PinGeometry {
   /**
-   * The hunk whose header is stuck at `scrollTop`, or null. Reads no layout unless told to, or past
-   * the rows it has read (see `measure`).
+   * The hunk whose header is stuck at `scrollTop`, or null. Reads no layout unless marked stale, or
+   * past the rows it has read (see `measure`).
    */
   at(scrollTop: number): StuckHunk | null;
-  /** The layout changed: read all of it again on the next call. */
+  /** The layout changed, or may have: read again on the next call. */
   stale(): void;
-  /** It may have changed: the same, but for the rows of chunks that look as they did. */
-  recheck(): void;
   readonly paneHeight: number;
 }
 
@@ -94,32 +92,12 @@ const topOf = (element: Element): number => element.getBoundingClientRect().top;
 const isCodeRow = (row: Element): boolean =>
   row.querySelector(":scope > :is([data-code-cell], [data-blank-cell])") !== null;
 
-/** A chunk's displayed rows as they were read, from its top. None in a placeholder. */
-interface ChunkRows {
-  /** What is different once they aren't there any more: its size, and its last cell's place. */
-  look: readonly number[];
-  tops: readonly number[];
-}
-type ReadRows = Map<HTMLTableSectionElement, ChunkRows>;
-
-const readRows = (chunk: HTMLTableSectionElement, rect: DOMRect, before: ReadRows): ChunkRows => {
-  const { rows } = chunk;
-  // Other columns wrap other lines, which can leave the chunk as high as it was.
-  const cell = rows[rows.length - 1]!.lastElementChild!.getBoundingClientRect();
-  const look = [rows.length, rect.height, cell.left - rect.left, cell.width].map(snap);
-  const same = before.get(chunk);
-  if (same && look.every((value, at) => value === same.look[at])) return same;
-  return { look, tops: [...rows].filter(isCodeRow).map((row) => topOf(row) - rect.top) };
-};
-
 /** Reads the hunks of `table` that reach between `from` and `to`, as all here in the viewport's px. */
 const measureTable = (
   pane: HTMLElement,
   table: HTMLTableElement,
   from: number,
   to: number,
-  before: ReadRows,
-  read: ReadRows,
 ): MeasuredHunk[] => {
   const chunks = table.tBodies;
   const last = chunks[chunks.length - 1];
@@ -162,15 +140,15 @@ const measureTable = (
     for (let at = Math.max(first, near); at < next; at++) {
       const chunk = chunks[at]!;
       const row = Number(chunk.dataset.chunkFrom);
-      const rect = chunk.getBoundingClientRect();
-      if (rect.top >= to) {
-        add(row, rect.top);
+      const top = topOf(chunk);
+      if (top >= to) {
+        add(row, top);
         break;
       }
-      const own = readRows(chunk, rect, before);
-      read.set(chunk, own);
-      if (own.tops.length === 0) add(row, rect.top);
-      for (const [index, top] of own.tops.entries()) add(row + index, rect.top + top);
+      // None in a placeholder.
+      const own = [...chunk.rows].filter(isCodeRow);
+      if (own.length === 0) add(row, top);
+      for (const [index, each] of own.entries()) add(row + index, topOf(each));
     }
     const { chunkFrom, chunkRows } = chunks[next - 1]!.dataset;
     const rowCount = Number(chunkFrom) + Number(chunkRows);
@@ -199,7 +177,6 @@ const measureTable = (
 export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
   let paneHeight: number | null = null;
   let measured: { at: number; hunks: MeasuredHunk[]; sticksAt: number[] } | null = null;
-  let rows: ReadRows = new Map();
 
   /**
    * One pass over what is within `OVERSCAN_PX` of the pane at `scrollTop`, as chunks are mounted no
@@ -216,12 +193,10 @@ export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
       ...pane.querySelectorAll<HTMLTableElement>("table[data-path]:not([data-md-rendered])"),
     ];
     const hunks: MeasuredHunk[] = [];
-    const read: ReadRows = new Map();
     for (let at = firstEndingBelow(tables, from); at < tables.length; at++) {
       if (topOf(tables[at]!) >= to) break;
-      hunks.push(...measureTable(pane, tables[at]!, from, to, rows, read));
+      hunks.push(...measureTable(pane, tables[at]!, from, to));
     }
-    rows = read;
     return { at: scrollTop, hunks, sticksAt: hunks.map(({ sticksAt }) => sticksAt) };
   };
 
@@ -235,11 +210,6 @@ export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
       return { ...found.stuck, offset: snap(scrollTop - found.startsAt) };
     },
     stale: () => {
-      measured = null;
-      paneHeight = null;
-      rows = new Map();
-    },
-    recheck: () => {
       measured = null;
       paneHeight = null;
     },

@@ -291,17 +291,6 @@ describe("the pinned rows", () => {
     expect(before).toEqual(handle.current!.over(row, 30));
   });
 
-  it("are looked up again without reading every row again", () => {
-    const row = document.querySelector(`[data-row="${deepRow(3)}"]`)!;
-    handle.current!.over(row, 30);
-    for (const top of [0, 1, 40]) {
-      pane().scrollTop = top;
-      measure.mockClear();
-      handle.current!.over(row, 30);
-      expect(measure.mock.calls.length).toBeLessThan(20);
-    }
-  });
-
   it("aren't read as another table", () => {
     scrollTo(deepRow(3) * 20);
     expect(overlay().querySelector("table")!.getAttribute("role")).toBe("presentation");
