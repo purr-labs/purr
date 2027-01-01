@@ -232,3 +232,38 @@ void test("smoke fake fetch: routing reads answer octocat requested and READ; a 
     [["repository", "pullRequest"]],
   );
 });
+
+void test("smoke fake fetch: lists, searches and the identity read answer each PR's own base", async (t) => {
+  const dir = tmpDir(t, "smoke-fake-fetch-");
+  writeFileSync(
+    join(dir, "state.json"),
+    JSON.stringify({
+      identityBatch: true,
+      prs: { 42: { baseRefName: "release" } },
+      extraPrs: { 101: { baseRefName: "nested" }, 102: {} },
+    }),
+  );
+  const fakeFetch = createFakeFetch(dir);
+  const basesIn = async (query: string, variables: Record<string, unknown> = {}) => {
+    const res = await fakeFetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers: { authorization: "Bearer smoke_token_octocat" },
+      body: JSON.stringify({ query, variables }),
+    });
+    assert.equal(res.status, 200);
+    return [...(await res.text()).matchAll(/"baseRefName":"([^"]*)"/g)].map(([, base]) => base);
+  };
+
+  assert.deepEqual(await basesIn("query PurrPullRequestList { repository { id } }"), ["release"]);
+  assert.deepEqual(
+    await basesIn("query($q: String!) { search(query: $q, type:ISSUE, first: 50) { nodes } }", {
+      q: "repo:octo/smoke is:pr",
+    }),
+    ["release", "nested", "main"],
+  );
+  const aliases = [42, 101, 102].map(
+    (number, i) =>
+      `p${i}: repository(owner:"octo",name:"smoke"){ pullRequest(number:${number}) { title } }`,
+  );
+  assert.deepEqual(await basesIn(`query { ${aliases.join(" ")} }`), ["release", "nested", "main"]);
+});

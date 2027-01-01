@@ -81,6 +81,10 @@ const jsonResponse = (data: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" },
   });
 
+/** A PR's base branch, "main" unless the fixture gives it another. */
+const baseRefOf = (st: Record<string, any>, prNumber: number): string =>
+  (st.extraPrs?.[prNumber] ?? st.prs?.[prNumber])?.baseRefName ?? "main";
+
 function buildRawPr(
   st: Record<string, any>,
   isStatusOnly = false,
@@ -191,7 +195,7 @@ function buildRawPr(
     isDraft: st.isDraft ?? false,
     assignees: { nodes: assignees, totalCount: assignees.length },
     reviewDecision: st.reviewDecision ?? "APPROVED",
-    baseRefName: prInfo?.baseRefName ?? "main",
+    baseRefName: baseRefOf(st, prNumber),
     mergedAt: lifecycle.mergedAt,
     mergedBy: lifecycle.mergedBy,
     mergeCommit: lifecycle.mergeCommit,
@@ -318,7 +322,7 @@ function buildMergeBox(
           state: st.merged ? "MERGED" : "OPEN",
           isDraft: st.isDraft ?? false,
           headRefOid: HEAD,
-          baseRefName: st.prs?.[prNumber]?.baseRefName ?? "main",
+          baseRefName: baseRefOf(st, prNumber),
           mergeStateStatus: st.mergeStateStatus ?? "CLEAN",
           mergeable: st.mergeable ?? "MERGEABLE",
           headRef: st.headRefDeleted
@@ -584,7 +588,7 @@ export const createFakeFetch = (dir: string): typeof fetch => {
               updatedAt: "2026-09-01T00:00:00Z",
               headRefOid: HEAD,
               headRefName: number === 42 ? "widget-purr" : `widget-purr-${number}`,
-              baseRefName: "main",
+              baseRefName: baseRefOf(st, number),
               reviewDecision: null,
               mergeStateStatus: "CLEAN",
               mergeable: "MERGEABLE",
@@ -925,7 +929,7 @@ export const createFakeFetch = (dir: string): typeof fetch => {
                     number: 42,
                     title: st.title ?? "Teach the widget to purr",
                     headRefName: "widget-purr",
-                    baseRefName: "main",
+                    baseRefName: baseRefOf(st, 42),
                     isDraft: st.isDraft ?? false,
                     state: st.merged ? "MERGED" : "OPEN",
                     updatedAt: "2026-09-01T00:00:00Z",
@@ -1020,7 +1024,7 @@ export const createFakeFetch = (dir: string): typeof fetch => {
             createdAt: "2026-09-01T00:00:00Z",
             updatedAt: prInfo?.updatedAt ?? "2026-09-01T00:00:00Z",
             headRefName: prNum === 42 ? "widget-purr" : `widget-purr-${prNum}`,
-            baseRefName: "main",
+            baseRefName: baseRefOf(st, prNum),
             reviewDecision: null,
             mergeable: "MERGEABLE",
             mergeStateStatus: "CLEAN",
