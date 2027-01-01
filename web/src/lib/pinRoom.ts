@@ -3,8 +3,8 @@
 // row shows `pinRow.ts`'s. This decides which hunks have room, and how much.
 import type { DiffFile, DiffHunk, Side } from "@purr/api-types";
 
-import { hunkPins, roomRows, type HunkPins, type HunkTables } from "./hunkPins.ts";
-import { pinRowContent, type PinRowContent } from "./pinRow.ts";
+import { hunkPins, roomRows, type HunkPins, type HunkTables, type PinnedRow } from "./hunkPins.ts";
+import { pinRowContent, type PinColumns, type PinRowContent } from "./pinRow.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
 
 /** The hunks of a file that have room: those that start after `after`, going by `hunkStart`. */
@@ -100,15 +100,10 @@ export const roomPx = (
       Math.min(capacity, Math.max(0, ...sides.map(({ hiddenCount }) => hiddenCount))) * ROW_HEIGHT,
   );
 
-/** Whether a line above hunk `index` was added or deleted, going by the hunks before it. */
-const tintOf = (
-  hunks: readonly DiffHunk[],
-  index: number,
-  side: Side,
-  line: number,
-): PinRowContent["tint"] => {
+/** Whether a line is shown as added or deleted, in whichever hunk has it. */
+const tintOf = (hunks: readonly DiffHunk[], side: Side, line: number): PinRowContent["tint"] => {
   const isLeft = side === "LEFT";
-  for (let at = index - 1; at >= 0; at--) {
+  for (let at = hunks.length - 1; at >= 0; at--) {
     const { oldStart, newStart, lines } = hunks[at]!;
     const start = isLeft ? oldStart : newStart;
     if (start > line) continue;
@@ -119,6 +114,47 @@ const tintOf = (
   }
   return null;
 };
+
+/** Every line's HTML. Without it the rows have only their numbers. */
+export interface SideLines {
+  readonly left: readonly string[] | null;
+  readonly right: readonly string[] | null;
+}
+
+/** What the file's pinned lines show, in the room and while scrolling: the same object each time. */
+export const pinContents = (
+  hunks: readonly DiffHunk[],
+  tables: HunkTables,
+  lines: SideLines,
+): ((row: PinnedRow) => PinRowContent) => {
+  const made = new Map<string, PinRowContent>();
+  return (row) => {
+    const { side, block } = row.block;
+    const key = `${side}:${block}:${row.omittedBefore}`;
+    let content = made.get(key);
+    if (!content) {
+      const isLeft = side === "LEFT";
+      const { blocks } = (isLeft ? tables.left : tables.right)!;
+      const tint = tintOf(hunks, side, blocks[block]!.start.line);
+      content = pinRowContent(row, blocks, (isLeft ? lines.left : lines.right) ?? [], tint);
+      made.set(key, content);
+    }
+    return content;
+  };
+};
+
+/** What is pinned in one hunk, for the rows that follow scrolling. */
+export interface PinnedHunk {
+  /** How many hunks its file has. */
+  hunkCount: number;
+  /** In unified view `right` has the pins of both sides' blocks. */
+  left: HunkPins | null;
+  right: HunkPins | null;
+  content: (row: PinnedRow) => PinRowContent;
+  /** Whether the hunk has room above it. */
+  room: boolean;
+  columns: PinColumns;
+}
 
 /** A row of the room: its lines, one in unified view, up to one for each side in split view. */
 export type RoomRow = readonly PinRowContent[];
@@ -140,8 +176,7 @@ export const createFileRoom = ({
 }: {
   hunks: readonly DiffHunk[];
   tables: HunkTables;
-  /** Every line's HTML. Without it the rows have only their numbers. */
-  lines: { readonly left: readonly string[] | null; readonly right: readonly string[] | null };
+  lines: SideLines;
   capacity: number;
   /** See `GivenRoom`. */
   after?: number;
@@ -151,17 +186,13 @@ export const createFileRoom = ({
   const pins = hunks.map((hunk) =>
     hunkStart(hunk) > after ? sides.map((side) => hunkPins(hunk, tables, side)) : [],
   );
+  const contentOf = pinContents(hunks, tables, lines);
   const drawn = new Map<number, readonly RoomRow[]>();
   const contentsOf = (hunk: number): readonly RoomRow[] => {
     const rows: PinRowContent[][] = [];
     for (const side of pins[hunk]!) {
       for (const [slot, row] of roomRows(side, capacity).entries()) {
-        const { side: of, block } = row.block;
-        const isLeft = of === "LEFT";
-        const { blocks } = (isLeft ? tables.left : tables.right)!;
-        const tint = tintOf(hunks, hunk, of, blocks[block]!.start.line);
-        const html = (isLeft ? lines.left : lines.right) ?? [];
-        (rows[slot] ??= []).push(pinRowContent(row, blocks, html, tint));
+        (rows[slot] ??= []).push(contentOf(row));
       }
     }
     return rows;

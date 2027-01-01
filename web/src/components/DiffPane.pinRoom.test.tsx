@@ -420,7 +420,9 @@ describe("the room above a hunk", () => {
     expect(buttons.length).toBeGreaterThan(0);
     expect(buttons.every((button) => button.disabled)).toBe(true);
     const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
-    expect(css).toMatch(/\[data-pin-room\] button \{\s*cursor: default;/);
+    const rules = css.match(/^[^{}]*\[data-pin-(row|line)\][^{}]*\{[^}]*\}/gm)!;
+    expect(rules.filter((rule) => rule.includes("cursor: default"))).toHaveLength(2);
+    expect(rules.filter((rule) => rule.includes("cursor: pointer"))).toEqual([]);
   });
 });
 

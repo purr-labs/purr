@@ -228,6 +228,7 @@ export const createPlaceKeeper = ({
   scroller,
   inSession,
   heights,
+  onResized,
   observeResize = browserResizeWatcher,
   schedule = nextFrame,
 }: {
@@ -237,6 +238,8 @@ export const createPlaceKeeper = ({
   inSession: () => boolean;
   /** The pane's height registry (`lib/blockHeights.ts`). */
   heights: BlockHeights;
+  /** Blocks changed size, and the pane is corrected: after layout, before paint. */
+  onResized?: () => void;
   observeResize?: (callback: (entries: BlockResize[]) => void) => ResizeWatcher | null;
   /** The next animation frame (injectable for tests). */
   schedule?: (callback: () => void) => unknown;
@@ -400,6 +403,7 @@ export const createPlaceKeeper = ({
     if (pane !== null) follow(pane);
     correct(entries, pane);
     if (pane !== null) settle(pane);
+    onResized?.();
   };
 
   const correct = (entries: BlockResize[], pane: HTMLElement | null): void => {

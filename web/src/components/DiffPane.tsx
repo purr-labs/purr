@@ -1183,6 +1183,12 @@ import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
 import { PinRoom } from "./PinRoom.tsx";
 import {
+  PinnedOverlay,
+  PinnedPaneContext,
+  type PinnedPane,
+  type PinnedRows,
+} from "./PinnedOverlay.tsx";
+import {
   CommentControls,
   ThreadActions,
   copyCommentLink,
@@ -7093,6 +7099,7 @@ const UnifiedRows = memo(function UnifiedRows({
     isSplit: false,
   });
   const rowsView = oneSided ? "one-column" : "unified";
+  const pinColumns = { view: rowsView, blame: blameGutterOpen, moveLane } as const;
   const rowPrefsKey = useRowPrefsKey(rowsView, NO_SPLIT_RATIO);
   const drafts = draftPlacements.groups.size > 0 ? `\0d${draftPlacements.groups.size}` : "";
   // A chunk's own: the others keep the heights they were measured at when some get room.
@@ -7113,6 +7120,8 @@ const UnifiedRows = memo(function UnifiedRows({
         highlighted={highlighted}
         placeholder={placeholder}
         repo={highlightRepo}
+        room={room}
+        columns={pinColumns}
       />
       <BlobHighlightContext.Provider value={highlighted}>
         <MoveLanesProvider hunks={linesByHunk} toLaneRow={unifiedLaneRow} enabled={moveLane}>
@@ -7140,12 +7149,7 @@ const UnifiedRows = memo(function UnifiedRows({
               render={() => (
                 <>
                   {chunk.head && room && (
-                    <PinRoom
-                      rows={room.rowsOf(chunk.hunkIndex)}
-                      view={rowsView}
-                      blame={blameGutterOpen}
-                      moveLane={moveLane}
-                    />
+                    <PinRoom rows={room.rowsOf(chunk.hunkIndex)} {...pinColumns} />
                   )}
                   {chunk.rows.map((line, lineIndex) =>
                     row(
@@ -7667,6 +7671,7 @@ const SplitRows = memo(function SplitRows({
     repo: highlightRepo,
     isSplit: true,
   });
+  const pinColumns = { view: "split", blame: blameGutterOpen, moveLane } as const;
   const rowPrefsKey = useRowPrefsKey("split", splitRatio);
   const drafts = draftPlacements.groups.size > 0 ? `\0d${draftPlacements.groups.size}` : "";
   // A chunk's own: the others keep the heights they were measured at when some get room.
@@ -7687,6 +7692,8 @@ const SplitRows = memo(function SplitRows({
         highlighted={highlighted}
         placeholder={placeholder}
         repo={highlightRepo}
+        room={room}
+        columns={pinColumns}
       />
       <BlobHighlightContext.Provider value={highlighted}>
         <MoveLanesProvider hunks={pairsByHunk} toLaneRow={splitLaneRow} enabled={moveLane}>
@@ -7714,12 +7721,7 @@ const SplitRows = memo(function SplitRows({
               render={() => (
                 <>
                   {chunk.head && room && (
-                    <PinRoom
-                      rows={room.rowsOf(chunk.hunkIndex)}
-                      view="split"
-                      blame={blameGutterOpen}
-                      moveLane={moveLane}
-                    />
+                    <PinRoom rows={room.rowsOf(chunk.hunkIndex)} {...pinColumns} />
                   )}
                   {chunk.rows.map((pair, pairIndex) =>
                     row(
@@ -10815,6 +10817,15 @@ const DiffViewport = ({
   MoveUI.useMoveHoverPairing(container);
   const paneBlocks = useScopeLine(container, { active, path, dir });
   const { rooms, isFitted, onHeight } = usePaneRooms(navKey);
+  const pinnedRows = useRef<PinnedRows>(null);
+  const pinnedPane = useMemo(
+    (): PinnedPane => ({
+      holdUntilScroll: () => pinnedRows.current?.holdUntilScroll(),
+      clearTop: (row, wanted) => pinnedRows.current?.clearTop(row, wanted) ?? wanted,
+    }),
+    [],
+  );
+  useEffect(() => paneBlocks.onChange(() => pinnedRows.current?.layoutChanged()), [paneBlocks]);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 
@@ -10881,6 +10892,7 @@ const DiffViewport = ({
       // A summary has nothing to scroll: the press is on its "Load diff".
       if (!isCollapsed) stopOpening();
       peekFindController(pane)?.gesture();
+      pinnedRows.current?.gesture();
     },
     onRestored: noteRestored,
   });
@@ -10940,6 +10952,7 @@ const DiffViewport = ({
         scroller: () => container.current,
         inSession: reader.inSession,
         heights: blockHeights,
+        onResized: () => pinnedRows.current?.laidOut(),
       }),
     [reader.inSession, blockHeights, container],
   );
@@ -11245,6 +11258,16 @@ const DiffViewport = ({
           onScrollNote?.();
         }}
       >
+        {rooms.capacity > 0 && (
+          <PinnedOverlay
+            key={navKey}
+            ref={pinnedRows}
+            pane={container}
+            capacity={rooms.capacity}
+            hasPins={paneBlocks.hasPins}
+            pinsOf={paneBlocks.pinsOf}
+          />
+        )}
         <PaneErrorBoundary resetKey={navKey}>
           <PaneLineActions pane={container} active={active} />
           {definitionPeek}
@@ -11265,7 +11288,9 @@ const DiffViewport = ({
                               <PaneBlocksContext.Provider value={paneBlocks}>
                                 <PaneRoomsContext.Provider value={rooms}>
                                   <LateRoomsContext.Provider value={lateRooms.add}>
-                                    <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                    <PinnedPaneContext.Provider value={pinnedPane}>
+                                      <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                                    </PinnedPaneContext.Provider>
                                   </LateRoomsContext.Provider>
                                 </PaneRoomsContext.Provider>
                               </PaneBlocksContext.Provider>

@@ -1,0 +1,232 @@
+// What the pinned rows do with the page's own elements, over made-up rectangles (jsdom has no
+// layout). Where they are painted is pins.browser.test.ts's.
+import { act, cleanup, render } from "@testing-library/react";
+import { createRef, Profiler, useRef, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+
+import { blockTable } from "../lib/blockTable.ts";
+import { hunkPins } from "../lib/hunkPins.ts";
+import { pinContents, type PinnedHunk } from "../lib/pinRoom.ts";
+import { NESTED, nestedHunk } from "../test/nestedDiff.ts";
+import { PinnedOverlay, type PinnedRows } from "./PinnedOverlay.tsx";
+
+const HEAD = 28;
+const hunk = nestedHunk(1, NESTED.RIGHT.lines.length);
+const ROWS = hunk.lines.length;
+const tables = { left: null, right: blockTable(NESTED.RIGHT.blocks) };
+const lines = { left: NESTED.LEFT.lines, right: NESTED.RIGHT.lines };
+const pinned: PinnedHunk = {
+  hunkCount: 1,
+  left: null,
+  right: hunkPins(hunk, tables, null),
+  content: pinContents([hunk], tables, lines),
+  room: false,
+  columns: { view: "unified", blame: false, moveLane: false },
+};
+
+let rowHeight: number;
+let pins: PinnedHunk | null;
+let commits: number;
+let measure: MockInstance<Element["getBoundingClientRect"]>;
+const handle = createRef<PinnedRows>();
+
+const Page = (): ReactNode => {
+  const pane = useRef<HTMLDivElement>(null);
+  return (
+    <Profiler id="page" onRender={() => void commits++}>
+      <div data-testid="pane" ref={pane}>
+        <PinnedOverlay ref={handle} pane={pane} capacity={5} hasPins={hasPins} pinsOf={pinsOf} />
+        <div data-testid="wrap">
+          <table data-path="src/a.ts" className="diff-table">
+            <colgroup>
+              <col style={{ width: 50 }} />
+            </colgroup>
+            <tbody data-chunk-rows={ROWS}>
+              <tr data-hunk-head="" style={{ top: 0 }} />
+              {hunk.lines.map((_, row) => (
+                <tr key={row} data-row={row}>
+                  <td data-code-cell="" />
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </Profiler>
+  );
+};
+const pinsOf = (): PinnedHunk | null => pins;
+const hasPins = (): boolean => pins !== null;
+
+const pane = (): HTMLElement => document.querySelector('[data-testid="pane"]')!;
+const overlay = (): HTMLElement => document.querySelector("[data-pin-overlay]")!;
+const rows = (): HTMLTableRowElement[] => [...overlay().querySelectorAll("tr")];
+const shown = (): (string | null)[] =>
+  rows()
+    .filter((row) => !row.hidden)
+    .map((row) => row.querySelector("[data-pin-line]")!.getAttribute("data-pin-line"));
+const frame = (): Promise<void> => act(async () => void (await new Promise(requestAnimationFrame)));
+const scrollTo = (top: number): void => {
+  pane().scrollTop = top;
+  pane().dispatchEvent(new Event("scroll"));
+};
+/** A row whose line is this deep in blocks that opened above it. */
+const deepRow = (depth: number): number =>
+  hunk.lines.findIndex(
+    (_, row) =>
+      pinned.right!.pathAtRow(row).filter(({ openRow }) => openRow !== row).length >= depth,
+  );
+
+beforeEach(async () => {
+  rowHeight = 20;
+  pins = pinned;
+  commits = 0;
+  measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element,
+  ) {
+    const at = pane().scrollTop;
+    const all = HEAD + ROWS * rowHeight;
+    const row = this.getAttribute("data-row");
+    if (row !== null) return new DOMRect(0, HEAD + Number(row) * rowHeight - at, 800, rowHeight);
+    if (this.hasAttribute("data-hunk-head")) return new DOMRect(0, 0, 800, HEAD);
+    return this === pane() ? new DOMRect(0, 0, 800, 600) : new DOMRect(0, -at, 800, all);
+  });
+  render(<Page />);
+  await frame();
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("the pinned rows", () => {
+  it("follow scrolling in the same elements, without React", () => {
+    scrollTo(deepRow(3) * 20);
+    const before = { commits, rows: rows() };
+    expect(before.rows).toHaveLength(5);
+    const seen = new Set<string>();
+    for (let top = 0; top < ROWS * 20; top += 7) {
+      scrollTo(top);
+      seen.add(shown().join());
+    }
+    expect(seen.size).toBeGreaterThan(5);
+    expect(commits).toBe(before.commits);
+    scrollTo(deepRow(3) * 20);
+    expect(rows().every((row, slot) => row === before.rows[slot])).toBe(true);
+  });
+
+  it("are written to only when a row or the push changed", () => {
+    scrollTo(deepRow(3) * 20);
+    expect(shown().length).toBeGreaterThan(1);
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(overlay(), {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    scrollTo(pane().scrollTop);
+    expect(observer.takeRecords()).toEqual([]);
+    scrollTo(0);
+    expect(observer.takeRecords()).not.toEqual([]);
+    observer.disconnect();
+  });
+
+  it("read the layout once, and again only after it changed", async () => {
+    scrollTo(deepRow(3) * 20);
+    const before = shown();
+    const { calls: reads } = measure.mock;
+    const count = reads.length;
+    for (let top = 0; top < 200; top++) scrollTo(top);
+    expect(reads).toHaveLength(count);
+
+    rowHeight = 40;
+    scrollTo(deepRow(3) * 20);
+    expect(shown()).toEqual(before);
+    act(() => handle.current!.laidOut());
+    const after = shown();
+    expect(after).not.toEqual(before);
+    rowHeight = 20;
+    handle.current!.layoutChanged();
+    expect(shown()).toEqual(after);
+    await frame();
+    expect(shown()).toEqual(before);
+  });
+
+  it("read no layout while no file has blocks", () => {
+    pins = null;
+    const { calls: reads } = measure.mock;
+    const count = reads.length;
+    handle.current!.laidOut();
+    scrollTo(40);
+    expect(reads).toHaveLength(count);
+  });
+
+  it("aren't shown for hunks other than the page's", () => {
+    const top = deepRow(3) * 20;
+    scrollTo(top);
+    expect(shown()).not.toEqual([]);
+    const other = hunkPins(nestedHunk(1, 10), tables, null);
+    for (const wrong of [null, { ...pinned, hunkCount: 2 }, { ...pinned, right: other }]) {
+      pins = wrong;
+      scrollTo(top);
+      expect(shown()).toEqual([]);
+      pins = pinned;
+      scrollTo(top);
+      expect(shown()).not.toEqual([]);
+    }
+  });
+
+  it("have the columns and the sideways scrolling of the file below", async () => {
+    scrollTo(deepRow(3) * 20);
+    const table = document.querySelector<HTMLElement>("table[data-path]")!;
+    const own = overlay().querySelector("table")!;
+    expect(own.querySelector("colgroup")!.innerHTML).toBe(
+      table.querySelector("colgroup")!.innerHTML,
+    );
+    table.querySelector("col")!.style.width = "70px";
+    await frame();
+    expect(own.querySelector("col")!.style.width).toBe("70px");
+    table.classList.add("split");
+    table.parentElement!.style.setProperty("--split-scroll-left", "12px");
+    await frame();
+    expect(own.className).toBe("diff-table split");
+    expect(overlay().style.getPropertyValue("--split-scroll-left")).toBe("12px");
+  });
+
+  it("are in the place of the room's only while they are shown for its hunk", () => {
+    const isCovered = (): boolean =>
+      document.querySelector("tbody[data-chunk-rows]")!.hasAttribute("data-pins-over-room");
+    scrollTo(20);
+    expect(isCovered()).toBe(true);
+    handle.current!.holdUntilScroll();
+    expect(isCovered()).toBe(false);
+    handle.current!.gesture();
+    scrollTo(21);
+    expect(isCovered()).toBe(true);
+    scrollTo(HEAD + ROWS * 20 + 1);
+    expect(isCovered()).toBe(false);
+  });
+
+  it("are held until the reader scrolls, not until the pane does", () => {
+    const top = deepRow(3) * 20;
+    scrollTo(top);
+    const before = shown();
+    handle.current!.holdUntilScroll();
+    expect(shown()).toEqual([]);
+    scrollTo(top + 1);
+    handle.current!.laidOut();
+    expect(shown()).toEqual([]);
+    handle.current!.gesture();
+    expect(shown()).toEqual([]);
+    scrollTo(top);
+    expect(shown()).toEqual(before);
+  });
+
+  it("offer nothing to press or focus", () => {
+    scrollTo(deepRow(3) * 20);
+    const buttons = [...overlay().querySelectorAll("button")];
+    expect(buttons.length).toBeGreaterThan(1);
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+  });
+});

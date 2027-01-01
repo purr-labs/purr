@@ -44,6 +44,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 2,
     scrolls: "a test page's own pane, standing in for the place keeper",
   },
+  "lib/pins.browserEntry.tsx": {
+    writes: 2,
+    scrolls: "a test page's own pane, standing in for the reader",
+  },
   "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },

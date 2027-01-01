@@ -11,8 +11,8 @@ export interface PinRowContent {
   side: Side;
   line: number;
   /**
-   * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element. Ends
-   * in `…` where a very long one is cut.
+   * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element, whose
+   * value is the bracket's `line:column`. Ends in `…` where a very long one is cut.
    */
   html: string;
   /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
@@ -101,7 +101,7 @@ const joinLines = (
         return sliceHtml(line, from, to);
       const end = mark.column + mark.length;
       // Sliced, as one element has to hold the mark over several colours too.
-      return `${sliceHtml(line, from, mark.column)}<span data-pin-bracket="">${sliceHtml(line, mark.column, end)}</span>${sliceHtml(line, end, to)}`;
+      return `${sliceHtml(line, from, mark.column)}<span data-pin-bracket="${number}:${mark.column}">${sliceHtml(line, mark.column, end)}</span>${sliceHtml(line, end, to)}`;
     };
     const indent = text.length - text.trimStart().length;
     if (number === start.line) html = sliceHtml(line, 0, indent);

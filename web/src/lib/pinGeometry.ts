@@ -9,12 +9,18 @@ export interface StuckHunk {
   path: string;
   /** Its index in the file's hunks. */
   hunk: number;
+  /** How many hunks and rows the page has, to compare with a file's own. */
+  hunkCount: number;
+  rowCount: number;
+  /** The first of its chunks: its header's, and its room's. */
+  head: HTMLTableSectionElement;
   /** For `pinnedRows`: slot 0's top from the first row's top, at this scroll position. */
   offset: number;
   tops: RowTops;
   roomPx: number;
   /** The overlay's top in the pane: under the file head, toolbar and hunk header. */
   top: number;
+  tableWidth: number;
 }
 
 export interface PinGeometry {
@@ -29,7 +35,8 @@ export interface PinGeometry {
 }
 
 /** A hunk as it was read. Its places are `scrollTop`s. */
-interface MeasuredHunk extends Omit<StuckHunk, "offset"> {
+interface MeasuredHunk {
+  stuck: Omit<StuckHunk, "offset">;
   sticksAt: number;
   /** Where nothing of it is left under the headers above. */
   goneAt: number;
@@ -119,11 +126,17 @@ const measureTable = (
     }
     add(row, end);
     hunks.push({
-      path: table.dataset.path!,
-      hunk,
-      roomPx,
-      top: heads + headHeight,
-      tops: { topOf: (at) => tops[at]!, rowAt: (y) => lastAtMost(tops, y), end: tops[row]! },
+      stuck: {
+        path: table.dataset.path!,
+        hunk,
+        hunkCount: firsts.length,
+        rowCount: row,
+        head: chunks[first]!,
+        roomPx,
+        top: heads + headHeight,
+        tableWidth: tableRect.width,
+        tops: { topOf: (at) => tops[at]!, rowAt: (y) => lastAtMost(tops, y), end: tops[row]! },
+      },
       sticksAt: snap(scrollTo(headTop)),
       goneAt: snap(scrollTo(end)),
       startsAt: scrollTo(start) - headHeight,
@@ -165,8 +178,7 @@ export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
       const place = snap(scrollTop);
       const found = measured.hunks[lastAtMost(measured.sticksAt, place)];
       if (!found || place >= found.goneAt) return null;
-      const { path, hunk, tops, roomPx, top, startsAt } = found;
-      return { path, hunk, tops, roomPx, top, offset: snap(scrollTop - startsAt) };
+      return { ...found.stuck, offset: snap(scrollTop - found.startsAt) };
     },
     stale: () => {
       measured = null;

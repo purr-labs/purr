@@ -1844,9 +1844,10 @@ table.diff-table tr[data-pin-row] > td {
   pointer-events: none;
 }
 
+/* They lead nowhere yet, so the pointer doesn't say they do. */
 table.diff-table tr[data-pin-row] > td[data-pin-line] {
   background: var(--pin-bg);
-  cursor: pointer;
+  cursor: default;
   pointer-events: auto;
 }
 
@@ -1927,12 +1928,6 @@ table.diff-table.nowrap:not(.split) tr[data-pin-row] > td[data-pin-cell="lane"] 
   tab-size: inherit;
   user-select: none;
   overflow: clip;
-  cursor: pointer;
-}
-
-/* The rows above a hunk (PinRoom.tsx) lead nowhere yet. */
-table.diff-table tr[data-pin-room] > td[data-pin-line],
-[data-pin-room] button {
   cursor: default;
 }
 
@@ -1979,4 +1974,41 @@ table.diff-table.split.nowrap td[data-pin-side="RIGHT"] [data-pin-body] {
 [data-pin-omitted] {
   position: absolute;
   left: 0;
+}
+
+/* The opener of the block the scope line is on, marked as in its own row (lib/scopeLine.ts). */
+[data-pin-bracket][data-scope-pin] {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+/* The rows that stay while the pane scrolls (PinnedOverlay.tsx): no height of their own, and `top`
+   is set to where the stuck headers end. Over the gutters' buttons (4), and under the hunk headers
+   (5 too, and later in the page). */
+[data-pin-overlay] {
+  position: sticky;
+  height: 0;
+  z-index: 5;
+  /* Where a row is pushed away, the code under it can be pointed at. */
+  pointer-events: none;
+}
+
+/* In their place, the room keeps its height and isn't drawn. */
+[data-pins-over-room] > tr[data-pin-room] {
+  visibility: hidden;
+}
+
+/* The next block's opener or this one's closer pushes a row up, under the one above. Each cell by
+   itself, as split view's sides move apart; the lane stays for as long as either side needs it. */
+table.diff-table tr[data-pin-pushed] > td {
+  --pin-push: min(var(--pin-push-left), var(--pin-push-right));
+  transform: translateY(calc(-1 * var(--pin-push)));
+  clip-path: inset(var(--pin-push) 0 0);
+}
+
+table.diff-table.split tr[data-pin-pushed] > td[data-pin-side="LEFT"] {
+  --pin-push: var(--pin-push-left);
+}
+
+table.diff-table.split tr[data-pin-pushed] > td[data-pin-side="RIGHT"] {
+  --pin-push: var(--pin-push-right);
 }

@@ -1,0 +1,569 @@
+// Test-only (pins.browser.test.ts builds it as the `purrPinsTest` script): the real diff pane, over
+// a cache that holds its answers, and what is painted in it.
+import type { BlocksPayload, CodeBlock, DiffFile, HighlightPayload, Side } from "@purr/api-types";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Profiler } from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+
+import "../styles/panda.css";
+
+import { DiffPane } from "../components/DiffPane.tsx";
+import { PinnedPaneContext, type PinnedPane } from "../components/PinnedOverlay.tsx";
+import { blocksKey, diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { useUi, type UiState } from "../store.ts";
+import {
+  diffAt,
+  emptyNotes,
+  fixtureRef,
+  makeFile,
+  makeReview,
+  makeSession,
+  makeThread,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { createPinGeometry } from "./pinGeometry.ts";
+
+const REVS = { left: "base-sha", right: "head-sha" };
+
+export interface TestFile {
+  file: DiffFile;
+  /** Every line, as HTML, and the blocks. */
+  sides: Record<Side, { lines: string[]; blocks: CodeBlock[] }>;
+}
+
+export interface TestPage {
+  files: TestFile[];
+  dir?: string;
+  width?: number;
+  height?: number;
+  theme?: "light" | "dark";
+  ui?: Partial<UiState>;
+  /** The lines of the first file that have a thread. */
+  threads?: number[];
+  /** The blocks are left out until `answerBlocks`. */
+  late?: boolean;
+}
+
+let answerAll: () => void = () => undefined;
+/** The server has the blocks that were asked for. */
+export const answerBlocks = (): void => answerAll();
+
+const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+
+let root: Root | null = null;
+let commits = 0;
+/** How many times React has changed the pane since it was mounted. */
+export const reactCommits = (): number => commits;
+
+export const mount = async (page: TestPage): Promise<void> => {
+  root?.unmount();
+  queryClient.clear();
+  const { files, dir = null, theme = "light", late = false } = page;
+  document.documentElement.dataset.theme = theme;
+  const path = files[0]!.file.displayPath!;
+  const blocksOf = new Map<string, BlocksPayload>();
+  const answered = new Promise<void>((resolve) => {
+    answerAll = resolve;
+  });
+  globalThis.fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (url.pathname.endsWith("/blocks")) {
+      await answered;
+      return json(blocksOf.get(`${url.searchParams.get("rev")} ${url.searchParams.get("path")}`));
+    }
+    // Everything else the page asks for is in the cache, or nothing these tests look at.
+    return new Promise(() => undefined);
+  };
+  resetUi({
+    pr: fixtureRef,
+    scope: "head",
+    path,
+    dir,
+    view: "unified",
+    hideWhitespace: false,
+    wrap: true,
+    blameGutterOpen: false,
+    booted: true,
+    panels: { active: "main", panels: [{ id: "main", path, dir }] },
+    ...page.ui,
+  });
+  queryClient.setQueryData(
+    sessionKey(fixtureRef),
+    makeSession({ headFiles: files.map(({ file }) => makeFile(file.displayPath!)) }),
+  );
+  const threads = (page.threads ?? []).map((line) =>
+    makeThread({ id: `thread-${line}`, path, line, originalLine: line }),
+  );
+  queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  for (const { file, sides } of files) {
+    const at = file.displayPath!;
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", at, 3, false),
+      diffAt(queryClient, "head", { files: [file], revs: REVS, whitespaceOnly: false }),
+    );
+    for (const [side, blob, rev] of [
+      ["LEFT", file.oldBlob, REVS.left],
+      ["RIGHT", file.newBlob, REVS.right],
+    ] as const) {
+      if (!blob) continue;
+      const { lines, blocks } = sides[side];
+      const highlighting: HighlightPayload = { blob, language: "typescript", lines };
+      queryClient.setQueryData(highlightKey(fixtureRef, blob, rev, at), highlighting);
+      const answer: BlocksPayload = { blob, language: "typescript", blocks };
+      blocksOf.set(`${rev} ${at}`, answer);
+      if (!late) queryClient.setQueryData(blocksKey(fixtureRef, blob, rev, at), answer);
+    }
+  }
+  document.body.replaceChildren(document.createElement("div"));
+  const host = document.body.firstElementChild!;
+  host.setAttribute(
+    "style",
+    `display: flex; width: ${page.width ?? 900}px; height: ${page.height ?? 600}px; overflow: hidden`,
+  );
+  host.setAttribute("data-test-host", "");
+  commits = 0;
+  root = createRoot(host);
+  flushSync(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <Profiler id="pane" onRender={() => void commits++}>
+          <DiffPane panelId="main" />
+        </Profiler>
+      </QueryClientProvider>,
+    ),
+  );
+  await document.fonts.ready;
+  await frames(6);
+};
+
+export const frames = async (count: number): Promise<void> => {
+  for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+};
+
+export const pane = (): HTMLElement => document.querySelector<HTMLElement>("[data-diff-root]")!;
+
+export const setUi = async (ui: Partial<UiState>): Promise<void> => {
+  useUi.setState(ui);
+  await frames(6);
+};
+
+export const resize = async (width: number, height: number): Promise<void> => {
+  const host = document.querySelector<HTMLElement>("[data-test-host]")!;
+  host.style.width = `${width}px`;
+  host.style.height = `${height}px`;
+  await frames(6);
+};
+
+export const scrollEnd = (): number => pane().scrollHeight - pane().clientHeight;
+
+/** Scrolls, and has the pane hear of it at once instead of at the next frame. */
+const scrollNow = (top: number): void => {
+  pane().scrollTop = top;
+  pane().dispatchEvent(new Event("scroll"));
+};
+
+export const scrollTo = async (top: number): Promise<number> => {
+  scrollNow(top);
+  await frames(3);
+  return pane().scrollTop;
+};
+
+/** What is painted at a place in the code: a line, pinned or its own row, or a header. */
+interface Painted {
+  kind: "row" | "pin" | "head" | "file" | "other";
+  path: string | null;
+  /** `RIGHT:12`. */
+  line: string | null;
+}
+
+const paintedAt = (x: number, y: number): Painted => {
+  const el = document.elementFromPoint(x, y);
+  const pin = el?.closest<HTMLElement>("[data-pin-line]");
+  const path =
+    el?.closest<HTMLElement>("table[data-path]")?.dataset.path ??
+    el?.closest<HTMLElement>("[data-pin-path]")?.dataset.pinPath ??
+    null;
+  if (pin) return { kind: "pin", path, line: `${pin.dataset.pinSide}:${pin.dataset.pinLine}` };
+  if (el?.closest("[data-section-head]")) return { kind: "file", path, line: null };
+  const row = el?.closest("tr");
+  if (el?.closest("[data-blank-cell]")) return { kind: "other", path, line: null };
+  if (row?.hasAttribute("data-hunk-head")) return { kind: "head", path, line: null };
+  const isLeft = el?.closest<HTMLElement>("td[data-side]")?.dataset.side === "LEFT";
+  const line = isLeft
+    ? row?.getAttribute("data-left-key")
+    : (row?.getAttribute("data-right-key") ?? row?.getAttribute("data-left-key"));
+  return line ? { kind: "row", path, line } : { kind: "other", path, line: null };
+};
+
+export interface Strip extends Painted {
+  top: number;
+  /** How many px of it are painted, in one piece. */
+  height: number;
+  /** Where its row's top would be, for an own row. */
+  rowTop: number | null;
+}
+
+/**
+ * What is painted down the pane, `depth` px from its top, at `x` px from its left. Asked at every
+ * fourth px, others at each scroll position, and then at each px between two that differ.
+ */
+export const strips = (x: number, depth = 170): Strip[] => {
+  const box = pane().getBoundingClientRect();
+  const found: Strip[] = [];
+  const at = (y: number): Painted => paintedAt(box.left + x, box.top + y);
+  const isSame = (a: Painted, b: Painted): boolean =>
+    a.kind === b.kind && a.line === b.line && a.path === b.path;
+  const add = (painted: Painted, top: number, height: number): void => {
+    const last = found.at(-1);
+    if (last && isSame(last, painted)) {
+      last.height += height;
+      return;
+    }
+    const row = painted.kind === "row" && rowOf(painted.line!, painted.path!);
+    const rowTop = row ? row.getBoundingClientRect().top - box.top : null;
+    found.push({ ...painted, top, height, rowTop });
+  };
+  let before = at(0);
+  let y = 1;
+  add(before, 0, 1);
+  for (let next = 1 + (Math.round(pane().scrollTop) % 4); y < depth; next += 4) {
+    const to = Math.min(next, depth - 1);
+    const painted = at(to);
+    if (isSame(before, painted)) add(painted, y, to + 1 - y);
+    else for (let each = y; each <= to; each++) add(at(each), each, 1);
+    before = painted;
+    y = to + 1;
+  }
+  return found;
+};
+
+const rowOf = (line: string, path: string): HTMLElement | null =>
+  document.querySelector<HTMLElement>(
+    `table[data-path="${path}"] tr[data-${line.startsWith("LEFT") ? "left" : "right"}-key="${line}"]`,
+  );
+
+/** The headers in view that a pinned row is painted over. */
+const coveredHeads = (x: number): string[] => {
+  const box = pane().getBoundingClientRect();
+  return [
+    ...pane().querySelectorAll<HTMLElement>("tr[data-hunk-head], [data-section-head]"),
+  ].flatMap((head) => {
+    const { top, bottom } = head.getBoundingClientRect();
+    return [top + 1, (top + bottom) / 2, bottom - 1].some(
+      (y) =>
+        y > box.top &&
+        y < box.bottom &&
+        document.elementFromPoint(box.left + x, y)?.closest("[data-pin-overlay]"),
+    )
+      ? [head.textContent]
+      : [];
+  });
+};
+
+export interface Seen {
+  top: number;
+  strips: Strip[];
+  covered: string[];
+}
+
+/** Each place in turn, without waiting for frames but now and then, as chunks mount in them. */
+export const sweep = async (from: number, to: number, x: number, step = 1): Promise<Seen[]> => {
+  const seen: Seen[] = [];
+  const way = from <= to ? step : -step;
+  await scrollTo(from);
+  for (let top = from, count = 0; way > 0 ? top <= to : top >= to; top += way, count++) {
+    scrollNow(top);
+    if (count % 50 === 49) await frames(2);
+    seen.push({ top, strips: strips(x), covered: coveredHeads(x) });
+  }
+  return seen;
+};
+
+/** Every row's top in the document, by its line on the right, else the left. */
+export const rowPlaces = (): Record<string, number> => {
+  const { scrollTop } = pane();
+  const places: Record<string, number> = {};
+  for (const row of document.querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]"))
+    places[`${row.closest("table")!.dataset.path} ${row.dataset.rightKey ?? row.dataset.leftKey}`] =
+      row.getBoundingClientRect().top + scrollTop;
+  return places;
+};
+
+/** Where each hunk's header sticks. */
+export const hunkStarts = (): number[] => {
+  const box = pane().getBoundingClientRect();
+  return [...document.querySelectorAll<HTMLElement>("tr[data-hunk-head]")].map(
+    (head) =>
+      head.parentElement!.getBoundingClientRect().top -
+      box.top +
+      pane().scrollTop -
+      Number.parseFloat(getComputedStyle(head).top),
+  );
+};
+
+export interface PinBox {
+  slot: number;
+  line: string;
+  text: string;
+  top: number;
+  height: number;
+  number: number;
+  code: number;
+  cells: number[];
+  background: string;
+}
+
+const textLeft = (node: Element, edge: "left" | "right"): number => {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const at = text.textContent!.search(/\S/);
+    if (at < 0) continue;
+    const range = document.createRange();
+    range.setStart(text, at);
+    range.setEnd(text, edge === "left" ? at + 1 : text.textContent!.trimEnd().length);
+    return range.getBoundingClientRect()[edge];
+  }
+  return NaN;
+};
+
+const overlay = (): HTMLElement | null => document.querySelector("[data-pin-overlay]");
+
+/** The pinned rows that follow scrolling, one for each side that has a line. */
+export const pins = (): PinBox[] =>
+  [...(overlay()?.querySelectorAll<HTMLTableRowElement>("tr") ?? [])].flatMap((row, slot) =>
+    row.hidden || row.getClientRects().length === 0
+      ? []
+      : [...row.querySelectorAll<HTMLElement>('[data-pin-cell="code"][data-pin-line]')].map(
+          (cell) => {
+            const box = cell.getBoundingClientRect();
+            const side = cell.dataset.pinSide!;
+            const gutter = [...row.querySelectorAll<HTMLElement>('[data-pin-cell="gutter"]')].find(
+              (each) => each.dataset.pinSide === side && /\d/.test(each.textContent),
+            )!;
+            return {
+              slot,
+              line: `${side}:${cell.dataset.pinLine}`,
+              text: cell.querySelector("[data-pin-code]")!.textContent,
+              top: box.top - pane().getBoundingClientRect().top,
+              height: box.height,
+              number: textLeft(gutter, "right"),
+              code: textLeft(cell.querySelector("[data-pin-code]")!, "left"),
+              cells: [...row.cells].map((each) => each.getBoundingClientRect().left),
+              background: getComputedStyle(cell).backgroundColor,
+            };
+          },
+        ),
+  );
+
+/** The same of a line's own row, wherever it is under the pinned ones. */
+export const ownRow = (
+  line: string,
+  path: string,
+): { number: number; code: number; cells: number[] } => {
+  const row = rowOf(line, path)!;
+  const side = line.split(":")[0]!;
+  const number = [
+    // After the blame, when that is open.
+    ...row.querySelectorAll(`td[data-side="${side}"]:not([data-code-cell])`),
+  ].at(-1)!;
+  const code =
+    row.querySelector<HTMLElement>(`[data-code-cell][data-side="${side}"]`) ??
+    row.querySelector<HTMLElement>("[data-code-cell]")!;
+  // After the marker, which unified has.
+  const text = code.dataset.side ? code : code.firstElementChild!.children[1]!;
+  return {
+    number: textLeft(number, "right"),
+    code: textLeft(text, "left"),
+    cells: [...row.querySelectorAll<HTMLElement>(":scope > td")].map(
+      (each) => each.getBoundingClientRect().left,
+    ),
+  };
+};
+
+/** Shows the room instead of the pinned rows, or those again. */
+export const showRoom = (isShown: boolean): void => {
+  overlay()!.style.display = isShown ? "none" : "";
+  for (const row of document.querySelectorAll<HTMLElement>("tr[data-pin-room]"))
+    row.style.visibility = isShown ? "visible" : "";
+};
+
+/** Paints everything in the files' own tables in one loud colour. */
+export const paintUnder = (isPainted: boolean): void => {
+  document.querySelector("[data-test-paint]")?.remove();
+  if (!isPainted) return;
+  const style = document.createElement("style");
+  style.setAttribute("data-test-paint", "");
+  style.textContent = `table[data-path] tr:not([data-hunk-head]) * , table[data-path] tr:not([data-hunk-head]) { background: magenta !important; color: lime !important; }`;
+  document.head.append(style);
+};
+
+const pixelsOf = async (png: string): Promise<Uint8ClampedArray> => {
+  const image = new Image();
+  image.src = `data:image/png;base64,${png}`;
+  await image.decode();
+  const canvas = new OffscreenCanvas(image.width, image.height);
+  const context = canvas.getContext("2d")!;
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, image.width, image.height).data;
+};
+
+/** How far apart two screenshots are where they differ most, of 255. */
+export const difference = async (one: string, other: string): Promise<number> => {
+  const [a, b] = await Promise.all([pixelsOf(one), pixelsOf(other)]);
+  let most = a.length === b.length ? 0 : 255;
+  for (const [at, value] of a.entries()) most = Math.max(most, Math.abs(value - b[at]!));
+  return most;
+};
+
+/** Scrolls and counts what is written to the pinned rows' elements. */
+export const writesDuring = async (tops: readonly number[]): Promise<number[]> => {
+  const observer = new MutationObserver(() => undefined);
+  observer.observe(overlay()!, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  const counts: number[] = [];
+  for (const top of tops) {
+    await scrollTo(top);
+    counts.push(observer.takeRecords().length);
+  }
+  observer.disconnect();
+  return counts;
+};
+
+interface Fiber {
+  type: unknown;
+  memoizedProps: { value?: PinnedPane };
+  return: Fiber | null;
+}
+
+/** What the pane gives its rows through `PinnedPaneContext`. */
+const pinnedPane = (): PinnedPane => {
+  const row = document.querySelector<HTMLElement>("table[data-path]")!;
+  const key = Object.keys(row).find((name) => name.startsWith("__reactFiber$"))!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- React's own, which has no type
+  let fiber = (row as unknown as Record<string, Fiber | null>)[key];
+  while (fiber && fiber.type !== PinnedPaneContext) fiber = fiber.return;
+  return fiber!.memoizedProps.value!;
+};
+export const hold = (): void => pinnedPane().holdUntilScroll();
+export const clearTop = (line: string, path: string, wanted: number): number =>
+  pinnedPane().clearTop(rowOf(line, path)!, wanted);
+/** The same of the comment under a line. */
+export const clearTopOfComment = (line: string, path: string, wanted: number): number =>
+  pinnedPane().clearTop(rowOf(line, path)!.nextElementSibling!, wanted);
+
+/** What each of the next frames paints while `ui` takes effect. */
+export const framesDuring = async (
+  ui: Partial<UiState>,
+  x: number,
+  count: number,
+): Promise<Seen[]> => {
+  const seen: Seen[] = [];
+  useUi.setState(ui);
+  for (let i = 0; i < count; i++) {
+    // The last thing before a frame is painted: a new observer's answer comes after the pane's own.
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          seen.push({ top: pane().scrollTop, strips: strips(x), covered: coveredHeads(x) });
+          resolve();
+        });
+        observer.observe(pane());
+      }),
+    );
+  }
+  return seen;
+};
+
+/** The marked brackets in the pinned rows, by what the rows say. */
+export const markedPins = (): string[] =>
+  [...(overlay()?.querySelectorAll("[data-pin-bracket][data-scope-pin]") ?? [])].map(
+    (mark) => `${mark.textContent} ${mark.closest("[data-pin-code]")!.textContent.trim()}`,
+  );
+
+/** Where a line's row is in the window. */
+export const placeOf = (line: string, path: string): { x: number; y: number } => {
+  const box = rowOf(line, path)!.getBoundingClientRect();
+  return { x: box.left + 200, y: box.top + box.height / 2 };
+};
+
+/** The live place of the hunk a header is stuck for, from the page itself. */
+const liveStuck = (): { path: string; hunk: number; top: number; offset: number } | null => {
+  const box = pane().getBoundingClientRect();
+  for (const head of document.querySelectorAll<HTMLElement>("tr[data-hunk-head]")) {
+    const chunk = head.parentElement!;
+    const table = chunk.closest("table")!;
+    const rect = head.getBoundingClientRect();
+    const natural = chunk.getBoundingClientRect().top;
+    const rows = [
+      ...chunk.querySelectorAll<HTMLElement>(
+        ":scope > tr:has(> :is([data-code-cell], [data-blank-cell]))",
+      ),
+    ];
+    if (rows.length === 0 || table.hasAttribute("data-md-rendered")) continue;
+    const heads = [...table.querySelectorAll("tr[data-hunk-head]")];
+    const next = heads[heads.indexOf(head) + 1]?.parentElement;
+    const end = next ? next.getBoundingClientRect().top : table.getBoundingClientRect().bottom;
+    const inset = Number.parseFloat(getComputedStyle(head).top);
+    if (natural > box.top + inset || end <= box.top + inset) continue;
+    return {
+      path: table.dataset.path!,
+      hunk: heads.indexOf(head),
+      top: inset + rect.height,
+      offset: box.top + inset + rect.height - rows[0]!.getBoundingClientRect().top,
+    };
+  }
+  return null;
+};
+
+/**
+ * Asks the geometry everywhere within reach of where it has read, at `reads`, and compares with the
+ * page. Answers how many places it compared in each file, and where the two differ.
+ */
+export const compareGeometry = async (
+  reads: readonly number[],
+  step: number,
+): Promise<{ stuck: Record<string, number>; wrong: unknown[] }> => {
+  const geometry = createPinGeometry(pane());
+  const wrong: unknown[] = [];
+  const stuck: Record<string, number> = {};
+  const max = pane().scrollHeight - pane().clientHeight;
+  for (const read of reads) {
+    await scrollTo(read);
+    geometry.stale();
+    geometry.at(pane().scrollTop);
+    for (let top = Math.max(0, read - 1100); top <= Math.min(max, read + 1100); top += step) {
+      pane().scrollTop = top;
+      const live = liveStuck();
+      const found = geometry.at(pane().scrollTop);
+      if (live) stuck[live.path] = (stuck[live.path] ?? 0) + 1;
+      const isSame =
+        live === null || found === null
+          ? live === found
+          : live.path === found.path &&
+            live.hunk === found.hunk &&
+            Math.abs(live.top - found.top) < 0.05 &&
+            Math.abs(live.offset - found.offset) < 0.05;
+      if (!isSame)
+        wrong.push({
+          read,
+          top,
+          live,
+          found: found && {
+            path: found.path,
+            hunk: found.hunk,
+            top: found.top,
+            offset: found.offset,
+          },
+        });
+    }
+  }
+  return { stuck, wrong: wrong.slice(0, 5) };
+};

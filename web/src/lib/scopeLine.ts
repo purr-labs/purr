@@ -39,6 +39,8 @@ const LINE = "data-scope-line";
 const COLUMN = "--scope-col";
 /** On a cell with one box, or with `both`, when the brackets are on one line. */
 const BRACKET = "data-scope-bracket";
+/** On the opener's bracket in a pinned row. */
+const PINNED_BRACKET = "data-scope-pin";
 /** Each box's variables: the first is the only one's, whichever bracket it is. */
 const BOX_VARIABLES = [
   { x: "--bracket-x", y: "--bracket-y", size: "--bracket-size" },
@@ -343,11 +345,32 @@ export const createScopeLine = (
     return block ? { path, side, block } : null;
   };
 
+  /** Marks the block's opener in the pinned rows in `within`, which are of the shown file. */
+  const markPinned = (within: Element | null, isFile: boolean): void => {
+    if (!within) return;
+    for (const mark of within.querySelectorAll(`[${PINNED_BRACKET}]`))
+      mark.removeAttribute(PINNED_BRACKET);
+    const opener = isFile && shown?.block.marks?.[0];
+    if (!opener) return;
+    const at = `[data-pin-side="${shown!.side}"] [data-pin-bracket="${opener.line}:${opener.column}"]`;
+    for (const mark of within.querySelectorAll(at)) mark.setAttribute(PINNED_BRACKET, "");
+  };
+  const overlay = (): HTMLElement | null =>
+    root.querySelector<HTMLElement>("[data-pin-overlay] > table");
+  const markOverlay = (): void => {
+    const rows = overlay();
+    markPinned(rows, rows?.dataset.pinPath === shown?.path);
+  };
+
   const paint = (): void => {
     const next = new Map<HTMLElement, string>();
     const ends = new Map<HTMLElement, Bracket[]>();
     const opener = shown && textOf(shown.path, shown.side, shown.block.start.line);
+    const tableBefore = table;
     table = shown && fileTable(shown.path);
+    if (tableBefore !== table) markPinned(tableBefore, false);
+    markPinned(table, true);
+    markOverlay();
     if (shown && table && opener !== null) {
       const { path, side, block } = shown;
       const cells = cellsOf(table, side, block);
@@ -439,6 +462,9 @@ export const createScopeLine = (
     },
     changed: (records) => {
       if (!table) return;
+      // The pinned rows are filled with other lines while the pane scrolls.
+      const pinned = root.querySelector("[data-pin-overlay]");
+      if (records.some(({ target }) => pinned?.contains(target))) markOverlay();
       const inCode = ({ target }: MutationRecord): boolean => {
         const element = target instanceof Element ? target : target.parentElement;
         if (element?.closest("table[data-path]") !== table) return false;

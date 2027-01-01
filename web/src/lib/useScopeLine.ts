@@ -14,7 +14,10 @@ import {
 import { useUi, type UiState } from "../store.ts";
 import { blockTable, builtBlockTable, type BlockTable } from "./blockTable.ts";
 import { onGestureIdle } from "./gesture.ts";
+import { hunkPins } from "./hunkPins.ts";
 import { decodeHtmlText } from "./markRanges.ts";
+import { pinContents, roomFileKey, type FileRoom, type PinnedHunk } from "./pinRoom.ts";
+import type { PinColumns } from "./pinRow.ts";
 import { createScopeLine, pointedAt, type ScopeSpot } from "./scopeLine.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
 import { useFileBlocks } from "./useFileBlocks.ts";
@@ -26,6 +29,12 @@ interface FileSides {
   blocks: Record<Side, readonly CodeBlock[] | null>;
 }
 
+interface PublishedFile extends FileSides {
+  file: DiffFile;
+  room: FileRoom | null;
+  columns: PinColumns;
+}
+
 /** Whether the tables of the file's blocks are built, by this pane or another showing it. */
 const isBuilt = ({ blocks }: FileSides): boolean =>
   [blocks.LEFT, blocks.RIGHT].every((side) => side === null || builtBlockTable(side) !== null);
@@ -33,18 +42,23 @@ const isBuilt = ({ blocks }: FileSides): boolean =>
 /** The blocks of the files a pane shows, by the path their tables have. */
 export interface PaneBlocks {
   /** Returns the withdrawal. */
-  publish: (path: string, sides: FileSides) => () => void;
+  publish: (path: string, file: PublishedFile) => () => void;
   /** Builds the tables of the blocks published for a file, if they weren't when it was. */
   prepare: (path: string) => void;
   /** Null until `prepare` has built it. */
   tableOf: (path: string, side: Side) => BlockTable | null;
   textOf: (path: string, side: Side, line: number) => string | null;
+  /** Whether any file can have something pinned. */
+  hasPins: () => boolean;
+  /** What is pinned in a file's hunk; null without its blocks, or the highlighting they show. */
+  pinsOf: (path: string, hunk: number) => PinnedHunk | null;
   /** Called with a file's path when its blocks or rows changed. Returns the unsubscription. */
   onChange: (listener: (path: string) => void) => () => void;
 }
 
 const createPaneBlocks = (): PaneBlocks => {
-  const files = new Map<string, FileSides>();
+  const files = new Map<string, PublishedFile>();
+  const contents = new WeakMap<PublishedFile, PinnedHunk["content"]>();
   /**
    * What was published before its tables were built, so has yet to be painted. Kept here, as the
    * tables are shared: another pane can build them in between.
@@ -53,6 +67,10 @@ const createPaneBlocks = (): PaneBlocks => {
   const listeners = new Set<(path: string) => void>();
   const notify = (path: string): void => {
     for (const listener of listeners) listener(path);
+  };
+  const tableOf = (path: string, side: Side): BlockTable | null => {
+    const blocks = files.get(path)?.blocks[side];
+    return blocks ? builtBlockTable(blocks) : null;
   };
   return {
     publish: (path, sides) => {
@@ -69,13 +87,34 @@ const createPaneBlocks = (): PaneBlocks => {
       for (const blocks of [sides.blocks.LEFT, sides.blocks.RIGHT]) if (blocks) blockTable(blocks);
       notify(path);
     },
-    tableOf: (path, side) => {
-      const blocks = files.get(path)?.blocks[side];
-      return blocks ? builtBlockTable(blocks) : null;
-    },
+    tableOf,
     textOf: (path, side, line) => {
       const html = files.get(path)?.lines[side]?.[line - 1];
       return html === undefined ? null : decodeHtmlText(html);
+    },
+    hasPins: () =>
+      [...files.values()].some((file) => (file.blocks.LEFT ?? file.blocks.RIGHT) && isBuilt(file)),
+    pinsOf: (path, index) => {
+      const published = files.get(path);
+      const hunk = published?.file.hunks[index];
+      if (!hunk || !isBuilt(published)) return null;
+      const { file, room, columns, blocks, lines } = published;
+      if ((blocks.LEFT && !lines.LEFT) || (blocks.RIGHT && !lines.RIGHT)) return null;
+      const tables = { left: tableOf(path, "LEFT"), right: tableOf(path, "RIGHT") };
+      let content = contents.get(published);
+      if (!content) {
+        content = pinContents(file.hunks, tables, { left: lines.LEFT, right: lines.RIGHT });
+        contents.set(published, content);
+      }
+      const isSplit = columns.view === "split";
+      return {
+        hunkCount: file.hunks.length,
+        left: isSplit ? hunkPins(hunk, tables, "LEFT") : null,
+        right: hunkPins(hunk, tables, isSplit ? "RIGHT" : null),
+        content,
+        room: (room?.heights[index] ?? 0) > 0,
+        columns,
+      };
     },
     onChange: (listener) => {
       listeners.add(listener);
@@ -103,6 +142,8 @@ export const FileBlocksSource = ({
   highlighted,
   placeholder,
   repo,
+  room,
+  columns: { view, blame, moveLane },
 }: {
   /** The table's `data-path`. */
   path: string;
@@ -111,21 +152,30 @@ export const FileBlocksSource = ({
   highlighted: { left: readonly string[] | null; right: readonly string[] | null };
   placeholder: boolean;
   repo?: HighlightRepoRef;
+  room: FileRoom | null;
+  columns: PinColumns;
 }): null => {
   const pane = useContext(PaneBlocksContext);
   const enabled = useUi(blocksWanted) && pane !== null;
   const blocks = useFileBlocks(file, revs, highlighted, { placeholder, enabled, repo });
   const { left, right } = blocks;
   useLateRoom({ path, file, revs, highlighted, placeholder, repo, blocks });
+  const key = roomFileKey(file);
+  const known = useRef<(FileSides & { key: string }) | null>(null);
   // `file` too: other rows in the same cells need painting again, whatever the blocks.
-  useLayoutEffect(
-    () =>
-      pane?.publish(path, {
+  useLayoutEffect(() => {
+    // The rows stay until another diff of the file is in, and so does what is known of them.
+    if (!placeholder || known.current?.key !== key) {
+      known.current = {
+        key,
         lines: { LEFT: highlighted.left, RIGHT: highlighted.right },
         blocks: { LEFT: left, RIGHT: right },
-      }),
-    [pane, path, file, highlighted, left, right],
-  );
+      };
+    }
+    const { lines, blocks: shown } = known.current;
+    const columns = { view, blame, moveLane };
+    return pane?.publish(path, { lines, blocks: shown, file, room, columns });
+  }, [pane, path, key, file, placeholder, highlighted, left, right, room, view, blame, moveLane]);
   // Not in the layout effect, which the rows' paint waits for, nor in the first pointer event.
   useEffect(() => pane?.prepare(path), [pane, path, left, right]);
   return null;
