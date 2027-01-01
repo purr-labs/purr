@@ -61,6 +61,31 @@ export const openerText = (
     )
     .join("\n");
 
+/**
+ * What a reader gets of each block, one a line: `outlineOf`, then the opener in quotes with its line
+ * breaks as `/`, and the closing mark. An `else` has the lines of the branches before it that are
+ * known, and `?` for the rest.
+ */
+export const detailsOf = (blocks: CodeBlock[], code: string[]): string[] => {
+  const outlines = outlineOf(blocks).split("\n");
+  return blocks.map((block, index) => {
+    const { elseOf, elsePast = [], elseCut } = block;
+    const opener = openerText(block, code).replaceAll(/\s*\n\s*/g, " / ");
+    const closing = markedText(block, code)?.[1];
+    const before = [
+      ...(elseCut ? ["?"] : []),
+      ...(elseOf === undefined ? [] : [blocks[elseOf]!.start.line]),
+      ...elsePast.map(({ start }) => start.line),
+    ];
+    return [
+      outlines[index],
+      `"${opener}"`,
+      ...(closing === undefined ? [] : [closing]),
+      ...(before.length > 0 ? [`after ${before.join(", ")}`] : []),
+    ].join(" ");
+  });
+};
+
 const languages = new Map<string, Promise<Language>>();
 
 const loadLanguage = async (language: string): Promise<Language> => {

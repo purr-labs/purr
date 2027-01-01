@@ -24,6 +24,7 @@ const DEFAULT: BlockGrammar = { exemptions: [], closers: BRACKETS, tags: [], ann
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
 const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
+  java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
     exemptions: [ampersandInText],
     tags: JSX_TAGS,

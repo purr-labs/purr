@@ -1,0 +1,133 @@
+package ferry;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** The boats, and who is on them. */
+@Service
+public final class Harbour implements AutoCloseable {
+  private static final int[] SEATS = {
+    40,
+    60,
+  };
+
+  static {
+    System.loadLibrary("bells");
+  }
+
+  private final List<Boat> boats = new ArrayList<>();
+  private final Runnable ring = () -> {
+    bells.ring();
+  };
+
+  {
+    boats.add(new Boat("north"));
+  }
+
+  public Harbour(Map<String, Integer> seats) {
+    this.seats = seats;
+  }
+
+  @Override
+  public void close() {
+    synchronized (boats) {
+      boats.clear();
+    }
+  }
+
+  public int board(List<Group> groups, Weather weather) throws FullException {
+    int taken = 0;
+    outer:
+    for (Group group : groups) {
+      if (group.isEmpty()) {
+        continue;
+      } else if (weather.isBad()) {
+        for (int i = 0; i < group.size(); i++) {
+          while (!group.isReady(i)) {
+            switch (weather.kind()) {
+              case WIND:
+                group.hold(i);
+                break;
+              case RAIN: {
+                group.shelter(i);
+                break;
+              }
+              default:
+                break outer;
+            }
+          }
+        }
+      } else {
+        taken += group.size();
+      }
+    }
+    return taken;
+  }
+
+  String describe(Object thing) {
+    return switch (thing) {
+      case Boat boat when boat.isFull() -> {
+        log.info("full");
+        yield "full";
+      }
+      case Boat boat ->
+        String.format(
+            "%s: %d",
+            boat.name(),
+            boat.free());
+      default -> throw new IllegalArgumentException();
+    };
+  }
+
+  void load(Path path) {
+    try (Reader reader = open(path)) {
+      boats.forEach(boat -> {
+        if (boat.isFull()) {
+          reader.skip(boat);
+        }
+      });
+      do {
+        reader.next();
+      } while (reader.hasNext());
+    } catch (IOException | ParseException e) {
+      {
+        log.warn("lost", e);
+      }
+    } finally {
+      bells.add(new Listener() {
+        @Override
+        public void heard() {
+          ring.run();
+        }
+      });
+    }
+  }
+
+  enum Side {
+    LEFT {
+      int sign() {
+        return -1;
+      }
+    },
+    RIGHT;
+  }
+
+  record Group(List<String> names) {
+    Group {
+      check(names);
+    }
+  }
+
+  interface Weather {
+    String kind();
+
+    default boolean isBad() {
+      return !kind().equals("sun");
+    }
+  }
+
+  @interface Service {
+    String value() default "";
+  }
+}
