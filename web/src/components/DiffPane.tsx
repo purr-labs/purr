@@ -10661,8 +10661,6 @@ const DEFAULT_DIFF_LOADING = (
     <KrakenLoadingLine text="Loading diff…" />
   </EmptyState>
 );
-/** A press that moves further than this selects, and isn't a click. */
-const DRAG_PX = 4;
 /** How long a commit tab waits for the line it goes to. */
 const FLASH_DEADLINE_MS = 500;
 const NOOP_PREFETCH_FILES = (_files: readonly FileView[]): void => {};
@@ -10905,6 +10903,7 @@ const DiffViewport = ({
 
   const focusedLine = useUi((state) => (active ? state.focusLine : null));
   const lookAgainRef = useRef<() => void>(() => undefined);
+  const stopFlashWaitRef = useRef<() => void>(() => undefined);
   const reader = useReaderPlace({
     container,
     active,
@@ -10921,6 +10920,7 @@ const DiffViewport = ({
     onGesture: () => {
       // A summary has nothing to scroll: the press is on its "Load diff".
       if (!isCollapsed) stopOpening();
+      stopFlashWaitRef.current();
       peekFindController(pane)?.gesture();
       pinnedRows.current?.gesture();
     },
@@ -11180,8 +11180,8 @@ const DiffViewport = ({
   });
 
   // Commit-tab line focus (`CommitDiffPane`) and test-only direct `flashLine`
-  // writes with no active `RevealRequest` scroll/toast synchronously; every PR
-  // review jump goes through `usePaneReveal` above.
+  // writes with no active `RevealRequest` scroll here, as soon as the line is
+  // there; every PR review jump goes through `usePaneReveal` above.
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
     if (!flashLine || !active || !hasFileRows || !container.current) return undefined;
@@ -11189,7 +11189,7 @@ const DiffViewport = ({
     const find = (): Element | null =>
       container.current && queryLineElement(container.current, flashLine, focusSectionPath);
     // Lines added for the jump come a few frames after it. The flash ends before a later deadline.
-    return whenPresent(find, FLASH_DEADLINE_MS, (target) => {
+    const stop = whenPresent(find, FLASH_DEADLINE_MS, (target) => {
       if (!target) {
         toast("Target line not visible");
         return;
@@ -11198,9 +11198,10 @@ const DiffViewport = ({
       reader.release();
       placeKeeper.revealInPane(target, { block: "center" });
     });
+    stopFlashWaitRef.current = stop;
+    return stop;
   }, [flashLine, active, hasFileRows, focusSectionPath, placeKeeper]);
 
-  const pressedAt = useRef<{ x: number; y: number } | null>(null);
   /** For the rows in the diff and those that follow scrolling alike. */
   const onPinClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
     const cell =
@@ -11208,9 +11209,6 @@ const DiffViewport = ({
     const table = cell && cell.closest<HTMLElement>("[data-pin-path], table[data-path]");
     const shownPath = table && (table.dataset.pinPath ?? table.dataset.path);
     if (!shownPath) return;
-    // A key's click has no count, and no place.
-    const from = event.detail > 0 ? pressedAt.current : null;
-    if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) > DRAG_PX) return;
     const side = cell.dataset.pinSide === "LEFT" ? "LEFT" : "RIGHT";
     const line = Number(cell.dataset.pinLine);
     const text = paneBlocks.textOf(shownPath, side, line) ?? "";
@@ -11320,8 +11318,7 @@ const DiffViewport = ({
         ref={container}
         onWheelCapture={reader.gesture}
         onTouchStartCapture={reader.gesture}
-        onPointerDownCapture={(event) => {
-          pressedAt.current = { x: event.clientX, y: event.clientY };
+        onPointerDownCapture={() => {
           reader.gesture();
           onActivate?.();
         }}

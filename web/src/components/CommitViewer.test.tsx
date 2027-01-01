@@ -10,6 +10,7 @@ import { NESTED, nestedFile, nestedHunk } from "../test/nestedDiff.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { selectSearchOpen } from "../lib/searchTabs.ts";
+import { decodeHtmlText } from "../lib/markRanges.ts";
 import { findController } from "../lib/findController.ts";
 import { COMMIT_MAIN_PANEL_ID } from "../lib/findSources.ts";
 import { CommitViewer } from "./CommitViewer.tsx";
@@ -1123,6 +1124,85 @@ it("has the opening lines a hunk starts inside above it, once its blocks are the
   );
   expect(lines).toEqual(["1", "4", "7"]);
   queryClient.clear();
+});
+
+describe("a pinned line of a commit that the diff leaves out", () => {
+  const PATH = "src/blame.ts";
+  let scrolledTo: (string | undefined)[];
+  let release: () => void;
+  const row = (): Element | null => document.querySelector('tr[data-right-key="RIGHT:8"]');
+  const timesGoneTo = (): number => scrolledTo.filter((line) => line === "RIGHT:8").length;
+  const press = (): void => {
+    fireEvent.click(
+      document.querySelector('[data-pin-room] [data-pin-line="8"] [data-pin-code]')!,
+      { detail: 1 },
+    );
+  };
+  /** The commit's one hunk starts at line 19, inside a block that line 8 opens. */
+  const open = async (): Promise<void> => {
+    const commit = { ...commitRef, tab: "commit" };
+    resetUi({ pr: null, activeCommit: commit, commitTabs: [commit], view: "split" });
+    const revs = { left: "parent-commit-sha", right: commitRef.oid };
+    const answered = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blockRequests = 0;
+    scrolledTo = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledTo.push(this.dataset.rightKey);
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const { pathname, searchParams } = new URL(input, "http://localhost");
+        const isLeft = searchParams.get("rev") === revs.left;
+        const { lines, blocks } = NESTED[isLeft ? "LEFT" : "RIGHT"];
+        const answer = { blob: isLeft ? "old-blob" : "new-blob", language: "typescript" };
+        if (pathname.endsWith("/highlight")) return Response.json({ ...answer, lines });
+        if (pathname.endsWith("/blocks")) {
+          blockRequests++;
+          return Response.json({ ...answer, blocks });
+        }
+        if (pathname.endsWith("/lines")) {
+          await answered;
+          const [from, to] = [Number(searchParams.get("from")), Number(searchParams.get("to"))];
+          const asked = lines.slice(from - 1, to).map(decodeHtmlText);
+          return Response.json({ rev: revs.right, path: PATH, from, to, lines: asked });
+        }
+        if (!pathname.endsWith("/diff")) return Response.json(commitDetail);
+        const file = nestedFile(PATH, { hunks: [nestedHunk(19, 23)] });
+        return Response.json({ files: [file], revs, whitespaceOnly: false } satisfies DiffResponse);
+      }),
+    );
+    const { container } = renderWithData(<CommitViewer commit={commitRef} />);
+    await waitFor(() => expect(container.querySelector("[data-hunk-head]")).not.toBeNull());
+    await waitFor(() => expect(blockRequests).toBe(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    act(() => useUi.setState({ view: "unified" }));
+  };
+  afterEach(() => queryClient.clear());
+
+  it("is added and gone to, each time it is pressed", async () => {
+    await open();
+    press();
+    expect(row()).toBeNull();
+    release();
+    await waitFor(() => expect(timesGoneTo()).toBe(1));
+    expect(row()!.className).toContain("focus");
+    expect(useUi.getState().toast).toBeNull();
+    // While it still flashes.
+    act(press);
+    await waitFor(() => expect(timesGoneTo()).toBe(2));
+  });
+
+  it("isn't waited for once the reader scrolls", async () => {
+    await open();
+    act(() => useUi.setState({ flashLine: "RIGHT:8" }));
+    fireEvent.wheel(document.querySelector("[data-diff-root]")!, { deltaY: 10 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(useUi.getState().toast).toBeNull();
+    expect(timesGoneTo()).toBe(0);
+  });
 });
 
 it.each(["split", "unified"] as const)(

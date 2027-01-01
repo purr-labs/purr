@@ -346,8 +346,9 @@ describe("a pinned row", () => {
     expect(sides()).toEqual(["LEFT", "LEFT", null, "RIGHT", "RIGHT"]);
     const [left, right] = tr.querySelectorAll("button");
     expect(left).toBe(button);
-    expect(left!.getAttribute("aria-label")).toContain("if (a && b) {");
-    expect(right!.getAttribute("aria-label")).toContain("} else {");
+    // The two can be the same line, and are read out one after the other.
+    expect(left!.getAttribute("aria-label")).toBe("Go to old line 2: if (a && b) {");
+    expect(right!.getAttribute("aria-label")).toContain("Go to line 10: } else {");
   });
 });
 

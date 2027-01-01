@@ -716,8 +716,6 @@ export interface ArtifactsOpenRequest {
 
 /** A line that was being read in a commit tab. */
 export interface CommitReturn {
-  oid: string;
-  path: string;
   side: Side;
   line: number;
 }

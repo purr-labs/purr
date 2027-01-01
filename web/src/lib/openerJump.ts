@@ -13,7 +13,7 @@ import { setOpenerPiece, useUi, type CommitReturn, type CommitTab } from "../sto
 import { lineTextOn } from "./diff.ts";
 import { roomFileKey } from "./pinRoom.ts";
 import { commitTabScope } from "./readScope.tsx";
-import { COMMIT_MAIN_PANEL_ID, reviewModel } from "./reviewModels.ts";
+import { COMMIT_MAIN_PANEL_ID, reviewModel, type ReviewModel } from "./reviewModels.ts";
 import {
   contextRegions,
   diffSides,
@@ -109,19 +109,21 @@ const canLoad = async (
 };
 
 /** The line being read in a commit tab, which has no history that could keep it. */
-const readIn = (commit: CommitTab, path: string): CommitReturn | null => {
+const readIn = (commit: CommitTab): CommitReturn | undefined => {
   const place = paneApi(commitPaneKey(commit))?.capture?.();
   const anchor = place && restoreAnchor(place);
-  if (!anchor || anchor.kind === "thread") return null;
+  if (!anchor || anchor.kind === "thread") return undefined;
   const [side, line] = anchor.key.split(":");
-  return { oid: commit.oid, path, side: side === "LEFT" ? "LEFT" : "RIGHT", line: Number(line) };
+  return { side: side === "LEFT" ? "LEFT" : "RIGHT", line: Number(line) };
 };
 
 /** Goes to an opener of the file at `path` in the active pane. */
 export const goToOpener = (path: string, piece: OpenerPiece): Promise<void> => {
   const { activeCommit, panels } = useUi.getState();
   const panelId = activeCommit ? COMMIT_MAIN_PANEL_ID : panels.active;
-  const model = reviewModel(panelId, path) ?? reviewModel(undefined, path);
+  const shown = (): ReviewModel | undefined =>
+    reviewModel(panelId, path) ?? reviewModel(undefined, path);
+  const model = shown();
   const source = model?.source;
   if (!source) return Promise.resolve();
   const { side, line } = piece;
@@ -129,7 +131,8 @@ export const goToOpener = (path: string, piece: OpenerPiece): Promise<void> => {
     kind: "diff",
     path,
     target: { kind: "line", side, line },
-    ...(activeCommit ? { returnTo: readIn(activeCommit, path) } : {}),
+    asShown: true,
+    returnTo: activeCommit ? readIn(activeCommit) : undefined,
   };
   if (presentRows([...model.hunks]).has(`${side}:${line}`)) return jump(() => destination);
 
@@ -138,6 +141,9 @@ export const goToOpener = (path: string, piece: OpenerPiece): Promise<void> => {
     const nav = currentNav();
     const isLoaded = await canLoad(piece, source);
     if (currentNav() !== nav) return null;
+    const now = shown()?.source;
+    // Another version of the file can have another line there.
+    if (!now || roomFileKey(now.file) !== key) return null;
     setOpenerPiece(key, isLoaded ? piece : { ...piece, failed: true });
     return isLoaded ? destination : null;
   });

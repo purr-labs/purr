@@ -364,7 +364,7 @@ export const fillPinRow = (
     // In words: right after the `{`, a condition would seem to be inside the block.
     const name = elseOf ? `${fullText}, after: ${elseOf}` : fullText;
     code.tooltip.title = name;
-    const label = `Go to line ${line}${name && `: ${name}`}`;
+    const label = `Go to ${side === "LEFT" ? "old " : ""}line ${line}${name && `: ${name}`}`;
     code.button.setAttribute("aria-label", failed ? `${FAILURE}. ${label}` : label);
   }
 };

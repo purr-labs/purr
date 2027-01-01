@@ -5,6 +5,7 @@ import { queryClient } from "./queryClient.ts";
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
 import type { DiffHunk, FileView, Side } from "@purr/api-types";
+import { flushSync } from "react-dom";
 
 import {
   expandAncestors,
@@ -117,6 +118,13 @@ export const flashCommitFocus = (side: Side, line: number): void => {
     flashTimer = null;
     if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
   }, JUMP_FLASH_MS);
+};
+
+/** Goes to a line a commit tab shows, also when it is the one that still flashes. */
+const goToCommitLine = (side: Side, line: number): void => {
+  // The pane goes to a line as its flash starts, so it has to see the last one end.
+  if (useUi.getState().flashLine !== null) flushSync(() => useUi.setState({ flashLine: null }));
+  flashCommitFocus(side, line);
 };
 
 /** The view navigation runs in, read from the store now. */
@@ -391,11 +399,10 @@ export type JumpDestination =
       split?: boolean;
       /** Explicit panel to land in (e.g. hunk header button in an inactive/specific panel). */
       panelId?: string;
-      /**
-       * For a line of the file on screen, lines added to it included: a commit tab goes to it as it
-       * is, and Back then goes to this line, the one being read.
-       */
-      returnTo?: CommitReturn | null;
+      /** The line is in the file on screen, added lines included: a commit tab leaves that as it is. */
+      asShown?: boolean;
+      /** With `asShown`: the line being read, which Back in a commit tab then goes to. */
+      returnTo?: CommitReturn | undefined;
       /** Whether to auto-load a gated large/generated diff; defaults to `true` for jumps. */
       loadGated?: boolean;
       /** UI state to apply atomically once the target panel/file is active (e.g. composer, replyTo). */
@@ -455,10 +462,10 @@ export const jump = (
           openBlobPanel(dest.path, dest.rev, dest.line);
           return;
         }
-        const { returnTo } = dest;
-        if (returnTo !== undefined && dest.target.kind === "line") {
+        if (dest.asShown && dest.target.kind === "line") {
+          const { returnTo } = dest;
           if (returnTo) useUi.setState((s) => ({ commitReturns: [...s.commitReturns, returnTo] }));
-          flashCommitFocus(dest.target.side, dest.target.line);
+          goToCommitLine(dest.target.side, dest.target.line);
           return;
         }
         if (dest.split && (dest.target.kind !== "line" || dest.target.side !== "LEFT")) {
@@ -889,7 +896,7 @@ export const goBack = (): Promise<void> => {
     if (back) {
       cancelNav();
       useUi.setState({ commitReturns: state.commitReturns.slice(0, -1) });
-      flashCommitFocus(back.side, back.line);
+      goToCommitLine(back.side, back.line);
       return Promise.resolve();
     }
     if (state.tabs.length > 0 || state.lastReviewRef !== null) {

@@ -182,22 +182,8 @@ describe("pressing a pinned line", () => {
     expect(pin(8).getAttribute("aria-label")).not.toContain(FAILED);
   });
 
-  it("isn't what a drag over it does", () => {
+  it("works from the keyboard", () => {
     show(nestedFile(PATH));
-    const code = pin(8).querySelector("[data-pin-code]")!;
-    const drag = (to: number): void => {
-      fireEvent.pointerDown(code, { clientX: 100, clientY: 50 });
-      fireEvent.click(code, { detail: 1, clientX: to, clientY: 50 });
-    };
-    drag(160);
-    expect(useUi.getState().focusLine).toBeNull();
-    drag(101);
-    expect(useUi.getState().focusLine).toBe("RIGHT:8");
-  });
-
-  it("works from the keyboard, wherever the pointer was", () => {
-    show(nestedFile(PATH));
-    fireEvent.pointerDown(root(), { clientX: 500, clientY: 500 });
     pin(8).focus();
     expect(document.activeElement).toBe(pin(8));
     fireEvent.click(pin(8), { detail: 0 });

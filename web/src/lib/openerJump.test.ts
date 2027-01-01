@@ -184,6 +184,10 @@ describe("going to an opener", () => {
   it.each([
     ["the context changed", () => useUi.setState({ context: 25 })],
     ["the reader left the file", () => useUi.setState({ path: "src/b.ts" })],
+    [
+      "the file had another version",
+      () => show(nestedFile(PATH, { hunks: [nestedHunk(19, 23)], newBlob: "newer-blob" })),
+    ],
     ["another jump began", () => void goToOpener(PATH, { ...LOOP, line: 21 })],
   ])("lands nowhere once %s while it loads", async (_what, leave) => {
     for (const answer of [textOf, null]) {
@@ -237,8 +241,8 @@ describe("in a commit tab", () => {
     reading = "LEFT:14";
     await go(5);
     expect(returns()).toEqual([
-      { oid: "c1oid", path: PATH, side: "RIGHT", line: 21 },
-      { oid: "c1oid", path: PATH, side: "LEFT", line: 14 },
+      { side: "RIGHT", line: 21 },
+      { side: "LEFT", line: 14 },
     ]);
     await goBack();
     expect(useUi.getState()).toMatchObject({ focusLine: "LEFT:14", flashLine: "LEFT:14" });

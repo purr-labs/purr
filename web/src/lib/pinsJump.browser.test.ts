@@ -23,13 +23,11 @@ usePinsPage();
 const settled = (ms = 400): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const mouse = (type: string, x: number, y: number): Promise<unknown> =>
   send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: 1, clickCount: 1 });
-/** Presses a pinned line, and lets go `dx` px further. */
-const press = async (line: string, dx = 0): Promise<void> => {
+const press = async (line: string): Promise<void> => {
   const { x, y } = await call<{ x: number; y: number }>("pinPlace", line);
   await mouse("mouseMoved", x, y);
   await mouse("mousePressed", x, y);
-  if (dx) await mouse("mouseMoved", x + dx, y);
-  await mouse("mouseReleased", x + dx, y);
+  await mouse("mouseReleased", x, y);
 };
 const KEYS = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Tab: ["Tab", 9] } as const;
 const key = async (name: keyof typeof KEYS): Promise<void> => {
@@ -132,14 +130,19 @@ describe("a pinned line that is pressed", () => {
     expect(await said()).toContain("Couldn't show this line");
   });
 
-  it("isn't gone to by a drag", async () => {
+  it("isn't gone to by selecting code up to it", async () => {
     await mountHidden();
-    await press("RIGHT:6", 60);
+    await scrollTo((await lineAt("RIGHT:104")).top - 120);
+    const from = await call<{ x: number; y: number }>("placeOf", "RIGHT:106", "src/a.ts");
+    const to = await call<{ x: number; y: number }>("pinPlace", "RIGHT:87");
+    await mouse("mouseMoved", from.x, from.y);
+    await mouse("mousePressed", from.x, from.y);
+    await mouse("mouseMoved", from.x - 60, from.y - 20);
+    await mouse("mouseMoved", to.x, to.y);
+    await mouse("mouseReleased", to.x, to.y);
     await settled();
+    expect(await evaluate("String(getSelection())")).not.toBe("");
     expect(await call("askedLines")).toEqual([]);
-    await press("RIGHT:6", 2);
-    await settled();
-    expect(await call("askedLines")).toEqual(["3-9"]);
   });
 
   it.each(["Enter", " "] as const)(
