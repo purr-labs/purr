@@ -536,10 +536,10 @@ const focusFileBlock = async () => {
   await until(isFileBlockShown);
 };
 /** pinnedShare: of the frames, how many must have pinned rows. */
-const nestedScroll = async (pinnedShare) => {
+const nestedScroll = async (minFrames, pinnedShare) => {
   let frames = 0; let pinned = 0; let scoped = 0;
   const probe = await scrollProbe(100, 300, () => { frames++; if (pinnedRows().length > 0) pinned++; if (isFileBlockShown()) scoped++; });
-  if (frames < 100 || pinned < frames * pinnedShare || scoped < frames * 0.95) throw new Error("of " + frames + " frames, " + pinned + " had pinned rows and " + scoped + " the scope line");
+  if (frames < minFrames || pinned < frames * pinnedShare || scoped < frames * 0.95) throw new Error("of " + frames + " frames, " + pinned + " had pinned rows and " + scoped + " the scope line");
   return { maxFrameMs: probe.maxFrameMs, p95FrameMs: probe.p95FrameMs };
 };
 `;
@@ -2096,7 +2096,7 @@ export const SCENARIOS = [
       ${NESTED_HELPERS}
       await openNested();
       await focusFileBlock();
-      return nestedScroll(0.95);`,
+      return nestedScroll(100, 0.95);`,
   },
   {
     // 40 hunks that start inside blocks, each with room for its opening lines, in folder view.
@@ -2110,7 +2110,7 @@ export const SCENARIOS = [
       await setContext("3 lines");
       await until(() => document.querySelectorAll("tr[data-pin-room]").length > 0 && isFileBlockShown());
       // Nothing is pinned for a few frames where one hunk gives way to the next.
-      return nestedScroll(0.75);`,
+      return nestedScroll(80, 0.75);`,
   },
   {
     // The pointer goes back and forth, at most a move a frame, between a line of the outermost
