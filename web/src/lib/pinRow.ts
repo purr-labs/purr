@@ -76,10 +76,10 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-/** In a string, or after a name in one: Kotlin's `$a`, whose `$` is a keyword and `a` any colour. */
-const ENDS_IN_STRING =
-  /<span class="hl-(?:string">[^<]*|keyword">\$+<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$/;
-/** In a string, or at an interpolation in one. */
+/**
+ * In a string, or at an interpolation in one. The colour starts before any indentation only when the
+ * string began on a line above, whatever that one ends with: a heredoc begins in the middle of one.
+ */
 const STARTS_IN_STRING =
   /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}$])/;
 
@@ -90,11 +90,25 @@ const STARTS_IN_STRING =
  */
 const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
-/** Outside comments. A template can go on after it in any colours, or in none when it is a type. */
-const hasBacktick = (html: string): boolean => {
+/** Escaped quotes, and one in the other kind: these don't open or close a string. */
+const NO_QUOTE = /\\.|'"'/g;
+/** A shell's `$'…` or `${…` without its end: neither is coloured as a string. */
+const UNCLOSED = /\$(?:'[^']*|\{[^{}]*)$/;
+/** Its heredoc, whose text can start with a variable. */
+const HEREDOC = /&lt;&lt;-?<span class="hl-string">/;
+
+/**
+ * Whether a literal can go on after the line without its colours saying so. A template can in any
+ * colours, or in none when it is a type, and so can a string that ends or starts a line with a
+ * variable. Comments don't count.
+ */
+const canGoOn = (html: string): boolean => {
   const text = decodeHtmlText(html);
-  const parts = partsToJoin(html, text, 0, text.length);
-  return parts.some(({ start, end }) => text.slice(start, end).includes("`"));
+  const code = partsToJoin(html, text, 0, text.length)
+    .map(({ start, end }) => text.slice(start, end))
+    .join(" ");
+  const quotes = code.replace(NO_QUOTE, "").split('"').length - 1;
+  return code.includes("`") || quotes % 2 === 1 || UNCLOSED.test(code) || HEREDOC.test(html);
 };
 
 /** Whether only the opener's bracket is left from line `from` on: no literal can go on to it. */
@@ -112,9 +126,8 @@ const isOnlyBracket = ({ openerEnd }: Opener, lines: readonly string[], from: nu
 
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
- * string or a template, where a space instead would show another value. That is told by the colours
- * on both sides of the break. In doubt it is one: after any backtick or f-string's brace, and
- * between two strings with no indentation.
+ * string or a template, where a space instead would show another value. In doubt it is one: after any
+ * backtick, f-string's brace or odd quote, and before any string with no indentation.
  */
 const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
   const { start, openerEnd } = opener;
@@ -125,14 +138,19 @@ const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
     if (before === undefined || after === undefined) break;
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
-    const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
-    if (isInside || INTERPOLATION.test(before) || hasBacktick(before)) {
+    if (STARTS_IN_STRING.test(after) || INTERPOLATION.test(before) || canGoOn(before)) {
       return isOnlyBracket(opener, lines, number) ? openerEnd.line : last;
     }
     last = number;
     before = after;
   }
   return openerEnd.line;
+};
+
+/** Where a line that is joined to the next ends: before the backslash that says it goes on. */
+const joinedEnd = (text: string): number => {
+  const code = text.trimEnd();
+  return code.endsWith("\\") ? code.length - 1 : code.length;
 };
 
 /** Between two parts, as if they had been written on one line: `if (` and `a` make `if (a`. */
@@ -172,7 +190,7 @@ const joinLines = (
     const parts =
       start.line === openerEnd.line
         ? [{ start: indent, end: text.trimEnd().length }]
-        : partsToJoin(line, text, 0, text.length);
+        : partsToJoin(line, text, 0, number < last ? joinedEnd(text) : text.length);
     for (const [at, part] of parts.entries()) {
       const plain = text.slice(part.start, part.end);
       const space = spaceBetween(fullText, plain);
@@ -202,7 +220,8 @@ const conditionOf = (opener: Opener, lines: readonly string[]): string | null =>
     if (number > last) continue;
     const text = decodeHtmlText(line);
     const from = number === start.line ? start.column : 0;
-    const to = number === openerEnd.line ? openerEnd.column : text.length;
+    const end = number < last ? joinedEnd(text) : text.length;
+    const to = number === openerEnd.line ? openerEnd.column : end;
     if (start.line === openerEnd.line) condition = text.slice(from, to);
     else
       for (const part of partsToJoin(line, text, from, to)) {

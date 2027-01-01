@@ -1537,6 +1537,62 @@ $$x""") {
 }
 `,
   },
+  literalsRuby: {
+    language: "ruby",
+    text: `if a(<<~X,
+  foo
+X
+  b)
+  one()
+elsif c(<<~X, 1,
+
+  #{d} foo
+X
+  b)
+  two()
+elsif "#{e}
+  #{f}" == g
+  three()
+elsif h == :"i
+  j"
+  four()
+elsif k == "l" &&
+  m == '"'
+  five()
+else
+  six()
+end
+`,
+  },
+  literalsBash: {
+    language: "bash",
+    text: `if [ "$a
+$b" = "$c" ]; then
+  one
+elif [[ $d == $'e
+f' ]]
+then
+  two
+elif [[ \${g:-h
+i} == j ]]; then
+  three
+elif cat <<X |
+$k
+X
+  grep l; then
+  four
+elif [ "$m" = 'n' ] && \\
+  [ "$o" = "p" ]; then
+  five
+elif q; then six
+elif r
+then
+  seven
+else
+  eight
+fi
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",

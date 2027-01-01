@@ -184,6 +184,16 @@ describe("an opener's text", () => {
     ["literalsSwift", 1, 'if a == """…'],
     ["literalsSwift", 6, '} else if b == #"""…'],
     ["literalsSwift", 10, '} else if let c = d["x"], c == "\\(y)" || c == "z" {'],
+    ["literalsRuby", 1, "if a(<<~X,…"],
+    ["literalsRuby", 6, "elsif c(<<~X, 1,…"],
+    ["literalsRuby", 12, 'elsif "#{e}…'],
+    ["literalsRuby", 15, 'elsif h == :"i…'],
+    ["literalsRuby", 18, `elsif k == "l" && m == '"'`],
+    ["literalsBash", 1, 'if [ "$a…'],
+    ["literalsBash", 4, "elif [[ $d == $'e…"],
+    ["literalsBash", 8, "elif [[ ${g:-h…"],
+    ["literalsBash", 11, "elif cat <<X |…"],
+    ["literalsBash", 16, `elif [ "$m" = 'n' ] && [ "$o" = "p" ]; then`],
   ] as const)("stops at a line break inside a literal: %s, line %i", (name, line, plain) => {
     const content = contentAt(name, line);
     expect(content.fullText).toBe(plain);
@@ -220,6 +230,14 @@ describe("an opener's text", () => {
     "stops at a line break inside a template literal type: %s",
     (name) => expect(contentAt(name, 19).fullText).toBe("function f(a: `one…"),
   );
+
+  it("has neither the `then` after a shell's conditions nor the backslashes in them", () => {
+    expect(contentAt("literalsBash", 20).fullText).toBe("elif r");
+    expect(contentAt("literalsBash", 23).elseOf).toBe(
+      "if [ \"$a…, elif [[ $d == $'e…, elif [[ ${g:-h…, elif cat <<X |…, " +
+        `elif [ "$m" = 'n' ] && [ "$o" = "p" ], elif q, elif r`,
+    );
+  });
 
   it("is cut when it is very long, and stays well formed", () => {
     const { html, fullText } = contentAt("longOpener", 1);
