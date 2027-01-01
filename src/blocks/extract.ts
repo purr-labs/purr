@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "a071d94262e04a45483666d1c0d0acaceb17c60271efd03404bbceb62c03fc4f";
+  "62361a51f7801cfb58853089b85649ca6dc2a7183677778398e5a1c49ed30e24";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -56,6 +56,16 @@ interface Directive {
 interface DirectiveLine {
   end: number;
   from?: number;
+}
+
+/** A heading without a node around what is below it, or with one that holds too much. */
+interface Heading {
+  kind: BlockKind;
+  node: BlockSyntaxNode;
+  /** What ends its opener, where that isn't the last code of `node`. */
+  head: BlockSyntaxNode | undefined;
+  /** It ends with the next heading of this rank or a lower number. */
+  rank: number;
 }
 
 /** Where an opener ends, and the two tokens or tags around the block, if it has both. */
@@ -457,6 +467,102 @@ const blockOf = (
   };
 };
 
+/**
+ * The blocks of headings: each runs to the next one of its rank or above it, less the comments and
+ * the space before that one. What is in one of `apart` has headings of its own, which end none
+ * outside it, and run no further than its end.
+ */
+const sectionsOf = (
+  headings: readonly Heading[],
+  apart: readonly BlockSyntaxNode[],
+  comments: readonly BlockSyntaxNode[],
+  root: BlockSyntaxNode,
+  damage: ParseDamage,
+  grammar: BlockGrammar,
+): Found[] => {
+  const { text, startIndex: offset } = root;
+  const startByEnd = new Map(comments.map((c) => [c.endIndex, c.startIndex]));
+  /** Where the code before each place ends: sections in one another can end at the same one. */
+  const ends = new Map<number, number>();
+  const codeEndBefore = (limit: number): number => {
+    let end = ends.get(limit);
+    if (end !== undefined) return end;
+    end = limit;
+    for (let at: number | undefined = limit; at !== undefined;) {
+      end = at;
+      at = startByEnd.get(end);
+      if (at === undefined && end > offset && /\s/.test(text[end - offset - 1]!)) at = end - 1;
+    }
+    ends.set(limit, end);
+    return end;
+  };
+  const lineStarts = [0];
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1))
+    lineStarts.push(at + 1);
+  /** The line of the last character before `end`. */
+  const lineBefore = (end: number): number => {
+    let low = 0;
+    let high = lineStarts.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (lineStarts[middle]! < end - offset) low = middle + 1;
+      else high = middle;
+    }
+    return root.startPosition.row + low;
+  };
+
+  const found: Found[] = [];
+  const close = (heading: Heading, limit: number): void => {
+    const { kind, node, head } = heading;
+    const start = startOf(node, grammar.annotations);
+    const to = codeEndBefore(limit);
+    const block: CodeBlock = {
+      kind,
+      start: positionOf(start.startPosition),
+      openerEnd: positionOf(lastToken(head ?? node).endPosition),
+      close: lineBefore(to),
+      parent: null,
+    };
+    if (block.close <= block.openerEnd.line) return;
+    const from = start.startIndex - start.startPosition.column;
+    found.push({
+      block,
+      from: start.startIndex,
+      to,
+      opensAt: undefined,
+      damaged: isDamaged(damage, from, to, true),
+      key: `${node.id}`,
+    });
+  };
+
+  interface Frame {
+    end: number;
+    open: Heading[];
+  }
+  const frames: Frame[] = [{ end: root.endIndex, open: [] }];
+  const leave = (at: number): void => {
+    while (frames.length > 1 && frames.at(-1)!.end <= at) {
+      const { end, open } = frames.pop()!;
+      for (const heading of open) close(heading, end);
+    }
+  };
+  const places = [...headings, ...apart.map((node) => ({ node, rank: null }))];
+  for (const place of places.toSorted((a, b) => a.node.startIndex - b.node.startIndex)) {
+    const { startIndex, endIndex } = place.node;
+    leave(startIndex);
+    if (place.rank === null) {
+      frames.push({ end: endIndex, open: [] });
+      continue;
+    }
+    const { open } = frames.at(-1)!;
+    while (open.length > 0 && open.at(-1)!.rank >= place.rank) close(open.pop()!, startIndex);
+    open.push(place);
+  }
+  leave(Infinity);
+  for (const heading of frames[0]!.open) close(heading, root.endIndex);
+  return found;
+};
+
 /** Code around a word that opens or closes a block, which the grammar took for a name or a command. */
 interface Misread {
   name: "misread.open" | "misread.close";
@@ -502,10 +608,14 @@ export const extractBlocks = (
   const misread: Misread[] = [];
   /** The keys of the blocks that are misread unless a pattern finds what closes them. */
   const toClose = new Set<string>();
+  const headings: Heading[] = [];
+  const apart: BlockSyntaxNode[] = [];
+  const comments: BlockSyntaxNode[] = [];
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
     let directive: Directive | undefined;
+    let heading: Heading | undefined;
     const captures: Record<string, BlockSyntaxNode> = {};
     for (const { name, node } of match.captures) {
       if (name === "misread") return null;
@@ -514,6 +624,14 @@ export const extractBlocks = (
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the queries name only block kinds
         kind = name.slice("block.".length) as BlockKind;
         captures.block = node;
+      } else if (name === "section.apart") {
+        apart.push(node);
+      } else if (name === "section.comment") {
+        comments.push(node);
+      } else if (name.startsWith("section.")) {
+        const [, type, rank] = name.split(".");
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+        heading = { kind: type as BlockKind, node, head: undefined, rank: Number(rank) };
       } else if (name.startsWith("directive.")) {
         const [, type, end] = name.split(".");
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
@@ -526,6 +644,7 @@ export const extractBlocks = (
     const { "else.first": first, "else.end": end } = captures;
     if (first && end) chains.push([first, end]);
     if (directive) directives.push({ ...directive, head: captures.head });
+    if (heading) headings.push({ ...heading, head: captures.head });
     if (!kind || !node) continue;
     const key = keyOf(node, { body, open, close });
 
@@ -576,6 +695,9 @@ export const extractBlocks = (
   for (const [key, candidate] of candidates) {
     const block = blockOf(key, candidate, candidates, damage, grammar, lines);
     if (block) all.push(block);
+  }
+  if (headings.length > 0) {
+    all.push(...sectionsOf(headings, apart, comments, root, damage, grammar));
   }
   all.sort((a, b) => a.from - b.from || b.to - a.to);
   // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.

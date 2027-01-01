@@ -507,6 +507,56 @@ void test("a block can end before its body does, at the last of the nodes the qu
   assert.equal(outlineOf((await blocksByQuery("make", query(""), code))!), "entry 1-9");
 });
 
+// Headings of a file without sections of its own in the tree: `#`, `##` and the lines under them.
+const HEADINGS = `
+  (atx_heading (atx_h1_marker) (inline)? @head) @section.entry.1
+  (atx_heading (atx_h2_marker) (inline)? @head) @section.entry.2
+  (setext_heading (paragraph) @head) @section.entry.2`;
+
+void test("a heading's block runs to the next one of its rank or above it", async () => {
+  const code = ["# a", "", "b", "", "## c", "d", "", "## e", "f", "g", "", "# h", "i", ""];
+  const blocks = (await blocksByQuery("markdown", HEADINGS, code))!;
+  assert.equal(outlineOf(blocks), "entry 1-10\n  entry 5-6\n  entry 8-10\nentry 12-13");
+  assert.equal(openerText(blocks[1]!, code), "## c");
+  assert.equal(blocks[1]!.marks, undefined);
+  // A heading with nothing under it is no block, and a rank can be left out.
+  const gaps = ["## a", "# b", "## c", "## d", "e"];
+  const found = (await blocksByQuery("markdown", HEADINGS, gaps))!;
+  assert.equal(outlineOf(found), "entry 2-5\n  entry 4-5");
+});
+
+void test("a heading's opener ends at its head", async () => {
+  const code = ["a", "b", "---", "c"];
+  const [block] = (await blocksByQuery("markdown", HEADINGS, code))!;
+  assert.equal(openerText(block!, code), "a\nb");
+  assert.equal(block!.close, 4);
+});
+
+void test("headings in what is apart end with it, and end none outside it", async () => {
+  const code = ["# a", "", "- # b", "  c", "- # d", "  e", "", "f"];
+  const inside = `${HEADINGS}\n(list_item) @section.apart`;
+  const blocks = (await blocksByQuery("markdown", inside, code))!;
+  assert.equal(outlineOf(blocks), "entry 1-8\n  entry 3-4\n  entry 5-6");
+});
+
+void test("the comments before a heading are not in the block it ends", async () => {
+  const code = ["[a]", "b = 1", "; c", "", "; d", "; e", "[f]", "g = 1", "; h", ""];
+  const query = `(section_name) @section.entry.1`;
+  const comments = `${query}\n(comment) @section.comment`;
+  const outlined = async (source: string): Promise<string> =>
+    outlineOf((await blocksByQuery("ini", source, code))!);
+  assert.equal(await outlined(comments), "entry 1-2\nentry 7-8");
+  assert.equal(await outlined(query), "entry 1-6\nentry 7-9");
+});
+
+void test("a heading's block is dropped with an error in it, and the one after it is kept", async () => {
+  const code = ["[a]", "b = 1", "c", "d = 2", "[e]", "f = 1", ""];
+  const blocks = await blocksByQuery("ini", `(section_name) @section.entry.1`, code, {
+    exemptions: [],
+  });
+  assert.equal(outlineOf(blocks!), "entry 5-6");
+});
+
 void test("a block that has to be closed leaves the file without blocks if nothing closes it", async () => {
   const open = `(element . (start_tag) @open @misread.unclosed) @block.entry @body`;
   const closed = `(element . (start_tag) @open (end_tag) @close .) @block.entry`;
