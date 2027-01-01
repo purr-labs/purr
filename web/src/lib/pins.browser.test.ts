@@ -2,7 +2,10 @@
 // What is painted of the pinned opening lines while the pane scrolls (pins.browserHarness.ts).
 import { describe, expect, it } from "vitest";
 
-import type { PinBox, Seen, TestFile } from "./pins.browserEntry.tsx";
+// The block extractor's own answers (test/blocksExtract.test.ts pins them).
+import real from "../../../test/fixtures/realBlocks.json";
+import { decodeHtmlText } from "./markRanges.ts";
+import type { PinBox, Seen, Strip, TestFile } from "./pins.browserEntry.tsx";
 import {
   A,
   CODE_X,
@@ -385,5 +388,110 @@ describe("the pinned rows", () => {
     );
     expect(wrong).toEqual([]);
     for (const { file } of files) expect(stuck[file.displayPath!]).toBeGreaterThan(200);
+  });
+});
+
+/* ------------------------------------------------------------ real code */
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON has no literal types
+const SOURCES = real as unknown as Record<keyof typeof real, TestFile["sides"]["RIGHT"]>;
+
+/** The openers as they read in a row: over several lines they are joined, without comments. */
+const OPENERS = {
+  reactionMenu: {
+    1: "export const Reactions = ({ subjectId, reactions, }: { subjectId: string; reactions: ReactionGroup[]; }): ReactNode => {",
+    14: "{visible.map((group) => (",
+    30: "{REACTION_CONTENTS.map((content) => (",
+    35: "onClick={() => {",
+  },
+  nestedProviders: {
+    1: "const UnifiedRows = memo(function UnifiedRows({ file, targetAnchor, placeholder, noteGroups, oneSided, moveLane, narrow, }: { file: DiffFile; targetAnchor?: string | null; placeholder: boolean; noteGroups: Map<string, NotePayload[]>; oneSided?: OneSided | null; moveLane: boolean; narrow?: boolean; }): ReactNode {",
+    51: "const chunks = useMemo(() => {",
+    52: "const built = buildChunks(linesByHunk, (line) => ({",
+    56: "for (const chunk of built) {",
+    57: "if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {",
+    141: "{chunks.map((chunk) => (",
+    162: "render={() => (",
+    167: "{chunk.rows.map((line, lineIndex) =>",
+  },
+} satisfies Record<keyof typeof real, Record<number, string>>;
+
+/**
+ * A line, what it says, and the lines that open what it is in. Elements, `&&` and what is passed to
+ * a call open nothing here, nor does a callback that ends on its line.
+ */
+const PLACES = {
+  reactionMenu: [
+    [15, "<ReactionChip", [1, 14]],
+    [25, "{pickerOpen ? REACTION_CLOSE_ICON", [1]],
+    [37, "void toggleReaction(", [1, 30, 35]],
+  ],
+  nestedProviders: [
+    [53, "left: line.oldNumber", [1, 51, 52]],
+    [58, "chunk.head = ", [1, 51, 56, 57]],
+    [170, "chunk.hunkIndex,", [1, 141, 162, 167]],
+  ],
+} as const;
+
+const textsOf = (name: keyof typeof real, lines: readonly number[]): string[] => {
+  const openers: Record<number, string> = OPENERS[name];
+  return lines.map((line) => `${line} ${openers[line]}`);
+};
+
+const fileAt = (
+  name: keyof typeof real,
+  ranges?: readonly (readonly [from: number, to: number])[],
+): TestFile => {
+  const side = SOURCES[name];
+  const lines = side.lines.map(decodeHtmlText);
+  return fileOf(`src/${name}.tsx`, lines, ranges ?? [[1, lines.length]], [], side);
+};
+
+/** The number and text of each pinned row that `rows` selects, by the hunk or overlay it is in. */
+const textsIn = (rows: string): Promise<string[][]> =>
+  evaluate(`Object.values(Object.groupBy(
+    [...document.querySelectorAll('${rows}')].filter((row) => row.getClientRects().length > 0),
+    (row) => [...document.querySelectorAll("tbody")].indexOf(row.closest("tbody")),
+  )).map((rows) => rows.map((row) =>
+    row.querySelector("[data-pin-line]").dataset.pinLine + " " +
+    row.querySelector("[data-pin-code]").textContent.trim()))`);
+
+describe.each(["reactionMenu", "nestedProviders"] as const)("the pinned rows over %s", (name) => {
+  const path = `src/${name}.tsx`;
+  // So that the last lines before it can be scrolled to the top too.
+  const after = fileOf("src/z.ts", DEEP, [[1, 119]], [60]);
+
+  it("are the openers around the line under them", async () => {
+    await mount({ files: [fileAt(name), after], dir: "src", width: 1100 });
+    for (const [line, text, openers] of PLACES[name]) {
+      await call("jumpTo", line, path);
+      const [first] = await call<PinBox[]>("pins");
+      const { top } = await call<{ top: number }>("lineAt", `RIGHT:${line}`, path);
+      const at = await evaluate<number>("purrPinsTest.pane().scrollTop");
+      // Right under as many rows as it is to have.
+      await scrollTo(at + top - first!.top - 20 * openers.length);
+
+      expect(await call("readLine")).toMatchObject({ line: `RIGHT:${line}`, isUnderPin: true });
+      expect(
+        decodeHtmlText(SOURCES[name].lines[line - 1]!)
+          .trim()
+          .startsWith(text),
+      ).toBe(true);
+      const painted = (await call<Strip[]>("strips", CODE_X)).filter(({ kind }) => kind === "pin");
+      expect(painted.map((strip) => [strip.line, strip.height])).toEqual(
+        openers.map((opener) => [`RIGHT:${opener}`, 20]),
+      );
+      expect(await textsIn("[data-pin-overlay] tr")).toEqual([textsOf(name, openers)]);
+    }
+  });
+
+  it("are the same over a hunk that starts at the line", async () => {
+    const ranges = PLACES[name].map(([line]) => [line, line + 1] as const);
+    await mount({ files: [fileAt(name, ranges), after], dir: "src", width: 1100 });
+    const expected = PLACES[name].map(([, , openers]) => textsOf(name, openers));
+    expect(await textsIn("tr[data-pin-room]")).toEqual(expected);
+    const [start] = await call<number[]>("hunkStarts");
+    await scrollTo(start!);
+    expect(await pinLines()).toEqual(PLACES[name][0][2].map((opener) => `RIGHT:${opener}`));
   });
 });

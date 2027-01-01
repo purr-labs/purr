@@ -1,0 +1,48 @@
+export const Reactions = ({
+  subjectId,
+  reactions,
+}: {
+  subjectId: string;
+  reactions: ReactionGroup[];
+}): ReactNode => {
+  const offered = useCapability("reactions");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  if (!offered) return null;
+  const visible = reactions.filter((group) => group.count > 0 || group.viewerHasReacted);
+  return (
+    <div data-reactions="" className={reactionsClass}>
+      {visible.map((group) => (
+        <ReactionChip key={group.content} subjectId={subjectId} group={group} />
+      ))}
+      <Tooltip content="Add reaction">
+        <button
+          type="button"
+          className={reactionChipRecipe({ add: true })}
+          aria-label={pickerOpen ? "Close reactions" : "Add reaction"}
+          aria-expanded={pickerOpen}
+          onClick={() => setPickerOpen((open) => !open)}
+        >
+          {pickerOpen ? REACTION_CLOSE_ICON : REACTION_ADD_ICON}
+        </button>
+      </Tooltip>
+      {pickerOpen && (
+        <span className={reactionPickerClass}>
+          {REACTION_CONTENTS.map((content) => (
+            <Tooltip key={content} content={content.toLowerCase()}>
+              <button
+                type="button"
+                className={reactionChipRecipe({ inPicker: true })}
+                onClick={() => {
+                  setPickerOpen(false);
+                  void toggleReaction(subjectId, content);
+                }}
+              >
+                {REACTION_EMOJI[content]}
+              </button>
+            </Tooltip>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+};

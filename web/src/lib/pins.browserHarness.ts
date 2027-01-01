@@ -164,8 +164,9 @@ export const fileOf = (
   lines: readonly string[],
   ranges: readonly (readonly [from: number, to: number])[],
   changed: readonly number[] = [],
+  /** What the server says of the lines, for code that the above can't read. */
+  side: TestFile["sides"]["LEFT"] = { lines: lines.map(escape), blocks: blocksOf(lines) },
 ): TestFile => {
-  const side = { lines: lines.map(escape), blocks: blocksOf(lines) };
   const file: DiffFile = {
     oldPath: path,
     path,

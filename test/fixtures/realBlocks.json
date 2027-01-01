@@ -1,0 +1,917 @@
+{
+  "reactionMenu": {
+    "lines": [
+      "<span class=\"hl-keyword\">export</span> <span class=\"hl-keyword\">const</span> <span class=\"hl-type\">Reactions</span> = ({",
+      "  subjectId,",
+      "  reactions,",
+      "}: {",
+      "  <span class=\"hl-attr\">subjectId</span>: <span class=\"hl-builtin\">string</span>;",
+      "  <span class=\"hl-attr\">reactions</span>: <span class=\"hl-type\">ReactionGroup</span>[];",
+      "}): <span class=\"hl-type\">ReactNode</span> =&gt; {",
+      "  <span class=\"hl-keyword\">const</span> offered = <span class=\"hl-fn\">useCapability</span>(<span class=\"hl-string\">&quot;reactions&quot;</span>);",
+      "  <span class=\"hl-keyword\">const</span> [pickerOpen, setPickerOpen] = <span class=\"hl-fn\">useState</span>(<span class=\"hl-builtin\">false</span>);",
+      "  <span class=\"hl-keyword\">if</span> (!offered) <span class=\"hl-keyword\">return</span> <span class=\"hl-builtin\">null</span>;",
+      "  <span class=\"hl-keyword\">const</span> visible = reactions.<span class=\"hl-fn\">filter</span>((group) =&gt; group.<span class=\"hl-attr\">count</span> &gt; <span class=\"hl-attr\">0</span> || group.<span class=\"hl-attr\">viewerHasReacted</span>);",
+      "  <span class=\"hl-keyword\">return</span> (",
+      "    &lt;<span class=\"hl-tag\">div</span> <span class=\"hl-attr\">data-reactions</span>=<span class=\"hl-string\">&quot;&quot;</span> <span class=\"hl-attr\">className</span>={reactionsClass}&gt;",
+      "      {visible.<span class=\"hl-fn\">map</span>((group) =&gt; (",
+      "        &lt;<span class=\"hl-type\">ReactionChip</span> <span class=\"hl-attr\">key</span>={group.<span class=\"hl-attr\">content</span>} <span class=\"hl-attr\">subjectId</span>={subjectId} <span class=\"hl-attr\">group</span>={group} /&gt;",
+      "      ))}",
+      "      &lt;<span class=\"hl-type\">Tooltip</span> <span class=\"hl-attr\">content</span>=<span class=\"hl-string\">&quot;Add reaction&quot;</span>&gt;",
+      "        &lt;<span class=\"hl-tag\">button</span>",
+      "          <span class=\"hl-attr\">type</span>=<span class=\"hl-string\">&quot;button&quot;</span>",
+      "          <span class=\"hl-attr\">className</span>={<span class=\"hl-fn\">reactionChipRecipe</span>({ <span class=\"hl-attr\">add</span>: <span class=\"hl-builtin\">true</span> })}",
+      "          <span class=\"hl-attr\">aria-label</span>={pickerOpen ? <span class=\"hl-string\">&quot;Close reactions&quot;</span> : <span class=\"hl-string\">&quot;Add reaction&quot;</span>}",
+      "          <span class=\"hl-attr\">aria-expanded</span>={pickerOpen}",
+      "          <span class=\"hl-attr\">onClick</span>={() =&gt; <span class=\"hl-fn\">setPickerOpen</span>((open) =&gt; !open)}",
+      "        &gt;",
+      "          {pickerOpen ? <span class=\"hl-type\">REACTION_CLOSE_ICON</span> : <span class=\"hl-type\">REACTION_ADD_ICON</span>}",
+      "        &lt;/<span class=\"hl-tag\">button</span>&gt;",
+      "      &lt;/<span class=\"hl-type\">Tooltip</span>&gt;",
+      "      {pickerOpen &amp;&amp; (",
+      "        &lt;<span class=\"hl-tag\">span</span> <span class=\"hl-attr\">className</span>={reactionPickerClass}&gt;",
+      "          {<span class=\"hl-type\">REACTION_CONTENTS</span>.<span class=\"hl-fn\">map</span>((content) =&gt; (",
+      "            &lt;<span class=\"hl-type\">Tooltip</span> <span class=\"hl-attr\">key</span>={content} <span class=\"hl-attr\">content</span>={content.<span class=\"hl-fn\">toLowerCase</span>()}&gt;",
+      "              &lt;<span class=\"hl-tag\">button</span>",
+      "                <span class=\"hl-attr\">type</span>=<span class=\"hl-string\">&quot;button&quot;</span>",
+      "                <span class=\"hl-attr\">className</span>={<span class=\"hl-fn\">reactionChipRecipe</span>({ <span class=\"hl-attr\">inPicker</span>: <span class=\"hl-builtin\">true</span> })}",
+      "                <span class=\"hl-attr\">onClick</span>={() =&gt; {",
+      "                  <span class=\"hl-fn\">setPickerOpen</span>(<span class=\"hl-builtin\">false</span>);",
+      "                  <span class=\"hl-keyword\">void</span> <span class=\"hl-fn\">toggleReaction</span>(subjectId, content);",
+      "                }}",
+      "              &gt;",
+      "                {<span class=\"hl-type\">REACTION_EMOJI</span>[content]}",
+      "              &lt;/<span class=\"hl-tag\">button</span>&gt;",
+      "            &lt;/<span class=\"hl-type\">Tooltip</span>&gt;",
+      "          ))}",
+      "        &lt;/<span class=\"hl-tag\">span</span>&gt;",
+      "      )}",
+      "    &lt;/<span class=\"hl-tag\">div</span>&gt;",
+      "  );",
+      "};"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 7
+        },
+        "openerEnd": {
+          "line": 7,
+          "column": 18
+        },
+        "close": 48,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 7,
+            "column": 17,
+            "length": 1
+          },
+          {
+            "line": 48,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 54
+        },
+        "close": 46,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 13,
+            "column": 4,
+            "length": 4
+          },
+          {
+            "line": 46,
+            "column": 4,
+            "length": 6
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 14,
+          "column": 19
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 29
+        },
+        "close": 16,
+        "parent": 1
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 17,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 17,
+          "column": 38
+        },
+        "close": 27,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 17,
+            "column": 6,
+            "length": 8
+          },
+          {
+            "line": 27,
+            "column": 6,
+            "length": 10
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 18,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 24,
+          "column": 9
+        },
+        "close": 26,
+        "parent": 3,
+        "marks": [
+          {
+            "line": 18,
+            "column": 8,
+            "length": 7
+          },
+          {
+            "line": 26,
+            "column": 8,
+            "length": 9
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 29,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 29,
+          "column": 46
+        },
+        "close": 44,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 29,
+            "column": 8,
+            "length": 5
+          },
+          {
+            "line": 44,
+            "column": 8,
+            "length": 7
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 30,
+          "column": 33
+        },
+        "openerEnd": {
+          "line": 30,
+          "column": 45
+        },
+        "close": 43,
+        "parent": 5
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 31,
+          "column": 12
+        },
+        "openerEnd": {
+          "line": 31,
+          "column": 67
+        },
+        "close": 42,
+        "parent": 6,
+        "marks": [
+          {
+            "line": 31,
+            "column": 12,
+            "length": 8
+          },
+          {
+            "line": 42,
+            "column": 12,
+            "length": 10
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 32,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 39,
+          "column": 15
+        },
+        "close": 41,
+        "parent": 7,
+        "marks": [
+          {
+            "line": 32,
+            "column": 14,
+            "length": 7
+          },
+          {
+            "line": 41,
+            "column": 14,
+            "length": 9
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 35,
+          "column": 25
+        },
+        "openerEnd": {
+          "line": 35,
+          "column": 32
+        },
+        "close": 38,
+        "parent": 8,
+        "marks": [
+          {
+            "line": 35,
+            "column": 31,
+            "length": 1
+          },
+          {
+            "line": 38,
+            "column": 16,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "nestedProviders": {
+    "lines": [
+      "<span class=\"hl-keyword\">const</span> <span class=\"hl-type\">UnifiedRows</span> = <span class=\"hl-fn\">memo</span>(<span class=\"hl-keyword\">function</span> <span class=\"hl-type\">UnifiedRows</span>({",
+      "  file,",
+      "  targetAnchor,",
+      "  placeholder,",
+      "  noteGroups,",
+      "  oneSided,",
+      "  moveLane,",
+      "  narrow,",
+      "}: {",
+      "  <span class=\"hl-attr\">file</span>: <span class=\"hl-type\">DiffFile</span>;",
+      "  <span class=\"hl-attr\">targetAnchor</span>?: <span class=\"hl-builtin\">string</span> | <span class=\"hl-builtin\">null</span>;",
+      "  <span class=\"hl-comment\">/** The diff is keepPreviousData&#39;s placeholder: rows show it unhighlighted (see `useFileHighlight`). */</span>",
+      "  <span class=\"hl-attr\">placeholder</span>: <span class=\"hl-builtin\">boolean</span>;",
+      "  <span class=\"hl-attr\">noteGroups</span>: <span class=\"hl-type\">Map</span>&lt;<span class=\"hl-builtin\">string</span>, <span class=\"hl-type\">NotePayload</span>[]&gt;;",
+      "  <span class=\"hl-attr\">oneSided</span>?: <span class=\"hl-type\">OneSided</span> | <span class=\"hl-builtin\">null</span>;",
+      "  <span class=\"hl-comment\">/** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */</span>",
+      "  <span class=\"hl-attr\">moveLane</span>: <span class=\"hl-builtin\">boolean</span>;",
+      "  <span class=\"hl-attr\">narrow</span>?: <span class=\"hl-builtin\">boolean</span>;",
+      "}): <span class=\"hl-type\">ReactNode</span> {",
+      "  <span class=\"hl-keyword\">const</span> surface = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">DiffSurfaceContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> highlightRepo = <span class=\"hl-fn\">useMemo</span>(",
+      "    () =&gt;",
+      "      surface.<span class=\"hl-attr\">kind</span> === <span class=\"hl-string\">&quot;commit&quot;</span>",
+      "        ? { <span class=\"hl-attr\">repoPath</span>: surface.<span class=\"hl-attr\">repoPath</span>, <span class=\"hl-attr\">generated</span>: surface.<span class=\"hl-attr\">generated</span> }",
+      "        : <span class=\"hl-builtin\">undefined</span>,",
+      "    [",
+      "      surface.<span class=\"hl-attr\">kind</span>,",
+      "      surface.<span class=\"hl-attr\">kind</span> === <span class=\"hl-string\">&quot;commit&quot;</span> ? surface.<span class=\"hl-attr\">repoPath</span> : <span class=\"hl-string\">&quot;&quot;</span>,",
+      "      surface.<span class=\"hl-attr\">kind</span> === <span class=\"hl-string\">&quot;commit&quot;</span> ? surface.<span class=\"hl-attr\">generated</span> : <span class=\"hl-builtin\">false</span>,",
+      "    ],",
+      "  );",
+      "  <span class=\"hl-keyword\">const</span> path = file.<span class=\"hl-attr\">displayPath</span> ?? <span class=\"hl-string\">&quot;&quot;</span>;",
+      "  <span class=\"hl-keyword\">const</span> tablePath = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">FilePathContext</span>) ?? path;",
+      "  <span class=\"hl-comment\">// The revs of the diff these rows came from (see `RowRevsContext`).</span>",
+      "  <span class=\"hl-keyword\">const</span> rowRevs = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">RowRevsContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> highlighted = <span class=\"hl-fn\">useFileHighlight</span>(file, rowRevs, placeholder, <span class=\"hl-builtin\">undefined</span>, highlightRepo);",
+      "  <span class=\"hl-keyword\">const</span> paneWidth = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">PaneWidthContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> foldsByRightLine = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">SymbolMetaContext</span>).<span class=\"hl-attr\">foldsByRightLine</span> ?? <span class=\"hl-type\">EMPTY_SYMBOL_FOLDS</span>;",
+      "  <span class=\"hl-keyword\">const</span> placements = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">PlacementsContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> draftPlacements = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">DraftPlacementsContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> annotationPlacements = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">AnnotationsContext</span>);",
+      "  <span class=\"hl-comment\">// Each line&#39;s intraline marks, from the same per-hunk layout split view</span>",
+      "  <span class=\"hl-comment\">// reads, so both views mark the same text. `hunkLayout` caches per hunk, so</span>",
+      "  <span class=\"hl-comment\">// re-renders hand every row its previous `marks` reference (the rows&#39; memo</span>",
+      "  <span class=\"hl-comment\">// props must stay stable).</span>",
+      "  <span class=\"hl-keyword\">const</span> marksByHunk = <span class=\"hl-fn\">useMemo</span>(",
+      "    () =&gt; file.<span class=\"hl-attr\">hunks</span>.<span class=\"hl-fn\">map</span>((hunk) =&gt; <span class=\"hl-fn\">hunkLayout</span>(hunk.<span class=\"hl-attr\">lines</span>, <span class=\"hl-fn\">whitespaceMarks</span>(file)).<span class=\"hl-attr\">marks</span>),",
+      "    [file],",
+      "  );",
+      "  <span class=\"hl-keyword\">const</span> linesByHunk = <span class=\"hl-fn\">useMemo</span>(() =&gt; file.<span class=\"hl-attr\">hunks</span>.<span class=\"hl-fn\">map</span>((hunk) =&gt; hunk.<span class=\"hl-attr\">lines</span>), [file]);",
+      "  <span class=\"hl-keyword\">const</span> chunks = <span class=\"hl-fn\">useMemo</span>(() =&gt; {",
+      "    <span class=\"hl-keyword\">const</span> built = <span class=\"hl-fn\">buildChunks</span>(linesByHunk, (line) =&gt; ({",
+      "      <span class=\"hl-attr\">left</span>: line.<span class=\"hl-attr\">oldNumber</span> !== <span class=\"hl-builtin\">null</span> &amp;&amp; line.<span class=\"hl-attr\">type</span> !== <span class=\"hl-string\">&quot;add&quot;</span> ? line.<span class=\"hl-attr\">oldNumber</span> : <span class=\"hl-builtin\">null</span>,",
+      "      <span class=\"hl-attr\">right</span>: line.<span class=\"hl-attr\">newNumber</span>,",
+      "    }));",
+      "    <span class=\"hl-keyword\">for</span> (<span class=\"hl-keyword\">const</span> chunk <span class=\"hl-keyword\">of</span> built) {",
+      "      <span class=\"hl-keyword\">if</span> (chunk.<span class=\"hl-attr\">rows</span>[<span class=\"hl-attr\">0</span>] === file.<span class=\"hl-attr\">hunks</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>]?.<span class=\"hl-attr\">lines</span>[<span class=\"hl-attr\">0</span>]) {",
+      "        chunk.<span class=\"hl-attr\">head</span> = file.<span class=\"hl-attr\">hunks</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>] ?? <span class=\"hl-builtin\">null</span>;",
+      "      }",
+      "    }",
+      "    <span class=\"hl-keyword\">return</span> built;",
+      "  }, [file, linesByHunk]);",
+      "  <span class=\"hl-keyword\">const</span> { <span class=\"hl-attr\">active</span>: blameGutterOpen } = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">BlameGutterContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> totalCols = <span class=\"hl-fn\">unifiedColumnLayout</span>(blameGutterOpen, <span class=\"hl-type\">Boolean</span>(oneSided), moveLane).<span class=\"hl-attr\">length</span>;",
+      "  <span class=\"hl-comment\">// Each hunk&#39;s first display row: its rows&#39; place in the lane table (`MoveLanesProvider`, below).</span>",
+      "  <span class=\"hl-keyword\">const</span> firstRow = <span class=\"hl-fn\">useFirstDisplayRows</span>(linesByHunk);",
+      "  <span class=\"hl-keyword\">const</span> hasFolds = foldsByRightLine.<span class=\"hl-attr\">size</span> &gt; <span class=\"hl-attr\">0</span>;",
+      "  <span class=\"hl-keyword\">const</span> <span class=\"hl-fn\">row</span> = (",
+      "    line: <span class=\"hl-type\">DiffLine</span>,",
+      "    hunkIndex: <span class=\"hl-builtin\">number</span>,",
+      "    key: <span class=\"hl-builtin\">number</span>,",
+      "    displayRow: <span class=\"hl-builtin\">number</span>,",
+      "    prevLine?: <span class=\"hl-type\">DiffLine</span>,",
+      "  ): <span class=\"hl-type\">ReactNode</span> =&gt; (",
+      "    &lt;<span class=\"hl-type\">UnifiedRow</span>",
+      "      <span class=\"hl-attr\">key</span>={key}",
+      "      <span class=\"hl-attr\">path</span>={path}",
+      "      <span class=\"hl-attr\">line</span>={line}",
+      "      <span class=\"hl-attr\">prevLine</span>={prevLine}",
+      "      <span class=\"hl-attr\">displayRow</span>={displayRow}",
+      "      <span class=\"hl-attr\">marks</span>={marksByHunk[hunkIndex]?.<span class=\"hl-fn\">get</span>(line)}",
+      "      <span class=\"hl-attr\">placements</span>={placements}",
+      "      <span class=\"hl-attr\">draftPlacements</span>={draftPlacements}",
+      "      <span class=\"hl-attr\">annotationPlacements</span>={annotationPlacements}",
+      "      <span class=\"hl-attr\">noteGroups</span>={noteGroups}",
+      "      <span class=\"hl-attr\">oneSided</span>={oneSided}",
+      "      <span class=\"hl-attr\">moveLane</span>={moveLane}",
+      "      <span class=\"hl-attr\">fold</span>={",
+      "        hasFolds &amp;&amp; line.<span class=\"hl-attr\">type</span> === <span class=\"hl-string\">&quot;context&quot;</span> &amp;&amp; line.<span class=\"hl-attr\">newNumber</span> !== <span class=\"hl-builtin\">null</span>",
+      "          ? foldsByRightLine.<span class=\"hl-fn\">get</span>(line.<span class=\"hl-attr\">newNumber</span>)",
+      "          : <span class=\"hl-builtin\">undefined</span>",
+      "      }",
+      "    /&gt;",
+      "  );",
+      "  <span class=\"hl-keyword\">const</span> wrapChars = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">WrapCharsContext</span>);",
+      "  <span class=\"hl-keyword\">const</span> <span class=\"hl-fn\">estimateLineLines</span> = (line: <span class=\"hl-type\">DiffLine</span>): <span class=\"hl-builtin\">number</span> =&gt;",
+      "    hasFolds &amp;&amp;",
+      "    line.<span class=\"hl-attr\">type</span> === <span class=\"hl-string\">&quot;context&quot;</span> &amp;&amp;",
+      "    line.<span class=\"hl-attr\">newNumber</span> !== <span class=\"hl-builtin\">null</span> &amp;&amp;",
+      "    foldsByRightLine.<span class=\"hl-fn\">get</span>(line.<span class=\"hl-attr\">newNumber</span>)?.<span class=\"hl-attr\">folded</span> !== <span class=\"hl-builtin\">false</span> &amp;&amp;",
+      "    foldsByRightLine.<span class=\"hl-fn\">has</span>(line.<span class=\"hl-attr\">newNumber</span>)",
+      "      ? <span class=\"hl-attr\">1</span>",
+      "      : <span class=\"hl-fn\">unifiedRowLines</span>(line, wrapChars);",
+      "  <span class=\"hl-keyword\">const</span> seedPx = <span class=\"hl-fn\">chunkSeedPx</span>();",
+      "  <span class=\"hl-keyword\">const</span> roomCapacity = <span class=\"hl-fn\">useContext</span>(<span class=\"hl-type\">PaneRoomsContext</span>)?.<span class=\"hl-attr\">capacity</span> ?? <span class=\"hl-attr\">0</span>;",
+      "  <span class=\"hl-keyword\">const</span> room = <span class=\"hl-fn\">useFileRoom</span>({",
+      "    file,",
+      "    <span class=\"hl-attr\">revs</span>: rowRevs,",
+      "    highlighted,",
+      "    placeholder,",
+      "    <span class=\"hl-attr\">repo</span>: highlightRepo,",
+      "    <span class=\"hl-attr\">isSplit</span>: <span class=\"hl-builtin\">false</span>,",
+      "  });",
+      "  <span class=\"hl-keyword\">const</span> rowsView = oneSided ? <span class=\"hl-string\">&quot;one-column&quot;</span> : <span class=\"hl-string\">&quot;unified&quot;</span>;",
+      "  <span class=\"hl-keyword\">const</span> pinColumns = { <span class=\"hl-attr\">view</span>: rowsView, <span class=\"hl-attr\">blame</span>: blameGutterOpen, moveLane } <span class=\"hl-keyword\">as</span> <span class=\"hl-keyword\">const</span>;",
+      "  <span class=\"hl-keyword\">const</span> rowPrefsKey = <span class=\"hl-fn\">useRowPrefsKey</span>(rowsView, <span class=\"hl-type\">NO_SPLIT_RATIO</span>);",
+      "  <span class=\"hl-keyword\">const</span> drafts = draftPlacements.<span class=\"hl-attr\">groups</span>.<span class=\"hl-attr\">size</span> &gt; <span class=\"hl-attr\">0</span> ? <span class=\"hl-string\">`\\0d</span><span class=\"hl-keyword\">${</span>draftPlacements.<span class=\"hl-attr\">groups</span>.<span class=\"hl-attr\">size</span><span class=\"hl-keyword\">}</span><span class=\"hl-string\">`</span> : <span class=\"hl-string\">&quot;&quot;</span>;",
+      "  <span class=\"hl-comment\">// A chunk&#39;s own: the others keep the heights they were measured at when some get room.</span>",
+      "  <span class=\"hl-keyword\">const</span> plainLayout = <span class=\"hl-fn\">rowPrefsKey</span>(<span class=\"hl-attr\">0</span>) + drafts;",
+      "  <span class=\"hl-keyword\">const</span> roomLayout = <span class=\"hl-fn\">rowPrefsKey</span>(roomCapacity) + drafts;",
+      "  <span class=\"hl-keyword\">const</span> heightScope = <span class=\"hl-fn\">useBlockScope</span>();",
+      "  <span class=\"hl-keyword\">return</span> (",
+      "    &lt;<span class=\"hl-type\">FileSymbolsProvider</span>",
+      "      <span class=\"hl-attr\">file</span>={file}",
+      "      <span class=\"hl-attr\">placeholder</span>={placeholder}",
+      "      <span class=\"hl-attr\">narrow</span>={narrow ?? <span class=\"hl-fn\">isNarrowHunkWidth</span>(paneWidth.<span class=\"hl-attr\">current</span>)}",
+      "      <span class=\"hl-attr\">highlightedRightLines</span>={highlighted.<span class=\"hl-attr\">right</span>}",
+      "    &gt;",
+      "      &lt;<span class=\"hl-type\">FileBlocksSource</span>",
+      "        <span class=\"hl-attr\">path</span>={tablePath}",
+      "        <span class=\"hl-attr\">file</span>={file}",
+      "        <span class=\"hl-attr\">revs</span>={rowRevs}",
+      "        <span class=\"hl-attr\">highlighted</span>={highlighted}",
+      "        <span class=\"hl-attr\">placeholder</span>={placeholder}",
+      "        <span class=\"hl-attr\">repo</span>={highlightRepo}",
+      "        <span class=\"hl-attr\">room</span>={room}",
+      "        <span class=\"hl-attr\">columns</span>={pinColumns}",
+      "      /&gt;",
+      "      &lt;<span class=\"hl-type\">BlobHighlightContext</span>.<span class=\"hl-attr\">Provider</span> <span class=\"hl-attr\">value</span>={highlighted}&gt;",
+      "        &lt;<span class=\"hl-type\">MoveLanesProvider</span> <span class=\"hl-attr\">hunks</span>={linesByHunk} <span class=\"hl-attr\">toLaneRow</span>={unifiedLaneRow} <span class=\"hl-attr\">enabled</span>={moveLane}&gt;",
+      "          {chunks.<span class=\"hl-fn\">map</span>((chunk) =&gt; (",
+      "            &lt;<span class=\"hl-type\">RowChunk</span>",
+      "              <span class=\"hl-attr\">key</span>={chunk.<span class=\"hl-attr\">key</span>}",
+      "              <span class=\"hl-attr\">path</span>={path}",
+      "              <span class=\"hl-attr\">columns</span>={totalCols}",
+      "              <span class=\"hl-attr\">estimate</span>={<span class=\"hl-fn\">chunkEstimate</span>(",
+      "                chunk.<span class=\"hl-attr\">rows</span>,",
+      "                chunk.<span class=\"hl-attr\">head</span> !== <span class=\"hl-builtin\">null</span>,",
+      "                estimateLineLines,",
+      "                room?.<span class=\"hl-attr\">heights</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>],",
+      "              )}",
+      "              <span class=\"hl-attr\">ranges</span>={chunk.<span class=\"hl-attr\">ranges</span>}",
+      "              <span class=\"hl-attr\">rowCount</span>={chunk.<span class=\"hl-attr\">rows</span>.<span class=\"hl-attr\">length</span>}",
+      "              <span class=\"hl-attr\">roomPx</span>={chunk.<span class=\"hl-attr\">head</span> ? room?.<span class=\"hl-attr\">heights</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>] : <span class=\"hl-builtin\">undefined</span>}",
+      "              <span class=\"hl-attr\">id</span>={<span class=\"hl-fn\">chunkId</span>(heightScope, path, chunk.<span class=\"hl-attr\">key</span>)}",
+      "              <span class=\"hl-attr\">layout</span>={chunk.<span class=\"hl-attr\">head</span> &amp;&amp; room?.<span class=\"hl-attr\">heights</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>] ? roomLayout : plainLayout}",
+      "              <span class=\"hl-attr\">initiallyMounted</span>={chunk.<span class=\"hl-attr\">startRow</span> * <span class=\"hl-type\">ROW_HEIGHT</span> &lt; seedPx}",
+      "              <span class=\"hl-attr\">targetAnchor</span>={targetAnchor}",
+      "              <span class=\"hl-attr\">head</span>={",
+      "                chunk.<span class=\"hl-attr\">head</span> ? &lt;<span class=\"hl-type\">HunkHead</span> <span class=\"hl-attr\">hunk</span>={chunk.<span class=\"hl-attr\">head</span>} <span class=\"hl-attr\">columns</span>={totalCols} <span class=\"hl-attr\">path</span>={path} /&gt; : <span class=\"hl-builtin\">null</span>",
+      "              }",
+      "              <span class=\"hl-attr\">render</span>={() =&gt; (",
+      "                &lt;&gt;",
+      "                  {chunk.<span class=\"hl-attr\">head</span> &amp;&amp; room &amp;&amp; (",
+      "                    &lt;<span class=\"hl-type\">PinRoom</span> <span class=\"hl-attr\">rows</span>={room.<span class=\"hl-fn\">rowsOf</span>(chunk.<span class=\"hl-attr\">hunkIndex</span>)} {...pinColumns} /&gt;",
+      "                  )}",
+      "                  {chunk.<span class=\"hl-attr\">rows</span>.<span class=\"hl-fn\">map</span>((line, lineIndex) =&gt;",
+      "                    <span class=\"hl-fn\">row</span>(",
+      "                      line,",
+      "                      chunk.<span class=\"hl-attr\">hunkIndex</span>,",
+      "                      lineIndex,",
+      "                      (firstRow[chunk.<span class=\"hl-attr\">hunkIndex</span>] ?? <span class=\"hl-attr\">0</span>) + chunk.<span class=\"hl-attr\">hunkOffset</span> + lineIndex,",
+      "                      file.<span class=\"hl-attr\">hunks</span>[chunk.<span class=\"hl-attr\">hunkIndex</span>]?.<span class=\"hl-attr\">lines</span>[chunk.<span class=\"hl-attr\">hunkOffset</span> + lineIndex - <span class=\"hl-attr\">1</span>],",
+      "                    ),",
+      "                  )}",
+      "                &lt;/&gt;",
+      "              )}",
+      "            /&gt;",
+      "          ))}",
+      "        &lt;/<span class=\"hl-type\">MoveLanesProvider</span>&gt;",
+      "      &lt;/<span class=\"hl-type\">BlobHighlightContext</span>.<span class=\"hl-attr\">Provider</span>&gt;",
+      "    &lt;/<span class=\"hl-type\">FileSymbolsProvider</span>&gt;",
+      "  );",
+      "});"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 25
+        },
+        "openerEnd": {
+          "line": 19,
+          "column": 15
+        },
+        "close": 184,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 19,
+            "column": 14,
+            "length": 1
+          },
+          {
+            "line": 184,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 22,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 22,
+          "column": 9
+        },
+        "close": 25,
+        "parent": 0
+      },
+      {
+        "kind": "array",
+        "start": {
+          "line": 26,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 26,
+          "column": 5
+        },
+        "close": 30,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 26,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 30,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 51,
+          "column": 25
+        },
+        "openerEnd": {
+          "line": 51,
+          "column": 32
+        },
+        "close": 62,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 51,
+            "column": 31,
+            "length": 1
+          },
+          {
+            "line": 62,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 52,
+          "column": 43
+        },
+        "openerEnd": {
+          "line": 52,
+          "column": 52
+        },
+        "close": 55,
+        "parent": 3
+      },
+      {
+        "kind": "object",
+        "start": {
+          "line": 52,
+          "column": 54
+        },
+        "openerEnd": {
+          "line": 52,
+          "column": 55
+        },
+        "close": 55,
+        "parent": 4,
+        "marks": [
+          {
+            "line": 52,
+            "column": 54,
+            "length": 1
+          },
+          {
+            "line": 55,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "loop",
+        "start": {
+          "line": 56,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 56,
+          "column": 32
+        },
+        "close": 60,
+        "parent": 3,
+        "marks": [
+          {
+            "line": 56,
+            "column": 31,
+            "length": 1
+          },
+          {
+            "line": 60,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 57,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 57,
+          "column": 68
+        },
+        "close": 59,
+        "parent": 6,
+        "marks": [
+          {
+            "line": 57,
+            "column": 67,
+            "length": 1
+          },
+          {
+            "line": 59,
+            "column": 6,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "function",
+        "start": {
+          "line": 68,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 74,
+          "column": 17
+        },
+        "close": 94,
+        "parent": 0,
+        "named": true
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 75,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 75,
+          "column": 15
+        },
+        "close": 93,
+        "parent": 8,
+        "marks": [
+          {
+            "line": 75,
+            "column": 4,
+            "length": 11
+          },
+          {
+            "line": 93,
+            "column": 4,
+            "length": 2
+          }
+        ]
+      },
+      {
+        "kind": "function",
+        "start": {
+          "line": 96,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 96,
+          "column": 55
+        },
+        "close": 103,
+        "parent": 0,
+        "named": true
+      },
+      {
+        "kind": "object",
+        "start": {
+          "line": 106,
+          "column": 27
+        },
+        "openerEnd": {
+          "line": 106,
+          "column": 28
+        },
+        "close": 113,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 106,
+            "column": 27,
+            "length": 1
+          },
+          {
+            "line": 113,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 123,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 128,
+          "column": 5
+        },
+        "close": 182,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 123,
+            "column": 4,
+            "length": 20
+          },
+          {
+            "line": 182,
+            "column": 4,
+            "length": 22
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 129,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 129,
+          "column": 23
+        },
+        "close": 138,
+        "parent": 12,
+        "marks": [
+          {
+            "line": 129,
+            "column": 6,
+            "length": 17
+          },
+          {
+            "line": 138,
+            "column": 6,
+            "length": 2
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 139,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 139,
+          "column": 57
+        },
+        "close": 181,
+        "parent": 12,
+        "marks": [
+          {
+            "line": 139,
+            "column": 6,
+            "length": 30
+          },
+          {
+            "line": 181,
+            "column": 6,
+            "length": 32
+          }
+        ]
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 140,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 140,
+          "column": 93
+        },
+        "close": 180,
+        "parent": 14,
+        "marks": [
+          {
+            "line": 140,
+            "column": 8,
+            "length": 18
+          },
+          {
+            "line": 180,
+            "column": 8,
+            "length": 20
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 141,
+          "column": 22
+        },
+        "openerEnd": {
+          "line": 141,
+          "column": 32
+        },
+        "close": 179,
+        "parent": 15
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 142,
+          "column": 12
+        },
+        "openerEnd": {
+          "line": 142,
+          "column": 21
+        },
+        "close": 178,
+        "parent": 16,
+        "marks": [
+          {
+            "line": 142,
+            "column": 12,
+            "length": 9
+          },
+          {
+            "line": 178,
+            "column": 12,
+            "length": 2
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 162,
+          "column": 22
+        },
+        "openerEnd": {
+          "line": 162,
+          "column": 27
+        },
+        "close": 177,
+        "parent": 17
+      },
+      {
+        "kind": "element",
+        "start": {
+          "line": 163,
+          "column": 16
+        },
+        "openerEnd": {
+          "line": 163,
+          "column": 18
+        },
+        "close": 176,
+        "parent": 18,
+        "marks": [
+          {
+            "line": 163,
+            "column": 16,
+            "length": 2
+          },
+          {
+            "line": 176,
+            "column": 16,
+            "length": 3
+          }
+        ]
+      },
+      {
+        "kind": "callback",
+        "start": {
+          "line": 167,
+          "column": 34
+        },
+        "openerEnd": {
+          "line": 167,
+          "column": 54
+        },
+        "close": 174,
+        "parent": 19
+      }
+    ]
+  }
+}

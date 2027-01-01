@@ -1203,3 +1203,17 @@ void test("the two sides of a diff that starts inside blocks", async () => {
   }
   assert.deepEqual(answer, pinnedAnswer("nestedBlocks.json"));
 });
+
+// Two components as they are in the diff pane, for web/src/lib/pins.browser.test.ts.
+void test("real components, as the pinned rows get them", async () => {
+  const answer: Record<string, unknown> = {};
+  for (const name of ["reactionMenu", "nestedProviders"]) {
+    const file = join(process.cwd(), "test", "fixtures", "blocks", `${name}.tsx.txt`);
+    const text = readFileSync(file, "utf8");
+    answer[name] = {
+      lines: await engine.highlightLines(text, "tsx"),
+      blocks: await blocksOf("tsx", text),
+    };
+  }
+  assert.deepEqual(answer, pinnedAnswer("realBlocks.json"));
+});

@@ -1,0 +1,184 @@
+const UnifiedRows = memo(function UnifiedRows({
+  file,
+  targetAnchor,
+  placeholder,
+  noteGroups,
+  oneSided,
+  moveLane,
+  narrow,
+}: {
+  file: DiffFile;
+  targetAnchor?: string | null;
+  /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
+  placeholder: boolean;
+  noteGroups: Map<string, NotePayload[]>;
+  oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
+  narrow?: boolean;
+}): ReactNode {
+  const surface = useContext(DiffSurfaceContext);
+  const highlightRepo = useMemo(
+    () =>
+      surface.kind === "commit"
+        ? { repoPath: surface.repoPath, generated: surface.generated }
+        : undefined,
+    [
+      surface.kind,
+      surface.kind === "commit" ? surface.repoPath : "",
+      surface.kind === "commit" ? surface.generated : false,
+    ],
+  );
+  const path = file.displayPath ?? "";
+  const tablePath = useContext(FilePathContext) ?? path;
+  // The revs of the diff these rows came from (see `RowRevsContext`).
+  const rowRevs = useContext(RowRevsContext);
+  const highlighted = useFileHighlight(file, rowRevs, placeholder, undefined, highlightRepo);
+  const paneWidth = useContext(PaneWidthContext);
+  const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
+  const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
+  // Each line's intraline marks, from the same per-hunk layout split view
+  // reads, so both views mark the same text. `hunkLayout` caches per hunk, so
+  // re-renders hand every row its previous `marks` reference (the rows' memo
+  // props must stay stable).
+  const marksByHunk = useMemo(
+    () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
+    [file],
+  );
+  const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
+  const chunks = useMemo(() => {
+    const built = buildChunks(linesByHunk, (line) => ({
+      left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+      right: line.newNumber,
+    }));
+    for (const chunk of built) {
+      if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
+        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
+      }
+    }
+    return built;
+  }, [file, linesByHunk]);
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
+  // Each hunk's first display row: its rows' place in the lane table (`MoveLanesProvider`, below).
+  const firstRow = useFirstDisplayRows(linesByHunk);
+  const hasFolds = foldsByRightLine.size > 0;
+  const row = (
+    line: DiffLine,
+    hunkIndex: number,
+    key: number,
+    displayRow: number,
+    prevLine?: DiffLine,
+  ): ReactNode => (
+    <UnifiedRow
+      key={key}
+      path={path}
+      line={line}
+      prevLine={prevLine}
+      displayRow={displayRow}
+      marks={marksByHunk[hunkIndex]?.get(line)}
+      placements={placements}
+      draftPlacements={draftPlacements}
+      annotationPlacements={annotationPlacements}
+      noteGroups={noteGroups}
+      oneSided={oneSided}
+      moveLane={moveLane}
+      fold={
+        hasFolds && line.type === "context" && line.newNumber !== null
+          ? foldsByRightLine.get(line.newNumber)
+          : undefined
+      }
+    />
+  );
+  const wrapChars = useContext(WrapCharsContext);
+  const estimateLineLines = (line: DiffLine): number =>
+    hasFolds &&
+    line.type === "context" &&
+    line.newNumber !== null &&
+    foldsByRightLine.get(line.newNumber)?.folded !== false &&
+    foldsByRightLine.has(line.newNumber)
+      ? 1
+      : unifiedRowLines(line, wrapChars);
+  const seedPx = chunkSeedPx();
+  const roomCapacity = useContext(PaneRoomsContext)?.capacity ?? 0;
+  const room = useFileRoom({
+    file,
+    revs: rowRevs,
+    highlighted,
+    placeholder,
+    repo: highlightRepo,
+    isSplit: false,
+  });
+  const rowsView = oneSided ? "one-column" : "unified";
+  const pinColumns = { view: rowsView, blame: blameGutterOpen, moveLane } as const;
+  const rowPrefsKey = useRowPrefsKey(rowsView, NO_SPLIT_RATIO);
+  const drafts = draftPlacements.groups.size > 0 ? `\0d${draftPlacements.groups.size}` : "";
+  // A chunk's own: the others keep the heights they were measured at when some get room.
+  const plainLayout = rowPrefsKey(0) + drafts;
+  const roomLayout = rowPrefsKey(roomCapacity) + drafts;
+  const heightScope = useBlockScope();
+  return (
+    <FileSymbolsProvider
+      file={file}
+      placeholder={placeholder}
+      narrow={narrow ?? isNarrowHunkWidth(paneWidth.current)}
+      highlightedRightLines={highlighted.right}
+    >
+      <FileBlocksSource
+        path={tablePath}
+        file={file}
+        revs={rowRevs}
+        highlighted={highlighted}
+        placeholder={placeholder}
+        repo={highlightRepo}
+        room={room}
+        columns={pinColumns}
+      />
+      <BlobHighlightContext.Provider value={highlighted}>
+        <MoveLanesProvider hunks={linesByHunk} toLaneRow={unifiedLaneRow} enabled={moveLane}>
+          {chunks.map((chunk) => (
+            <RowChunk
+              key={chunk.key}
+              path={path}
+              columns={totalCols}
+              estimate={chunkEstimate(
+                chunk.rows,
+                chunk.head !== null,
+                estimateLineLines,
+                room?.heights[chunk.hunkIndex],
+              )}
+              ranges={chunk.ranges}
+              rowCount={chunk.rows.length}
+              roomPx={chunk.head ? room?.heights[chunk.hunkIndex] : undefined}
+              id={chunkId(heightScope, path, chunk.key)}
+              layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
+              initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+              targetAnchor={targetAnchor}
+              head={
+                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+              }
+              render={() => (
+                <>
+                  {chunk.head && room && (
+                    <PinRoom rows={room.rowsOf(chunk.hunkIndex)} {...pinColumns} />
+                  )}
+                  {chunk.rows.map((line, lineIndex) =>
+                    row(
+                      line,
+                      chunk.hunkIndex,
+                      lineIndex,
+                      (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
+                      file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                    ),
+                  )}
+                </>
+              )}
+            />
+          ))}
+        </MoveLanesProvider>
+      </BlobHighlightContext.Provider>
+    </FileSymbolsProvider>
+  );
+});
