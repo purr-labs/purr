@@ -495,6 +495,37 @@ void test("functions called catch and finally take lambdas", async () => {
   ]);
 });
 
+void test("an accessor after one without a body starts at the property", async () => {
+  const code = `class A {
+  var b: Int = 1
+    private set
+    get() {
+      return field
+    }
+  var c = 1
+    @D get
+    // why
+    set(value) {
+      field = value
+    }
+  var e = 1
+    private set
+    get() =
+      field
+  var f = 1
+    get
+    set(value) =
+      go(value)
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-21 "class A {" }',
+    '  method 2-6 "var b: Int = 1 / private set / get() {" }',
+    '  method 7-12 "var c = 1 / @D get / // why / set(value) {" }',
+    '  method 13-16 "var e = 1 / private set / get() ="',
+    '  method 17-20 "var f = 1 / get / set(value) ="',
+  ]);
+});
+
 testDamagedCode([
   {
     file: "Harbour.kt",

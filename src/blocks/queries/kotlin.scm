@@ -69,6 +69,39 @@
   .
   [(line_comment) (multiline_comment)]* .
   (setter (function_body "=" @open (_) @body .)) @block.method)
+; After one without a body, like `private set`, it starts at the property too.
+(_
+  (property_declaration (variable_declaration (simple_identifier) @name)) @block.method
+  .
+  [(line_comment) (multiline_comment)]* .
+  (setter "set" .)
+  .
+  [(line_comment) (multiline_comment)]* .
+  (getter (function_body) @body))
+(_
+  (property_declaration (variable_declaration (simple_identifier) @name)) @block.method
+  .
+  [(line_comment) (multiline_comment)]* .
+  (setter "set" .)
+  .
+  [(line_comment) (multiline_comment)]* .
+  (getter (function_body "=" @open (_) @body .)))
+(_
+  (property_declaration (variable_declaration (simple_identifier) @name)) @block.method
+  .
+  [(line_comment) (multiline_comment)]* .
+  (getter "get" .)
+  .
+  [(line_comment) (multiline_comment)]* .
+  (setter (function_body) @body))
+(_
+  (property_declaration (variable_declaration (simple_identifier) @name)) @block.method
+  .
+  [(line_comment) (multiline_comment)]* .
+  (getter "get" .)
+  .
+  [(line_comment) (multiline_comment)]* .
+  (setter (function_body "=" @open (_) @body .)))
 
 ; Braces that are a statement are left out: after an error they can be those of any statement.
 ([(annotated_lambda (lambda_literal) @body @block.callback)
