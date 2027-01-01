@@ -8,7 +8,7 @@ import { cssEscape } from "./cssEscape.ts";
 import { firstEndingBelow } from "./panels.ts";
 import { EVERY_HUNK, hunkStart, NO_HUNK, roomFileKey, type GivenRoom } from "./pinRoom.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
-import { useCachedFileBlocks, type FileBlocks } from "./useFileBlocks.ts";
+import { useCachedFileBlocks, type FileBlocks, type SettledBlocks } from "./useFileBlocks.ts";
 import { PaneRoomsContext, readyBlocks, type Highlighted, type PaneRooms } from "./useFileRoom.ts";
 
 interface LateFile {
@@ -16,7 +16,7 @@ interface LateFile {
   /** Its table's `data-path`. */
   path: string;
   hunks: readonly DiffHunk[];
-  blocks: FileBlocks;
+  blocks: SettledBlocks;
   pane: PaneRooms;
 }
 
@@ -77,10 +77,10 @@ export const useLateRooms = (
       // Behind another tab, it is tried again once shown.
       if (!root || root.clientHeight === 0) return;
       const bottom = root.getBoundingClientRect().top + root.clientTop + root.clientHeight;
-      const late = new Map<PaneRooms, Map<string, GivenRoom<FileBlocks>>>();
+      const late = new Map<PaneRooms, Map<string, GivenRoom<SettledBlocks>>>();
       for (const file of waiting.current.values()) {
         const { key, blocks, pane } = file;
-        const given = late.get(pane) ?? new Map<string, GivenRoom<FileBlocks>>();
+        const given = late.get(pane) ?? new Map<string, GivenRoom<SettledBlocks>>();
         late.set(pane, given.set(key, { blocks, after: roomBelow(root, file, bottom) }));
       }
       waiting.current.clear();

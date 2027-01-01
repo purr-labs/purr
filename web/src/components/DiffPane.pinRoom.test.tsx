@@ -38,16 +38,22 @@ const BLOBS: Record<Side, string> = { LEFT: "old-blob", RIGHT: "new-blob" };
 let requested: string[];
 /** Blocks are answered once this is opened. */
 let gate: { opened: Promise<void>; open: () => void };
+/** What the old side answers instead. */
+let oldSide: {
+  highlight?: { lines: null; after?: Promise<void> };
+  blocks?: "none" | "fails" | "never";
+};
+let newSideFails: boolean;
 
 const highlightAnswer = (side: Side) => ({
   blob: BLOBS[side],
   language: "typescript",
-  lines: NESTED[side].lines,
+  lines: side === "LEFT" && oldSide.highlight ? null : NESTED[side].lines,
 });
 const blocksAnswer = (side: Side) => ({
   blob: BLOBS[side],
   language: "typescript",
-  blocks: NESTED[side].blocks,
+  blocks: side === "LEFT" && oldSide.blocks === "none" ? null : NESTED[side].blocks,
 });
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
 
@@ -160,6 +166,8 @@ const UNIFIED_ROOMS = [R(1, 4), R(1, 4, 7, 8, 9), R(1, 8, 16, 17, 18)];
 
 beforeEach(() => {
   requested = [];
+  oldSide = {};
+  newSideFails = false;
   const { promise, resolve } = Promise.withResolvers<void>();
   gate = { opened: promise, open: resolve };
   vi.stubGlobal(
@@ -171,9 +179,15 @@ beforeEach(() => {
       const side = rev === REVS.left ? "LEFT" : "RIGHT";
       // Its answer is the test's to put in the cache.
       if (url.includes("/diff")) return new Promise<Response>(() => undefined);
-      if (url.includes("/highlight?")) return json(highlightAnswer(side));
+      if (url.includes("/highlight?")) {
+        if (side === "LEFT") await oldSide.highlight?.after;
+        return json(highlightAnswer(side));
+      }
       if (url.includes("/blocks?")) {
         await gate.opened;
+        if (side === "LEFT" && oldSide.blocks === "never") await new Promise(() => undefined);
+        if (side === "LEFT" ? oldSide.blocks === "fails" : newSideFails)
+          return new Response("{}", { status: 500 });
         return json(blocksAnswer(side));
       }
       return json({});
@@ -370,6 +384,38 @@ describe("the room above a hunk", () => {
     cleanup();
     show("unified", { missing });
     expect(roomCount()).toBe(0);
+  });
+
+  it("is there when the other side has no blocks to give", () => {
+    oldSide = { blocks: "none" };
+    show("unified");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+    cleanup();
+    show("split");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("is there when the other side has no highlighting, so is never asked for blocks", async () => {
+    oldSide = { highlight: { lines: null } };
+    show("unified", { files: [nestedFile("src/a.ts"), nestedFile("src/b.ts")], cached: false });
+    gate.open();
+    await settle();
+    expect(blockRequests()).toHaveLength(1);
+    open("src/b.ts");
+    await settle();
+    open("src/a.ts");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
+  });
+
+  it("is there when the other side's blocks couldn't be got", async () => {
+    oldSide = { blocks: "fails" };
+    show("unified", { files: [nestedFile("src/a.ts"), nestedFile("src/b.ts")], cached: false });
+    gate.open();
+    await waitFor(() => expect(blockRequests()).toHaveLength(3), { timeout: 5000 });
+    await settle();
+    open("src/b.ts");
+    open("src/a.ts");
+    expect(rooms()).toEqual(UNIFIED_ROOMS);
   });
 
   it("stays as it is while the rows of a new context are fetched", async () => {
@@ -787,6 +833,52 @@ describe("the room of blocks that come late", () => {
     expect(counts()).toEqual([0, 0, 5, 5, 5]);
   });
 
+  it("is given once the other side is known to have none", async () => {
+    oldSide = { blocks: "none" };
+    await showUpTo([five()], 2);
+    await arrive();
+    expect(counts()).toEqual([0, 0, 5, 5, 5]);
+  });
+
+  it("is given once the other side is known to have no highlighting", async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    oldSide = { highlight: { lines: null, after: promise } };
+    height = 10_000;
+    show("unified", { files: [five()], cached: false });
+    gate.open();
+    await waitFor(() => expect(blockRequests()).toHaveLength(1));
+    height = headTop(2);
+    scrollTo(0);
+    await pause(300);
+    expect(roomCount()).toBe(0);
+    resolve();
+    await settle();
+    await waitFor(() => expect(counts()).toEqual([0, 0, 5, 5, 5]));
+  });
+
+  it("is given when asking for the blocks works only later", async () => {
+    oldSide = { blocks: "fails" };
+    newSideFails = true;
+    await showUpTo([five()], 2);
+    gate.open();
+    await waitFor(() => expect(blockRequests()).toHaveLength(4), { timeout: 5000 });
+    await settle();
+    await pause(200);
+    expect(roomCount()).toBe(0);
+    oldSide = {};
+    newSideFails = false;
+    await act(() => queryClient.refetchQueries({ queryKey: ["global", "blocks"] }));
+    await waitFor(() => expect(counts()).toEqual([0, 0, 5, 5, 5]));
+  });
+
+  it("is given to none while the other side's answer is out", async () => {
+    oldSide = { blocks: "never" };
+    await showUpTo([five()], 2);
+    gate.open();
+    await pause(300);
+    expect(roomCount()).toBe(0);
+  });
+
   it("renders no row again that stays", async () => {
     await showUpTo([five()], 2);
     const rows = [...root().querySelectorAll("tr")];
@@ -1054,6 +1146,18 @@ describe("the room in a folder", () => {
     expect(held("src/b.ts")).toBe((rows - 12) * 20);
     act(() => setPinOpeningLines(true));
     expect(held("src/b.ts")).toBe(777);
+  });
+
+  it("counts the room of a section whose other side has no blocks to give", async () => {
+    oldSide = { blocks: "none" };
+    show("unified", { files: files(), dir: "src" });
+    await waitFor(() => expect(drawn("src/b.ts")).toBe(true));
+    await near("src/b.ts", false);
+    const withRoom = held("src/b.ts");
+    act(() => useUi.setState({ hideWhitespace: true }));
+    expect(held("src/b.ts")).toBe(withRoom);
+    act(() => setPinOpeningLines(false));
+    expect(held("src/b.ts")).toBe(withRoom - 12 * 20);
   });
 
   it("counts no room for a section whose highlighting isn't there", async () => {

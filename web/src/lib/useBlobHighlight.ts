@@ -72,7 +72,9 @@ export const lineHtml = (
   return escapeHtmlWithSwatches(text);
 };
 
-type BlobHighlightQuery = ReturnType<typeof highlightQuery> | ReturnType<typeof repoHighlightQuery>;
+export type BlobHighlightQuery =
+  | ReturnType<typeof highlightQuery>
+  | ReturnType<typeof repoHighlightQuery>;
 
 /**
  * Which route answers for a side where the caller is: the open PR's own when `repo` is its repo
@@ -95,7 +97,7 @@ export const useSideRoute = () => {
 };
 
 /** Which query answers a side's highlighting where the caller is. */
-const useHighlightRoute = (): ((
+export const useHighlightRoute = (): ((
   side: HighlightSide,
   repo?: HighlightRepoRef | null,
   priority?: HighlightRequestPriority,

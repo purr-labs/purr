@@ -7,6 +7,7 @@ import type { CodeBlock } from "@purr/api-types";
 
 import { runFullPrefetchBatch, fullPrefetchItem } from "../lib/fullPrefetch.ts";
 import { useFileBlocks } from "../lib/useFileBlocks.ts";
+import { highlightKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 
@@ -173,13 +174,35 @@ describe("useFileBlocks", () => {
     const first = render(ready, client);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await settle();
-    expect(first.result.current).toEqual(none);
+    expect(first.result.current).toEqual({ left: [], right: [] });
     expect(urls).toHaveLength(4);
     first.unmount();
     status = 200;
     const second = render(ready, client);
     await waitFor(() => expect(second.result.current).toEqual({ left: [block], right: [block] }));
     expect(urls).toHaveLength(6);
+  });
+
+  it.each([
+    ["answered without lines", { blob: "old-blob", language: null, lines: null }, []],
+    ["answered for another blob", { blob: "moved-on", language: null, lines: null }, null],
+    ["couldn't be got", null, []],
+  ])("says what a side has whose highlighting %s", async (_what, answer, expected) => {
+    const urls = stubFetch();
+    resetUi({ pr: fixtureRef });
+    const client = newClient();
+    const hook = render({ ...ready, highlighted: { left: null, right: ["y"] } }, client);
+    await waitFor(() => expect(hook.result.current.right).toEqual([block]));
+    expect(hook.result.current.left).toBeNull();
+    await act(() =>
+      client.prefetchQuery({
+        queryKey: highlightKey(fixtureRef, "old-blob", "left-rev", "a.ts"),
+        queryFn: () => answer ?? Promise.reject(new Error("offline")),
+      }),
+    );
+    await settle();
+    expect(hook.result.current.left).toEqual(expected);
+    expect(urls).toHaveLength(1);
   });
 
   it("is not asked for by prefetching a diff", async () => {

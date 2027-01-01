@@ -32,7 +32,7 @@ import {
   type HighlightRepoRef,
   type useFileHighlight,
 } from "./useBlobHighlight.ts";
-import { useCachedFileBlocks, type FileBlocks } from "./useFileBlocks.ts";
+import { useCachedFileBlocks, type SettledBlocks } from "./useFileBlocks.ts";
 
 export interface PaneRooms {
   /** How many lines a hunk has room for; 0 while opening lines aren't pinned. */
@@ -40,7 +40,7 @@ export interface PaneRooms {
   /** Everything a file's room is decided again for. */
   layout: string;
   /** Of the document the pane shows: a file that was left and opened again is decided again. */
-  decisions: RoomDecisions<FileBlocks>;
+  decisions: RoomDecisions<SettledBlocks>;
 }
 
 /** Null outside a pane, where no hunk has room. */
@@ -62,10 +62,10 @@ export const usePaneRooms = (
   const [fitting, setFitting] = useState<2 | 5 | null>(null);
   const [kept, setKept] = useState(() => ({
     documentKey,
-    decisions: createRoomDecisions<FileBlocks>(),
+    decisions: createRoomDecisions<SettledBlocks>(),
   }));
   if (kept.documentKey !== documentKey) {
-    setKept({ documentKey, decisions: createRoomDecisions<FileBlocks>() });
+    setKept({ documentKey, decisions: createRoomDecisions<SettledBlocks>() });
   }
   const { decisions } = kept;
   const capacity: PaneRooms["capacity"] = pinned ? (fitting ?? MAX_PINS) : 0;
@@ -108,19 +108,29 @@ export type Highlighted = ReturnType<typeof useFileHighlight>;
 interface Shown {
   key: string;
   capacity: 0 | 2 | 5;
-  given: GivenRoom<FileBlocks> | null;
+  given: GivenRoom<SettledBlocks> | null;
   lines: Highlighted;
 }
 
-/** The blocks a room can be made from now: with the highlighting its rows are to show. */
-export const readyBlocks = (blocks: FileBlocks | null, lines: Highlighted): FileBlocks | null =>
-  blocks && (!blocks.left || lines.left) && (!blocks.right || lines.right) ? blocks : null;
+/**
+ * The blocks a room can be made from now: with the highlighting its rows are to show. None at all
+ * make no room, and can be there later if asking failed.
+ */
+export const readyBlocks = (
+  blocks: SettledBlocks | null,
+  lines: Highlighted,
+): SettledBlocks | null => {
+  if (!blocks || blocks.left.length + blocks.right.length === 0) return null;
+  const isReady =
+    (blocks.left.length === 0 || lines.left) && (blocks.right.length === 0 || lines.right);
+  return isReady ? blocks : null;
+};
 
 /** The room of a file that isn't displayed yet, once it is. */
-const roomForAll = (blocks: FileBlocks | null): GivenRoom<FileBlocks> | null =>
+const roomForAll = (blocks: SettledBlocks | null): GivenRoom<SettledBlocks> | null =>
   blocks && { blocks, after: EVERY_HUNK };
 
-const NO_BLOCKS: FileBlocks = { left: null, right: null };
+const NO_ROOM = { left: null, right: null };
 const neverSettled = (): (() => void) => () => undefined;
 
 /**
@@ -171,7 +181,7 @@ export const useFileRoom = ({
   });
 
   const after = next.given?.after ?? NO_HUNK;
-  const { left, right } = next.given?.blocks ?? NO_BLOCKS;
+  const { left, right } = next.given?.blocks ?? NO_ROOM;
   const capacity = after === NO_HUNK ? 0 : next.capacity;
   const { hunks } = file;
   const { failed } = useOpenerPieces(file, hunks);
@@ -200,7 +210,7 @@ export const useFileRoom = ({
 export const useExpectedRoom = (): ((
   file: DiffFile,
   revs: DiffResponse["revs"],
-) => GivenRoom<FileBlocks> | null) => {
+) => GivenRoom<SettledBlocks> | null) => {
   const pane = useContext(PaneRoomsContext);
   const cachedBlocks = useCachedFileBlocks();
   const cachedLines = useCachedFileHighlight();
@@ -219,11 +229,11 @@ export const useExpectedRoom = (): ((
 /** How many rows of room a file has above all its hunks. */
 export const roomRowCount = (
   { hunks }: DiffFile,
-  { blocks: { left, right }, after }: GivenRoom<FileBlocks>,
+  { blocks: { left, right }, after }: GivenRoom<SettledBlocks>,
   capacity: number,
   isSplit: boolean,
 ): number => {
-  const tables = { left: left && blockTable(left), right: right && blockTable(right) };
+  const tables = { left: blockTable(left), right: blockTable(right) };
   const none = { left: null, right: null };
   const { heights } = createFileRoom({ hunks, tables, lines: none, capacity, after, isSplit });
   return heights.reduce((sum, px) => sum + px, 0) / ROW_HEIGHT;

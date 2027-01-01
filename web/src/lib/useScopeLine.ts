@@ -22,7 +22,7 @@ import type { PinColumns } from "./pinRow.ts";
 import { createScopeLine, pointedAt, type ScopeSpot } from "./scopeLine.ts";
 import type { OpenerPiece } from "./threadPlacement.ts";
 import type { HighlightRepoRef } from "./useBlobHighlight.ts";
-import { useFileBlocks } from "./useFileBlocks.ts";
+import { settledBlocks, useFileBlocks, type SettledBlocks } from "./useFileBlocks.ts";
 import { useLateRoom } from "./useLateRooms.ts";
 
 /** A file's sides as its rows have them: every line's HTML, and the blocks. */
@@ -42,6 +42,10 @@ interface PublishedFile extends FileSides {
 const isBuilt = ({ blocks }: FileSides): boolean =>
   [blocks.LEFT, blocks.RIGHT].every((side) => side === null || builtBlockTable(side) !== null);
 
+/** The blocks to pin: once both sides' are settled, and their tables built. */
+const pinnedBlocks = (file: FileSides): SettledBlocks | null =>
+  isBuilt(file) ? settledBlocks({ left: file.blocks.LEFT, right: file.blocks.RIGHT }) : null;
+
 /** The blocks of the files a pane shows, by the path their tables have. */
 export interface PaneBlocks {
   /** Returns the withdrawal. */
@@ -53,7 +57,7 @@ export interface PaneBlocks {
   textOf: (path: string, side: Side, line: number) => string | null;
   /** Whether any file can have something pinned. */
   hasPins: () => boolean;
-  /** What is pinned in a file's hunk; null without its blocks, which come after its lines. */
+  /** What is pinned in a file's hunk; null until its blocks are settled, which is after its lines. */
   pinsOf: (path: string, hunk: number) => PinnedHunk | null;
   /** Called with a file's path when its blocks or rows changed. Returns the unsubscription. */
   onChange: (listener: (path: string) => void) => () => void;
@@ -96,11 +100,14 @@ const createPaneBlocks = (): PaneBlocks => {
       return html === undefined ? null : decodeHtmlText(html);
     },
     hasPins: () =>
-      [...files.values()].some((file) => (file.blocks.LEFT ?? file.blocks.RIGHT) && isBuilt(file)),
+      [...files.values()].some((file) => {
+        const blocks = pinnedBlocks(file);
+        return blocks !== null && blocks.left.length + blocks.right.length > 0;
+      }),
     pinsOf: (path, index) => {
       const published = files.get(path);
       const hunk = published?.file.hunks[index];
-      if (!hunk || !isBuilt(published)) return null;
+      if (!hunk || !pinnedBlocks(published)) return null;
       const { file, room, columns, lines, failed } = published;
       const tables = { left: tableOf(path, "LEFT"), right: tableOf(path, "RIGHT") };
       let content = contents.get(published);
