@@ -28,8 +28,10 @@ export interface PinnedRows extends PinnedPane {
   layoutChanged(): void;
   /** The same right after layout, when reading it is free and what is drawn is in this frame. */
   laidOut(): void;
-  /** The reader is at the wheel: the next scroll is theirs. */
+  /** The reader is at the wheel: the next scroll can be theirs. */
   gesture(): void;
+  /** The pane scrolled up or down, and not to keep the reader's place. */
+  scrolled(): void;
 }
 
 const SIDES = ["LEFT", "RIGHT"] as const;
@@ -225,11 +227,12 @@ const createPinnedRows = (
       laidOut();
     });
   };
-  const onScroll = (): void => {
-    if (hold.current === "scroll") hold.current = null;
+  const setHold = (next: Hold): void => {
+    if (hold.current === next) return;
+    hold.current = next;
     update();
   };
-  pane.addEventListener("scroll", onScroll, { passive: true });
+  pane.addEventListener("scroll", update, { passive: true });
   layoutChanged();
 
   return {
@@ -237,6 +240,9 @@ const createPinnedRows = (
     laidOut,
     gesture: () => {
       if (hold.current) hold.current = "scroll";
+    },
+    scrolled: () => {
+      if (hold.current === "scroll") setHold(null);
     },
     bottom: (side) => {
       const now = pinnedNow();
@@ -269,21 +275,17 @@ const createPinnedRows = (
       }
       return { bottom, clear: at + stuck.top };
     },
-    endHold: () => {
-      if (!hold.current) return;
-      hold.current = null;
-      update();
-    },
+    isHolding: () => hold.current !== null,
+    setHold: (on) => setHold(on ? "gesture" : null),
     holdUntilScroll: () => {
       const now = pinnedAt(pane.scrollTop);
       // With room, and without needing it, they were there to land clear of.
       const isThere =
         now && ![now.pins.left, now.pins.right].some((it) => it && isLate(it, now.pins));
-      hold.current = isThere ? null : "gesture";
-      update();
+      setHold(isThere ? null : "gesture");
     },
     dispose: () => {
-      pane.removeEventListener("scroll", onScroll);
+      pane.removeEventListener("scroll", update);
       if (frame !== null) cancelAnimationFrame(frame);
       followSource(null);
       changePins(pane, clear);

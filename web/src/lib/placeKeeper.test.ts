@@ -168,6 +168,7 @@ const recording = () => {
       ),
     unregister: (element) => calls.push(`unregister ${element.id}`),
     owns: () => false,
+    isOwnScroll: () => false,
     scrollPaneBy: () => {},
     scrollPaneTo: () => {},
     scrollPaneLeft: () => {},
@@ -666,6 +667,22 @@ describe("createPlaceKeeper: scrolling the pane", () => {
     context.setBox(section, { top: -900, height: 700 });
     context.resize(section);
     expect(context.scroller.scrollTop).toBe(1234);
+  });
+
+  it("knows its own scrolls from others", () => {
+    const context = setup();
+    const { keeper, scroller } = context;
+    const body = chunk(context, { top: -900, height: 600 }, false);
+    context.resize(body);
+    expect(keeper.isOwnScroll(0)).toBe(false);
+    context.setBox(body, { top: -900, height: 640 });
+    context.resize(body);
+    expect(keeper.isOwnScroll(40)).toBe(true);
+    keeper.scrollPaneBy(10);
+    expect(keeper.isOwnScroll(scroller.scrollTop)).toBe(true);
+    keeper.scrollPaneTo(500);
+    expect(keeper.isOwnScroll(500)).toBe(true);
+    expect(keeper.isOwnScroll(510)).toBe(false);
   });
 
   it("scrolls horizontally, and takes the frame's changes as placed", () => {

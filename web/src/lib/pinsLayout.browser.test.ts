@@ -630,8 +630,13 @@ describe("the reader's place under the pinned rows", () => {
   });
 
   /** After a jump into a file whose pins came late. */
-  const jumpLate = async (to: () => Promise<unknown>, height: number): Promise<void> => {
-    await mount({ ...page(height), late: true });
+  const jumpLate = async (
+    to: () => Promise<unknown>,
+    height: number,
+    ui: TestPage["ui"] = {},
+    threads: number[] = [],
+  ): Promise<void> => {
+    await mount({ ...page(height), late: true, ui, threads });
     await call("answerBlocks");
     await settled(500);
     await to();
@@ -651,6 +656,66 @@ describe("the reader's place under the pinned rows", () => {
     await settled();
     expect(await expectKept(read, "a height of 800")).toBe(false);
     expect(await pinLines()).toEqual([]);
+  });
+
+  const click = async (): Promise<void> => {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await send("Input.dispatchMouseEvent", {
+        type,
+        x: 300,
+        y: 300,
+        button: "left",
+        clickCount: 1,
+      });
+  };
+  it.each([
+    ["wrapping", false, {}, () => call("setUi", { wrap: false })],
+    // Other hunks, which get their room at once.
+    ["whitespace", true, {}, () => call("setUi", { hideWhitespace: true })],
+    ["a divider drag", false, { view: "split" }, () => dragDivider()],
+  ] as const)("stays after a click and then %s, with room: %s", async (_, hasRoom, ui, change) => {
+    await jumpLate(() => call("find", "step(20)"), 600, ui);
+    await click();
+    // The line that was pressed.
+    const line = await evaluate<string>(
+      `document.querySelector("tr:has([data-code-cell])[class*=focus]").dataset.rightKey`,
+    );
+    const before = await call("lineAt", line);
+    expect(before).toMatchObject({ painted: 20 });
+    await change();
+    await settled(700);
+    expect(await call("lineAt", line)).toEqual(before);
+    expect((await pinLines()).length > 0).toBe(hasRoom);
+    await wheel(20);
+    await settled();
+    expect(await pinLines()).not.toEqual([]);
+  });
+
+  it("has none after a click and then a comment above it that grows", async () => {
+    await jumpLate(() => call("find", "step(20)"), 600, {}, [10]);
+    await click();
+    const read = await call<Read>("readLine");
+    const top = await evaluate<number>("purrPinsTest.pane().scrollTop");
+    await evaluate(
+      `void (document.querySelector("tr.comment-row").firstElementChild.style.paddingBottom = "100px")`,
+    );
+    await settled();
+    expect(await evaluate("purrPinsTest.pane().scrollTop")).toBeGreaterThan(top + 50);
+    expect(await expectKept(read, "the comment grew")).toBe(false);
+    expect(await pinLines()).toEqual([]);
+  });
+
+  it("has none after Back to where they were held back", async () => {
+    await jumpLate(() => call("find", "step(20)"), 600);
+    const read = await call<Read>("readLine");
+    await call("jumpTo", 105, A);
+    await call("back");
+    await settled();
+    expect(await expectKept(read, "Back")).toBe(false);
+    expect(await pinLines()).toEqual([]);
+    await wheel(20);
+    await settled();
+    expect(await pinLines()).not.toEqual([]);
   });
 
   it("is clear of the pins that the next jump brings back", async () => {

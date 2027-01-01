@@ -169,6 +169,8 @@ export interface ReaderPlaceOptions {
   onHeight?: (px: number) => void;
   /** Fired on every user scroll gesture: wheel, touch, pointer, and the pane scroll keys. */
   onGesture?: () => void;
+  /** The pane scrolled up or down to `scrollTop`, and not to hold the place in a session. */
+  onMove?: (scrollTop: number) => void;
   /** Fired when a Back/Forward restore finishes. */
   onRestored?: () => void;
   /** What is pinned over the pane's rows. */
@@ -246,6 +248,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
   const onGestureRef = useRef(options.onGesture);
   onGestureRef.current = options.onGesture;
+  const onMoveRef = useRef(options.onMove);
+  onMoveRef.current = options.onMove;
   const onHeightRef = useRef(options.onHeight);
   onHeightRef.current = options.onHeight;
   const onRestoredRef = useRef(options.onRestored);
@@ -778,7 +782,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   // the restore phase holds it until the anchor sits at its saved offset.
   const restore = useCallback(
     (intent: RestoreIntent): void => {
-      pins?.endHold();
+      pins?.setHold(intent.place.context.pinsHeld === true);
       restoreRef.current = { intent };
       placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
       uncutRef.current = null;
@@ -954,11 +958,12 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const node = container.current;
       // Hidden, it has no layout to go by, only its scroll position.
       if (!node || node.getBoundingClientRect().height <= 0) return;
+      pins?.setHold(place.pinsHeld === true);
       setPlace(place, node.scrollTop);
       dispatchRef.current({ kind: "captured" });
       dispatchRef.current({ kind: "intent", windowMs: LAYOUT_CORRECTION_MS });
     },
-    [container, setPlace],
+    [container, setPlace, pins],
   );
   // The rows land in one commit; chunks that re-key remount over the next
   // frame or two (placeholders, then rows as they near the viewport). The
@@ -1016,6 +1021,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         previous !== null &&
         scrollTop < previous &&
         scrollTop >= node.scrollHeight - node.clientHeight - 1;
+      // Before the place is read: what is pinned can change with it.
+      if (scrollTop !== previous && !clamped) onMoveRef.current?.(scrollTop);
       dispatchRef.current({ kind: "scroll", scrollTop, clamped });
     },
     [container, scrollSlot, inSession],

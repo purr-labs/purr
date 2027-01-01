@@ -10846,7 +10846,8 @@ const DiffViewport = ({
       bottom: (side) => pinnedRows.current?.bottom(side) ?? 0,
       over: (element, wanted, side) =>
         pinnedRows.current?.over(element, wanted, side) ?? { bottom: 0, clear: wanted },
-      endHold: () => pinnedRows.current?.endHold(),
+      isHolding: () => pinnedRows.current?.isHolding() ?? false,
+      setHold: (isHeld) => pinnedRows.current?.setHold(isHeld),
       holdUntilScroll: () => pinnedRows.current?.holdUntilScroll(),
     }),
     [],
@@ -10920,6 +10921,9 @@ const DiffViewport = ({
       stopFlashWaitRef.current();
       peekFindController(pane)?.gesture();
       pinnedRows.current?.gesture();
+    },
+    onMove: (scrollTop) => {
+      if (!placeKeeper.isOwnScroll(scrollTop)) pinnedRows.current?.scrolled();
     },
     onRestored: noteRestored,
     pins: pinnedPane,

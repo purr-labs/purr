@@ -86,6 +86,8 @@ export interface PlaceKeeper {
   unregister: (element: Element) => void;
   /** Whether `element` is this keeper's pane (its scroller). */
   owns: (element: Element | null) => boolean;
+  /** Whether a scroll event of the pane, now at `top`, is from the keeper's own last scroll. */
+  isOwnScroll: (top: number) => boolean;
   // The ONE way to scroll the pane programmatically (outside a reader-place
   // session, which aligns the reader itself): a jump, a restore, holdInView.
   // Each scrolls, and takes the changes of the
@@ -106,6 +108,7 @@ export const NO_PLACE_KEEPING: PlaceKeeper = {
   register: () => {},
   unregister: () => {},
   owns: () => false,
+  isOwnScroll: () => false,
   scrollPaneBy: () => {},
   scrollPaneTo: () => {},
   scrollPaneLeft: () => {},
@@ -258,7 +261,7 @@ export const createPlaceKeeper = ({
   // placeholder rule would correct a change that may be below the reader.
   const placeholders = new Map<Element, Element>();
   // What the last correction could not scroll (a fraction of a pixel), and
-  // the scrollTop it left the pane at.
+  // the scrollTop the keeper last left the pane at.
   let carry = 0;
   let leftAt: number | null = null;
   // Callbacks so far: a block first reported in the current one is new.
@@ -652,7 +655,7 @@ export const createPlaceKeeper = ({
   /** This frame's changes are already where a programmatic scroll put them. */
   const rebase = (): void => {
     rebaseStamp = frame;
-    leftAt = null;
+    carry = 0;
     keepTicking();
   };
 
@@ -661,6 +664,7 @@ export const createPlaceKeeper = ({
     if (pane === null) return;
     rebase();
     pane.scrollTop += delta;
+    leftAt = pane.scrollTop;
     settle(pane);
   };
 
@@ -717,12 +721,14 @@ export const createPlaceKeeper = ({
       keepTicking();
     },
     owns: (element) => element !== null && element === scroller(),
+    isOwnScroll: (top) => top === leftAt,
     scrollPaneBy,
     scrollPaneTo: (top) => {
       const pane = scroller();
       if (pane === null) return;
       rebase();
       pane.scrollTop = top;
+      leftAt = pane.scrollTop;
       settle(pane);
     },
     scrollPaneLeft: (left) => {
@@ -733,10 +739,12 @@ export const createPlaceKeeper = ({
     },
     revealInPane: (element, options) => {
       rebase();
-      pins?.endHold();
+      pins?.setHold(false);
       element.scrollIntoView(options);
       const pane = scroller();
-      if (pane === null || !pins) return;
+      if (pane === null) return;
+      leftAt = pane.scrollTop;
+      if (!pins) return;
       const covered = scrollToClear(pane, element, pins);
       if (covered !== 0) scrollPaneBy(covered);
       pins.holdUntilScroll();

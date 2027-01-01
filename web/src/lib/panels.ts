@@ -312,6 +312,8 @@ export interface CapturedContext {
   stickyPx?: number;
   /** The same over the focused line, where fewer lines are pinned on its side of split view. */
   focusedStickyPx?: number;
+  /** Set where a jump held pinned lines back (`PinnedPane.holdUntilScroll`). */
+  pinsHeld?: true;
   /** The rows on screen, those seen whole first: the reader's place is the first of them. */
   anchors: VisibleAnchor[];
   /**
@@ -652,8 +654,10 @@ export interface PinnedPane {
    * from there down where no header and no pinned row is over it. Reads the layout again.
    */
   over(element: Element, wanted: number, side?: Side): { bottom: number; clear: number };
-  /** Before the pane is taken elsewhere: what an earlier jump held back is over its rows again. */
-  endHold(): void;
+  /** Whether a jump's hold (`holdUntilScroll`) is on. */
+  isHolding(): boolean;
+  /** Before the pane is taken elsewhere: whether it is a place that was left with the hold on. */
+  setHold(isHeld: boolean): void;
   /** After a jump: pins that came later than their hunk's rows stay away until the reader scrolls. */
   holdUntilScroll(): void;
 }
@@ -721,6 +725,7 @@ export const captureContextAnchors = (
 ): CapturedContext => {
   const containerRect = containerEl.getBoundingClientRect();
   const pinsBottom = pins?.bottom() ?? 0;
+  const held = pins?.isHolding() ? { pinsHeld: true as const } : {};
   let focusedStickyPx: number | undefined;
   let focusedOffsetTop: number | null = null;
   let focusedInView = false;
@@ -1039,6 +1044,7 @@ export const captureContextAnchors = (
     ...(nextSection ? { nextSection } : {}),
     ...(stickyPx === undefined ? {} : { stickyPx }),
     ...(focusedStickyPx === undefined ? {} : { focusedStickyPx }),
+    ...held,
     anchors: [...whole, ...partial],
     ...(covered && whole.length === 0 && partial.length === 0 ? { covered } : {}),
   };

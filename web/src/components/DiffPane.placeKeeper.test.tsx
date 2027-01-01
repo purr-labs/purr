@@ -62,6 +62,7 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
           keeper.unregister(element);
         },
         owns: keeper.owns,
+        isOwnScroll: keeper.isOwnScroll,
         scrollPaneBy: (delta: number) => {
           keeperCalls.rebase += 1;
           keeperCalls.scrolls.push(`by:${delta}`);

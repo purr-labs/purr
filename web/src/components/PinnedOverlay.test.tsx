@@ -230,9 +230,13 @@ describe("the pinned rows", () => {
     // The pane's own scroll, not the reader's.
     scrollTo(top + 1);
     expect(shown()).toEqual([]);
-    handle.current!.gesture();
+    handle.current!.scrolled();
     expect(shown()).toEqual([]);
+    handle.current!.gesture();
+    // A press, and then a scroll of the pane's own.
     scrollTo(top);
+    expect(shown()).toEqual([]);
+    handle.current!.scrolled();
     expect(shown()).toEqual(before);
     expect(handle.current!.bottom()).toBe(HEAD + before.length * 20);
   });
@@ -247,7 +251,7 @@ describe("the pinned rows", () => {
     await frame();
     expect(shown()).toEqual([]);
     handle.current!.gesture();
-    scrollTo(top);
+    handle.current!.scrolled();
     expect(shown()).toHaveLength(2);
   });
 
