@@ -160,6 +160,22 @@ describe("an opener's text", () => {
     ["literalsGo", 4, "if a == `foo…"],
     ["literalsGo", 7, "} else if b == `…"],
     ["literalsGo", 11, '} else if c == "x" + "y" {'],
+    ["literalsJava", 1, 'if (a.equals("""…'],
+    ["literalsJava", 5, '} else if (b.equals("x" + "y")) {'],
+    ["literalsKotlin", 2, 'if (a == """foo…'],
+    ["literalsKotlin", 5, '} else if (b == """${x}…'],
+    // A name in a string has no colour of its own.
+    ["literalsKotlin", 8, '} else if (c == """foo…'],
+    ["literalsKotlin", 11, '} else if (d == """foo $x…'],
+    ["literalsKotlin", 14, '} else if (e == """$x…'],
+    ["literalsKotlin", 17, '} else if (g == "$x" || h == "y") {'],
+    ["literalsCsharp", 1, 'if (a == @"foo…'],
+    ["literalsCsharp", 4, '} else if (b == $@"{x}…'],
+    ["literalsCsharp", 7, '} else if (c == $"""…'],
+    ["literalsCsharp", 11, '} else if (d == "x" + "y") {'],
+    ["literalsSwift", 1, 'if a == """…'],
+    ["literalsSwift", 6, '} else if b == #"""…'],
+    ["literalsSwift", 10, '} else if let c = d["x"], c == "\\(y)" || c == "z" {'],
   ] as const)("stops at a line break inside a literal: %s, line %i", (name, line, plain) => {
     const content = contentAt(name, line);
     expect(content.fullText).toBe(plain);

@@ -1433,6 +1433,87 @@ func f() {
 }
 `,
   },
+  literalsJava: {
+    language: "java",
+    text: `if (a.equals("""
+    foo
+      bar""")) {
+  one();
+} else if (b.equals("x" + // no """
+    "y")) {
+  two();
+} else {
+  three();
+}
+`,
+  },
+  literalsKotlin: {
+    language: "kotlin",
+    text: `fun f() {
+  if (a == """foo
+    bar""") {
+    one()
+  } else if (b == """\${x}
+    bar""") {
+    two()
+  } else if (c == """foo
+$x""") {
+    three()
+  } else if (d == """foo $x
+    bar""") {
+    four()
+  } else if (e == """$x
+$Y""") {
+    five()
+  } else if (g == "$x" ||
+    h == "y") {
+    six()
+  } else {
+    seven()
+  }
+}
+`,
+  },
+  literalsCsharp: {
+    language: "csharp",
+    text: `if (a == @"foo
+   bar") {
+  One();
+} else if (b == $@"{x}
+{y}") {
+  Two();
+} else if (c == $"""
+    {x}
+    """) {
+  Three();
+} else if (d == "x" +
+    "y") {
+  Four();
+} else {
+  Five();
+}
+`,
+  },
+  literalsSwift: {
+    language: "swift",
+    text: `if a == """
+  \\(x)
+  bar
+  """ {
+  one()
+} else if b == #"""
+  foo
+  """# {
+  two()
+} else if let c = d["x"],
+  c == "\\(y)" ||
+    c == "z" {
+  three()
+} else {
+  four()
+}
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",

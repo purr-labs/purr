@@ -76,10 +76,12 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-const ENDS_IN_STRING = /<span class="hl-string">[^<]*<\/span>$/;
+/** In a string, or after a name in one: Kotlin's `$a`, whose `$` is a keyword and `a` any colour. */
+const ENDS_IN_STRING =
+  /<span class="hl-(?:string">[^<]*|keyword">\$<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$/;
 /** In a string, or at an interpolation in one. */
 const STARTS_IN_STRING =
-  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}])/;
+  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}$])/;
 
 /**
  * An f-string's braces are keywords, which no other brace is, and share an element with one beside
