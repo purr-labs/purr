@@ -12,8 +12,8 @@ export interface PinRowContent {
   line: number;
   /**
    * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element, whose
-   * value is the bracket's `line:column`. Ends in `…` where a very long one is cut, and after the
-   * first line when a literal goes on in the next.
+   * value is the bracket's `line:column`. Ends in `…` where a very long one is cut, and at a
+   * line break inside a literal.
    */
   html: string;
   /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
@@ -93,20 +93,22 @@ const hasOddBackticks = (html: string): boolean => {
 };
 
 /**
- * The last of the opener's lines to show. All are joined, unless the break after one is part of a
- * string or a template: a space instead would show another value, so the first line is all there is.
- * That is told by the colours on both sides of the break. In doubt, as between two strings with no
- * indentation, and in an interpolation over several lines of a template in backticks, it is too.
+ * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
+ * string or a template, where a space instead would show another value. That is told by the colours
+ * on both sides of the break. In doubt it is one: between two strings with no indentation, and in an
+ * interpolation over several lines of a template in backticks.
  */
 const lastToJoin = ({ start, openerEnd }: Opener, lines: readonly string[]): number => {
-  let before = lines[start.line - 1];
+  let last = start.line;
+  let before = lines[last - 1];
   for (let number = start.line + 1; number <= openerEnd.line; number++) {
     const after = lines[number - 1];
     if (before === undefined || after === undefined) break;
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
     const isInside = ENDS_IN_LITERAL.test(before) && STARTS_IN_LITERAL.test(after);
-    if (isInside || hasOddBackticks(before)) return start.line;
+    if (isInside || hasOddBackticks(before)) return last;
+    last = number;
     before = after;
   }
   return openerEnd.line;
@@ -120,7 +122,7 @@ const spaceBetween = (before: string, after: string): "" | " " =>
 const MAX_OPENER = 1_000;
 
 /**
- * The opener's whole lines, joined, or the first one and `…` (`lastToJoin`). It stops at a line
+ * The opener's whole lines, joined, with `…` for those after `lastToJoin`. It stops at a line
  * that isn't there: with the rest after it, `if (a && b)` could read `if (b)`.
  */
 const joinLines = (

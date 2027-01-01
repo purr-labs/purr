@@ -1206,6 +1206,73 @@
       }
     ]
   },
+  "literalsWrapped": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (",
+      "  a &amp;&amp; <span class=\"hl-comment\">// why</span>",
+      "  b === <span class=\"hl-string\">`foo</span>",
+      "<span class=\"hl-string\">   bar`</span> &amp;&amp;",
+      "  c",
+      ") {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 3
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 8
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      }
+    ]
+  },
   "literalsTsx": {
     "lines": [
       "<span class=\"hl-keyword\">if</span> (a === <span class=\"hl-string\">`foo</span>",

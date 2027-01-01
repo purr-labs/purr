@@ -132,19 +132,20 @@ describe("an opener's text", () => {
 
   it.each([
     ["literalsTypescript", 1, "if (a === `foo…"],
-    ["literalsTypescript", 4, "} else if (…"],
+    ["literalsTypescript", 4, "} else if (b === `…"],
+    ["literalsWrapped", 1, "if (a && b === `foo…"],
     ["literalsTypescript", 11, '} else if (`${x}` && c === "y") {'],
     // Its lines have the colours of the other language.
     ["literalsTypescript", 14, "} else if (d === css`color: red;…"],
     ["literalsTypescript", 18, '} else if (e === "one \\…'],
     ["literalsTsx", 1, "if (a === `foo…"],
     ["literalsTsx", 24, 'if (a === <Item title="one…'],
-    ["literalsTsx", 31, "<Item…"],
+    ["literalsTsx", 31, '<Item title="one…'],
     ["literalsJavascript", 1, "if (a === `foo…"],
     ["literalsJavascript", 14, "} else if (d === css`color: red;…"],
     ["literalsJsx", 1, "if (a === `foo…"],
     ["literalsJsx", 24, 'if (a === <Item title="one…'],
-    ["literalsJsx", 31, "<Item…"],
+    ["literalsJsx", 31, '<Item title="one…'],
     ["literalsPython", 1, 'if a == """foo…'],
     ["literalsPython", 4, 'elif b == f"""{x}…'],
     ["literalsPython", 7, 'elif c == """…'],
@@ -153,10 +154,11 @@ describe("an opener's text", () => {
     ["literalsGo", 4, "if a == `foo…"],
     ["literalsGo", 7, "} else if b == `…"],
     ["literalsGo", 11, '} else if c == "x" + "y" {'],
-  ] as const)("is only its first line when a literal goes on: %s, line %i", (name, line, plain) => {
+  ] as const)("stops at a line break inside a literal: %s, line %i", (name, line, plain) => {
     const content = contentAt(name, line);
     expect(content.fullText).toBe(plain);
-    expect(decodeHtmlText(content.html).trim()).toBe(plain);
+    // The row shows where the lines were joined.
+    expect(decodeHtmlText(content.html).trim().replace("( ", "(")).toBe(plain);
     const tr = rowOf(content);
     expect(tooltipOf(tr)!.startsWith(plain)).toBe(true);
     expect(
@@ -268,9 +270,9 @@ describe("what an else is the alternative to", () => {
     expect(contentAt("commentsGo", 10).elseOf).toBe("if a > 0 && b > 0");
   });
 
-  it("has the first line of a condition with a literal that goes on", () => {
+  it("has a condition up to a line break inside a literal", () => {
     const templates =
-      'if (a === `foo…, else if (…, else if (`${x}` && c === "y"), else if (d === css`color: red;…, ' +
+      'if (a === `foo…, else if (b === `…, else if (`${x}` && c === "y"), else if (d === css`color: red;…, ' +
       'else if (e === "one \\…';
     for (const name of [
       "literalsTypescript",
@@ -279,6 +281,7 @@ describe("what an else is the alternative to", () => {
       "literalsJsx",
     ] as const)
       expect(contentAt(name, 21).elseOf).toBe(templates);
+    expect(contentAt("literalsWrapped", 8).elseOf).toBe("if (a && b === `foo…");
     expect(contentAt("literalsTsx", 27).elseOf).toBe('if (a === <Item title="one…');
     expect(contentAt("literalsPython", 17).elseOf).toBe(
       'if a == """foo…, elif b == f"""{x}…, elif c == """…, elif d == ("one" "two"), ' +

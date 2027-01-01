@@ -1167,6 +1167,10 @@ func f(
 `,
   },
   literalsTypescript: { language: "typescript", text: TEMPLATES },
+  literalsWrapped: {
+    language: "typescript",
+    text: "if (\n  a && // why\n  b === `foo\n   bar` &&\n  c\n) {\n  one();\n} else {\n  two();\n}\n",
+  },
   literalsTsx: { language: "tsx", text: TEMPLATES + ATTRIBUTES },
   literalsJavascript: { language: "javascript", text: TEMPLATES },
   literalsJsx: { language: "jsx", text: TEMPLATES + ATTRIBUTES },
