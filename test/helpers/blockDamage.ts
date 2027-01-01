@@ -13,7 +13,13 @@ import { engine, parserFor } from "./blocks.ts";
 /** At most this many places per kind of damage, spread evenly over the file. */
 const PLACES = 25;
 
-export type Damage = [name: string, places: RegExp, replace: (token: string) => string];
+export type Damage = [
+  name: string,
+  places: RegExp,
+  replace: (token: string) => string,
+  /** See `parsesAsOther`. */
+  isOther?: true,
+];
 
 export const cut = (): string => "";
 const misspell = (token: string): string => token.slice(0, -1);
@@ -27,10 +33,23 @@ export const PUNCTUATION: Damage[] = [
 
 export const LESS_INDENTATION = "less indentation";
 
-export const keywords = (words: string): Damage[] => [
+export const misspelt = (words: string): Damage[] => [
   ["misspelt keyword", new RegExp(`\\b(?:${words})\\b`, "g"), misspell],
+];
+
+export const missing = (words: string): Damage[] => [
   ["missing keyword", new RegExp(`\\b(?:${words})\\b`, "g"), cut],
 ];
+
+export const keywords = (words: string): Damage[] => [...misspelt(words), ...missing(words)];
+
+/**
+ * Damage that, where it still parses, is other code whose blocks are rightly others: without its
+ * `else`, a `{ }` is a statement. Any other damage is judged without an error too, as a grammar can
+ * take a stray `fi` for a command.
+ */
+export const parsesAsOther = (damages: Damage[]): Damage[] =>
+  damages.map(([name, places, replace]) => [name, places, replace, true]);
 
 /** A file in test/fixtures/blocks/, less its `.txt`, and the ways to break it. */
 export interface DamageFixture {
@@ -77,12 +96,16 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
     assert.deepEqual(strayMarks(text, original), []);
     const closes = new Map(original.map((block) => [nameOf(block), block.close]));
 
+    /** Without a word before it, a block can start later on its line, over the same lines. */
+    const linesOf = ({ kind, start, close }: CodeBlock): string => `${kind} ${start.line}-${close}`;
+    const spans = new Set(original.map(linesOf));
+
     const wrong: string[] = [];
     let keptInDamaged = 0;
-    for (const [name, places, replace] of damages) {
+    for (const [name, places, replace, isOther] of damages) {
       const found = [...text.matchAll(places)];
+      assert.ok(found.length > 0, `no place for ${name}`);
       const count = Math.min(PLACES, found.length);
-      let broken = 0;
       for (let i = 0; i < count; i++) {
         const { 0: token, index: at } = found[Math.floor((i * found.length) / count)]!;
         const put = replace(token);
@@ -90,9 +113,7 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
         const tree = parser.parse(damaged)!;
         const { hasError } = tree.rootNode;
         tree.delete();
-        // Damage that still parses is other code, whose blocks are rightly others.
-        if (!hasError) continue;
-        broken++;
+        if (!hasError && isOther) continue;
         const line = text.slice(0, at).split("\n").length;
         const column = at - (text.lastIndexOf("\n", at - 1) + 1);
         const blocks = await engine.extractBlocks(damaged, language);
@@ -108,6 +129,7 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
           // A line moved out of a block does end it there, whatever error comes later.
           const right =
             block.close === close ||
+            spans.has(linesOf(block)) ||
             (name === LESS_INDENTATION && close !== undefined && block.close < close);
           if (!right) {
             wrong.push(
@@ -116,7 +138,6 @@ const testDamage = ({ file, language, damages }: DamageFixture): void => {
           }
         }
       }
-      assert.ok(broken > 0, `no ${name} was an error`);
     }
     assert.deepEqual(wrong, []);
     assert.ok(keptInDamaged > 0, "blocks away from the damage are kept");

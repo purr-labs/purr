@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
+import {
+  cut,
+  keywords,
+  missing,
+  misspelt,
+  parsesAsOther,
+  PUNCTUATION,
+  testDamagedCode,
+} from "../helpers/blockDamage.ts";
 import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
@@ -713,13 +721,19 @@ testDamagedCode([
       ...PUNCTUATION,
       ["arrow", /=>/g, cut],
       ["semicolon", /;/g, cut],
-      ["directive", /^ *#.*$/gm, cut],
+      ["directive", /^ *#(?!el).*$/gm, cut],
+      // Without its `#else`, the branch before it rightly goes on to the next directive.
+      ...parsesAsOther([["#elif or #else", /^ *#el.*$/gm, cut]]),
       ["misspelt directive", /#\w+/g, (word) => word.slice(0, -1)],
       // Without the word the braces are rightly braces alone.
       ["misspelt try", /\btry\b/g, () => "tr"],
       ...keywords(
-        "if|else|for|foreach|in|while|do|switch|case|default|when|catch|finally|using|lock|unsafe|fixed|class|enum|record|interface|namespace|new|return|get|set|public|async",
+        "if|for|foreach|in|while|switch|case|when|catch|using|lock|fixed|class|enum|record|interface|namespace|new|return|get|set|public|async",
       ),
+      ...misspelt("else|do|finally|unsafe"),
+      // Braces alone are right without the word before them. `if (a) { … } if (b) { … }` is two
+      // statements, and `defaul:` a label, so the case above goes on.
+      ...parsesAsOther([...missing("else|do|finally|unsafe"), ...keywords("default")]),
     ],
   },
 ]);

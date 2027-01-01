@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
+import {
+  cut,
+  keywords,
+  missing,
+  misspelt,
+  parsesAsOther,
+  PUNCTUATION,
+  testDamagedCode,
+} from "../helpers/blockDamage.ts";
 import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
@@ -516,8 +524,14 @@ testDamagedCode([
       ["arrow", /->/g, cut],
       ["equals sign", / = /g, cut],
       ...keywords(
-        "if|else|for|while|repeat|do|switch|case|default|catch|func|var|let|get|set|didSet|init|deinit|subscript|class|struct|enum|protocol|extension|guard|in|return|where|final|try",
+        "repeat|do|switch|case|default|catch|func|var|let|set|init|deinit|subscript|class|struct|enum|extension|guard|in|return|where|final|try",
       ),
+      ...misspelt("if|else|for|while|protocol"),
+      // Any name or value can be called with a closure: `didSe {`, `Floating {`, `!a.isReady {`, and
+      // the braces after an `if`.
+      ...parsesAsOther([...missing("if|else|while|protocol"), ...keywords("get|didSet")]),
+      // Not where what is left, `a { member in b.c { … } }`, is two closures with an error further on.
+      ["missing for", /\bfor\b(?! member )/g, cut],
     ],
   },
 ]);

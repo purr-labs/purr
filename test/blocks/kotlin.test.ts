@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
+import {
+  cut,
+  keywords,
+  parsesAsOther,
+  PUNCTUATION,
+  testDamagedCode,
+} from "../helpers/blockDamage.ts";
 import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
@@ -499,8 +505,11 @@ testDamagedCode([
       ["arrow", /->(?! \{)/g, cut],
       ["equals sign", / = /g, cut],
       ...keywords(
-        "if|else|for|while|do|when|try|catch|finally|fun|val|var|get|set|init|constructor|object|companion|class|enum|interface|in|is|return|override|private",
+        "when|try|catch|fun|val|var|get|set|init|constructor|object|companion|class|enum|in|is|return|override|private",
       ),
+      // Any name can be called with a lambda, as in `i (a) {` and `finall {`, and so can `(a)`. Any
+      // can also be between two values: `{ … } els if (a) { … }`.
+      ...parsesAsOther(keywords("if|else|for|while|do|finally|interface")),
     ],
   },
 ]);

@@ -7,6 +7,7 @@ import {
   fixture,
   keywords,
   LESS_INDENTATION,
+  parsesAsOther,
   PUNCTUATION,
   strayMarks,
   testDamagedCode,
@@ -16,13 +17,16 @@ import {
 const ARROW: Damage = ["arrow", /=>/g, cut];
 
 const SCRIPT_KEYWORDS =
-  "if|else|for|while|do|switch|case|default|try|catch|finally|function|class|return|const|async|new|static|interface|enum|type|break";
+  "if|for|while|switch|case|try|catch|function|class|return|const|async|new|static|interface|enum|type|break";
+
+/** Without them, braces are a statement and `default:` is a label. */
+const SCRIPT_OTHER = parsesAsOther(keywords("else|default|do|finally"));
 
 testDamagedCode([
   {
     file: "service.ts",
     language: "typescript",
-    damages: [...PUNCTUATION, ARROW, ...keywords(SCRIPT_KEYWORDS)],
+    damages: [...PUNCTUATION, ARROW, ...keywords(SCRIPT_KEYWORDS), ...SCRIPT_OTHER],
   },
   {
     file: "menu.tsx",
@@ -31,6 +35,7 @@ testDamagedCode([
       ...PUNCTUATION,
       ARROW,
       ...keywords(SCRIPT_KEYWORDS),
+      ...SCRIPT_OTHER,
       ["missing closing tag", /<\/\w*>/g, cut],
       ["missing opening tag", /<\w*>/g, cut],
       ["opening tag without a name", /(?<=^\s*)<\w+/gm, () => "<"],
@@ -46,7 +51,7 @@ testDamagedCode([
         "if|elif|else|for|while|in|try|except|finally|match|case|def|class|return|with|lambda",
       ),
       [LESS_INDENTATION, /^ {4,}(?=\S)/gm, (indent) => indent.slice(4)],
-      ["more indentation", /^ {4,}(?=\S)/gm, (indent) => `${indent}    `],
+      ...parsesAsOther([["more indentation", /^ {4,}(?=\S)/gm, (indent) => `${indent}    `]]),
     ],
   },
   {
@@ -55,8 +60,10 @@ testDamagedCode([
     damages: [
       ...PUNCTUATION,
       ...keywords(
-        "if|else|for|range|switch|select|case|default|func|return|defer|go|type|var|struct|interface|break",
+        "if|range|switch|select|case|func|return|defer|go|type|var|struct|interface|break",
       ),
+      // Without them, braces are a statement and `default:` is a label.
+      ...parsesAsOther(keywords("else|default|for")),
     ],
   },
 ]);

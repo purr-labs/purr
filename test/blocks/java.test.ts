@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cut, keywords, PUNCTUATION, testDamagedCode } from "../helpers/blockDamage.ts";
+import {
+  cut,
+  keywords,
+  missing,
+  misspelt,
+  parsesAsOther,
+  PUNCTUATION,
+  testDamagedCode,
+} from "../helpers/blockDamage.ts";
 import { blocksOf, detailsOf } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
@@ -386,8 +394,15 @@ testDamagedCode([
       ["arrow", /->/g, cut],
       ["semicolon", /;/g, cut],
       ...keywords(
-        "if|else|for|while|do|switch|case|default|try|catch|finally|synchronized|static|class|enum|record|interface|new|return|yield|void|public",
+        "if|for|while|switch|try|catch|synchronized|class|enum|record|interface|new|return|yield|void|public",
       ),
+      ...misspelt("else|do|case|finally|static"),
+      // Braces alone are right without the word before them: a statement, or an initializer.
+      // `if (a) { … } if (b) { … }` is two statements, and `RAIN: {` or `defaul:` a label, so the
+      // case above goes on.
+      ...parsesAsOther([...missing("else|do|case|finally|static"), ...misspelt("default")]),
+      // Not where it is an error right after the braces of a case, which are then rightly alone.
+      ["missing default", /\bdefault\b(?!:)/g, cut],
     ],
   },
 ]);

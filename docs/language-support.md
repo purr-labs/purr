@@ -317,7 +317,10 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   `test/fixtures/blocks/` that parses cleanly and nests at least five deep,
   and the ways to break it, the opening and closing words included. The trial
   breaks one place at a time and fails if any block is shown that the whole
-  file doesn't have.
+  file doesn't have, also where the broken code parses without an error.
+  Damage whose blocks are right for the code as broken goes in
+  `parsesAsOther`: more indentation, or a missing `else`. An opening or
+  closing word rarely belongs there.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and
