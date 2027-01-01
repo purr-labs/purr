@@ -221,7 +221,9 @@ Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java,
 Kotlin, C#, Swift, Ruby, Bash, SQL, Make, Dockerfile, C, C++, Rust, PHP,
 blood, JSON, YAML, TOML, INI, CSS, SCSS, HTML, XML, GraphQL and
 Markdown. A language without a query shows neither; there is no fallback
-to the outline.
+to the outline. `php_only`, for PHP without HTML or `<?php`, has none:
+the PHP query names nodes that only the `php` grammar has, and no file
+is read with `php_only`.
 
 1. **Query.** Write `src/blocks/queries/<grammar>.scm` and register it in
    `BLOCK_QUERIES` (`src/blocks/queries.ts`). Grammars that share node
@@ -268,9 +270,10 @@ to the outline.
      `@open` alone before it makes that a second block around it.
    - **A silent pattern makes no block.** `@block.<kind>.silent` wins over
      another pattern with the same `@body`, where that one's block would be
-     wrong. An `else` after it doesn't say what it follows. `@directive.<kind>.silent` has its closer like any other, and
-     says nothing worth showing: an include guard. Of two patterns for the
-     same directive, the one written later wins.
+     wrong. An `else` after it doesn't say what it follows.
+     `@directive.<kind>.silent` has its closer like any other, and says
+     nothing worth showing: an include guard. Of two patterns for the same
+     directive, the one written later wins.
    - **Two blocks never open at the same bracket**: the one that starts
      first is kept. A `case 1: {` and a pattern for bare braces make one
      block.
