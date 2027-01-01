@@ -2,7 +2,9 @@
 
 (method_declaration name: (_) @name body: (block) @body) @block.method
 (constructor_declaration name: (_) @name body: (constructor_body) @body) @block.method
-(compact_constructor_declaration name: (_) @name body: (block) @body) @block.method
+(record_declaration
+  body: (class_body
+    (compact_constructor_declaration name: (_) @name body: (block) @body) @block.method))
 (lambda_expression "->" @open body: (_) @body) @block.callback
 ; A lambda bound to a name starts at the name, or at the type for the first one declared.
 (variable_declarator

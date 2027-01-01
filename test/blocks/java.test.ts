@@ -359,6 +359,24 @@ void test("braces in strings and comments", async () => {
   ]);
 });
 
+void test("only a record has a constructor without parentheses", async () => {
+  const code = `class A {
+  stati {
+    go();
+  }
+  record B(int a) {
+    B {
+      go();
+    }
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-10 "class A {" }',
+    '  class 5-9 "record B(int a) {" }',
+    '    method 6-8 "B {" }',
+  ]);
+});
+
 testDamagedCode([
   {
     file: "Harbour.java",
