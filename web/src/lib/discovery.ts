@@ -194,7 +194,7 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     id: "current-block",
     title: "See which block you're in",
     summary: "Keep its opening lines in view, and point at it to see where it ends.",
-    body: "As you scroll, the lines that open the blocks you're in, such as a function, an if or a loop, stay under the hunk's header. A hunk that starts inside blocks shows them above its first line. Click one to go to it; Back returns to the line you were reading. Point at a line of code and a thin line runs from the start of its block to the end. Both work in TypeScript, JavaScript, JSX, Python and Go. Pin opening lines and Show the current block in Settings turn them off.",
+    body: "As you scroll, the lines that open the blocks you're in, such as a function, an if or a loop, stay under the hunk's header. A hunk that starts inside blocks shows them above its first line, though one already on screen when you first open a file or folder can show none until you come back to it. Click one to go to it; Back returns to the line you were reading. Point at a line of code and a thin line runs from the start of its block to the end. Both work in TypeScript, JavaScript, JSX, Python and Go. Pin opening lines and Show the current block in Settings turn them off.",
     shortcutIds: ["pr.goBack", "global.settings"],
   },
   {
