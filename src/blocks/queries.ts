@@ -2,6 +2,7 @@ import "../symbols/scm.d.ts";
 import { grammarForLanguage, type GrammarId } from "../highlight/policy.ts";
 
 import ecmascriptQuery from "./queries/ecmascript.scm" with { type: "text" };
+import bashQuery from "./queries/bash.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
 import goQuery from "./queries/go.scm" with { type: "text" };
 import javaQuery from "./queries/java.scm" with { type: "text" };
@@ -14,6 +15,7 @@ import swiftQuery from "./queries/swift.scm" with { type: "text" };
 import typescriptQuery from "./queries/typescript.scm" with { type: "text" };
 
 const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
+  bash: bashQuery,
   csharp: csharpQuery,
   go: goQuery,
   java: javaQuery,

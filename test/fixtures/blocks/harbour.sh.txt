@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# The boats, and who is on them.
+set -euo pipefail
+
+SEATS=(
+  40
+  60
+)
+
+usage() {
+  cat <<TEXT
+if you are lost, done is done
+fi
+TEXT
+}
+
+function log
+{
+  echo "ferry: $*"
+} >&2
+
+in_harbour() (
+  cd "$1"
+  ls
+)
+
+board() {
+  local taken=0 group weather
+  weather=$(
+    forecast --today |
+      head -1
+  )
+  for group in "$@"; do
+    if [[ -z $group ]]; then
+      continue
+    elif [[ $weather == bad &&
+      $group == small ]]
+    then
+      while waiting "$group"; do
+        case "$weather" in
+          wind | storm)
+            hold "$group"
+            ;;
+          (rain)
+            {
+              shelter "$group"
+              sleep 1
+            } > /dev/null
+            ;&
+          *)
+            until dry "$group"; do
+              sleep 1
+            done
+        esac
+      done
+    else
+      cheer
+    fi
+    taken=$((taken + 1))
+  done
+  for ((i = 0; i < taken; i++)); do
+    ring "$i"
+  done
+  [[ $taken -gt 0 ]] && {
+    log "taken: $taken"
+  }
+}
+
+sail() {
+  stops | while read -r stop; do
+    if ! open "$stop"; then
+      log "skipping $stop"
+      continue
+    fi
+    visit "$stop" || (
+      log "no way in"
+      exit 1
+    )
+  done < stops.txt
+  select answer in yes no; do
+    break
+  done
+}
+
+if [ $# -eq 0 ]; then
+  usage
+else
+  board "$@" && sail
+fi

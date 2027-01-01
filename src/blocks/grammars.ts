@@ -48,6 +48,18 @@ const DEFAULT: BlockGrammar = {
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
 const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
+  bash: {
+    closers: {
+      ...BRACKETS,
+      "$(": ")",
+      "((": "))",
+      "$((": "))",
+      "[[": "]]",
+      if: "fi",
+      do: "done",
+      case: "esac",
+    },
+  },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   java: { annotations: ["annotation", "marker_annotation"] },
   javascript: {
