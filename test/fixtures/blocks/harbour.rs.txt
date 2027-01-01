@@ -1,0 +1,128 @@
+//! The boats, and who is on them.
+use std::{
+    collections::HashMap,
+    fmt,
+};
+
+/// How many each side takes, and what "}" is called.
+const SEATS: [u32; 2] = [
+    40,
+    60,
+];
+
+#[derive(Debug, Clone)]
+pub enum Kind {
+    Rowing {
+        oars: u8,
+    },
+    Sailing(u8),
+}
+
+macro_rules! sign {
+    ($name:expr) => {
+        format!("{{ {} }}", $name)
+    };
+    ($name:expr, $($rest:tt)*) => {
+        sign!($name)
+    };
+}
+
+pub struct Harbour<'a, T>
+where
+    T: fmt::Display,
+{
+    boats: Vec<Boat<'a>>,
+    name: T,
+}
+
+impl<'a, T> Harbour<'a, T>
+where
+    T: fmt::Display,
+{
+    /// Everyone who fits.
+    pub fn board(&mut self, groups: &[Group], weather: Option<Weather>) -> Result<u32, Error> {
+        let Some(weather) = weather else {
+            return Err(Error::Unknown);
+        };
+        let mut taken = 0;
+        'groups: for group in groups {
+            if group.is_empty() {
+                continue;
+            } else if weather.is_bad() {
+                while let Some(guest) = group.next() {
+                    match weather.kind {
+                        Kind::Rowing { oars } if oars > 2 => {
+                            loop {
+                                if guest.is_ready() {
+                                    break 'groups;
+                                }
+                            }
+                        }
+                        Kind::Rowing { .. }
+                        | Kind::Sailing(_) => guest.hold(
+                            weather.wind,
+                        ),
+                        _ => return Ok(taken),
+                    }
+                }
+            } else {
+                let fits = |boat: &Boat| {
+                    boat.seats >= group.len()
+                };
+                let boat = self.boats.iter().find(|boat| fits(boat));
+                taken += group.iter().map(|guest| {
+                    guest.seats()
+                }).sum::<u32>();
+            }
+        }
+        let free = 'free: {
+            if taken == 0 {
+                break 'free 0;
+            }
+            SEATS[0] - taken
+        };
+        unsafe {
+            log(free);
+        }
+        Ok(taken)
+    }
+
+    pub async fn open(&self) -> Report {
+        let report = async move {
+            self.report().await
+        };
+        tokio::select! {
+            report = report => report,
+            _ = self.closed() => {
+                Report::default()
+            }
+        }
+    }
+}
+
+impl<'a, T: fmt::Display> fmt::Display for Harbour<'a, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = Sign {
+            text: r#"{ "open" }"#,
+            edge: '{',
+        };
+        write!(f, "{}{}", self.name, sign)
+    }
+}
+
+extern "C" {
+    fn log(free: u32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "full")]
+    fn holds_no_more() {
+        {
+            let harbour = Harbour::new();
+        }
+    }
+}

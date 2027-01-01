@@ -24,6 +24,7 @@ import markdownQuery from "./queries/markdown.scm" with { type: "text" };
 import pythonQuery from "./queries/python.scm" with { type: "text" };
 import rubyQuery from "./queries/ruby.scm" with { type: "text" };
 import scssQuery from "./queries/scss.scm" with { type: "text" };
+import rustQuery from "./queries/rust.scm" with { type: "text" };
 import sqlQuery from "./queries/sql.scm" with { type: "text" };
 import swiftQuery from "./queries/swift.scm" with { type: "text" };
 import tomlQuery from "./queries/toml.scm" with { type: "text" };
@@ -52,6 +53,7 @@ const BLOCK_QUERIES: Partial<Record<GrammarId, string>> = {
   python: pythonQuery,
   ruby: rubyQuery,
   scss: [cssQuery, scssQuery].join("\n"),
+  rust: rustQuery,
   sql: sqlQuery,
   swift: swiftQuery,
   toml: tomlQuery,

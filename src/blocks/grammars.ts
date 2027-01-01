@@ -132,6 +132,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       ),
     },
   },
+  rust: { annotations: ["attribute_item"] },
   // Parentheses open and close no block, and the grammar loses count of them in maps.
   scss: {
     exemptions: [cssStatement, cssHead, leadingCombinator, missingToken(")")],
