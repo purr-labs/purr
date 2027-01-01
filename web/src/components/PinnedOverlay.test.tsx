@@ -237,6 +237,28 @@ describe("the pinned rows", () => {
     expect(handle.current!.bottom()).toBe(HEAD + before.length * 20);
   });
 
+  it("are still held once there is room for another number of them", async () => {
+    const top = deepRow(5) * 20;
+    pins = null;
+    scrollTo(top);
+    handle.current!.holdUntilScroll();
+    pins = pinned;
+    rerender(<Page capacity={2} />);
+    await frame();
+    expect(shown()).toEqual([]);
+    handle.current!.gesture();
+    scrollTo(top);
+    expect(shown()).toHaveLength(2);
+  });
+
+  it("are as many as there is room for without a scroll", async () => {
+    scrollTo(deepRow(5) * 20);
+    expect(shown()).toHaveLength(5);
+    rerender(<Page capacity={2} />);
+    await frame();
+    expect(shown()).toHaveLength(2);
+  });
+
   it("are there for what moves the pane in the same commit", () => {
     scrollTo(deepRow(5) * 20);
     rerender(<Page capacity={2} />);

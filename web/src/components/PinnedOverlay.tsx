@@ -39,6 +39,9 @@ const SIDEWAYS = ["--split-scroll-left", "--split-scroll-right"] as const;
 /** Whether its hunk's room is missing: its rows may only cover code that was scrolled away. */
 const isLate = (pins: HunkPins, { room }: PinnedHunk): boolean => !room && pins.hiddenCount > 0;
 
+/** What a jump waits for before these rows show: the reader's gesture, then the scroll it makes. */
+type Hold = "gesture" | "scroll" | null;
+
 /** Draws into `root`, a `PinnedOverlay`'s element in `pane`. Everything is read before it writes. */
 const createPinnedRows = (
   pane: HTMLElement,
@@ -46,6 +49,7 @@ const createPinnedRows = (
   capacity: number,
   hasPins: () => boolean,
   pinsOf: (path: string, hunk: number) => PinnedHunk | null,
+  hold: { current: Hold },
 ): PinnedRows & { dispose: () => void } => {
   const geometry = createPinGeometry(pane);
   // In the page only while something is pinned.
@@ -57,8 +61,6 @@ const createPinnedRows = (
     shown: { LEFT: null, RIGHT: null } as Record<Side, PinRowContent | null>,
     push: "",
   }));
-  /** Until the reader scrolls: first their gesture, then the scroll it makes. */
-  let hold: "gesture" | "scroll" | null = null;
   let frame: number | null = null;
 
   /** The file's table whose columns and sideways scrolling these rows have. */
@@ -171,7 +173,7 @@ const createPinnedRows = (
   /** The same now, but for what a jump holds back. */
   const pinnedNow = (): ReturnType<typeof pinnedAt> => {
     const now = pinnedAt(pane.scrollTop);
-    return hold && !now?.pins.room ? null : now;
+    return hold.current && !now?.pins.room ? null : now;
   };
   const bottomOf = (stuck: StuckHunk, choices: Record<Side, PinChoice>): number => {
     const px = Math.max(
@@ -216,7 +218,7 @@ const createPinnedRows = (
     });
   };
   const onScroll = (): void => {
-    if (hold === "scroll") hold = null;
+    if (hold.current === "scroll") hold.current = null;
     update();
   };
   pane.addEventListener("scroll", onScroll, { passive: true });
@@ -226,7 +228,7 @@ const createPinnedRows = (
     layoutChanged,
     laidOut,
     gesture: () => {
-      if (hold) hold = "scroll";
+      if (hold.current) hold.current = "scroll";
     },
     bottom: () => {
       const now = pinnedNow();
@@ -261,7 +263,7 @@ const createPinnedRows = (
       // With room, and without needing it, they were there to land clear of.
       const isThere =
         now && ![now.pins.left, now.pins.right].some((it) => it && isLate(it, now.pins));
-      hold = isThere ? null : "gesture";
+      hold.current = isThere ? null : "gesture";
       update();
     },
     dispose: () => {
@@ -293,29 +295,16 @@ export const PinnedOverlay = memo(function PinnedOverlay({
   ref?: Ref<PinnedRows>;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const rows = useRef<ReturnType<typeof createPinnedRows> | null>(null);
+  const rows = useRef<PinnedRows | null>(null);
+  // Here, as another number of rows is no scroll by the reader.
+  const hold = useRef<Hold>(null);
   // In the commit that brings them: what holds the reader's place, or jumps, asks right after it.
   useLayoutEffect(() => {
     const element = root.current!;
-    const made = createPinnedRows(element.parentElement!, element, capacity, hasPins, pinsOf);
+    const made = createPinnedRows(element.parentElement!, element, capacity, hasPins, pinsOf, hold);
     rows.current = made;
-    return () => {
-      rows.current = null;
-      made.dispose();
-    };
+    return made.dispose;
   }, [capacity, hasPins, pinsOf]);
-  useImperativeHandle(
-    ref,
-    () => ({
-      layoutChanged: () => rows.current?.layoutChanged(),
-      laidOut: () => rows.current?.laidOut(),
-      gesture: () => rows.current?.gesture(),
-      bottom: () => rows.current?.bottom() ?? 0,
-      over: (element, wanted) =>
-        rows.current?.over(element, wanted) ?? { bottom: 0, clear: wanted },
-      holdUntilScroll: () => rows.current?.holdUntilScroll(),
-    }),
-    [],
-  );
+  useImperativeHandle(ref, () => rows.current!, [capacity, hasPins, pinsOf]);
   return <div data-pin-overlay="" ref={root} />;
 });
