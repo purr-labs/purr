@@ -47,7 +47,7 @@ const Page = ({ capacity = 5 }: { capacity?: number }): ReactNode => {
             <colgroup>
               <col style={{ width: 50 }} />
             </colgroup>
-            <tbody data-chunk-rows={ROWS}>
+            <tbody data-chunk-hunk={0} data-chunk-from={0} data-chunk-rows={ROWS}>
               <tr data-hunk-head="" style={{ top: 0 }} />
               {hunk.lines.map((_, row) => (
                 <tr key={row} data-row={row}>
@@ -289,6 +289,17 @@ describe("the pinned rows", () => {
     const before = handle.current!.over(row, 30);
     handle.current!.laidOut();
     expect(before).toEqual(handle.current!.over(row, 30));
+  });
+
+  it("are looked up again without reading every row again", () => {
+    const row = document.querySelector(`[data-row="${deepRow(3)}"]`)!;
+    handle.current!.over(row, 30);
+    for (const top of [0, 1, 40]) {
+      pane().scrollTop = top;
+      measure.mockClear();
+      handle.current!.over(row, 30);
+      expect(measure.mock.calls.length).toBeLessThan(20);
+    }
   });
 
   it("aren't read as another table", () => {

@@ -250,7 +250,7 @@ const createPinnedRows = (
       return bottomOf(now.stuck, choose(now.pins, now.stuck), sidesOver(now.pins, side));
     },
     over: (element, wanted, side) => {
-      geometry.stale();
+      geometry.recheck();
       const top = element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
       const found = pinnedAt(pane.scrollTop + top - wanted);
       if (!found) return { bottom: 0, clear: wanted };

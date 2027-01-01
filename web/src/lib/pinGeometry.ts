@@ -24,12 +24,14 @@ export interface StuckHunk {
 
 export interface PinGeometry {
   /**
-   * The hunk whose header is stuck at `scrollTop`, or null. Reads no layout unless marked stale, or
-   * past the rows it has read (see `measure`).
+   * The hunk whose header is stuck at `scrollTop`, or null. Reads no layout unless told to, or past
+   * the rows it has read (see `measure`).
    */
   at(scrollTop: number): StuckHunk | null;
-  /** The layout changed: read again on the next call. */
+  /** The layout changed: read all of it again on the next call. */
   stale(): void;
+  /** It may have changed: the same, but for the rows of chunks that look as they did. */
+  recheck(): void;
   readonly paneHeight: number;
 }
 
@@ -49,25 +51,66 @@ interface MeasuredHunk {
  */
 const snap = (px: number): number => Math.round(px * 64) / 64;
 
-/** The index of the last of the ascending `values` that is at most `value`, or -1. */
-const lastAtMost = (values: readonly number[], value: number): number => {
+/** The first index below `count` that `isFrom` is true from, or `count`. */
+const firstFrom = (count: number, isFrom: (index: number) => boolean): number => {
   let low = 0;
-  let high = values.length;
+  let high = count;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (values[middle]! <= value) low = middle + 1;
-    else high = middle;
+    if (isFrom(middle)) high = middle;
+    else low = middle + 1;
   }
-  return low - 1;
+  return low;
+};
+
+/** The index of the last of the ascending `values` that is at most `value`, or -1, as for NaN: an unstyled place. */
+const lastAtMost = (values: readonly number[], value: number): number =>
+  firstFrom(values.length, (at) => !(values[at]! <= value)) - 1;
+
+/** The tops of all rows from those of some, `rows`, the first and the end among them. */
+const spreadTops = (rows: readonly number[], tops: readonly number[]): RowTops => {
+  /** The rows between two known ones are spread evenly. */
+  const topOfRow = (row: number): number => {
+    const at = lastAtMost(rows, row);
+    const top = tops[at]!;
+    if (rows[at] === row) return top;
+    return snap(top + ((tops[at + 1]! - top) * (row - rows[at]!)) / (rows[at + 1]! - rows[at]!));
+  };
+  return {
+    topOf: topOfRow,
+    rowAt: (y) => {
+      const at = lastAtMost(tops, y);
+      const row = rows[at] ?? 0;
+      const next = rows[at + 1] ?? row + 1;
+      return row + firstFrom(next - row, (after) => topOfRow(row + after) > y) - 1;
+    },
+    end: tops.at(-1)!,
+  };
 };
 
 const topOf = (element: Element): number => element.getBoundingClientRect().top;
 
-/** A mounted chunk's displayed rows: not its header, room, comments or move markers. */
-const codeRows = (chunk: HTMLTableSectionElement): Element[] =>
-  [...chunk.rows].filter((row) =>
-    row.querySelector(":scope > :is([data-code-cell], [data-blank-cell])"),
-  );
+/** A displayed row: not a header, room, a comment or a move marker. */
+const isCodeRow = (row: Element): boolean =>
+  row.querySelector(":scope > :is([data-code-cell], [data-blank-cell])") !== null;
+
+/** A chunk's displayed rows as they were read, from its top. None in a placeholder. */
+interface ChunkRows {
+  /** What is different once they aren't there any more: its size, and its last cell's place. */
+  look: readonly number[];
+  tops: readonly number[];
+}
+type ReadRows = Map<HTMLTableSectionElement, ChunkRows>;
+
+const readRows = (chunk: HTMLTableSectionElement, rect: DOMRect, before: ReadRows): ChunkRows => {
+  const { rows } = chunk;
+  // Other columns wrap other lines, which can leave the chunk as high as it was.
+  const cell = rows[rows.length - 1]!.lastElementChild!.getBoundingClientRect();
+  const look = [rows.length, rect.height, cell.left - rect.left, cell.width].map(snap);
+  const same = before.get(chunk);
+  if (same && look.every((value, at) => value === same.look[at])) return same;
+  return { look, tops: [...rows].filter(isCodeRow).map((row) => topOf(row) - rect.top) };
+};
 
 /** Reads the hunks of `table` that reach between `from` and `to`, as all here in the viewport's px. */
 const measureTable = (
@@ -75,70 +118,80 @@ const measureTable = (
   table: HTMLTableElement,
   from: number,
   to: number,
+  before: ReadRows,
+  read: ReadRows,
 ): MeasuredHunk[] => {
+  const chunks = table.tBodies;
+  const last = chunks[chunks.length - 1];
+  if (last?.dataset.chunkHunk === undefined) return [];
+  const hunkCount = Number(last.dataset.chunkHunk) + 1;
+  const firstOf = (hunk: number): number =>
+    firstFrom(chunks.length, (at) => Number(chunks[at]!.dataset.chunkHunk) >= hunk);
+
   const paneTop = topOf(pane);
   const tableRect = table.getBoundingClientRect();
-  const chunks = [...table.tBodies];
-  const firsts = [...chunks.keys()].filter((at) =>
-    chunks[at]!.firstElementChild?.hasAttribute("data-hunk-head"),
-  );
-  if (firsts.length === 0) return [];
+  const near = Math.min(firstEndingBelow(chunks, from), chunks.length - 1);
+  const hunks: MeasuredHunk[] = [];
+  let hunk = Number(chunks[near]!.dataset.chunkHunk);
+  let first = firstOf(hunk);
   // Where the stylesheet has its headers stick: under the file head and the toolbar, if any. Those
   // can't be measured, as a toolbar isn't stuck yet, or no longer, in a file that isn't at the top.
-  const heads = Number.parseFloat(getComputedStyle(chunks[firsts[0]!]!.rows[0]!).top);
+  const heads = Number.parseFloat(getComputedStyle(chunks[first]!.rows[0]!).top);
   /** The `scrollTop` that puts `y` right under them. */
   const scrollTo = (y: number): number => y - paneTop + pane.scrollTop - heads;
-  const near = firstEndingBelow(chunks, from);
-  const hunks: MeasuredHunk[] = [];
-  for (let hunk = Math.max(0, lastAtMost(firsts, near)); hunk < firsts.length; hunk++) {
-    const first = firsts[hunk]!;
-    const next = firsts[hunk + 1] ?? chunks.length;
+  while (hunk < hunkCount) {
+    const head = chunks[first]!;
+    const next = firstOf(hunk + 1);
     // A stuck header isn't at its own place, but its chunk is.
-    const headTop = topOf(chunks[first]!);
+    const headTop = topOf(head);
     if (headTop >= to) break;
-    const headHeight = chunks[first]!.firstElementChild!.getBoundingClientRect().height;
-    const roomPx = Number(chunks[first]!.dataset.chunkRoom ?? 0);
-    const [firstRow] = codeRows(chunks[first]!);
-    const start = firstRow ? topOf(firstRow) : headTop + headHeight + roomPx;
-    const end = chunks[next] ? topOf(chunks[next]) : tableRect.bottom;
+    const headHeight = head.firstElementChild!.getBoundingClientRect().height;
+    const firstRow = [...head.rows].find(isCodeRow);
+    const start = firstRow
+      ? topOf(firstRow)
+      : headTop + headHeight + Number(head.dataset.chunkRoom ?? 0);
+    const end = next < chunks.length ? topOf(chunks[next]!) : tableRect.bottom;
 
+    const rows = [0];
     const tops = [0];
-    /** `row` is at `y`. Those before it that weren't read are spread evenly. */
     const add = (row: number, y: number): void => {
-      const known = tops.length - 1;
-      const above = tops[known]!;
-      for (let at = known + 1; at <= row; at++)
-        tops.push(snap(above + ((y - start - above) * (at - known)) / (row - known)));
+      if (row === rows.at(-1)) return;
+      rows.push(row);
+      tops.push(snap(y - start));
     };
-    let row = 0;
-    let isPast = false;
-    for (let at = first; at < next; at++) {
+    for (let at = Math.max(first, near); at < next; at++) {
       const chunk = chunks[at]!;
-      if (at >= near && !isPast) {
-        const top = topOf(chunk);
-        isPast = top >= to;
-        const rows = isPast ? [] : codeRows(chunk);
-        if (rows.length === 0) add(row, top);
-        for (const [index, each] of rows.entries()) add(row + index, topOf(each));
+      const row = Number(chunk.dataset.chunkFrom);
+      const rect = chunk.getBoundingClientRect();
+      if (rect.top >= to) {
+        add(row, rect.top);
+        break;
       }
-      row += Number(chunk.dataset.chunkRows);
+      const own = readRows(chunk, rect, before);
+      read.set(chunk, own);
+      if (own.tops.length === 0) add(row, rect.top);
+      for (const [index, top] of own.tops.entries()) add(row + index, rect.top + top);
     }
-    add(row, end);
+    const { chunkFrom, chunkRows } = chunks[next - 1]!.dataset;
+    const rowCount = Number(chunkFrom) + Number(chunkRows);
+    add(rowCount, end);
     hunks.push({
       stuck: {
         path: table.dataset.path!,
         hunk,
-        hunkCount: firsts.length,
-        rowCount: row,
-        head: chunks[first]!,
+        hunkCount,
+        rowCount,
+        head,
         top: heads + headHeight,
         tableWidth: tableRect.width,
-        tops: { topOf: (at) => tops[at]!, rowAt: (y) => lastAtMost(tops, y), end: tops[row]! },
+        tops: spreadTops(rows, tops),
       },
       sticksAt: snap(scrollTo(headTop)),
       goneAt: snap(scrollTo(end)),
       startsAt: scrollTo(start) - headHeight,
     });
+    hunk++;
+    first = next;
   }
   return hunks;
 };
@@ -146,6 +199,7 @@ const measureTable = (
 export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
   let paneHeight: number | null = null;
   let measured: { at: number; hunks: MeasuredHunk[]; sticksAt: number[] } | null = null;
+  let rows: ReadRows = new Map();
 
   /**
    * One pass over what is within `OVERSCAN_PX` of the pane at `scrollTop`, as chunks are mounted no
@@ -162,10 +216,12 @@ export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
       ...pane.querySelectorAll<HTMLTableElement>("table[data-path]:not([data-md-rendered])"),
     ];
     const hunks: MeasuredHunk[] = [];
+    const read: ReadRows = new Map();
     for (let at = firstEndingBelow(tables, from); at < tables.length; at++) {
       if (topOf(tables[at]!) >= to) break;
-      hunks.push(...measureTable(pane, tables[at]!, from, to));
+      hunks.push(...measureTable(pane, tables[at]!, from, to, rows, read));
     }
+    rows = read;
     return { at: scrollTop, hunks, sticksAt: hunks.map(({ sticksAt }) => sticksAt) };
   };
 
@@ -179,6 +235,11 @@ export const createPinGeometry = (pane: HTMLElement): PinGeometry => {
       return { ...found.stuck, offset: snap(scrollTop - found.startsAt) };
     },
     stale: () => {
+      measured = null;
+      paneHeight = null;
+      rows = new Map();
+    },
+    recheck: () => {
       measured = null;
       paneHeight = null;
     },

@@ -1020,6 +1020,7 @@ import {
   keyInRanges,
   largeDiffGate,
   type CollapseReason,
+  type HunkChunk,
   type PlacedChunkRanges,
 } from "../lib/largeDiff.ts";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
@@ -6792,7 +6793,7 @@ export const RowChunk = ({
   columns,
   estimate,
   ranges,
-  rowCount,
+  place,
   roomPx,
   id,
   layout,
@@ -6806,8 +6807,8 @@ export const RowChunk = ({
   /** The placeholder's height before the chunk has ever rendered (see `chunkEstimate`). */
   estimate: number;
   ranges: PlacedChunkRanges;
-  /** Its code rows and the room above them, which `pinGeometry.ts` can't count in a placeholder. */
-  rowCount?: number;
+  /** Its code rows in the file's hunks, and the room above them, for `pinGeometry.ts`. */
+  place?: Pick<HunkChunk<unknown>, "hunkIndex" | "hunkOffset" | "rows">;
   roomPx?: number;
   /** This chunk's identity in the height registry: its scope, file and line span (`lib/blockHeights.ts`). */
   id: string;
@@ -6989,7 +6990,9 @@ export const RowChunk = ({
       ref={ref}
       className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
       {...chunkAttributes(ranges)}
-      data-chunk-rows={rowCount}
+      data-chunk-hunk={place?.hunkIndex}
+      data-chunk-from={place?.hunkOffset}
+      data-chunk-rows={place?.rows.length}
       data-chunk-room={roomPx || undefined}
     >
       {head}
@@ -7160,7 +7163,7 @@ const UnifiedRows = memo(function UnifiedRows({
                 room?.heights[chunk.hunkIndex],
               )}
               ranges={chunk.ranges}
-              rowCount={chunk.rows.length}
+              place={chunk}
               roomPx={chunk.head ? room?.heights[chunk.hunkIndex] : undefined}
               id={chunkId(heightScope, path, chunk.key)}
               layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}
@@ -7732,7 +7735,7 @@ const SplitRows = memo(function SplitRows({
                 room?.heights[chunk.hunkIndex],
               )}
               ranges={chunk.ranges}
-              rowCount={chunk.rows.length}
+              place={chunk}
               roomPx={chunk.head ? room?.heights[chunk.hunkIndex] : undefined}
               id={chunkId(heightScope, path, chunk.key)}
               layout={chunk.head && room?.heights[chunk.hunkIndex] ? roomLayout : plainLayout}

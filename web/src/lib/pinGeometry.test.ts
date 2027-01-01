@@ -144,6 +144,7 @@ let boxes: Map<Element, { top: number; height: number }>;
 let zoom: number;
 let paneHeight: number;
 let reads: number;
+let cellWidth: number;
 
 /** Lays out the page as it is now: until then it has no layout, as in a hidden tab. `heights`: of the rows that aren't 20 px high. */
 const layOut = (heights: ReadonlyMap<Element, number> = new Map(), above = 0): void => {
@@ -172,6 +173,10 @@ const layOut = (heights: ReadonlyMap<Element, number> = new Map(), above = 0): v
 };
 
 const rectOf = (element: Element): DOMRect => {
+  if (element instanceof HTMLTableCellElement) {
+    const { top, height } = rectOf(element.parentElement!);
+    return new DOMRect(800 - cellWidth, top, cellWidth, height);
+  }
   const box = boxes.get(element);
   if (element === root() && boxes.size > 0) return new DOMRect(0, PANE_TOP, 800, paneHeight);
   if (!box) return new DOMRect(0, 0, 0, 0);
@@ -230,6 +235,7 @@ beforeEach(() => {
   style.textContent = stickyRules();
   document.head.replaceChildren(style);
   zoom = 1;
+  cellWidth = 700;
   paneHeight = PANE_HEIGHT;
   boxes = new Map();
   FakeIntersectionObserver.all.clear();
@@ -379,6 +385,79 @@ describe("the rows of the hunk whose header is stuck", () => {
     reads = 0;
     expect(scrolledTo(pins, 70_000)!.tops.topOf(4000)).toBe(80_000);
     expect(reads).toBeLessThan(40);
+  });
+
+  it("looks only at what is near the pane, however long the hunk is", async () => {
+    const workIn = async (lines: number) => {
+      await show([plain("src/a.ts", context(1, lines))]);
+      layOut();
+      const pins = geometry();
+      const real = Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, "tBodies")!;
+      let visited = 0;
+      const looked = vi
+        .spyOn(HTMLTableElement.prototype, "tBodies", "get")
+        .mockImplementation(function (this: HTMLTableElement) {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its elements and length
+          return new Proxy([...(real.get!.call(this) as HTMLCollection)], {
+            get: (all, key) => {
+              if (typeof key === "string" && /^\d+$/.test(key)) visited += 1;
+              return Reflect.get(all, key) as unknown;
+            },
+          }) as never;
+        });
+      // Every top that is worked out is rounded.
+      const rounded = vi.spyOn(Math, "round");
+      root().scrollTop = 10_000;
+      reads = 0;
+      const { tops, rowCount, offset } = pins.at(10_000)!;
+      const work = { visited, reads, tops: rounded.mock.calls.length };
+      expect(rowCount).toBe(lines);
+      expect(tops.topOf(lines)).toBe(lines * 20);
+      expect(tops.topOf(lines - 1)).toBe(lines * 20 - 20);
+      expect(tops.rowAt(offset)).toBe(500);
+      rounded.mockRestore();
+      looked.mockRestore();
+      cleanup();
+      return work;
+    };
+    const short = await workIn(1500);
+    const long = await workIn(30_000);
+    // A search halves the chunks: 20 times as many are five more steps.
+    expect(long.visited).toBeLessThanOrEqual(short.visited + 15);
+    expect(long.visited).toBeLessThan(60);
+    expect(long.reads).toBeLessThanOrEqual(short.reads + 5);
+    expect(long.tops).toBeLessThanOrEqual(short.tops);
+  });
+
+  it("reads a chunk's rows again only when they look different, or it is told", async () => {
+    await show([plain("src/a.ts", context(1, 400))]);
+    layOut();
+    const pins = geometry();
+    scrolledTo(pins, 0);
+    const all = reads;
+    const readsOf = (again: () => void): number => {
+      again();
+      reads = 0;
+      pins.at(root().scrollTop);
+      return reads;
+    };
+    const recheck = (): number => readsOf(() => pins.recheck());
+    expect(all).toBeGreaterThan(100);
+    expect(recheck()).toBeLessThan(30);
+    // As a place is held: the scroll moves, the rows don't.
+    root().scrollTop = 7;
+    expect(recheck()).toBeLessThan(30);
+    expect(topsIn(pins, 7, [1, 49, 50, 99])).toEqual([20, 980, 1000, 1980]);
+
+    layOut(new Map([[row(3), 60]]));
+    expect(recheck()).toBeGreaterThan(50);
+    expect(topsIn(pins, 7, [2, 3, 50])).toEqual([40, 100, 1040]);
+    // Other columns: one line wraps and another no longer does.
+    layOut(new Map([[row(9), 60]]));
+    cellWidth = 300;
+    expect(recheck()).toBeGreaterThan(50);
+    expect(topsIn(pins, 7, [2, 3, 9, 50])).toEqual([40, 60, 220, 1040]);
+    expect(readsOf(() => pins.stale())).toBeGreaterThan(100);
   });
 
   it("reads again rather than guess once it is past what it read", async () => {
