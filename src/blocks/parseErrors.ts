@@ -100,7 +100,7 @@ export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): Parse
         if (!grammar.exemptions.some((exempt) => exempt(child, node, index))) {
           ranges.push(rangeOf(child, after));
         }
-      } else {
+      } else if (!grammar.incomplete.some((exempt) => exempt(child, node, index))) {
         pending.push({ node: child, after });
       }
     }

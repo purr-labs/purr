@@ -1,0 +1,150 @@
+import Foundation
+import SwiftUI
+
+/// The boats, and who is on them.
+@MainActor
+final class Harbour: ObservableObject {
+  private var boats: [Boat] = []
+  private let seats: [String: Int]
+
+  var free: Int {
+    boats.reduce(0) { $0 + $1.free }
+  }
+
+  @Published
+  var bell: String = "north" {
+    didSet {
+      ring(bell)
+    }
+  }
+
+  private lazy var ringer: (Int) -> Void = { [weak self] times in
+    self?.ring(times)
+  }
+
+  init(seats: [String: Int]) {
+    self.seats = seats
+    boats.append(Boat("north"))
+  }
+
+  deinit {
+    boats.removeAll()
+  }
+
+  subscript(name: String) -> Boat? {
+    get {
+      boats.first { $0.name == name }
+    }
+    set {
+      replace(name, with: newValue)
+    }
+  }
+
+  func board(_ groups: [Group]) -> Result<Int, Full> {
+    var taken = 0
+    outer: for group in groups where group.size > 0 {
+      guard let boat = self[group.name], boat.free > 0 else {
+        return .failure(Full(group))
+      }
+      if group.isReady {
+        taken += group.size
+      } else if weather.isBad {
+        for member in group.members {
+          while !member.isReady {
+            switch weather.kind {
+            case .wind(let speed) where speed > 10:
+              member.hold()
+            case .rain, .snow:
+              if member.isCold {
+                member.shelter()
+              }
+            default:
+              break outer
+            }
+          }
+        }
+      } else {
+        repeat {
+          boat.wait()
+        } while boat.isFull
+      }
+    }
+    return .success(taken)
+  }
+
+  func load(from path: URL) async throws {
+    do {
+      let reader = try Reader(path)
+      for try await line in reader.lines {
+        add(line)
+      }
+    } catch let error as ParseError {
+      log.warn("lost \(error.line)")
+    } catch {
+      ring(1)
+    }
+    boats.sorted { a, b in
+      a.free < b.free
+    }.forEach { boat in
+      boat.open()
+    }
+    withTimer(
+      after: 10,
+      on: .main
+    ) {
+      self.ringer(2)
+    } cancel: { _ in
+      self.ring(0)
+    }
+  }
+
+  #if DEBUG
+  static let sample = Harbour(seats: [
+    "north": 40,
+    "south": 12,
+  ])
+  #else
+  static let sample: Harbour? = nil
+  #endif
+}
+
+struct HarbourView: View {
+  @ObservedObject var harbour: Harbour
+
+  var body: some View {
+    VStack(alignment: .leading) {
+      ForEach(harbour.names, id: \.self) { name in
+        HStack {
+          Text(name)
+        }
+      }
+      if harbour.free > 0 {
+        Button("Board") {
+          harbour.ring(1)
+        }
+      }
+    }
+  }
+}
+
+enum Side: Int {
+  case left
+  case right
+
+  var opposite: Side {
+    switch self {
+    case .left: .right
+    case .right: .left
+    }
+  }
+}
+
+protocol Floating {
+  var name: String { get }
+}
+
+extension Harbour: Floating where Self: Sendable {
+  var name: String {
+    return "harbour"
+  }
+}

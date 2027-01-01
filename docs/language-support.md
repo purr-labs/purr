@@ -217,7 +217,7 @@ Pinned opening lines and the line down the current block need every
 block of a file, `if`s and loops included, so they have queries of their
 own. Showing nothing is better than showing a wrong block.
 
-Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java, Kotlin and C#. A
+Supported today: TypeScript, TSX, JavaScript, JSX, Python, Go, Java, Kotlin, C# and Swift. A
 language without a query shows neither; there is no fallback to the
 outline.
 
@@ -235,6 +235,7 @@ outline.
    | `@name`              | The name of a function or method.                                                                                                                                                                                               |
    | `@else.in`           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
    | `@directive.<kind>`  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
+   | `@reject`            | Code that can't be right though it parses, such as conflict markers that are read as operators. The file then has no blocks.                                                                                                    |
    - **Opener.** It ends at `@open`, or at the last code before `@body` if
      `@body` starts after `@open`: with `if` … `end`, the condition is part
      of the opener.
@@ -284,6 +285,10 @@ outline.
      reports an error in code that is right, write a rule in
      `src/blocks/exemptions.ts` and list it here. It goes by node types,
      never by text, and matches that one shape only.
+   - `incomplete`: the same for a node with a part missing that right code
+     doesn't have either, such as Swift's `()`.
+   - `misread`: kinds that the braces of something else can be read as when
+     an error comes right after them. They are then left out.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
    can differ, so cached ones are not served, and set
    `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.

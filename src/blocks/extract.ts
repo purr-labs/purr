@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "8879986c87e0f6b3f1dde711b1cbe30cf3fa5602f4b7da8dbd152a61903faf29";
+  "f03b6c1b31713e3252b85f64ae962b3bf591891e95419b78402ed7dc9a3d331d";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -386,14 +386,19 @@ const blockOf = (
     to: last.endIndex,
     opensAt: pair?.open.startIndex,
     // The braces of a `case` don't end it: more statements can follow them.
-    damaged: isDamaged(damage, from, to, !pair || kind === "case"),
+    damaged: isDamaged(
+      damage,
+      from,
+      to,
+      !pair || kind === "case" || grammar.misread.includes(kind),
+    ),
     key,
   };
 };
 
 /**
- * The blocks a block query matched, outermost first, or null past a limit or when a parse error puts
- * the whole file in doubt. A block an error could make wrong is left out, and what it held moves to
+ * The blocks a block query matched, outermost first, or null past a limit or when a parse error or a
+ * `@reject` puts the whole file in doubt. A block an error could make wrong is left out, and what it held moves to
  * the nearest block left around it. The captures are in docs/language-support.md.
  */
 export const extractBlocks = (
@@ -428,6 +433,7 @@ export const extractBlocks = (
         captures[name] = node;
       }
     }
+    if (captures.reject) return null;
     const { block: node, body, open, close } = captures;
     if (directive) directives.push({ ...directive, head: captures.head });
     if (!kind || !node) continue;

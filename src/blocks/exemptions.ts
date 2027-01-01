@@ -1,9 +1,10 @@
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
- * Whether an ERROR node is a known gap in the grammar, in code that is right. It is given its
- * parent and its place there: a node asked for its neighbours searches the tree for itself. It goes
- * by the types of nodes, never by their text, which can be made to look like anything.
+ * Whether an error is a known gap in the grammar, in code that is right. It is given an ERROR node, or
+ * one with a part missing, with its parent and its place there: a node asked for its neighbours
+ * searches the tree for itself. It goes by the types of nodes, never by their text, which can be made
+ * to look like anything.
  */
 export type Exemption = (error: BlockSyntaxNode, parent: BlockSyntaxNode, index: number) => boolean;
 
@@ -77,3 +78,11 @@ export const ampersandInText: Exemption = (error, parent, index) =>
   parent.type === "jsx_element" &&
   error.childCount > 0 &&
   error.children.every((c, i) => c.type === (i === 0 ? "&" : "identifier"));
+
+/** `()` as a value: Swift's grammar reads it as the operator `(!)`, with its `!` missing. */
+export const emptyTuple: Exemption = (bang, parent) =>
+  bang.type === "bang" &&
+  parent.type === "tuple_expression" &&
+  typesOf(parent) === "( bang )" &&
+  !parent.children[0]!.isMissing &&
+  !parent.children[2]!.isMissing;
