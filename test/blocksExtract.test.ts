@@ -1160,9 +1160,9 @@ void test("a line too long to parse gives none", async () => {
 });
 
 void test("a language without a block query has none", async () => {
-  assert.equal(await engine.extractBlocks("[a]\nb = 1\nc = 2\n", "ini"), null);
+  assert.equal(await engine.extractBlocks("**a\nb**\n", "markdown_inline"), null);
   assert.equal(await engine.extractBlocks("x", null), null);
-  assert.equal(hasBlocksForLanguage("ini"), false);
+  assert.equal(hasBlocksForLanguage("markdown_inline"), false);
   for (const language of ["typescript", "tsx", "javascript", "jsx", "python", "go"]) {
     assert.equal(hasBlocksForLanguage(language), true, language);
   }
