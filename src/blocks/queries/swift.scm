@@ -51,6 +51,9 @@
   (constructor_suffix . (value_arguments) . (lambda_literal) @body)) @block.callback
 (macro_invocation (call_suffix . (lambda_literal) @body)) @block.callback
 (macro_invocation (call_suffix . (value_arguments) . (lambda_literal) @body)) @block.callback
+; `Lock<Int> {` is read as `(Lock < Int) > {`.
+(comparison_expression
+  op: "<" rhs: (comparison_expression op: ">" rhs: (lambda_literal) @body)) @block.callback
 (call_suffix name: (_) @block.callback . ":" . (lambda_literal) @body)
 (constructor_suffix name: (_) @block.callback . ":" . (lambda_literal) @body)
 (property_declaration name: _ @name value: (lambda_literal) @body) @block.function
@@ -109,5 +112,5 @@
 (directive "#else" @directive.else) @head
 (directive "#endif" @directive.if.end)
 
-; The start of a merge conflict, which can parse here: as an operator.
-((custom_operator) @misread (#match? @misread "^<<<<<<<$"))
+; The markers of a merge conflict, which can parse here: as operators.
+((custom_operator) @misread (#any-of? @misread "<<<<<<<" "=======" ">>>>>>>"))

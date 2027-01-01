@@ -472,9 +472,56 @@ func f() {
   assert.deepEqual(await details(code), ['function 8-10 "func f() {" }']);
 });
 
+void test("a case ends before the directives after it", async () => {
+  const code = `switch a {
+case .a:
+  go()
+#if os(iOS)
+case .b:
+  go()
+#endif
+case .c:
+  #if A
+  go()
+  #endif
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'switch 1-12 "switch a {" }',
+    '  case 2-3 "case .a:"',
+    '  if 4-7 "#if os(iOS)" #endif',
+    '    case 5-6 "case .b:"',
+    '  case 8-11 "case .c:"',
+    '    if 9-11 "#if A" #endif',
+  ]);
+});
+
+void test("a closure after one type argument, which is read as two comparisons", async () => {
+  const code = `let a = Lock<Int> {
+  go()
+}
+b.Lock<[Int]> {
+  go()
+}
+if a < b, c > d {
+  go()
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'callback 1-3 "Lock<Int> {" }',
+    'callback 4-6 "b.Lock<[Int]> {" }',
+    'if 7-9 "if a < b, c > d {" }',
+  ]);
+});
+
 void test("the empty tuple is right, though the grammar reports an error in it", async () => {
   const inFunction = (line: string): string[] => ["func f() {", `  ${line}`, "}"];
-  for (const line of ["f(())", "()", "return ()", "xs.map { _ in () }", "f(.success(()))"]) {
+  for (const line of [
+    "f(())",
+    "()",
+    "f(( /* c */ ))",
+    "return ()",
+    "xs.map { _ in () }",
+    "f(.success(()))",
+  ]) {
     const code = inFunction(line);
     assert.deepEqual(await details(code), ['function 1-3 "func f() {" }'], line);
   }
