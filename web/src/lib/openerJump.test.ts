@@ -5,7 +5,7 @@ import { focusCommitFileLine, selectCommitFile } from "../actions.ts";
 import { commitPaneKey, registerPane } from "../navRegistry.ts";
 import { resetNav } from "../navTransaction.ts";
 import { queryClient } from "../queryClient.ts";
-import { goBack } from "../reviewNavigation.ts";
+import { goBack, landedOnLine } from "../reviewNavigation.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { nestedFile, nestedHunk, NESTED } from "../test/nestedDiff.ts";
@@ -234,6 +234,12 @@ describe("in a commit tab", () => {
   const go = (line: number): Promise<void> =>
     goToOpener(PATH, { side: "RIGHT", line, text: textOf(line) });
   const returns = () => useUi.getState().commitReturns;
+  /** Back, to a line the pane has. */
+  const back = async (): Promise<void> => {
+    await goBack();
+    const { flashLine } = useUi.getState();
+    if (flashLine) landedOnLine(flashLine);
+  };
 
   it("has Back return to each line that was read, then leave the commit", async () => {
     await go(8);
@@ -244,13 +250,37 @@ describe("in a commit tab", () => {
       { side: "RIGHT", line: 21 },
       { side: "LEFT", line: 14 },
     ]);
-    await goBack();
+    await back();
     expect(useUi.getState()).toMatchObject({ focusLine: "LEFT:14", flashLine: "LEFT:14" });
-    await goBack();
+    await back();
     expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:21", commitReturns: [] });
     expect(useUi.getState().activeCommit).toBe(COMMIT);
     await goBack();
     expect(useUi.getState().activeCommit).toBeNull();
+  });
+
+  it("keeps a line Back couldn't get to, and passes it over until the diff can have it", async () => {
+    await go(8);
+    reading = "LEFT:14";
+    await go(5);
+    await goBack();
+    expect(useUi.getState().focusLine).toBe("LEFT:14");
+    expect(returns()).toHaveLength(2);
+    useUi.setState({ context: 25 });
+    await goBack();
+    expect(useUi.getState().focusLine).toBe("LEFT:14");
+    // Nothing has changed since.
+    await goBack();
+    expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:21", activeCommit: COMMIT });
+    await goBack();
+    expect(useUi.getState().activeCommit).toBeNull();
+  });
+
+  it("isn't returned to by a jump that lands elsewhere", async () => {
+    await go(8);
+    landedOnLine("RIGHT:8");
+    landedOnLine("RIGHT:21");
+    expect(returns()).toEqual([{ side: "RIGHT", line: 21 }]);
   });
 
   it("goes nowhere else once Back was pressed while it loads", async () => {
@@ -262,7 +292,7 @@ describe("in a commit tab", () => {
     });
     const going = go(4);
     await vi.waitFor(() => expect(requested).not.toEqual([]));
-    await goBack();
+    await back();
     release();
     await going;
     expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:21", commitReturns: [] });

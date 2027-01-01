@@ -1111,7 +1111,12 @@ import {
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
-import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
+import {
+  flashCommitFocus,
+  landedOnLine,
+  navigateHunk,
+  resolveThreadReveal,
+} from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import {
@@ -11201,6 +11206,7 @@ const DiffViewport = ({
       stopOpening();
       reader.release();
       placeKeeper.revealInPane(target, { block: "center" });
+      landedOnLine(flashLine);
     });
     stopFlashWaitRef.current = stop;
     return stop;

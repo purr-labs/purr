@@ -9,6 +9,7 @@ import { roomFileKey } from "../lib/pinRoom.ts";
 import type { PinRowContent } from "../lib/pinRow.ts";
 import { blocksKey, diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { goBack } from "../reviewNavigation.ts";
 import { setOpenerPiece, useUi, type UiState } from "../store.ts";
 import {
   diffAt,
@@ -204,6 +205,36 @@ describe("a line that a commit tab goes to", () => {
     act(() => setOpenerPiece(roomFileKey(nestedFile(PATH)), piece));
     await waitFor(() => expect(scrolledTo).toContain("RIGHT:8"));
     expect(useUi.getState().toast).toBeNull();
+  });
+});
+
+describe("Back in a commit tab", () => {
+  const COMMIT = { repoPath: "octo/purr", oid: "c1", tab: "commit" } as const;
+  const showReadAt = (line: number): void => {
+    show();
+    act(() => useUi.setState({ activeCommit: COMMIT }));
+    act(() => useUi.setState({ commitReturns: [{ side: "RIGHT", line }] }));
+  };
+  const back = (): Promise<void> => act(() => goBack());
+
+  it("uses a return up once its line is there", async () => {
+    showReadAt(20);
+    await back();
+    expect(useUi.getState().focusLine).toBe("RIGHT:20");
+    await waitFor(() => expect(useUi.getState().commitReturns).toEqual([]));
+    expect(useUi.getState()).toMatchObject({ activeCommit: COMMIT, toast: null });
+  });
+
+  it("keeps one whose line is gone and says so, then leaves the commit", async () => {
+    showReadAt(8);
+    await back();
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Target line not visible"));
+    expect(useUi.getState()).toMatchObject({
+      activeCommit: COMMIT,
+      commitReturns: [{ side: "RIGHT", line: 8 }],
+    });
+    await back();
+    expect(useUi.getState().activeCommit).toBeNull();
   });
 });
 

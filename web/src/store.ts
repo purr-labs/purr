@@ -718,6 +718,8 @@ export interface ArtifactsOpenRequest {
 export interface CommitReturn {
   side: Side;
   line: number;
+  /** Back went there, and its line hasn't been seen: the diff may no longer have it. */
+  tried?: true;
 }
 
 export interface UiState extends PrSnapshot {

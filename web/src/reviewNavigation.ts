@@ -885,17 +885,41 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
 const shownCommitFile = ({ activeCommit }: UiState): string =>
   [activeCommit?.tab, activeCommit?.oid, activeCommit?.parent, activeCommit?.path].join("\0");
 useUi.subscribe((state, prev) => {
-  if (state.commitReturns.length > 0 && shownCommitFile(state) !== shownCommitFile(prev))
+  if (state.commitReturns.length === 0) return;
+  if (shownCommitFile(state) !== shownCommitFile(prev)) {
     useUi.setState({ commitReturns: [] });
+    return;
+  }
+  // Its lines can be others now.
+  const isSameDiff =
+    effectiveContext(state) === effectiveContext(prev) &&
+    state.hideWhitespace === prev.hideWhitespace;
+  if (!isSameDiff && state.commitReturns.some(({ tried }) => tried))
+    useUi.setState({
+      commitReturns: state.commitReturns.map(({ side, line }) => ({ side, line })),
+    });
 });
+
+/** A pane shows the line `key` names, as a jump's: if Back went there, that return is used up. */
+export const landedOnLine = (key: string): void => {
+  const { commitReturns } = useUi.getState();
+  const last = commitReturns.at(-1);
+  if (last?.tried && `${last.side}:${last.line}` === key)
+    useUi.setState({ commitReturns: commitReturns.slice(0, -1) });
+};
 
 export const goBack = (): Promise<void> => {
   const state = useUi.getState();
   if (state.activeCommit !== null) {
-    const back = state.commitReturns.at(-1);
+    const { commitReturns } = state;
+    // One it couldn't get to is passed over, or there would be no way out of the commit.
+    const at = commitReturns.findLastIndex(({ tried }) => !tried);
+    const back = commitReturns[at];
     if (back) {
       cancelNav();
-      useUi.setState({ commitReturns: state.commitReturns.slice(0, -1) });
+      useUi.setState({
+        commitReturns: [...commitReturns.slice(0, at), { ...back, tried: true }],
+      });
       goToCommitLine(back.side, back.line);
       return Promise.resolve();
     }
