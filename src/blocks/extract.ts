@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "6681cf745f13a9c50fbbada7a16e87e723ddf2df8b3513a7d1eb12c1facc63d4";
+  "948c3ede6c18c3934595f763552b58210c4cc683e5e56fe366cb33ca143f9478";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -38,8 +38,6 @@ interface Candidate {
   head: BlockSyntaxNode | undefined;
   /** What the block ends with, where `body` goes on after it. */
   until: BlockSyntaxNode | undefined;
-  /** Of two directives: whether nothing but space is between them. */
-  isEmpty?: boolean;
   named: boolean;
   /** Found only to win over another pattern, whose block would be wrong. */
   isSilent: boolean;
@@ -176,13 +174,12 @@ const bracketsOf = (body: BlockSyntaxNode): Edges["pair"] => {
   return open && close && CLOSERS[open.type] === close.type ? { open, close } : null;
 };
 
-/** Whether nothing but space is between a block's two tokens. */
-const isEmpty = (body: BlockSyntaxNode, { open, close }: NonNullable<Edges["pair"]>): boolean => {
-  // Asked for its parent, a node searches the tree for itself.
-  const around = body.firstChild?.id === open.id ? body : open.parent;
-  return ![body, ...(around?.namedChildren ?? [])].some(
-    (c) => c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
-  );
+/** Whether the text from one place to another is nothing but space. */
+type IsBlank = (from: number, to: number) => boolean;
+
+/** By the file's text, read once. What is between two tokens need not be a node, or in one. */
+const blanksOf = ({ text, startIndex }: BlockSyntaxNode): IsBlank => {
+  return (from, to) => text.slice(from - startIndex, to - startIndex).trim() === "";
 };
 
 /** The code before `body`, past any comments. Most often both are in `node`. */
@@ -314,7 +311,6 @@ const addDirectives = (
   candidates: Map<string, Candidate>,
   before: Map<string, string>,
   lines: DirectiveLines,
-  root: BlockSyntaxNode,
 ): void => {
   const pairs: [opening: Directive, closing: Directive][] = [];
   const open: Directive[] = [];
@@ -329,7 +325,6 @@ const addDirectives = (
     if (!directive.isEnd) open.push(directive);
   }
   if (open.length > 0 || pairs.length === 0) return;
-  const { text, startIndex: offset } = root;
   /** Where the chain of each `else` starts, by where the `else` does. */
   const chains = new Map<number, number>();
   pairs.sort(([a], [b]) => a.node.startIndex - b.node.startIndex);
@@ -347,7 +342,6 @@ const addDirectives = (
       close,
       head: head ?? node,
       until: undefined,
-      isEmpty: text.slice(lineEnd(opening) - offset, close.startIndex - offset).trim() === "",
       named: false,
       isSilent: false,
       pattern: 0,
@@ -438,6 +432,7 @@ const blockOf = (
   grammar: BlockGrammar,
   lines: DirectiveLines,
   tokens: LastTokens,
+  isBlank: IsBlank,
 ): Found | null => {
   const { kind, node, body, named, isSilent } = candidate;
   if (isSilent) return null;
@@ -448,7 +443,9 @@ const blockOf = (
   const edges = edgesOf(candidate, candidates);
   if (!edges) return null;
   const { openerEnd, pair } = edges;
-  if (pair && (body ? isEmpty(body, pair) : candidate.isEmpty)) return null;
+  // A directive has no body, and its condition is not in the block. An element has neither.
+  const opened = pair && (body ? pair.open : candidate.head);
+  if (opened && isBlank(opened.endIndex, pair.close.startIndex)) return null;
 
   const isPart = (part: BlockSyntaxNode): boolean =>
     isCode(part) || grammar.heredocs.includes(part.type);
@@ -728,12 +725,13 @@ export const extractBlocks = (
   const before = branchesBefore(statements.values(), elses, catches, candidates);
   const directives = [...directivesById.values()];
   const lines = linesOf(directives);
-  addDirectives(directives, candidates, before, lines, root);
+  addDirectives(directives, candidates, before, lines);
 
+  const isBlank = blanksOf(root);
   const all: Found[] = [];
   const tokens: LastTokens = new Map();
   for (const [key, candidate] of candidates) {
-    const block = blockOf(key, candidate, candidates, damage, grammar, lines, tokens);
+    const block = blockOf(key, candidate, candidates, damage, grammar, lines, tokens, isBlank);
     if (block) all.push(block);
   }
   if (headings.length > 0) {

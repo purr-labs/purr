@@ -64,6 +64,15 @@ void test("nothing between an opening and a closing word is no block", async () 
   assert.equal(outlineOf((await blocksByQuery("javascript", query, full))!), "switch 1-3");
 });
 
+void test("only text, which is no node, can be between a body and a closer outside it", async () => {
+  const query = `
+    (if_statement
+      consequence: (statement_block "{" @open) @body
+      alternative: (else_clause "else" @close)) @block.if`;
+  const code = ["if (a) {}", "// b", "else c();"];
+  assert.equal(outlineOf((await blocksByQuery("javascript", query, code))!), "if 1-3");
+});
+
 void test("without a closing token a block runs to the end of its body", async () => {
   const query = `(labeled_statement ":" @open body: (_) @body) @block.entry`;
   const code = ["a:", "  go(", "    1)", "  // not in it", "x"];
