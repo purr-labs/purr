@@ -79,7 +79,9 @@ const PARSE_CHUNK_CHARS = 32768;
 /**
  * How long the blocks query may match, in milliseconds: many times what the slowest real files take,
  * which is a quarter of a second for 1 MB, so that a slow and busy machine finishes them too. It is for
- * a pattern whose time grows much faster than the file, which would hold the worker for hours.
+ * a pattern whose time grows much faster than the file, which would hold the worker for hours. Only
+ * matching is limited, not parsing before it or making blocks of the matches after it, and the clock is
+ * looked at now and then, so the stop can come about a second late.
  */
 const BLOCKS_MATCH_MS = 5_000;
 
