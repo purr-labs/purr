@@ -178,17 +178,21 @@ const cellsOf = (
   return cells;
 };
 
-/** The first line from `from` to `to` that isn't blank, or null: also when it isn't known. */
-const firstTextIn = (
+/** How many lines of a block are looked at: text that isn't indented most often comes early. */
+const FIRST_LINES = 50;
+
+/** The lines of text from `from` to `to`, of the first ones of a block, less those not loaded. */
+const firstTexts = (
   from: number,
   to: number,
   textAt: (line: number) => string | null,
-): string | null => {
-  for (let line = from; line <= to; line++) {
+): string[] => {
+  const texts: string[] = [];
+  for (let line = from; line <= Math.min(to, from + FIRST_LINES - 1); line++) {
     const text = textAt(line);
-    if (text === null || text.trim() !== "") return text;
+    if (text !== null && text.trim() !== "") texts.push(text);
   }
-  return null;
+  return texts;
 };
 
 /**
@@ -398,11 +402,12 @@ export const createScopeLine = (
       const columnOf = (text: string): number => indentColumns(unified ? ` ${text}` : text);
       // The line is between the ends. Without a closing token, the last line isn't one.
       const lastLine = block.marks ? endOf(block) - 1 : block.close;
-      const inside = firstTextIn(block.openerEnd.line + 1, lastLine, (at) =>
-        textOf(path, side, at),
-      );
+      const inside = firstTexts(block.openerEnd.line + 1, lastLine, (at) => textOf(path, side, at));
       const opens = columnOf(opener);
-      const isFlush = inside !== null && columnOf(inside) <= opens;
+      // Only what has no closing token can go on with text further left than its first.
+      const isFlush = (block.marks ? inside.slice(0, 1) : inside).some(
+        (text) => columnOf(text) <= opens,
+      );
       const column = String(isFlush ? columnBefore(opens, unified ? 1 : 0) : opens);
       for (const { cell, line } of cells) {
         if (line === null || (line > block.openerEnd.line && line <= lastLine))

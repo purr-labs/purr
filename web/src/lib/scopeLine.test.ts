@@ -175,7 +175,9 @@ describe("the scope line's rows", () => {
     ["with an ending", ["switch (a) {", "case 1:", "  b();", "  c();", "}"], "-1"],
     ["indented", ["    steps:", "    - a", "    - b", "    - c", "    - d"], "4"],
     ["after a tab", ["\tswitch {", "\tcase a:", "\t\tb()", "\t\tc()", "\t}"], "1"],
-    ["with code further in", ["[a]", "  b = 1", "c = 2", "d = 3", "e = 4"], "1"],
+    ["after text further in", ["[a]", "  b = 1", "  c = 2", "d = 3", "e = 4"], "-1"],
+    ["but not with an ending and code further in", ["f(", "  a,", "b,", "c", "}"], "1"],
+    ["but not for a line past the first ones", ["a:", ...Array(60).fill("  b"), "c"], "1"],
   ] as const)("are left of text that isn't indented below its opener: %s", (_, text, column) => {
     source = [...text];
     const marks: [number, number] | undefined = text[4].trim() === "}" ? [0, 0] : undefined;
