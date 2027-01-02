@@ -10,9 +10,10 @@
 (deinit_declaration "deinit" @name body: (function_body) @body) @block.method
 (subscript_declaration "subscript" @name (computed_property) @body) @block.method
 
-; A property has the name its accessors are known by.
-(property_declaration name: _ @name computed_value: (computed_property) @body) @block.method
-(property_declaration name: _ @name (willset_didset_block) @body) @block.method
+; A property has the name its accessors are known by. Of `a, b: Int` the first will do: with an
+; anchor, a long list is not looked through once for each of its names.
+(property_declaration (value_binding_pattern) . name: _ @name computed_value: (computed_property) @body) @block.method
+(property_declaration (value_binding_pattern) . name: _ @name (willset_didset_block) @body) @block.method
 (computed_getter "{" @open "}" @close) @block.method @body
 (computed_setter "{" @open "}" @close) @block.method @body
 (computed_modify "{" @open "}" @close) @block.method @body
@@ -56,7 +57,7 @@
   op: "<" rhs: (comparison_expression op: ">" rhs: (lambda_literal) @body)) @block.callback
 (call_suffix name: (_) @block.callback . ":" . (lambda_literal) @body)
 (constructor_suffix name: (_) @block.callback . ":" . (lambda_literal) @body)
-(property_declaration name: _ @name value: (lambda_literal) @body) @block.function
+(property_declaration (value_binding_pattern) . name: _ @name value: (lambda_literal) @body) @block.function
 (assignment target: (_) @name result: (lambda_literal) @body) @block.function
 ; One that is called at once: `let a: A = { … }()`.
 (value_argument value: (call_expression . (lambda_literal) @body @block.callback))
