@@ -10,6 +10,8 @@ import {
   importType,
   iniLine,
   instructionLine,
+  leadingCombinator,
+  missingParenthesis,
   trailingComma,
   typeofImportArgument,
   type Exemption,
@@ -119,7 +121,11 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       ),
     },
   },
-  scss: { exemptions: [cssStatement, cssHead] },
+  // Parentheses open and close no block, and the grammar loses count of them in maps.
+  scss: {
+    exemptions: [cssStatement, cssHead, leadingCombinator, missingParenthesis],
+    closers: { "{": "}", "#{": "}" },
+  },
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },
   swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
   tsx: {

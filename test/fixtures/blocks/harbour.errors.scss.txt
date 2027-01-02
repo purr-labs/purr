@@ -1,0 +1,65 @@
+.crane {
+  width: calc(#{$tide} + 1px);
+  + .rope {
+    color: grey;
+  }
+}
+
+$berths: (
+  "gull": 4px,
+  "tern": (width: 6px),
+);
+
+.dock {
+  > .berth {
+    + .boat {
+      @each $name in $names {
+        ~ .#{$name}-bell {
+          content: var(#{$icon});
+          top: 0;
+        }
+
+        &:hover {
+          #{$side}: 1px;
+        }
+
+        margin: get-size("margin", $size) #{$important};
+      }
+    }
+
+    --#{$name}-tide: #{$tide};
+    left: calc(50% - ((#{units($size)}) / 2));
+  }
+
+  @include ring(
+    $tone: (loud: true, high: false)
+  );
+
+  .quay {
+    > .rope {
+      color: navy;
+    }
+
+    color: navy;
+  }
+
+  color: navy;
+}
+
+.wave {
+  ~ .foam {
+    color: white;
+  }
+
+  content: var(#{$icon});
+}
+
+@mixin load($crate) {
+  @if not hold.has($crate, full) {
+    color: grey;
+  }
+}
+
+.boat {
+  color: grey;
+}

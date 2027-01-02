@@ -93,13 +93,14 @@ export const emptyTuple: Exemption = (error, parent) => {
   );
 };
 
-/** Whether a token of one of these types is in `node`. */
+/** Whether a token of one of these types is in `node`, outside any whole `#{…}`. */
 const hasToken = (node: BlockSyntaxNode, types: RegExp): boolean => {
   const cursor = node.walk();
   try {
     for (;;) {
       if (types.test(cursor.nodeType)) return true;
-      if (cursor.gotoFirstChild()) continue;
+      const isWhole = cursor.nodeType === "interpolation" && !cursor.currentNode.hasError;
+      if (!isWhole && cursor.gotoFirstChild()) continue;
       while (!cursor.gotoNextSibling()) if (!cursor.gotoParent()) return false;
     }
   } finally {
@@ -119,7 +120,8 @@ const CSS_STATEMENTS: ReadonlySet<string> = new Set([
 
 /**
  * `aspect-ratio: 1 / 1.5;`, `@use "a" as b;`, `@extend %c;`: only braces open and close a block, and
- * these have none. The `)` of `url(../a.png)` can be in an error after the declaration.
+ * these have none but those of a `#{$d}`. The `)` of `url(../a.png)` can be in an error after the
+ * declaration.
  */
 export const cssStatement: Exemption = (error, parent, index) => {
   if (parent.type !== "block" && parent.type !== "stylesheet") return false;
@@ -158,8 +160,20 @@ export const cssHead: Exemption = (error, parent) =>
   CSS_HEADS.has(parent.type) &&
   error.type !== "block" &&
   /^(block|else_clause|else_if_clause)$/.test(parent.lastChild?.type ?? "") &&
-  // With a `;` in it, it is a statement, and the braces are those of something after it.
-  !hasToken(error, /^(#?[{}]|;)$/);
+  // With a `;` in it, it is a statement, and the braces are those of something after it. A quote
+  // without its pair can hide one.
+  !hasToken(error, /^(#?[{}]|;)$/) &&
+  !error.children.some((c) => c.type === '"' || c.type === "'");
+
+/** `> .item {` in another rule: the grammar reads the rule, and the `>` before it as an error. */
+export const leadingCombinator: Exemption = (error, parent, index) =>
+  error.isError &&
+  parent.type === "block" &&
+  /^[>+~]$/.test(typesOf(error)) &&
+  parent.children[index + 1]?.type === "rule_set";
+
+/** A `)` that is missing ends no block, as in a map over several lines: only braces do. */
+export const missingParenthesis: Exemption = (error) => error.isMissing && error.type === ")";
 
 /** `@layer base.reset {`: read as `@layer base;` with its `;` missing, and a rule for `.reset`. */
 export const dottedLayer: Exemption = (error, parent, index) => {

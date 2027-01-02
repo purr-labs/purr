@@ -64,6 +64,8 @@ export interface DamageFixture {
   damages: Damage[];
   /** How deep its blocks are in one another, for a language where that is less than five. */
   depth?: number;
+  /** The grammar reports errors in it, though the code is right: what its exemptions are for. */
+  hasErrors?: boolean;
 }
 
 export const fixture = (file: string): string =>
@@ -106,12 +108,18 @@ const depthOf = (blocks: CodeBlock[]): number => {
   return Math.max(...depths);
 };
 
-const testDamage = ({ file, language, damages, depth = 5 }: DamageFixture): void => {
+const testDamage = ({
+  file,
+  language,
+  damages,
+  depth = 5,
+  hasErrors = false,
+}: DamageFixture): void => {
   void test(`${file}: damage never shows a block that isn't there`, async () => {
     const text = fixture(file);
     const parser = await parserFor(language);
     const whole = parser.parse(text)!;
-    assert.equal(whole.rootNode.hasError, false, "the fixture itself must parse");
+    assert.equal(whole.rootNode.hasError, hasErrors, "whether the fixture itself parses");
     const braces = bracesIn(whole.rootNode);
     whole.delete();
     const original = (await engine.extractBlocks(text, language))!;
@@ -192,14 +200,14 @@ const CONFLICTS: [name: string, length: number, theirs: (lines: string[]) => str
   ["the same lines in both", 5, (lines) => lines],
 ];
 
-const testConflicts = ({ file, language }: DamageFixture): void => {
+const testConflicts = ({ file, language, hasErrors }: DamageFixture): void => {
   void test(`${file}: conflict markers never show a block that isn't there`, async () => {
     const lines = fixture(file).trimEnd().split("\n");
     const parser = await parserFor(language);
 
     const sideOf = async (text: string[], lineOf: Side["lineOf"]): Promise<Side | null> => {
       const tree = parser.parse(`${text.join("\n")}\n`)!;
-      const { hasError } = tree.rootNode;
+      const hasError = !hasErrors && tree.rootNode.hasError;
       const braces = hasError ? new Map<string, string>() : bracesIn(tree.rootNode);
       tree.delete();
       if (hasError) return null;

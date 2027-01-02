@@ -106,6 +106,51 @@ void test("braces after an include that ended are not its own", async () => {
   assert.match(blocks, /entry 11-13/);
 });
 
+void test("values, maps and combinators that the grammar can't read", async () => {
+  const code = `.a {
+  > .b {
+    + .c { d: e }
+    ~ .f {
+      --#{$g}h: #{$i};
+    }
+    j: calc(50% - ((#{$k}) / 2));
+  }
+}
+$l: (
+  "m": 1,
+  "n": (o: 2),
+);
+
+// p
+.q {
+  r: s;
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'entry 1-9 ".a {" }',
+    '  entry 2-8 ".b {" }',
+    '    entry 4-6 ".f {" }',
+    'entry 16-18 ".q {" }',
+  ]);
+});
+
+void test("parentheses that the grammar loses count of don't cost the file its blocks", async () => {
+  const after = ".g {\n  h: i;\n}\n";
+  const sum = ".a {\n  b: calc(#{$c} + 1px);\n  + .d {\n    e: f;\n  }\n}\n";
+  assert.equal(await outline("scss", sum + after), "entry 7-9");
+  const condition = ".a {\n  @if not b.c($d, e) {\n    e: f;\n  }\n}\n.j {\n}\n";
+  assert.equal(await outline("scss", condition + after), "entry 1-5\n  if 2-4\nentry 8-10");
+});
+
+void test("braces that lost their pair count, in maps and `#{}` too", async () => {
+  for (const value of ["(#{$b)", "$b})", "(\n  c: {,\n)"]) {
+    assert.equal(await outline("scss", `$a: ${value};\n.d {\n  e: f;\n}\n`), null, value);
+  }
+  assert.equal(await outline("scss", ".a {\n  b: calc(#{$c + 1px);\n}\n"), null);
+  // The grammar takes `&:d` for more of the include's argument.
+  const quote = '.a {\n  @include b("c);\n\n  &:d {\n    e: f;\n  }\n}\n.g {\n  h: i;\n}\n';
+  assert.equal(await outline("scss", quote), "entry 8-10");
+});
+
 testDamagedCode([
   {
     file: "harbour.scss",
@@ -120,6 +165,23 @@ testDamagedCode([
         ["at sign", /@/g, cut],
         ...missing("mixin|include|function|if|else|each|for|while|in|from|media"),
       ]),
+    ],
+  },
+  {
+    file: "harbour.errors.scss",
+    language: "scss",
+    hasErrors: true,
+    damages: [
+      ["brace", /[{}]/g, cut],
+      ["parenthesis", /[()]/g, cut],
+      ["colon", /:/g, cut],
+      ["interpolation", /#\{/g, cut],
+      ["number sign", /#/g, cut],
+      ["combinator", /^ *[>+~]/gm, cut],
+      ["quote", /"/g, cut],
+      ["comma", /,/g, cut],
+      ["dot", /\./g, cut],
+      ["at sign", /@/g, cut],
     ],
   },
 ]);
