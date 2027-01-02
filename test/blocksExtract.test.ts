@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { MAX_BLOCK_DEPTH, MAX_BLOCKS, MAX_SYNTAX_DEPTH } from "../src/blocks/extract.ts";
-import { hasBlocksForLanguage } from "../src/blocks/queries.ts";
+import { blockQueryForGrammar, hasBlocksForLanguage } from "../src/blocks/queries.ts";
 import { createEngine } from "../src/highlight/engine.ts";
-import { MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
+import { GRAMMAR_IDS, LANGUAGE_GRAMMARS, MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
 import { blocksOf, engine, markedText, openerText, outlineOf } from "./helpers/blocks.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 
@@ -1187,10 +1187,16 @@ void test("a line too long to parse gives none", async () => {
 void test("a language without a block query has none", async () => {
   assert.equal(await engine.extractBlocks("**a\nb**\n", "markdown_inline"), null);
   assert.equal(await engine.extractBlocks("x", null), null);
-  assert.equal(hasBlocksForLanguage("markdown_inline"), false);
-  for (const language of ["typescript", "tsx", "javascript", "jsx", "python", "go"]) {
+});
+
+void test("every grammar that reads a file has a blocks query, as the guide says", () => {
+  const without = GRAMMAR_IDS.filter((grammar) => blockQueryForGrammar(grammar) === null);
+  // The text inside Markdown's paragraphs, and PHP that no file is read as.
+  assert.deepEqual(without, ["markdown_inline", "php_only"]);
+  for (const language of [...Object.keys(LANGUAGE_GRAMMARS), "jsx", "ini"]) {
     assert.equal(hasBlocksForLanguage(language), true, language);
   }
+  assert.equal(hasBlocksForLanguage("markdown_inline"), false);
 });
 
 // The web app's tests draw on these answers, as they have no grammars (web/src/lib/scopeLine.test.ts).

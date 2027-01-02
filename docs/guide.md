@@ -133,9 +133,13 @@ with the merge box at the foot of it.
   Split view's halves are always equal width; drag the divider to rebalance
   (double-click resets), and a Wrap toggle switches between wrapped lines and
   horizontal scrolling per side.
-- See which block you're in. Both parts work in TypeScript, JavaScript, JSX,
-  Python and Go, and not around code that doesn't parse; a bracket or tag
-  without its pair turns them off for the whole file.
+- See which block you're in. Both parts work in every highlighted language. In
+  data and markup a block is a key with what is under it, a CSS rule, an
+  element or a section; Markdown has them in its Raw view. Code inside another
+  language, such as a script in HTML, isn't covered. Neither part shows around
+  code that doesn't parse, and a bracket or tag without its pair turns them off
+  for the whole file, so a file that purr can't read fully shows some blocks or
+  none (SCSS and SQL dialects most often).
   - As you scroll, the lines that open the blocks you're in (functions,
     callbacks, `if`s, loops, `try`s, `switch`es) stay under the hunk's header. A
     hunk that starts inside blocks shows them above its first line. There is
