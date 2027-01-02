@@ -48,3 +48,8 @@ int board(int taken)
     }
     return at;
 }
+
+EXPORT struct /* or none */ boat *last_boat(int number)
+{
+    return find_boat(number - 1);
+}

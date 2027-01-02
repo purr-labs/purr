@@ -474,12 +474,16 @@ INTERNAL
 three(int aa)
 {
 	go();
+}
+EXPORT struct /* why */ a *four(int aa) {
+	go();
 }`.split("\n");
   assert.deepEqual(await details(code), [
     'function 1-4 "static INLINE int one(struct a *aa UNUSED, void *bb) / {" }',
     'function 5-7 "EXPORT struct a *two(int aa UNUSED) {" }',
     'function 8-10 "EXPORT struct a two(int aa) {" }',
     'function 11-16 "static void / INTERNAL / three(int aa) / {" }',
+    'function 17-19 "EXPORT struct /* why */ a *four(int aa) {" }',
   ]);
 });
 

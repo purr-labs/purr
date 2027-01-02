@@ -69,3 +69,19 @@ testRepeated(
   "directives in an error",
   (count) => `void f(void) {\n  if (a\n${"#ifdef ".repeat(count * 4)}b) {\n  }\n}\n`,
 );
+testRepeated(
+  "cpp",
+  "comments and attributes before a macro",
+  (count) =>
+    `class A {\n  void f() ${"/* x */ __attribute__((y)) ".repeat(count)}LOCKS(a) {\n  }\n};\n`,
+);
+testRepeated(
+  "cpp",
+  "functions with a comment, before a macro",
+  (count) => `int ${"f() /* x */, ".repeat(count)}g() /* x */ LOCKS(a) {\n}\n`,
+);
+testRepeated(
+  "c",
+  "comments in a declaration after a macro",
+  (count) => `EXPORT struct ${"/* x */ ".repeat(count)}a *f(int b) {\n}\n`,
+);

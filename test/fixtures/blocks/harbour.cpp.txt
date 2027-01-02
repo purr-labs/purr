@@ -127,6 +127,7 @@ int ferry_open(void);
 
 struct Pier {
   int Length() const, Width() const;
+  int Depth() /* m */ __attribute__((cold)) /* at low tide */;
 };
 
 int Signal(int flag) {

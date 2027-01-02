@@ -397,6 +397,49 @@ public:
   ]);
 });
 
+void test("comments and attributes between a function and a macro", async () => {
+  const code = `void one(int a)  // why
+    LOCKS(a) {
+  go();
+}
+template <typename T>
+T* two(int a) /* why */ LOCKS(a) {
+  go();
+}
+T three(a, 1, b)  // why
+{
+  go();
+}
+class B {
+  int& four(int a) const  // why
+      // and how
+      LOCKS(a) {
+    go();
+  }
+  void five(int a) __attribute__((x)) LOCKS(a) {
+    go();
+  }
+  void six(int a) /* why */ __attribute__((x)) /* how */ __attribute__((y)) LOCKS(a) {
+    go();
+  }
+  template <typename T>
+  void seven(int a)  // why
+      LOCKS(a) {
+    go();
+  }
+};`.split("\n");
+  assert.deepEqual(await details(code), [
+    'function 1-4 "void one(int a)  // why / LOCKS(a) {" }',
+    'function 6-8 "T* two(int a) /* why */ LOCKS(a) {" }',
+    'function 9-12 "T three(a, 1, b)  // why / {" }',
+    'class 13-30 "class B {" }',
+    '  method 14-18 "int& four(int a) const  // why / // and how / LOCKS(a) {" }',
+    '  method 19-21 "void five(int a) __attribute__((x)) LOCKS(a) {" }',
+    '  method 22-24 "void six(int a) /* why */ __attribute__((x)) /* how */ __attribute__((y)) LOCKS(a) {" }',
+    '  method 26-29 "void seven(int a)  // why / LOCKS(a) {" }',
+  ]);
+});
+
 void test("tests and statements given to a macro", async () => {
   const code = `TEST(A, B) {
   go();
