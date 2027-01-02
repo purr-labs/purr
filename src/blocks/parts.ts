@@ -10,6 +10,12 @@ export interface Part {
   part: number;
 }
 
+/** Tells which part a line is in. */
+export const partsAt =
+  (parts: readonly Part[]): ((line: number) => number) =>
+  (line) =>
+    parts[firstPast(parts.length, (index) => parts[index]!.from > line) - 1]?.part ?? 0;
+
 /**
  * Tells whether a block starts and ends in different parts, or has only one end in one: with the
  * other side or branch, it can start or end elsewhere.
@@ -17,8 +23,7 @@ export interface Part {
 export const splitBy = (
   parts: readonly Part[],
 ): ((block: Pick<CodeBlock, "start" | "openerEnd" | "close">) => boolean) => {
-  const partAt = (line: number): number =>
-    parts[firstPast(parts.length, (index) => parts[index]!.from > line) - 1]?.part ?? 0;
+  const partAt = partsAt(parts);
   return ({ start, openerEnd, close }) => {
     const part = partAt(close);
     return partAt(start.line) !== part || partAt(openerEnd.line) !== part;

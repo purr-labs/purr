@@ -483,6 +483,12 @@ let b = 1
   ]);
 });
 
+void test("a declaration starts after the directives in it", async () => {
+  const code = ["#if A", "public", "#else", "private", "#endif", "func f() {", "  a()", "}"];
+  const blocks = await blocksOf("swift", code);
+  assert.match(detailsOf(blocks, code).join(), /function 6-8 "func f\(\) \{" \}$/);
+});
+
 void test("what runs in one branch of a directive is not shown as being in another", async () => {
   const code = `func f() {
   if a {

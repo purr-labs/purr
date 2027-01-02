@@ -277,10 +277,13 @@ is read with `php_only`.
      a `switch`, a `case`, a `try`, a `block` or a `scope` is left out unless
      its start, the end of its opener and its last line are all in the same
      branch of the same `#if`, and an `else` that follows one left out says
-     that it doesn't know what is before it. Any other block only needs its
-     opener's end and its last line in one branch, as a function can have a
-     head in each; a `namespace` doesn't need that either, for the
-     `extern "C" {` around a header. A directive without its pair starts a
+     that it doesn't know what is before it. Any other block needs its opener's
+     end and its last line in one branch; a `namespace` doesn't need that, for
+     the `extern "C" {` around a header. If one of these starts in another
+     branch than its bracket, that part may not be in the code at all. The
+     block then starts after the last directive in its opener, and is left out
+     if its `@name` is before that, or for one without a name, the last word of
+     its node before the bracket: `struct`, `class`. A directive without its pair starts a
      branch of its own. The engine does this for all `@directive.if`, so
      capture every `#if`, `#else` and `#endif` the grammar has, silent if
      there is nothing to show.

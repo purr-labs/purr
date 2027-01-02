@@ -257,6 +257,30 @@ class F {
   ]);
 });
 
+void test("a block that starts in another branch of #if than its bracket", async () => {
+  const after = async (head: string, rest: string): Promise<string[]> =>
+    (await details(["#if 0", head, "#endif", rest, "  b();", "  c();", "}"])).slice(1);
+  assert.deepEqual(await after("static inline", "void live() {"), [
+    'function 4-7 "void live() {" }',
+  ]);
+  assert.deepEqual(await after("static void", "A::b() {"), ['function 4-7 "A::b() {" }']);
+  assert.deepEqual(await details(["#if 0", "enum", "#endif", "class a {", "  b,", "};"]), [
+    'if 1-3 "#if 0" #endif',
+    'class 4-6 "class a {" }',
+  ]);
+  assert.deepEqual(await details(["#if 0", "inline", "#endif", "namespace a {", "int b;", "}"]), [
+    'namespace 4-6 "namespace a {" }',
+  ]);
+  // What it is or its name is before the directive.
+  for (const [head, rest] of [
+    ["inline namespace", "a {"],
+    ["extern", '"C" {'],
+  ] as const)
+    assert.deepEqual(await details(["#if 0", head, "#endif", rest, "int b;", "int c;", "}"]), [
+      'if 1-3 "#if 0" #endif',
+    ]);
+});
+
 void test("concepts and requirements", async () => {
   const code = `template <typename T>
 concept A = requires(T a) {

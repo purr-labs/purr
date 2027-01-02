@@ -2297,6 +2297,32 @@ end
   d: 2
 `,
   },
+  // The first lines of what these open are in a branch of their own.
+  branchesC: {
+    language: "c",
+    text: `#if 0
+static inline
+#endif
+void live(void) {
+  work();
+}
+#ifdef A
+int f(int a)
+#else
+int f(long a)
+#endif
+{
+  work();
+}
+void g(int b
+#ifdef A
+  , int a
+#endif
+) {
+  work();
+}
+`,
+  },
   oneLineData: {
     language: "yaml",
     text: `"a # b": # why

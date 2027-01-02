@@ -480,7 +480,7 @@ void g(void)
 	b();
 }`.split("\n");
   assert.deepEqual(await details(split), ['if 4-8 "#ifdef A" #endif']);
-  // With its braces after the branches, it is one whatever its head is.
+  // With its braces after the branches, it is one that starts after them.
   const head = `#ifdef A
 static T
 #endif
@@ -490,8 +490,45 @@ g(void)
 }`.split("\n");
   assert.deepEqual(await details(head), [
     'if 1-3 "#ifdef A" #endif',
-    'function 2-7 "static T / #endif / g(void) / {" }',
+    'function 4-7 "g(void) / {" }',
   ]);
+});
+
+void test("a block that starts in another branch than its bracket starts after that", async () => {
+  const live = ["#if 0", "static inline", "#endif", "void live(void) {", "  work();", "}"];
+  assert.deepEqual(await details(live), [
+    'if 1-3 "#if 0" #endif',
+    'function 4-6 "void live(void) {" }',
+  ]);
+  const aside = ["#if 0", "static", "#endif", "/* why */", "__attribute__((x))", ...live.slice(3)];
+  assert.ok((await details(aside)).includes('function 6-8 "void live(void) {" }'));
+  // On one line, it is none.
+  assert.deepEqual(await details([...live.slice(0, 3), "void live(void) { work(); }"]), [
+    'if 1-3 "#if 0" #endif',
+  ]);
+});
+
+void test("a block whose name or word is in another branch than its bracket is not shown", async () => {
+  const heads = [
+    "#ifdef A",
+    "int f(int a)",
+    "#else",
+    "int f(long a)",
+    "#endif",
+    "{",
+    "  b();",
+    "}",
+  ];
+  assert.ok(!(await details(heads)).some((line) => line.includes("function")));
+  const struct = ["#if 0", "typedef struct", "#endif", "a {", "  int b;", "} c;"];
+  assert.deepEqual(await details(struct), ['if 1-3 "#if 0" #endif']);
+  // One with only a directive among its parameters starts and opens outside.
+  const inside = ["void g(int b", "#ifdef A", "  , int a", "#endif", ") {", "  b();", "}"];
+  assert.ok(
+    (await details(inside)).includes(
+      'function 1-7 "void g(int b / #ifdef A / , int a / #endif / ) {" }',
+    ),
+  );
 });
 
 void test("an else beside a directive does not know all it follows", async () => {

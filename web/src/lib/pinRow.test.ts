@@ -313,6 +313,9 @@ describe("an opener's text", () => {
     ["endsBash", 32, "elif { m & }; then"],
     ["endsBash", 35, "elif test n = \\\\ || o; then"],
     ["endsRuby", 14, "elsif k(while l do m end)"],
+    // What starts in another branch of `#if` than its bracket starts after that.
+    ["branchesC", 4, "void live(void) {"],
+    ["branchesC", 15, "void g(int b…"],
     // Those that don't.
     ["breaksKotlin", 2, "val b: Int get() {"],
     ["breaksKotlin", 13, "h@ for (i in j) {"],

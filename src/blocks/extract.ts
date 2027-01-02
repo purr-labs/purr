@@ -3,7 +3,7 @@ import { conflictsIn } from "./conflicts.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import { openersOf, positionOf, type OpenerAt } from "./joins.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
-import { splitBy, type Part } from "./parts.ts";
+import { partsAt, splitBy, type Part } from "./parts.ts";
 import { firstPast } from "./search.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 import { isCode, lastPart, lastRow, lastToken, type IsPart, type LastTokens } from "./tokens.ts";
@@ -13,7 +13,7 @@ export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "25e40b33d74227d8734dca3591ed75c5d40b9ef014383cc063e089f1c822700d";
+  "780afda921c58752d3735637e1f4a7bd1a78fb1d871935e2310ec820bb87f684";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -58,7 +58,7 @@ interface Candidate {
   head: BlockSyntaxNode | undefined;
   /** What the block ends with, where `body` goes on after it. */
   until: BlockSyntaxNode | undefined;
-  named: boolean;
+  name: BlockSyntaxNode | undefined;
   /** Found only to win over another pattern, whose block would be wrong. */
   isSilent: boolean;
   pattern: number;
@@ -345,7 +345,7 @@ const addDirectives = (
       close,
       head: head ?? node,
       until: undefined,
-      named: false,
+      name: undefined,
       isSilent: false,
       pattern: 0,
     });
@@ -372,6 +372,63 @@ const branchesIn = (directives: readonly Directive[]): Part[] => {
   return parts;
 };
 
+/**
+ * The word that says what a block without a name of its own is: the `class` of `enum class A`. It is
+ * the last one before what it holds that is right in the block.
+ */
+const wordOf = ({ node }: Candidate, openerEnd: BlockSyntaxNode): BlockSyntaxNode | undefined =>
+  node.children.findLast(
+    (child) => !child.isNamed && child.endIndex <= openerEnd.startIndex && /^\w+$/.test(child.type),
+  );
+
+/** The first code of `node` below a row, after its annotations there. */
+const codeBelow = (
+  node: BlockSyntaxNode,
+  row: number,
+  grammar: BlockGrammar,
+): BlockSyntaxNode | null => {
+  for (let current: BlockSyntaxNode | undefined = node; current;) {
+    if (current.startPosition.row > row) return startOf(current, grammar);
+    current = current.children.find(
+      (part) =>
+        part.endPosition.row > row &&
+        (part.isError || isCode(part)) &&
+        !grammar.annotations.includes(part.type),
+    );
+  }
+  return null;
+};
+
+/**
+ * Where a block starts that opens in another branch of `#if` than the one with its bracket, or null
+ * if that can't be told: what is in the other branch may not be in the code at all. It starts after
+ * the last directive, if all that says what it is comes after that too.
+ */
+type StartIn = (
+  candidate: Candidate,
+  start: BlockSyntaxNode,
+  openerEnd: BlockSyntaxNode,
+) => BlockSyntaxNode | null;
+
+const startsIn = (directives: readonly Directive[], grammar: BlockGrammar): StartIn => {
+  const partAt = partsAt(branchesIn(directives));
+  const branches = directives.filter(({ kind }) => kind === "if" || kind === "else");
+  return (candidate, start, openerEnd) => {
+    // These aren't shown then, wherever they start.
+    if (branches.length === 0 || CONDITIONAL.has(candidate.kind)) return start;
+    const line = lastToken(openerEnd).endPosition.row + 1;
+    if (partAt(start.startPosition.row + 1) === partAt(line)) return start;
+    const index = firstPast(
+      branches.length,
+      (at) => branches[at]!.node.startIndex >= openerEnd.endIndex,
+    );
+    const last = branches[index - 1];
+    const { row } = (last?.head ?? last?.node ?? start).endPosition;
+    const said = candidate.name ?? wordOf(candidate, openerEnd);
+    return said && said.startPosition.row > row ? codeBelow(candidate.node, row, grammar) : null;
+  };
+};
+
 /** Whether the block with a key is not the same in every text with any of it. */
 type IsSplit = (
   key: string,
@@ -387,7 +444,7 @@ const splitsIn = (root: BlockSyntaxNode, directives: readonly Directive[]): IsSp
     if (isInConflict(block)) return true;
     // `extern "C" {` and its `}` are each in an `#if` of their own, around a whole file.
     if (own.has(key) || block.kind === "namespace") return false;
-    // A function can have a head in each branch, and then its braces after them.
+    // Where any other kind starts has been looked at already (`startsIn`).
     const { openerEnd } = block;
     return isInBranches(CONDITIONAL.has(block.kind) ? block : { ...block, start: openerEnd });
   };
@@ -488,16 +545,19 @@ const blockOf = (
   tokens: LastTokens,
   isBlank: IsBlank,
   openerAt: OpenerAt,
+  startIn: StartIn,
 ): Found | null => {
-  const { kind, node, body, named, isSilent } = candidate;
+  const { kind, node, body, name, isSilent } = candidate;
   if (isSilent) return null;
-  const start = startOf(node, grammar);
+  const first = startOf(node, grammar);
   // Most candidates fit on one line: leave them before looking any further.
   const extent = candidate.close ?? candidate.until ?? body;
-  if (!extent || extent.endPosition.row <= start.startPosition.row) return null;
+  if (!extent || extent.endPosition.row <= first.startPosition.row) return null;
   const edges = edgesOf(candidate, candidates);
   if (!edges) return null;
   const { openerEnd, pair } = edges;
+  const start = startIn(candidate, first, openerEnd);
+  if (!start) return null;
   // A directive has no body, and its condition is not in the block. An element has neither.
   const opened = pair && (body ? pair.open : candidate.head);
   if (opened && isBlank(opened.endIndex, pair.close.startIndex)) return null;
@@ -517,10 +577,10 @@ const blockOf = (
     close,
     parent: null,
   };
-  if (named && (kind === "function" || kind === "method")) block.named = true;
+  if (name && (kind === "function" || kind === "method")) block.named = true;
   if (pair) block.marks = [markOf(pair.open), markOf(pair.close)];
   // An error before the block on its first line may be part of how it opens.
-  const from = Math.min(node.startIndex, start.startIndex - start.startPosition.column);
+  const from = Math.min(node.startIndex, first.startIndex - first.startPosition.column);
   const to = Math.max(node.endIndex, last.endIndex);
   return {
     block,
@@ -744,8 +804,7 @@ export const extractBlocks = (
       node.startIndex < other.node.startIndex ||
       (node.startIndex === other.node.startIndex && match.patternIndex > other.pattern)
     ) {
-      const named = captures.name !== undefined;
-      const { head: last } = captures;
+      const { head: last, name } = captures;
       // A pattern that looks past comments itself tries every one of them, for each of them. What
       // separates the head from them (`if a; # why`) is no part of it.
       const head = last?.isExtra
@@ -753,7 +812,7 @@ export const extractBlocks = (
         : last;
       const pattern = match.patternIndex;
       const until = other?.until;
-      const found = { kind, node, body, open, close, head, until, named, isSilent, pattern };
+      const found = { kind, node, body, open, close, head, until, name, isSilent, pattern };
       candidates.set(key, found);
     }
     const candidate = candidates.get(key)!;
@@ -786,6 +845,7 @@ export const extractBlocks = (
   const openerAt = openersOf(root, grammar);
   const all: Found[] = [];
   const tokens: LastTokens = new Map();
+  const startIn = startsIn(directives, grammar);
   for (const [key, candidate] of candidates) {
     const block = blockOf(
       key,
@@ -797,6 +857,7 @@ export const extractBlocks = (
       tokens,
       isBlank,
       openerAt,
+      startIn,
     );
     if (block) all.push(block);
   }
