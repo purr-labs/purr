@@ -64,12 +64,49 @@ void test("the first line of an item says which one it is", async () => {
     '  entry 7-12 "-"',
     '    entry 7-10 "run:"',
     '    entry 11-12 "env:"',
-    '  entry 13-14 "-"',
+    '  object 13-14 "-"',
     '  object 16-18 "-"',
     '    entry 16-17 "spec:"',
     '  array 19-20 "-"',
     '  scope 21-23 "-"',
     '  scope 24-25 "-"',
+  ]);
+});
+
+void test("an item whose first line doesn't say which one it is", async () => {
+  const code = `- &a
+  b: 1
+- !c
+  b: 2
+- &a !c
+  b: 3
+- # Why.
+  b: 4
+-
+  b: 5
+- "d": {
+    e: 1
+  }
+  b: 6
+- f: [
+    1
+  ]
+- &a b: 7
+  g: 1
+- h: { i: 1 }
+  b: 8`.split("\n");
+  assert.deepEqual(await details(code), [
+    'object 1-2 "-"',
+    'object 3-4 "-"',
+    'object 5-6 "-"',
+    'object 7-8 "-"',
+    'object 9-10 "-"',
+    'object 11-14 "-"',
+    '  entry 11-13 ""d": {" }',
+    'object 15-17 "-"',
+    '  entry 15-17 "f: [" ]',
+    'entry 18-19 "-"',
+    'entry 20-21 "-"',
   ]);
 });
 
