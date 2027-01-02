@@ -228,3 +228,14 @@ func retry(times int, work func() error) (err error) {
 	}
 	return err
 }
+
+func signal(flag int) int {
+	if flag > 2 {
+		flag = 2
+	} else if flag < 0 {
+		flag = 0
+	} else {
+		flag++
+	}
+	return flag
+}

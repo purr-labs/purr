@@ -171,3 +171,39 @@ namespace Ferry
         string Kind { get; }
     }
 }
+
+class Signal
+{
+    int Of(int flag)
+    {
+        if (flag > 2)
+        {
+            flag = 2;
+        }
+        else if (flag < 0)
+        {
+            flag = 0;
+        }
+        else
+        {
+            flag++;
+        }
+        try
+        {
+            Open();
+        }
+        catch (Stuck)
+        {
+            Push();
+        }
+        return flag;
+    }
+
+#if MANY
+    int many;
+#elif FEW
+    int few;
+#else
+    int none;
+#endif
+}

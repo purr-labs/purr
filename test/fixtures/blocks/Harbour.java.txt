@@ -131,3 +131,27 @@ public final class Harbour implements AutoCloseable {
     String value() default "";
   }
 }
+
+class Signal {
+  int of(int flag) {
+    if (flag > 2) {
+      flag = 2;
+    } else if (flag < 0) {
+      flag = 0;
+    } else {
+      flag++;
+    }
+    switch (flag) {
+      case 1:
+        return 3;
+      default:
+        break;
+    }
+    try {
+      open();
+    } catch (Stuck e) {
+      push();
+    }
+    return flag;
+  }
+}

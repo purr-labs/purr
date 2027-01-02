@@ -132,3 +132,23 @@ int next_number(void)
     }
     return last.id.number + 1;
 }
+
+int signal(int flag)
+{
+    if (flag > 2) {
+        flag = 2;
+    } else if (flag < 0) {
+        flag = 0;
+    } else {
+        flag++;
+    }
+    return flag;
+}
+
+#if BOATS > 2
+int many;
+#elif BOATS > 1
+int few;
+#else
+int none;
+#endif

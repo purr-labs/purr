@@ -126,3 +126,13 @@ mod tests {
         }
     }
 }
+
+fn signal(flag: i32) {
+    if flag > 2 {
+        hoist();
+    } else if flag < 0 {
+        lower();
+    } else {
+        wave();
+    }
+}

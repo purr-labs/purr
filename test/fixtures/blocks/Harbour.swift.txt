@@ -156,3 +156,18 @@ extension Harbour: Floating where Self: Sendable {
     return "harbour"
   }
 }
+
+func signal(flag: Int) {
+  if flag > 2 {
+    hoist()
+  } else if flag < 0 {
+    lower()
+  } else {
+    wave()
+  }
+  do {
+    try open()
+  } catch {
+    push()
+  }
+}

@@ -71,3 +71,19 @@ export default {
     </ul>
   ),
 };
+
+function signal(flag) {
+  if (flag > 2) {
+    flag = 2;
+  } else if (flag < 0) {
+    flag = 0;
+  } else {
+    flag++;
+  }
+  switch (flag) {
+    case 1:
+      return 3;
+    default:
+      return 4;
+  }
+}

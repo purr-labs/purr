@@ -177,3 +177,21 @@ def main(paths):
     best = longest(recipes)
     if best:
         print(best.title)
+
+if late:
+    hurry()
+elif early:
+    wait()
+else:
+    sail()
+
+try:
+    sail()
+except Storm:
+    hold()
+finally:
+    log()
+
+match flag:
+    case 1:
+        hoist()

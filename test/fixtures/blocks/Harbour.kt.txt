@@ -140,3 +140,19 @@ sealed interface Weather {
 object Clear : Weather {
   override val kind = Kind.SUN
 }
+
+fun signal(flag: Int): Int {
+  if (flag > 2) {
+    hoist()
+  } else if (flag < 0) {
+    lower()
+  } else {
+    wave()
+  }
+  try {
+    open()
+  } catch (e: Stuck) {
+    push()
+  }
+  return flag
+}

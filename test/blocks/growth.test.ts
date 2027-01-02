@@ -30,6 +30,29 @@ for (const grammar of GRAMMAR_IDS) {
   else void test(`${grammar}: no file to measure in test/fixtures/blocks/`, () => assert.fail());
 }
 
+// Branches that are not pieces of their own: each is in the one before it, or they have no node.
+const chainOf =
+  (start: string, branch: string, end: string) =>
+  (count: number): string =>
+    start + branch.repeat(count) + end;
+const ELSE_IF = " else if (a) {\n}";
+const BARE_ELSE_IF = " else if a {\n}";
+for (const [grammar, start, branch, end] of [
+  ["blood", "fn f() {\nif a {\n}", BARE_ELSE_IF, "\n}\n"],
+  ["c", "void f(void) {\nif (a) {\n}", ELSE_IF, "\n}\n"],
+  ["cpp", "void f() {\nif (a) {\n}", ELSE_IF, "\n}\n"],
+  ["csharp", "class A {\nvoid F() {\nif (a) {\n}", ELSE_IF, "\n}\n}\n"],
+  ["go", "package p\nfunc f() {\nif a {\n}", BARE_ELSE_IF, "\n}\n"],
+  ["java", "class A {\nvoid f() {\nif (a) {\n}", ELSE_IF, "\n}\n}\n"],
+  ["javascript", "if (a) {\n}", ELSE_IF, "\n"],
+  ["kotlin", "fun f() {\nif (a) {\n}", ELSE_IF, "\n}\n"],
+  ["ruby", "if a\n  b\n", "elsif a\n  b\n", "end\n"],
+  ["rust", "fn f() {\nif a {\n}", BARE_ELSE_IF, "\n}\n"],
+  ["sql", "SELECT CASE\n", "WHEN a > 1 THEN 2\n", "END\nFROM b;\n"],
+  ["swift", "func f() {\nif a {\n}", BARE_ELSE_IF, "\n}\n"],
+  ["typescript", "if (a) {\n}", ELSE_IF, "\n"],
+] as const)
+  testRepeated(grammar, "branches", chainOf(start, branch, end));
 testRepeated(
   "cpp",
   "functions of one template",

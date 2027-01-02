@@ -50,3 +50,13 @@ $tide: 4px;
     width: 100%;
   }
 }
+
+@mixin sign($side) {
+  @if $side == 1 {
+    left: 0;
+  } @else if $side == 2 {
+    right: 0;
+  } @else {
+    top: 0;
+  }
+}

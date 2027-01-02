@@ -114,3 +114,13 @@ test "nobody boards without a boat" {
         assert got.len() == 0
     }
 }
+
+fn signal(flag: Int) {
+    if flag > 2 {
+        hoist()
+    } else if flag < 0 {
+        lower()
+    } else {
+        wave()
+    }
+}

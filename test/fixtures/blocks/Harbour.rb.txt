@@ -107,3 +107,19 @@ module Ferry
     end
   end
 end
+
+if late?
+  hurry
+elsif early?
+  wait
+else
+  sail
+end
+
+begin
+  sail
+rescue Storm
+  hold
+ensure
+  log
+end

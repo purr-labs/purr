@@ -15,10 +15,10 @@ import { parserFor } from "./blocks.ts";
 
 /** How many are put in one place. */
 const MANY = 150;
-/** Places tried together, as most are fine. */
-const TOGETHER = 10;
+/** Places tried together, as most are fine. Among many more, one that isn't would not stand out. */
+const TOGETHER = 4;
 /** A place is measured by itself when its file took this many times as long for its size. */
-const SUSPECT = 3;
+const SUSPECT = 1.5;
 /**
  * How much more the time can grow than the depths of all nodes added up, which is what matching takes
  * when it goes well. Of four times as many, what grows with the square makes it up to four times.
@@ -94,7 +94,10 @@ const pointAt = (text: string, index: number, from: Point = { row: 0, column: 0 
 const hasComment = (node: Node): boolean =>
   /comment/i.test(node.type) || node.children.some(hasComment);
 
-/** One place for each way the nodes of the file are beside or inside one another. */
+/**
+ * One place for each way the nodes of the file are beside or inside one another. Of each piece the
+ * shortest: one in few others, as at the start of a line, is the likeliest to fit there twice.
+ */
 const placesIn = (root: Node, text: string): { gaps: number[]; pieces: Insert[] } => {
   const gaps = new Map<string, number>();
   const pieces = new Map<string, Insert>();
@@ -107,7 +110,8 @@ const placesIn = (root: Node, text: string): { gaps: number[]; pieces: Insert[] 
       add(`${node.type} ${children[index - 1]?.type} ${child.type}`, child.startIndex);
       const piece = text.slice(child.startIndex, child.endIndex);
       const key = `${node.type} ${child.type}`;
-      if (child.isNamed && piece.length <= LONGEST_PIECE && !pieces.has(key))
+      const shortest = pieces.get(key)?.piece.length ?? LONGEST_PIECE + 1;
+      if (child.isNamed && piece.length < shortest)
         pieces.set(key, { at: child.startIndex, piece });
       visit(child);
     }
@@ -233,6 +237,8 @@ export const testGrowth = (grammar: GrammarId, name: string, text: string): void
     const tryInGroups = (inserts: readonly Insert[]): void => {
       for (let i = 0; i < inserts.length; i += TOGETHER) tryAll(inserts.slice(i, i + TOGETHER));
     };
+    const hasComments = parser.language!.types.some((type) => /comment/i.test(type ?? ""));
+    assert.ok(comment || !hasComments, "add a comment of this language to COMMENTS");
     if (comment) tryInGroups(gaps.map((at) => ({ at, piece: `\n${comment}\n` })));
     for (const separator of SEPARATORS)
       tryInGroups(pieces.map(({ at, piece }) => ({ at, piece: piece + separator })));

@@ -76,3 +76,11 @@ build:
 clean::
 	rm -rf build
 	rm -f harbour${EXE} ferry
+
+ifdef FAST
+LEVEL := 3
+else ifdef SMALL
+LEVEL := 2
+else
+LEVEL := 1
+endif

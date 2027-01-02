@@ -226,3 +226,19 @@ export const memoryStore = (): Store => {
     },
   };
 };
+
+export const signal = (flag: number): number => {
+  if (flag > 2) {
+    flag = 2;
+  } else if (flag < 0) {
+    flag = 0;
+  } else {
+    flag++;
+  }
+  try {
+    open();
+  } catch {
+    push();
+  }
+  return flag;
+};

@@ -371,7 +371,13 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   query in it by itself. It takes the longest fixture of the language, puts many
   comments and many of each short piece of its code wherever they fit, and fails
   when matching and extraction take longer than the larger file accounts for.
-  It only knows the syntax that is in the fixture.
+  It only knows the syntax that is in the fixture, and repeats nothing longer
+  than 80 characters. So give the fixture a short form of everything that can
+  come many times in a row: a branch of a chain (`elif`), a `case`, a `catch`.
+  Where indentation counts, put it at the start of a line. A branch that is
+  nested in the one before it, or has no node, goes in the list of chains in
+  that test. If it asks for a comment, add one to `COMMENTS` in
+  `test/helpers/blockGrowth.ts`: only a grammar without comments has none.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and

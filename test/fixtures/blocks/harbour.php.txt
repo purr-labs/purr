@@ -143,3 +143,29 @@ declare(ticks=1):
         print 2;
     }
 enddeclare;
+
+function signal(int $flag): int
+{
+    if ($flag > 2) {
+        $flag = 2;
+    } elseif ($flag < 0) {
+        $flag = 0;
+    } else {
+        $flag++;
+    }
+    switch ($flag) {
+        case 1:
+            return 3;
+        default:
+            return 4;
+    }
+}
+
+function open_all(): void
+{
+    try {
+        unlock();
+    } catch (Stuck $error) {
+        push();
+    }
+}
