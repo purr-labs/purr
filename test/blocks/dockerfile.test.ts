@@ -171,7 +171,12 @@ void test("errors that are no fault of the code, and can't move the end of anyth
     "<<<<<<< HEAD",
   ])
     assert.doesNotMatch((await outline("dockerfile", stage(line))) ?? "", /entry 1-/, line);
-  assert.equal(await outline("dockerfile", 'FROM a\nRUN b \\\n  c\n["e", "f"]\n'), "entry 2-3");
+  // So could the line after an instruction, which then goes on past where it seems to end.
+  assert.equal(await outline("dockerfile", 'FROM a\nRUN b \\\n  c\n["e", "f"]\n'), "");
+  assert.equal(
+    await outline("dockerfile", 'FROM a\nRUN b \\\n  c\nRUN d\n["e", "f"]\n'),
+    "entry 2-3",
+  );
 });
 
 void test("an instruction doesn't end with the line between two sides of a conflict", async () => {

@@ -2,6 +2,7 @@ import type { Exemption } from "./exemptions.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import { firstPast } from "./search.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
+import { isCode, lastToken } from "./tokens.ts";
 
 interface DamageRange {
   /** Where the code before the error ends, with only space and comments between them. */
@@ -64,19 +65,6 @@ const rangeOf = (node: BlockSyntaxNode, after: number): DamageRange => ({
   end: node.endIndex,
 });
 
-/** Where the node's last token ends: a node can run on over the line break after it. */
-const codeEnd = (node: BlockSyntaxNode): number => {
-  let last = node;
-  for (
-    let next: BlockSyntaxNode | undefined = node;
-    next;
-    next = last.children.findLast((c) => !c.isExtra)
-  ) {
-    last = next;
-  }
-  return last.endIndex;
-};
-
 /** Which parts of a file its parse errors make untrustworthy. */
 export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): ParseDamage => {
   const ranges: DamageRange[] = [];
@@ -92,12 +80,12 @@ export const parseDamage = (root: BlockSyntaxNode, grammar: BlockGrammar): Parse
     let previous: BlockSyntaxNode | undefined;
     for (const [index, child] of node.children.entries()) {
       const before = previous;
-      if (!child.isExtra) previous = child;
+      if (isCode(child)) previous = child;
       if (!child.hasError) continue;
       located = true;
       // First: code that is right can have a bracket on its own in an error.
       if (isExempt(child, node, index)) continue;
-      const after = before ? codeEnd(before) : next.after;
+      const after = before ? lastToken(before).endIndex : next.after;
       if (child.isMissing) {
         if (!child.isNamed || isPaired(child.type, grammar)) return REJECTED;
         ranges.push(rangeOf(child, after));
