@@ -5,34 +5,26 @@
   name: (_) @name body: (subshell "(" @open ")" @close) @body) @block.function
 
 ; The first branch has no node, and the word that closes one is the first of the next. The opener ends
-; with the condition: `then`, and a comment before it, are no part of that.
-((if_statement (_) @head . (comment)* . "then" @open "fi" @close) @block.if @body
-  (#not-match? @head "^#"))
-((if_statement (_) @head . (comment)* . "then" @open (else_clause "else" @close)) @block.if @body
-  (#not-match? @head "^#"))
-((if_statement (_) @head . (comment)* . "then" @open (elif_clause "elif" @close)) @block.if @body
-  (#not-match? @head "^#"))
-((if_statement
-  (elif_clause (_) @head . (comment)* . "then" @open) @block.else @body
+; with the condition, as `then` is no part of that.
+(if_statement (_) @head . "then" @open "fi" @close) @block.if @body
+(if_statement (_) @head . "then" @open (else_clause "else" @close)) @block.if @body
+(if_statement (_) @head . "then" @open (elif_clause "elif" @close)) @block.if @body
+(if_statement
+  (elif_clause (_) @head . "then" @open) @block.else @body
   . (comment)* . "fi" @close) @else.in
-  (#not-match? @head "^#"))
-((if_statement
-  (elif_clause (_) @head . (comment)* . "then" @open) @block.else @body
+(if_statement
+  (elif_clause (_) @head . "then" @open) @block.else @body
   . (comment)* . (elif_clause "elif" @close)) @else.in
-  (#not-match? @head "^#"))
-((if_statement
-  (elif_clause (_) @head . (comment)* . "then" @open) @block.else @body
+(if_statement
+  (elif_clause (_) @head . "then" @open) @block.else @body
   . (comment)* . (else_clause "else" @close)) @else.in
-  (#not-match? @head "^#"))
 (if_statement (else_clause "else" @open) @block.else @body "fi" @close) @else.in
 
 ; So does that of a loop.
-((for_statement (_) @head . (comment)* . (do_group "do" @open "done" @close) @body) @block.loop
-  (#not-match? @head "^#"))
+(for_statement (_) @head . (do_group "do" @open "done" @close) @body) @block.loop
 (c_style_for_statement "))" @head (do_group "do" @open "done" @close) @body) @block.loop
 (c_style_for_statement body: (compound_statement) @body) @block.loop
-((while_statement (_) @head . (comment)* . (do_group "do" @open "done" @close) @body) @block.loop
-  (#not-match? @head "^#"))
+(while_statement (_) @head . (do_group "do" @open "done" @close) @body) @block.loop
 
 (case_statement "in" @open "esac" @close) @block.switch @body
 (case_item ")" @open . (_)) @block.case @body

@@ -238,7 +238,7 @@ is read with `php_only`.
    | `@open` alone                        | The block has no closer, and runs to the last code of `@body`: a `:` in Python, a key in YAML, a heading. It can also be written for a body that has brackets in some places only, as after `=>`; they win.                     |
    | `@name`                              | The name of a function or method.                                                                                                                                                                                               |
    | `@else.in`                           | The statement whose branches an `else` is one of.                                                                                                                                                                               |
-   | `@head`                              | The node the opener ends with, where that isn't the last code before `@body`: the condition before a shell's `then`. The block then has to have a `@close`.                                                                     |
+   | `@head`                              | The node the opener ends with, where that isn't the last code before `@body`: the condition before a shell's `then`. If that is a comment, it is the code before it. The block then has to have a `@close`.                     |
    | `@until`                             | The node a block without a closer ends with, where `@body` goes on after it: the last line of a Make recipe, whose node also holds the `ifdef` after it. Where a query has several for one block, the last one counts.          |
    | `@else.first` and `@else.end`        | Where each branch is inside the one before it (Ruby's `elsif`): the first of them, and the word that closes them all. The last branch ends there. Give that one a `@head`, or it is shown where the word is missing.            |
    | `@directive.<kind>`                  | A line that opens a block without a node around it and its end, such as `#if`. `@directive.<kind>.end` closes the nearest one; `@directive.else` closes it and opens the next branch. `@head` is the node the opener ends with. |
@@ -306,6 +306,12 @@ is read with `php_only`.
    - **Two anchors that don't hold.** In `. (comment)* .` at the end of a
      pattern, the last anchor is ignored. An anchor after a token can skip
      other tokens: `"type" . (type_spec)` also matches `type (`.
+   - **Let no two parts of a pattern range over the same children.** In
+     `(_) @head . (comment)* . "then"`, each comment is tried as the head with
+     every comment after it, and a few hundred of them take minutes. So does
+     `name: (_) @name value: (_)` where a declaration can have many names:
+     anchor the first one. The expression of a `#match?` must not read the same
+     text twice either.
 
 2. **Grammar data.** Add what differs from the default to `GRAMMARS`
    (`src/blocks/grammars.ts`), by node type:
@@ -361,6 +367,11 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   places spread evenly over the file, and puts conflicts there as well. Add
   a line they miss to `lines`, and damage that only makes other code there
   to `otherCode`, with a test of what comes out.
+- the time it takes: `test/blocks/growth.test.ts` has every language with a
+  query in it by itself. It takes the longest fixture of the language, puts many
+  comments and many of each short piece of its code wherever they fit, and fails
+  when matching and extraction take longer than the larger file accounts for.
+  It only knows the syntax that is in the fixture.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and

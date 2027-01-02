@@ -1,0 +1,73 @@
+// The harbour's log.
+import { open } from "node:fs/promises";
+
+const BELLS = { north: 2, south: [1, 2] };
+
+const isFull = (group) => {
+  return group.seats === 0;
+};
+
+export class Log {
+  static #open = 0;
+  #lines = [];
+
+  static {
+    Log.#open = 1;
+  }
+
+  get size() {
+    return this.#lines.length;
+  }
+
+  async write(boats, ...rest) {
+    for (const boat of boats) {
+      if (isFull(boat)) {
+        continue;
+      } else if (boat.late || boat.lost) {
+        this.#lines.push(`${boat.name} is late`);
+      } else {
+        switch (boat.kind) {
+          case "ferry":
+            rest.forEach((line) => {
+              this.#lines.push(line);
+            });
+            break;
+          default: {
+            throw new Error("what is it?");
+          }
+        }
+      }
+    }
+    outer: while (this.size > 9) {
+      do {
+        this.#lines.pop();
+      } while (this.size > 8);
+    }
+    try {
+      const file = await open("log", "a");
+      await file.write(this.#lines.join("\n"));
+    } catch (error) {
+      console.error(error, BELLS);
+    } finally {
+      this.#lines = [];
+    }
+  }
+}
+
+function* count(from = 0) {
+  let at = from, next = function () {
+    return at++;
+  };
+  yield next();
+}
+
+export default {
+  count,
+  view: () => (
+    <ul>
+      {BELLS.south.map((bell) => (
+        <li key={bell}>{bell}</li>
+      ))}
+    </ul>
+  ),
+};

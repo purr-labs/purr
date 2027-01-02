@@ -1,0 +1,31 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { languageFor } from "@purr/highlight";
+
+import { blockQueryForGrammar } from "../../src/blocks/queries.ts";
+import { GRAMMAR_IDS, grammarForLanguage } from "../../src/highlight/policy.ts";
+import { fixture } from "../helpers/blockDamage.ts";
+import { testExpressions, testGrowth } from "../helpers/blockGrowth.ts";
+
+/** The longest file of each grammar. Those about parse errors have that in their name. */
+const files = new Map<string | null, string>();
+for (const entry of readdirSync(join(process.cwd(), "test", "fixtures", "blocks"))) {
+  const file = entry.replace(/\.txt$/, "");
+  const grammar = grammarForLanguage(languageFor(file));
+  const other = files.get(grammar);
+  if (file.includes(".errors.") || (other && fixture(other).length > fixture(file).length))
+    continue;
+  files.set(grammar, file);
+}
+
+// A language with a query is in this without being named here, and fails without a file.
+for (const grammar of GRAMMAR_IDS) {
+  if (blockQueryForGrammar(grammar) === null) continue;
+  testExpressions(grammar);
+  const file = files.get(grammar);
+  if (file) testGrowth(grammar, file, fixture(file));
+  else void test(`${grammar}: no file to measure in test/fixtures/blocks/`, () => assert.fail());
+}
