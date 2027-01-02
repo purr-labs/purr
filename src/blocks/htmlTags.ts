@@ -2,14 +2,15 @@ import type { BlockSyntaxNode } from "./syntax.ts";
 
 const CELLS = ["td", "th"];
 const SECTIONS = ["thead", "tbody", "tfoot"];
-/** What a part of a table ends besides the parts before it: it can't be in any of these. */
+/** What a part of a table ends: it can't be in any of these. */
 const BEFORE_CELL = ["p", "caption", ...CELLS];
 const BEFORE_ROW = [...BEFORE_CELL, "tr"];
 const BEFORE_SECTION = [...BEFORE_ROW, ...SECTIONS];
 
 /**
- * The elements that a start tag ends when it is in one of them, where the grammar doesn't end them:
- * in HTML none of these can be there.
+ * The elements that a start tag ends when it is in one of them, where the grammar doesn't end them.
+ * A list or a table ends a paragraph too, but that is left out: `<p>` is often written around one,
+ * with its `</p>` after it, and no other element is then longer than it should be.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: names of elements
 const ENDS = new Map<string, readonly string[]>([
@@ -19,15 +20,11 @@ const ENDS = new Map<string, readonly string[]>([
   ["dd", ["p", "dt", "dd"]],
   ["option", ["p", "option"]],
   ["optgroup", ["p", "option", "optgroup"]],
-  ["colgroup", ["p", "caption"]],
   ...CELLS.map((name) => [name, BEFORE_CELL] as const),
   ["tr", BEFORE_ROW],
-  ...SECTIONS.map((name) => [name, BEFORE_SECTION] as const),
+  ...["caption", "colgroup", ...SECTIONS].map((name) => [name, BEFORE_SECTION] as const),
   // A table is in a cell of another, or ends it.
-  ["table", ["p", "table", "colgroup", "tr", ...SECTIONS]],
-  ...["ul", "menu", "center", "dialog", "dir", "hgroup", "listing", "search", "summary"].map(
-    (name) => [name, ["p"]] as const,
-  ),
+  ["table", ["table", "tr", ...SECTIONS]],
 ]);
 
 /**
@@ -58,7 +55,14 @@ export const hasLateEndTag = (root: BlockSyntaxNode): boolean => {
       if (type === "start_tag" && element) {
         element.name = nameHere();
         const ends = ENDS.get(element.name) ?? [];
-        while (open.length > 0 && ends.includes(open.at(-1)!.name)) open.pop()!.isEnded = true;
+        let kept = open.length;
+        for (let i = kept - 1; i >= 0; i--) {
+          const { name } = open[i]!;
+          if (ends.includes(name)) kept = i;
+          // An open paragraph can't keep what is around it from being ended.
+          else if (name !== "p") break;
+        }
+        for (const ended of open.splice(kept)) ended.isEnded = true;
         open.push(element);
       } else if (type === "end_tag" && element?.isEnded) {
         return true;

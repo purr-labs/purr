@@ -234,8 +234,20 @@ void test("an end tag for an element that another has ended leaves the file with
     "<table>\n<caption>a\n<tr><td>b\n</tr>\n</caption>\n</table>",
     "<select>\n<option>a\n<option>b\n</option>\n</option>\n</select>",
     "<select>\n<optgroup><option>a\n<optgroup>\n</optgroup>\n</optgroup>\n</select>",
-    "<div>\n<p>a\n<table>\n</table>\n</p>\n</div>",
-    "<div>\n<p>a\n<ul>\n</ul>\n</p>\n</div>",
+    "<table>\n<caption>a\n<caption>b\n</caption>\n</caption>\n</table>",
+    "<table>\n<caption><p>a\n<caption>b\n</caption>\n</p>\n</table>",
+    "<table>\n<tr><td>a\n<caption>b\n</caption>\n</td>\n</table>",
+    "<table>\n<tr><td>a\n<caption>b\n</caption>\n</tr>\n</table>",
+    "<table>\n<tbody><tr><td>a\n<caption>b\n</caption>\n</tbody>\n</table>",
+    "<table>\n<tr><td>a\n<colgroup><col>\n</colgroup>\n</td>\n</table>",
+    "<table>\n<tr><td>a\n<colgroup><col>\n</colgroup>\n</tr>\n</table>",
+    "<table>\n<tbody><tr><td>a\n<colgroup><col>\n</colgroup>\n</tbody>\n</table>",
+    // A list or a table in a paragraph leaves it open, but not what is around it.
+    "<ul>\n<li><p>a\n<ul>\n</ul>\n<li>b\n</li>\n</li>\n</ul>",
+    "<ul>\n<li><p>a\n<ul>\n</ul>\n<li>b\n</li>\n</p>\n</ul>",
+    "<dl>\n<dd><p>a\n<table>\n</table>\n<dt>b\n</dt>\n</dd>\n</dl>",
+    "<table>\n<tr><td><p>a\n<table>\n</table>\n<td>b\n</td>\n</td>\n</table>",
+    "<table>\n<tr><td><p>a\n<ul>\n</ul>\n<tr><td>b\n</tr>\n</tr>\n</table>",
     "<html>\n<head>\n<body>\n</body>\n</head>\n</html>",
   ]) {
     const lines = code.split("\n");
@@ -248,12 +260,40 @@ void test("an end tag for an element that another has ended leaves the file with
   }
   // A table that isn't in a cell ends the one around it, whose own end tag always comes too late.
   const inTable = (tags: string): string => `<table>\n${tags}\n<table>\n</table>\n</table>`;
-  for (const tags of ["", "<tr>", "<tbody>", "<tbody><tr>", "<tr><td><tr>", "<tr><td><p><tr>"]) {
+  for (const tags of [
+    "",
+    "<tr>",
+    "<tbody>",
+    "<tbody><tr>",
+    "<tr><td><tr>",
+    "<tr><td><p><tr>",
+    "<tr><p>",
+  ]) {
     assert.equal(await outline("html", inTable(tags)), null, tags);
   }
   for (const tags of ["<tr><td>", "<tbody><tr><th><p>", "<caption>"]) {
     assert.equal(await outline("html", inTable(tags)), "scope 1-5\n  scope 3-4", tags);
   }
+});
+
+void test("a paragraph keeps its end tag after a list or a table in it", async () => {
+  // HTML ends the paragraph before the list, but this is how it is written and read.
+  for (const name of ["ul", "table", "menu", "center", "dialog", "search"]) {
+    const code = `<div>\n<p class="a">b\n<${name} class="c">\nd\n</${name}>\n</p>\n</div>`.split(
+      "\n",
+    );
+    assert.deepEqual(
+      await details(code),
+      [
+        'scope 1-7 "<div>" </div>',
+        '  entry 2-6 "<p class="a">" </p>',
+        `    entry 3-5 "<${name} class="c">" </${name}>`,
+      ],
+      name,
+    );
+  }
+  const items = "<ul>\n<li><p>a\n<ul>\n<li>b\n</ul>\n</p>\n<li>c\n</li>\n</ul>";
+  assert.equal(await outline("html", items), "scope 1-9\n  scope 2-6\n    scope 3-5\n  scope 7-8");
 });
 
 void test("only elements without attributes say nothing, and the two around them all", async () => {
