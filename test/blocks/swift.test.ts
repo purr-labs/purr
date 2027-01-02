@@ -142,6 +142,31 @@ void test("computed and observed properties", async () => {
   ]);
 });
 
+void test("a comment between `var` and the name", async () => {
+  const code = `struct S {
+  var /* a */ b: Int {
+    1
+  }
+  var // a
+    /* b */
+    c = 1 {
+    didSet {
+      go()
+    }
+  }
+  let /* a */ d: () -> Void = {
+    go()
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-15 "struct S {" }',
+    '  method 2-4 "var /* a */ b: Int {" }',
+    '  method 5-11 "var // a / /* b */ / c = 1 {" }',
+    '    method 8-10 "didSet {" }',
+    '  function 12-14 "let /* a */ d: () -> Void = {" }',
+  ]);
+});
+
 void test("if, else and guard, with comments beside their braces", async () => {
   const code = `func f() {
   if let a = b, let c = a.d {
