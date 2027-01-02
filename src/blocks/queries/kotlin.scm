@@ -144,6 +144,12 @@
 (if_expression
   "else" @block.else
   alternative: (control_structure_body . (if_expression consequence: (_) @body))) @else.in
+; With conflict markers after it, `else if (a) { … }` is an operand of theirs, and not an `else` then.
+(if_expression alternative: (control_structure_body
+  . [
+    (comparison_expression . (if_expression consequence: (_) @body) @block.if.silent)
+    (equality_expression . (if_expression consequence: (_) @body) @block.if.silent)
+  ]))
 
 (for_statement (control_structure_body) @body) @block.loop
 (while_statement (control_structure_body) @body) @block.loop

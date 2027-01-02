@@ -761,6 +761,27 @@ void test("python: for … else and while", async () => {
   assert.equal(blocks[1]!.elseOf, 0);
 });
 
+void test("python: an else in another column than the if doesn't follow it", async () => {
+  // The `for` has no body of its own here, and the `else` is its.
+  const blocks = await blocksOf("python", [
+    "def f():",
+    "<<<<<<< ours",
+    "    for x in xs:",
+    "=======",
+    "    for x in xs:",
+    "    for x in xs:",
+    ">>>>>>> theirs",
+    "        if x:",
+    "            go()",
+    "    else:",
+    "        stop()",
+  ]);
+  const last = blocks.find(({ kind }) => kind === "else");
+  assert.equal(last?.start.line, 10);
+  assert.equal(last.elseOf, undefined);
+  assert.equal(last.elseCut, true);
+});
+
 void test("python: try / except / else / finally", async () => {
   const blocks = await blocksOf("python", [
     "try:",

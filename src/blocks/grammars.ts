@@ -46,6 +46,11 @@ export interface BlockGrammar {
    * in Swift, those of `if a.b { … } els { … }` are read as an argument of `a.b`.
    */
   readonly inDoubtBeforeError: readonly BlockKind[];
+  /**
+   * An `else` starts in the column its statement does. One that doesn't is another's, whose own line
+   * could not be read.
+   */
+  readonly alignsElse: boolean;
   /** What can be written before a declaration, on lines of its own. A block starts after them. */
   readonly annotations: readonly string[];
   /**
@@ -129,6 +134,7 @@ const DEFAULT: BlockGrammar = {
   closers: BRACKETS,
   tags: [],
   inDoubtBeforeError: ["case"],
+  alignsElse: false,
   annotations: [],
   heredocs: [],
   literals: LITERALS,
@@ -267,7 +273,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   markdown: { flowing: ["inline"], ownLines: ["block_continuation"] },
   php: { annotations: ["attribute_list"] },
-  python: { annotations: ["decorator"] },
+  python: { alignsElse: true, annotations: ["decorator"] },
   ruby: {
     heredocs: ["heredoc_body"],
     // In backticks.

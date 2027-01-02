@@ -371,6 +371,8 @@ is read with `php_only`.
      part, like the `;` C's grammar wants after a macro. It is asked
      before brackets and missing tokens are looked at, so a rule that
      doesn't look for those itself can let a wrong block through.
+   - `alignsElse`: an `else` starts in the column of its statement, as in
+     Python. One in another column doesn't say what it follows.
    - `inDoubtBeforeError`: kinds that an error right after a block puts in
      doubt though it has a closer. They are then left out. A `case` always
      is, as more statements can follow its braces, so name it again in a list

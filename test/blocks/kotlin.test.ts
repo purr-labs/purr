@@ -526,6 +526,33 @@ void test("an accessor after one without a body starts at the property", async (
   ]);
 });
 
+void test("an else if before conflict markers is no if of its own", async () => {
+  const side = ["  try {", "    b()", "  } catch (e: E) {", "    c()", "  }"];
+  const code = [
+    "fun f(a: Int) {",
+    "  if (a > 2) {",
+    "    b()",
+    "  } else if (a < 0) {",
+    "    c()",
+    "  } else {",
+    "    d()",
+    "  }",
+    "<<<<<<< ours",
+    ...side,
+    "=======",
+    ...side,
+    ">>>>>>> theirs",
+    "}",
+  ];
+  const blocks = await blocksOf("kotlin", code);
+  // The first `if` has the error in it, as it runs to the markers.
+  assert.ok(!blocks.some(({ kind }) => kind === "if"));
+  const last = blocks.find(({ kind, start }) => kind === "else" && start.line === 6);
+  assert.ok(last);
+  assert.equal(last.elseOf, undefined);
+  assert.equal(last.elseCut, true);
+});
+
 testDamagedCode([
   {
     file: "Harbour.kt",

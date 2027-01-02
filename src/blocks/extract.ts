@@ -13,7 +13,7 @@ export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "6a71815887ee2faeae06931ae6c92def2b7ba6338bb62050d51e73ea820221c1";
+  "dc2184b4539b20244a374e45f9e26af970f8d2a010210fa9e3dd36116c695e82";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -733,7 +733,8 @@ export const extractBlocks = (
     const statement = captures["else.in"];
     if (statement) {
       statements.set(statement.id, statement);
-      elses.set(node.id, key);
+      const isAligned = node.startPosition.column === statement.startPosition.column;
+      if (isAligned || !grammar.alignsElse) elses.set(node.id, key);
     }
     if (kind === "catch") catches.add(node.id);
 
