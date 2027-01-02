@@ -8,8 +8,9 @@
 (short_var_declaration
   left: (expression_list . (identifier) @name .)
   right: (expression_list . (func_literal body: (block) @body) .)) @block.function
+; With an anchor, a long list of names is not looked through once for each of them.
 (var_spec
-  name: (identifier) @name
+  . name: (identifier) @name
   value: (expression_list . (func_literal body: (block) @body) .)) @block.function
 (assignment_statement
   left: (expression_list . (_) @name .)

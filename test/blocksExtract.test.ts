@@ -819,6 +819,33 @@ void test("go: a func literal assigned to a name is named", async () => {
   );
 });
 
+void test("go: the time for many names in one var grows as their number does", async () => {
+  const code = (names: number): string =>
+    `package p\n\nvar ${"a,\n".repeat(names)}b = func() {\n\trun()\n}\n`;
+  assert.equal(outlineOf(await blocksOf("go", code(800))), "function 3-805");
+  /** The lesser of the clock, which counts waiting too, and the processor's time. */
+  const timeOf = async (names: number): Promise<number> => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const before = process.cpuUsage();
+      const start = performance.now();
+      await engine.extractBlocks(code(names), "go");
+      const clock = performance.now() - start;
+      const { user, system } = process.cpuUsage(before);
+      best = Math.min(best, clock, (user + system) / 1_000);
+    }
+    return best;
+  };
+  // With the cube of the names it would be 64 times. Something can slow one try down, but not each.
+  const ratios: number[] = [];
+  for (let i = 0; i < 3 && !ratios.some((ratio) => ratio < 12); i++)
+    ratios.push((await timeOf(800)) / (await timeOf(200)));
+  assert.ok(
+    ratios.some((ratio) => ratio < 12),
+    `four times as many took ${ratios.join(", ")} times as long`,
+  );
+});
+
 void test("go: if / else if / else, for", async () => {
   const blocks = await blocksOf("go", [
     "package p",
