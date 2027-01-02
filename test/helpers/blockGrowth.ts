@@ -24,6 +24,11 @@ const SUSPECT = 3;
  * when it goes well. Of four times as many, what grows with the square makes it up to four times.
  */
 const TOO_SLOW = 2;
+/**
+ * But what takes the same time for each makes it up to four times as well, whatever little the nodes
+ * add to the depths of the rest of the file. With the square, it is up to sixteen.
+ */
+const TOO_SLOW_AT_LEAST = 6;
 /** Longer pieces are made of ones that are tried themselves. */
 const LONGEST_PIECE = 80;
 
@@ -34,6 +39,20 @@ interface Insert {
   at: number;
   piece: string;
 }
+
+/**
+ * The milliseconds something takes: by the clock or the processor, whichever says less. On a busy
+ * machine the clock counts the waiting too, which a longer run has more of. The processor's time has
+ * that of other threads in it, such as those that collect garbage.
+ */
+const timeOf = (run: () => void): number => {
+  const before = process.cpuUsage();
+  const start = performance.now();
+  run();
+  const clock = performance.now() - start;
+  const { user, system } = process.cpuUsage(before);
+  return Math.min(clock, (user + system) / 1_000);
+};
 
 const insertAll = (text: string, inserts: readonly Insert[], count: number): string => {
   let result = "";
@@ -98,36 +117,65 @@ const placesIn = (root: Node, text: string): { gaps: number[]; pieces: Insert[] 
   return { gaps: [...new Set(gaps.values())], pieces: [...pieces.values()] };
 };
 
+interface Measured {
+  time: number;
+  size: number;
+}
+
+type Measure = (code: string, times: number) => Measured;
+
+/** Without the parser's own time, which for some grammars grows faster. */
+const measureWith =
+  (grammar: GrammarId, parser: Parser, query: Query): Measure =>
+  (code, times) => {
+    const tree = parser.parse(code)!;
+    const root = tree.rootNode;
+    let time = Infinity;
+    for (let i = 0; i < times && !isTooDeep(root); i++) {
+      const run = timeOf(() => extractBlocks(query.matches(root), root, blockGrammarFor(grammar)));
+      time = Math.min(time, run);
+    }
+    const size = depthsOf(root);
+    tree.delete();
+    return { time: time === Infinity ? 0 : time, size };
+  };
+
+const growsTooFast = (measure: Measure, codeWith: (count: number) => string): boolean =>
+  // With few first: with many, what grows with the cube takes a minute.
+  [MANY / 5, MANY].some((few) => {
+    // Something can have slowed the longer one down, but not each time.
+    for (let i = 0; i < 4; i++) {
+      const small = measure(codeWith(few), 5);
+      const large = measure(codeWith(few * 4), 3);
+      const limit = Math.max((TOO_SLOW * large.size) / small.size, TOO_SLOW_AT_LEAST);
+      if (large.time < limit * small.time) return false;
+    }
+    return true;
+  });
+
+/** Adds the test of one piece of code, for what no fixture can have: it may be in an error. */
+export const testRepeated = (
+  grammar: GrammarId,
+  name: string,
+  codeWith: (count: number) => string,
+): void => {
+  void test(`${grammar}: the time for many ${name} grows as their number does`, async () => {
+    const parser = await parserFor(grammar);
+    const query = new Query(parser.language!, blockQueryForGrammar(grammar)!);
+    assert.equal(growsTooFast(measureWith(grammar, parser, query), codeWith), false);
+    query.delete();
+    parser.delete();
+  });
+};
+
 /** Adds the test that the blocks of a file are found in a time that grows as its size does. */
 export const testGrowth = (grammar: GrammarId, name: string, text: string): void => {
   void test(`${name}: blocks are found in a time that grows as the file does`, async () => {
     const parser: Parser = await parserFor(grammar);
     const query = new Query(parser.language!, blockQueryForGrammar(grammar)!);
-    /** Without the parser's own time, which for some grammars grows faster. */
-    const measure = (code: string, times: number): { time: number; size: number } => {
-      const tree = parser.parse(code)!;
-      const root = tree.rootNode;
-      let time = Infinity;
-      for (let i = 0; i < times && !isTooDeep(root); i++) {
-        const start = performance.now();
-        extractBlocks(query.matches(root), root, blockGrammarFor(grammar));
-        time = Math.min(time, performance.now() - start);
-      }
-      const size = depthsOf(root);
-      tree.delete();
-      return { time: time === Infinity ? 0 : time, size };
-    };
+    const measure = measureWith(grammar, parser, query);
     const isSlow = (insert: Insert): boolean =>
-      // With few first: with many, what grows with the cube takes a minute.
-      [MANY / 5, MANY].some((few) => {
-        // Another process can have slowed the longer one down, but not each time.
-        for (let i = 0; i < 4; i++) {
-          const small = measure(insertAll(text, [insert], few), 5);
-          const large = measure(insertAll(text, [insert], few * 4), 3);
-          if (large.time / small.time < (TOO_SLOW * large.size) / small.size) return false;
-        }
-        return true;
-      });
+      growsTooFast(measure, (count) => insertAll(text, [insert], count));
 
     const tree = parser.parse(text)!;
     assert.equal(tree.rootNode.hasError, false, "the file itself must parse");
@@ -226,9 +274,10 @@ export const testExpressions = (grammar: GrammarId): void => {
     const time = (expression: RegExp, text: string): number => {
       let best = Infinity;
       for (let i = 0; i < 3; i++) {
-        const start = performance.now();
-        expression.test(text);
-        best = Math.min(best, performance.now() - start);
+        best = Math.min(
+          best,
+          timeOf(() => expression.test(text)),
+        );
       }
       return best;
     };
