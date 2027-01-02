@@ -9,6 +9,7 @@ import {
   type Node,
   type ParseCallback,
   type Point,
+  type QueryMatch,
   type Range,
   type Tree,
 } from "web-tree-sitter";
@@ -75,6 +76,13 @@ export const MARKDOWN_INLINE_MAX_CHARS = 256 * 1024;
 /** UTF-16 code units returned per parse callback read. */
 const PARSE_CHUNK_CHARS = 32768;
 
+/**
+ * How long the blocks query may match, in milliseconds: many times what the slowest real files take,
+ * which is a quarter of a second for 1 MB, so that a slow and busy machine finishes them too. It is for
+ * a pattern whose time grows much faster than the file, which would hold the worker for hours.
+ */
+const BLOCKS_MATCH_MS = 5_000;
+
 const WARMUP_LINE =
   'export const warm = (a: number, b?: string): string => { if (a > 0) return `${b ?? "x"}`; return ""; }; // comment';
 const WARMUP_LINES: readonly string[] = Array.from({ length: 40 }, () => WARMUP_LINE);
@@ -86,6 +94,8 @@ export interface EngineOptions {
   grammarsDir: string;
   runtimeWasm?: string;
   outlineQueries?: Partial<Record<GrammarId, string>>;
+  /** The clock for `BLOCKS_MATCH_MS`, in milliseconds. */
+  now?: () => number;
 }
 
 export interface HighlightEngine {
@@ -815,6 +825,7 @@ export const createEngine = ({
   grammarsDir,
   runtimeWasm,
   outlineQueries,
+  now = () => performance.now(),
 }: EngineOptions): Required<HighlightEngine> => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: loaded tree-sitter grammars for this worker
   const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
@@ -1037,6 +1048,18 @@ export const createEngine = ({
    */
   const getBlocksQuery = (grammar: LoadedGrammar, source: string): Query =>
     (grammar.blocksQuery ??= new Query(grammar.lang, source));
+
+  /** All matches, or an error past the time limit: what it found until then is not the answer. */
+  const matchBlocks = (query: Query, root: Node): QueryMatch[] => {
+    const end = now() + BLOCKS_MATCH_MS;
+    let isStopped = false;
+    // Matching stops when it returns `true`, though its type has no result. It must not throw: it would
+    // then stay in place, and be called for the other queries too.
+    const progressCallback = (): boolean => (isStopped = now() > end);
+    const matches = query.matches(root, { progressCallback });
+    if (isStopped) throw new Error("Matching the blocks query took too long");
+    return matches;
+  };
 
   const runHighlightAndOutline = async (
     code: string,
@@ -1331,7 +1354,7 @@ export const createEngine = ({
       try {
         if (isTooDeep(tree.rootNode)) return null;
         return extractBlocks(
-          blocksQuery.matches(tree.rootNode),
+          matchBlocks(blocksQuery, tree.rootNode),
           tree.rootNode,
           blockGrammarFor(grammarId),
         );

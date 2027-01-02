@@ -5,8 +5,10 @@ import { join } from "node:path";
 
 import { MAX_BLOCK_DEPTH, MAX_BLOCKS, MAX_SYNTAX_DEPTH } from "../src/blocks/extract.ts";
 import { hasBlocksForLanguage } from "../src/blocks/queries.ts";
+import { createEngine } from "../src/highlight/engine.ts";
 import { MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
 import { blocksOf, engine, markedText, openerText, outlineOf } from "./helpers/blocks.ts";
+import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 
 /** For each `else`: the block it follows, and the text of each opener skipped on the way to it. */
 const followedIn = async (
@@ -1158,6 +1160,22 @@ void test("too much deep code in all gives none, however shallow each part", asy
     `if (a) {\n  b();\n}\nx = ${"(".repeat(900)}f(\n${"y,\n".repeat(items)})${")".repeat(900)};\n`;
   assert.equal((await blocksOf("typescript", wide(1_000))).length, 1);
   assert.equal(await engine.extractBlocks(wide(20_000), "typescript"), null);
+});
+
+void test("matching that takes too long is a failure, and the next file is read as before", async () => {
+  let step = 0;
+  let time = 0;
+  const timed = createEngine({ grammarsDir: testGrammarsDir(), now: () => (time += step) });
+  const code = "if (a) {\n  b();\n}\n".repeat(200);
+  const answer = await timed.extractBlocks(code, "typescript");
+  assert.equal(answer?.length, 200);
+  step = 1_000;
+  await assert.rejects(timed.extractBlocks(code, "typescript"), /took too long/);
+  assert.equal(time, 7_000, "it stops at the first look past the limit of 5 seconds");
+  // Highlighting has no limit.
+  assert.equal((await timed.highlightLines(code, "typescript"))?.length, 600);
+  step = 0;
+  assert.deepEqual(await timed.extractBlocks(code, "typescript"), answer);
 });
 
 void test("a line too long to parse gives none", async () => {
