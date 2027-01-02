@@ -36,7 +36,7 @@ export interface PinColumns {
   moveLane: boolean;
 }
 
-type Opener = Pick<CodeBlock, "start" | "openerEnd">;
+type Opener = Pick<CodeBlock, "start" | "openerEnd" | "marks">;
 
 /** `text`, cut to `max` characters and never inside a surrogate pair, with `…` for the rest. */
 const clip = (text: string, max: number): string =>
@@ -76,10 +76,21 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
+/** The code of a line from a column on, without its comments. */
+const codeOf = (html: string, from = 0): string => {
+  const text = decodeHtmlText(html);
+  return partsToJoin(html, text, from, text.length)
+    .map(({ start, end }) => text.slice(start, end))
+    .join(" ");
+};
+
 /**
- * In a string, or at an interpolation in one. The colour starts before any indentation only when the
- * string began on a line above, whatever that one ends with: a heredoc begins in the middle of one.
+ * In a string, or after a name in one: Kotlin's `$a`, whose `$` is a keyword and `a` any colour. Or
+ * after the start of a heredoc, whose line goes on in any colours.
  */
+const ENDS_IN_STRING =
+  /<span class="hl-(?:string">[^<]*|keyword">\$+<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$|&lt;&lt;/;
+/** In a string, or at an interpolation in one. */
 const STARTS_IN_STRING =
   /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}$])/;
 
@@ -90,7 +101,13 @@ const STARTS_IN_STRING =
  */
 const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
-/** Escaped quotes, and one in the other kind: these don't open or close a string. */
+/**
+ * What can have a `"` that doesn't open or close a string: a whole `'…'` or `/…/`, whose slashes
+ * can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing.
+ */
+const OTHER_LITERAL =
+  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
+/** Escaped quotes, and one in the other kind beside a string, whose element it shares. */
 const NO_QUOTE = /\\.|'"'/g;
 /** A shell's `$'…` or `${…` without its end: neither is coloured as a string. */
 const UNCLOSED = /\$(?:'[^']*|\{[^{}]*)$/;
@@ -103,11 +120,9 @@ const HEREDOC = /&lt;&lt;-?<span class="hl-string">/;
  * variable. Comments don't count.
  */
 const canGoOn = (html: string): boolean => {
-  const text = decodeHtmlText(html);
-  const code = partsToJoin(html, text, 0, text.length)
-    .map(({ start, end }) => text.slice(start, end))
-    .join(" ");
-  const quotes = code.replace(NO_QUOTE, "").split('"').length - 1;
+  const code = codeOf(html);
+  const quotes =
+    codeOf(html.replace(OTHER_LITERAL, "")).replace(NO_QUOTE, "").split('"').length - 1;
   return code.includes("`") || quotes % 2 === 1 || UNCLOSED.test(code) || HEREDOC.test(html);
 };
 
@@ -124,27 +139,59 @@ const isOnlyBracket = ({ openerEnd }: Opener, lines: readonly string[], from: nu
   return rest === "{" || rest === "[";
 };
 
+/** What a command goes on after, or is seen to end with. */
+const BEFORE_COMMAND = /(?:^|[|;&\\({[!])$/;
+/** What a command goes on with. */
+const AFTER_COMMAND = /^[|&)\]}]/;
+
+/**
+ * The last line before a line break that ends a command, which a space instead wouldn't show. Only an
+ * opener that ends before the word that opens its block is commands, as a shell's conditions are.
+ */
+const lastOfCommand = (opener: Opener, lines: readonly string[]): number => {
+  const { start, openerEnd, marks } = opener;
+  const mark = marks?.[0];
+  const isCommands =
+    mark !== undefined &&
+    (mark.line > openerEnd.line ||
+      (mark.line === openerEnd.line && mark.column >= openerEnd.column));
+  if (!isCommands) return openerEnd.line;
+  let last = start.line;
+  // The `if` itself can be all there is of the first line.
+  let before = codeOf(lines[last - 1] ?? "", start.column).replace(/^\w+$/, "");
+  for (let number = last + 1; number <= openerEnd.line; number++) {
+    const after = codeOf(lines[number - 1] ?? "");
+    if (after === "") continue;
+    if (!BEFORE_COMMAND.test(before) && !AFTER_COMMAND.test(after)) return last;
+    last = number;
+    before = after;
+  }
+  return openerEnd.line;
+};
+
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. In doubt it is one: after any
- * backtick, f-string's brace or odd quote, and before any string with no indentation.
+ * backtick, f-string's brace or odd quote. Or up to one that ends a command.
  */
 const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
   const { start, openerEnd } = opener;
+  const end = lastOfCommand(opener, lines);
   let last = start.line;
   let before = lines[last - 1];
-  for (let number = start.line + 1; number <= openerEnd.line; number++) {
+  for (let number = start.line + 1; number <= end; number++) {
     const after = lines[number - 1];
     if (before === undefined || after === undefined) break;
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
-    if (STARTS_IN_STRING.test(after) || INTERPOLATION.test(before) || canGoOn(before)) {
+    const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
+    if (isInside || INTERPOLATION.test(before) || canGoOn(before)) {
       return isOnlyBracket(opener, lines, number) ? openerEnd.line : last;
     }
     last = number;
     before = after;
   }
-  return openerEnd.line;
+  return end;
 };
 
 /** Where a line that is joined to the next ends: before the backslash that says it goes on. */
@@ -210,7 +257,11 @@ const joinLines = (
 };
 
 /** `else if (a) {` as `else if (a)`, or null when one of its lines isn't there. */
-const conditionOf = (opener: Opener, lines: readonly string[]): string | null => {
+const conditionOf = (
+  opener: Opener,
+  lines: readonly string[],
+  hasBracket: boolean,
+): string | null => {
   const { start, openerEnd } = opener;
   const last = lastToJoin(opener, lines);
   let condition = "";
@@ -229,7 +280,8 @@ const conditionOf = (opener: Opener, lines: readonly string[]): string | null =>
         condition += spaceBetween(condition, plain) + plain;
       }
   }
-  return last < openerEnd.line ? `${condition}…` : condition.replace(/[{:]$/, "").trimEnd();
+  if (last < openerEnd.line) return `${condition}…`;
+  return hasBracket ? condition.replace(/[{:]$/, "").trimEnd() : condition;
 };
 
 /** About as many characters as a row has room for, and a tooltip or a screen reader is bearable at. */
@@ -256,9 +308,12 @@ const conditionsBefore = (
     at = at.elseOf === undefined ? undefined : blocks[at.elseOf];
     if (at) openers.push(at);
   }
+  // A chain opened by words, such as `then`, has no bracket at the end of its conditions.
+  const mark = block.marks?.[0];
+  const hasBracket = mark === undefined || mark.length === 1;
   let list = "";
   for (const opener of openers.toReversed()) {
-    const condition = conditionOf(opener, lines);
+    const condition = conditionOf(opener, lines, hasBracket);
     if (condition === null) return null;
     const longer = list ? `${list}, ${condition}` : condition;
     if (longer.length > MAX_CONDITIONS) {

@@ -239,6 +239,27 @@ describe("an opener's text", () => {
     );
   });
 
+  it.each([
+    ["quotesTypescript", 1, `if (a === 'say "' && /["]/.test(b) && c === "d") {`],
+    ["quotesTypescript", 7, `} else if ("e" === f && '"' + 'it"s' === g) {`],
+    ["quotesCsharp", 1, `if (a == @"b:\\" && c == '"') {`],
+    ["statementsBash", 41, `elif [ "$r" = 'say "' ] && s; then`],
+  ] as const)("goes on after a quote that is text: %s, line %i", (name, line, plain) =>
+    expect(contentAt(name, line).fullText).toBe(plain),
+  );
+
+  it.each([
+    [1, "while read -r a…"],
+    [7, "if b"],
+    [11, "elif c && d || ! e | f"],
+    [17, "elif [[ g && h ]]; then"],
+    [20, "elif i; j"],
+    [24, "elif { k…"],
+    [29, 'elif m "$(…'],
+  ] as const)("stops where a shell's next command starts on a new line: line %i", (line, plain) => {
+    expect(contentAt("statementsBash", line).fullText).toBe(plain);
+  });
+
   it("is cut when it is very long, and stays well formed", () => {
     const { html, fullText } = contentAt("longOpener", 1);
     for (const text of [decodeHtmlText(html), fullText]) {
@@ -335,6 +356,12 @@ describe("what an else is the alternative to", () => {
     expect(blocks.map(({ elseCut }) => elseCut)).toEqual([true, undefined]);
     expect(contentAt("cut", 5).elseOf).toBeNull();
     expect(contentAt("cut", 7).elseOf).toBeNull();
+  });
+
+  it("keeps a colon or a brace that is part of a shell's condition", () => {
+    expect(contentAt("statementsBash", 44).elseOf).toBe(
+      `if grep -q o:, elif test "$p" = {, elif q:, elif [ "$r" = 'say "' ] && s`,
+    );
   });
 
   it("has no comments from a condition over several lines", () => {

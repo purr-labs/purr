@@ -1593,6 +1593,85 @@ else
 fi
 `,
   },
+  // Quotes that are text, and strings that start a line.
+  quotesTypescript: {
+    language: "typescript",
+    text: `if (
+  a === 'say "' &&
+  /["]/.test(b) &&
+  c === "d"
+) {
+  one();
+} else if (
+"e" === f &&
+'"' + 'it"s' === g
+) {
+  two();
+} else {
+  three();
+}
+`,
+  },
+  quotesCsharp: {
+    language: "csharp",
+    text: `if (a == @"b:\\" &&
+    c == '"') {
+  One();
+} else {
+  Two();
+}
+`,
+  },
+  statementsBash: {
+    language: "bash",
+    text: `while read -r a # why
+  # more
+  [ "$a" ]
+do
+  one
+done
+if
+  b
+then
+  two
+elif c &&
+  d ||
+  ! e |
+    f
+then
+  three
+elif [[ g
+  && h ]]; then
+  four
+elif i;
+  j
+then
+  five
+elif {
+  k
+  l
+}; then
+  six
+elif m "$(
+  n
+)"; then
+  seven
+else
+  eight
+fi
+if grep -q o:; then
+  one
+elif test "$p" = {; then
+  two
+elif q:; then three
+elif [ "$r" = 'say "' ] &&
+  s; then
+  four
+else
+  five
+fi
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",

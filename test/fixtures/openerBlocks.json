@@ -4388,6 +4388,603 @@
       }
     ]
   },
+  "quotesTypescript": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (",
+      "  a === <span class=\"hl-string\">&#39;say &quot;&#39;</span> &amp;&amp;",
+      "  /<span class=\"hl-string\">[&quot;]</span>/.<span class=\"hl-fn\">test</span>(b) &amp;&amp;",
+      "  c === <span class=\"hl-string\">&quot;d&quot;</span>",
+      ") {",
+      "  <span class=\"hl-fn\">one</span>();",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (",
+      "<span class=\"hl-string\">&quot;e&quot;</span> === f &amp;&amp;",
+      "<span class=\"hl-string\">&#39;&quot;&#39;</span> + <span class=\"hl-string\">&#39;it&quot;s&#39;</span> === g",
+      ") {",
+      "  <span class=\"hl-fn\">two</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">three</span>();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 3
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 10,
+          "column": 3
+        },
+        "close": 12,
+        "parent": null,
+        "marks": [
+          {
+            "line": 10,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 12,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 12,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 12,
+          "column": 8
+        },
+        "close": 14,
+        "parent": null,
+        "marks": [
+          {
+            "line": 12,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 14,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      }
+    ]
+  },
+  "quotesCsharp": {
+    "lines": [
+      "<span class=\"hl-keyword\">if</span> (a == <span class=\"hl-string\">@&quot;b:\\&quot;</span> &amp;&amp;",
+      "    c == <span class=\"hl-string\">&#39;&quot;&#39;</span>) {",
+      "  One();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  Two();",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 15
+        },
+        "close": 4,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 14,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 4,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 8
+        },
+        "close": 6,
+        "parent": null,
+        "marks": [
+          {
+            "line": 4,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 6,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      }
+    ]
+  },
+  "statementsBash": {
+    "lines": [
+      "<span class=\"hl-keyword\">while</span> <span class=\"hl-fn\">read</span> <span class=\"hl-attr\">-r</span> a <span class=\"hl-comment\"># why</span>",
+      "  <span class=\"hl-comment\"># more</span>",
+      "  [ <span class=\"hl-string\">&quot;</span>$<span class=\"hl-attr\">a</span><span class=\"hl-string\">&quot;</span> ]",
+      "<span class=\"hl-keyword\">do</span>",
+      "  <span class=\"hl-fn\">one</span>",
+      "<span class=\"hl-keyword\">done</span>",
+      "<span class=\"hl-keyword\">if</span>",
+      "  <span class=\"hl-fn\">b</span>",
+      "<span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">two</span>",
+      "<span class=\"hl-keyword\">elif</span> <span class=\"hl-fn\">c</span> &amp;&amp;",
+      "  <span class=\"hl-fn\">d</span> ||",
+      "  ! <span class=\"hl-fn\">e</span> |",
+      "    <span class=\"hl-fn\">f</span>",
+      "<span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">three</span>",
+      "<span class=\"hl-keyword\">elif</span> [[ g",
+      "  &amp;&amp; h ]]; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">four</span>",
+      "<span class=\"hl-keyword\">elif</span> <span class=\"hl-fn\">i</span>;",
+      "  <span class=\"hl-fn\">j</span>",
+      "<span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">five</span>",
+      "<span class=\"hl-keyword\">elif</span> {",
+      "  <span class=\"hl-fn\">k</span>",
+      "  <span class=\"hl-fn\">l</span>",
+      "}; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">six</span>",
+      "<span class=\"hl-keyword\">elif</span> <span class=\"hl-fn\">m</span> <span class=\"hl-string\">&quot;</span>$(",
+      "  <span class=\"hl-fn\">n</span>",
+      ")<span class=\"hl-string\">&quot;</span>; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">seven</span>",
+      "<span class=\"hl-keyword\">else</span>",
+      "  <span class=\"hl-fn\">eight</span>",
+      "<span class=\"hl-keyword\">fi</span>",
+      "<span class=\"hl-keyword\">if</span> <span class=\"hl-fn\">grep</span> <span class=\"hl-attr\">-q</span> o:; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">one</span>",
+      "<span class=\"hl-keyword\">elif</span> <span class=\"hl-fn\">test</span> <span class=\"hl-string\">&quot;</span>$<span class=\"hl-attr\">p</span><span class=\"hl-string\">&quot;</span> = {; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">two</span>",
+      "<span class=\"hl-keyword\">elif</span> <span class=\"hl-fn\">q:</span>; <span class=\"hl-keyword\">then</span> <span class=\"hl-fn\">three</span>",
+      "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;</span>$<span class=\"hl-attr\">r</span><span class=\"hl-string\">&quot;</span> = <span class=\"hl-string\">&#39;say &quot;&#39;</span> ] &amp;&amp;",
+      "  <span class=\"hl-fn\">s</span>; <span class=\"hl-keyword\">then</span>",
+      "  <span class=\"hl-fn\">four</span>",
+      "<span class=\"hl-keyword\">else</span>",
+      "  <span class=\"hl-fn\">five</span>",
+      "<span class=\"hl-keyword\">fi</span>"
+    ],
+    "blocks": [
+      {
+        "kind": "loop",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 10
+        },
+        "close": 6,
+        "parent": null,
+        "marks": [
+          {
+            "line": 4,
+            "column": 0,
+            "length": 2
+          },
+          {
+            "line": 6,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 7,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 3
+        },
+        "close": 11,
+        "parent": null,
+        "marks": [
+          {
+            "line": 9,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 11,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 11,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 5
+        },
+        "close": 17,
+        "parent": null,
+        "marks": [
+          {
+            "line": 15,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 17,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 17,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 18,
+          "column": 9
+        },
+        "close": 20,
+        "parent": null,
+        "marks": [
+          {
+            "line": 18,
+            "column": 11,
+            "length": 4
+          },
+          {
+            "line": 20,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 20,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 21,
+          "column": 3
+        },
+        "close": 24,
+        "parent": null,
+        "marks": [
+          {
+            "line": 22,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 24,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 3
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 24,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 27,
+          "column": 1
+        },
+        "close": 29,
+        "parent": null,
+        "marks": [
+          {
+            "line": 27,
+            "column": 3,
+            "length": 4
+          },
+          {
+            "line": 29,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 4
+      },
+      {
+        "kind": "scope",
+        "start": {
+          "line": 24,
+          "column": 5
+        },
+        "openerEnd": {
+          "line": 24,
+          "column": 6
+        },
+        "close": 27,
+        "parent": 5,
+        "marks": [
+          {
+            "line": 24,
+            "column": 5,
+            "length": 1
+          },
+          {
+            "line": 27,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 29,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 31,
+          "column": 2
+        },
+        "close": 33,
+        "parent": null,
+        "marks": [
+          {
+            "line": 31,
+            "column": 4,
+            "length": 4
+          },
+          {
+            "line": 33,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 5
+      },
+      {
+        "kind": "scope",
+        "start": {
+          "line": 29,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 29,
+          "column": 10
+        },
+        "close": 31,
+        "parent": 7,
+        "marks": [
+          {
+            "line": 29,
+            "column": 8,
+            "length": 2
+          },
+          {
+            "line": 31,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 33,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 33,
+          "column": 4
+        },
+        "close": 35,
+        "parent": null,
+        "marks": [
+          {
+            "line": 33,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 35,
+            "column": 0,
+            "length": 2
+          }
+        ],
+        "elseOf": 7
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 36,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 36,
+          "column": 13
+        },
+        "close": 38,
+        "parent": null,
+        "marks": [
+          {
+            "line": 36,
+            "column": 15,
+            "length": 4
+          },
+          {
+            "line": 38,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 38,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 38,
+          "column": 18
+        },
+        "close": 40,
+        "parent": null,
+        "marks": [
+          {
+            "line": 38,
+            "column": 20,
+            "length": 4
+          },
+          {
+            "line": 40,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 10
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 40,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 40,
+          "column": 7
+        },
+        "close": 41,
+        "parent": null,
+        "marks": [
+          {
+            "line": 40,
+            "column": 9,
+            "length": 4
+          },
+          {
+            "line": 41,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 11
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 41,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 42,
+          "column": 3
+        },
+        "close": 44,
+        "parent": null,
+        "marks": [
+          {
+            "line": 42,
+            "column": 5,
+            "length": 4
+          },
+          {
+            "line": 44,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 12
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 44,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 44,
+          "column": 4
+        },
+        "close": 46,
+        "parent": null,
+        "marks": [
+          {
+            "line": 44,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 46,
+            "column": 0,
+            "length": 2
+          }
+        ],
+        "elseOf": 13
+      }
+    ]
+  },
   "longOpener": {
     "lines": [
       "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",
