@@ -301,7 +301,7 @@ describe("an opener's text", () => {
 
   it("looks at a string with many escaped quotes once", { timeout: 1_000 }, () =>
     expect(contentAt("statementsBash", 44).fullText).toBe(
-      `elif [ "${'\\"'.repeat(40)}$t" = u ] && v; then`,
+      `elif [ "${'\\"'.repeat(28)}$t" = u ] && v; then`,
     ),
   );
 

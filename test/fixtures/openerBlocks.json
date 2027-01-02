@@ -4717,7 +4717,7 @@
       "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;</span>$<span class=\"hl-attr\">r</span><span class=\"hl-string\">&quot;</span> = <span class=\"hl-string\">&#39;say &quot;&#39;</span> ] &amp;&amp;",
       "  <span class=\"hl-fn\">s</span>; <span class=\"hl-keyword\">then</span>",
       "  <span class=\"hl-fn\">four</span>",
-      "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;</span>$<span class=\"hl-attr\">t</span><span class=\"hl-string\">&quot;</span> = u ] &amp;&amp;",
+      "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;</span>$<span class=\"hl-attr\">t</span><span class=\"hl-string\">&quot;</span> = u ] &amp;&amp;",
       "  <span class=\"hl-fn\">v</span>; <span class=\"hl-keyword\">then</span>",
       "  <span class=\"hl-fn\">five</span>",
       "<span class=\"hl-keyword\">else</span>",

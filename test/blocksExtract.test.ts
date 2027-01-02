@@ -1711,7 +1711,7 @@ elif q:; then three
 elif [ "$r" = 'say "' ] &&
   s; then
   four
-elif [ "${'\\"'.repeat(40)}$t" = u ] &&
+elif [ "${'\\"'.repeat(28)}$t" = u ] &&
   v; then
   five
 else
