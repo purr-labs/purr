@@ -137,7 +137,7 @@ describe("an opener's text", () => {
     ["literalsTypescript", 11, '} else if (`${x}` && c === "y") {'],
     // Its lines have the colours of the other language.
     ["literalsTypescript", 14, "} else if (d === css`color: red;…"],
-    ["literalsTypescript", 18, '} else if (e === "one \\…'],
+    ["literalsTypescript", 18, '} else if (e === "one…'],
     ["literalsTsx", 1, "if (a === `foo…"],
     ["literalsTsx", 24, 'if (a === <Item title="one…'],
     ["literalsTsx", 31, '<Item title="one…'],
@@ -294,8 +294,8 @@ describe("an opener's text", () => {
     ["breaksKotlin", 2, "val b: Int get() {"],
     ["breaksKotlin", 13, "h@ for (i in j) {"],
     // Two halves of a word.
-    ["breaksBash", 4, "elif test -f foo\\…"],
-    ["breaksBash", 7, 'elif test "$a"\\…'],
+    ["breaksBash", 4, "elif test -f foo…"],
+    ["breaksBash", 7, 'elif test "$a"…'],
     ["breaksCss", 6, ".a…"],
     ["breaksRuby", 4, "elsif a(`b…"],
     // What has its line to itself.
@@ -475,6 +475,12 @@ describe("what an else is the alternative to", () => {
     expect(contentAt(name, line).elseOf).toBe(conditions);
   });
 
+  it("has no backslash where a condition is cut", () => {
+    expect(contentAt("breaksBash", 14).elseOf).toBe(
+      'if echo Hi!…, elif test -f foo…, elif test "$a"…, elif :',
+    );
+  });
+
   it("has no comments from a condition over several lines", () => {
     expect(contentAt("commentsTypescript", 13).elseOf).toBe("if (a && (b || c)), else if (d)");
     expect(contentAt("commentsPython", 10).elseOf).toBe('if (a and b == "# c"), elif (d)');
@@ -484,7 +490,7 @@ describe("what an else is the alternative to", () => {
   it("has a condition up to a line break inside a literal", () => {
     const templates =
       'if (a === `foo…, else if (b === `…, else if (`${x}` && c === "y"), else if (d === css`color: red;…, ' +
-      'else if (e === "one \\…';
+      'else if (e === "one…';
     for (const name of [
       "literalsTypescript",
       "literalsTsx",

@@ -91,10 +91,12 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-/** Where a line that is joined to the next ends: before the backslash that says it goes on. */
-const joinedEnd = (text: string): number => {
+/** Where the code of a line with more after it ends: before the backslash that says it goes on. */
+const codeEnd = (text: string): number => {
   const code = text.trimEnd();
-  return code.endsWith("\\") ? code.length - 1 : code.length;
+  // Two of them are one that is meant.
+  const backslashes = /(?<!\\)\\*$/.exec(code)![0].length;
+  return code.length - (backslashes % 2);
 };
 
 /** Far more than a row shows; only generated code and data have openers this long. */
@@ -133,7 +135,7 @@ const joinLines = (
     const indent = text.length - text.trimStart().length;
     if (number === start.line) html = sliceHtml(line, 0, indent);
     const from = isAlone && number === start.line ? start.column : 0;
-    const end = number < joinTo ? joinedEnd(text) : text.length;
+    const end = number < openerEnd.line ? codeEnd(text) : text.length;
     const to = isAlone && number === openerEnd.line ? openerEnd.column : end;
     const parts =
       start.line === openerEnd.line
