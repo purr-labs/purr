@@ -1399,10 +1399,11 @@ td.code.draft-range {
 
 /* ---------- Scope line ----------
    A line down the block of the line pointed at or focused, between its opening and closing lines,
-   half a character into the column where the opening line's text starts, and a box behind each of
-   its two brackets (lib/scopeLine.ts sets the attributes and variables). Backgrounds: behind the
-   text, under every mark and frame, with no layout of their own. They keep the draft wash, the one
-   other background image a code cell has, and outrank the row tints' `background` shorthands. */
+   half a character into the column where the opening line's text starts (or left of it, where the
+   text inside starts there too), and a box behind each of its two brackets (lib/scopeLine.ts sets
+   the attributes and variables). Backgrounds: behind the text, under every mark and frame, with no
+   layout of their own. They keep the draft wash, the one other background image a code cell has,
+   and outrank the row tints' `background` shorthands. */
 
 table.diff-table td.code[data-scope-line] {
   --scope-ink: var(--text-muted);

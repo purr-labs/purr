@@ -102,6 +102,7 @@ let root: HTMLElement;
 let line: ScopeLineController;
 let blocks: Partial<Record<Side, CodeBlock[]>>;
 let layout: FakeLayout;
+let source: string[];
 const brackets = (): string[] => layout.brackets();
 
 const show = (...chunks: Chunk[]): void => {
@@ -135,13 +136,14 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.append(root);
   blocks = { RIGHT: BLOCKS, LEFT: BLOCKS };
+  source = SOURCE;
   line = createScopeLine(
     root,
     (path, side) => {
       const found = path === PATH ? blocks[side] : undefined;
       return found ? blockTable(found) : null;
     },
-    (_path, _side, n) => SOURCE[n - 1] ?? "later();",
+    (_path, _side, n) => source[n - 1] ?? "later();",
   );
 });
 afterEach(() => {
@@ -166,6 +168,33 @@ describe("the scope line's rows", () => {
     line.pointAt(at(8));
     expect(marked()).toEqual([]);
     expect(brackets()).toEqual([]);
+  });
+
+  it.each([
+    ["at the edge", ["# One", "", "text", "", "more"], "-1"],
+    ["with an ending", ["switch (a) {", "case 1:", "  b();", "  c();", "}"], "-1"],
+    ["indented", ["    steps:", "    - a", "    - b", "    - c", "    - d"], "4"],
+    ["after a tab", ["\tswitch {", "\tcase a:", "\t\tb()", "\t\tc()", "\t}"], "1"],
+    ["with code further in", ["[a]", "  b = 1", "c = 2", "d = 3", "e = 4"], "1"],
+  ] as const)("are left of text that isn't indented below its opener: %s", (_, text, column) => {
+    source = [...text];
+    const marks: [number, number] | undefined = text[4].trim() === "}" ? [0, 0] : undefined;
+    blocks = { RIGHT: [block("entry", 1, 5, null, marks)] };
+    show(chunk(both(1, 5)));
+    line.pointAt(at(3));
+    expect(columns()).toEqual([column]);
+    // Only the hunk changed, so the line stays where it is.
+    show(chunk(both(3, 5)));
+    line.repaint();
+    expect(columns()).toEqual([column]);
+  });
+
+  it("are left of such text in split too, which has no marker before it", () => {
+    source = ["# One", "", "text", "more", "end"];
+    blocks = { RIGHT: [block("entry", 1, 5, null)] };
+    show({ rows: both(1, 5), html: both(1, 5).map(splitRow).join("") });
+    line.pointAt(at(3));
+    expect(columns()).toEqual(["-1"]);
   });
 
   it("write nothing while the pointer moves within one block", async () => {

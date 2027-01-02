@@ -178,6 +178,25 @@ const cellsOf = (
   return cells;
 };
 
+/** The first line from `from` to `to` that isn't blank, or null: also when it isn't known. */
+const firstTextIn = (
+  from: number,
+  to: number,
+  textAt: (line: number) => string | null,
+): string | null => {
+  for (let line = from; line <= to; line++) {
+    const text = textAt(line);
+    if (text === null || text.trim() !== "") return text;
+  }
+  return null;
+};
+
+/**
+ * Where the line doesn't run through text that is as far left as the opening line, as under a
+ * heading: a column before it, or in the cell's padding where the code starts at `edge`.
+ */
+const columnBefore = (column: number, edge: number): number => (column > edge ? column - 1 : -1);
+
 /** Whether a find match or a matching word covers the text: they show over the scope line. */
 const isMatched = (text: Text, cell: Element): boolean => {
   for (let el = text.parentElement; el && el !== cell; el = el.parentElement) {
@@ -376,9 +395,15 @@ export const createScopeLine = (
       const cells = cellsOf(table, side, block);
       // Unified code comes after a one-column +/- marker, which a leading tab's stop counts too.
       const unified = cells[0] !== undefined && cells[0].cell.dataset.side === undefined;
-      const column = String(indentColumns(unified ? ` ${opener}` : opener));
+      const columnOf = (text: string): number => indentColumns(unified ? ` ${text}` : text);
       // The line is between the ends. Without a closing token, the last line isn't one.
       const lastLine = block.marks ? endOf(block) - 1 : block.close;
+      const inside = firstTextIn(block.openerEnd.line + 1, lastLine, (at) =>
+        textOf(path, side, at),
+      );
+      const opens = columnOf(opener);
+      const isFlush = inside !== null && columnOf(inside) <= opens;
+      const column = String(isFlush ? columnBefore(opens, unified ? 1 : 0) : opens);
       for (const { cell, line } of cells) {
         if (line === null || (line > block.openerEnd.line && line <= lastLine))
           next.set(cell, column);
