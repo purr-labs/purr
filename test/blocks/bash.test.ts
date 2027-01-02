@@ -123,6 +123,31 @@ done`.split("\n");
   ]);
 });
 
+void test("a comment after a condition's semicolon is no part of it, nor is the semicolon", async () => {
+  const code = `if a; # why
+then
+  go
+elif b -c; # why
+# more
+then
+  go
+fi
+while read -r a; # why
+do
+  go
+done
+for a in b c; # why
+do
+  go
+done`.split("\n");
+  assert.deepEqual(await details(code), [
+    'if 1-4 "if a" elif',
+    'else 4-8 "elif b -c" fi after 1',
+    'loop 9-12 "while read -r a" done',
+    'loop 13-16 "for a in b c" done',
+  ]);
+});
+
 void test("loops", async () => {
   const code = `for a in b \\
   c; do

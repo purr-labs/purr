@@ -9,7 +9,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "1d4c1228b6c2c1fa5febb1c33392fbfbcc534c0d5b648caaedb853c3dc41442c";
+  "743aa2e43c7ddb8486a462854003308762558cdb1f03ee81faea7bc52e6fcf16";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -730,8 +730,11 @@ export const extractBlocks = (
     ) {
       const named = captures.name !== undefined;
       const { head: last } = captures;
-      // A pattern that looks past comments itself tries every one of them, for each of them.
-      const head = last?.isExtra ? (partBefore(last, node) ?? undefined) : last;
+      // A pattern that looks past comments itself tries every one of them, for each of them. What
+      // separates the head from them (`if a; # why`) is no part of it.
+      const head = last?.isExtra
+        ? node.children.findLast((c) => c.isNamed && !c.isExtra && c.endIndex <= last.startIndex)
+        : last;
       const pattern = match.patternIndex;
       const until = other?.until;
       const found = { kind, node, body, open, close, head, until, named, isSilent, pattern };
