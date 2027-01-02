@@ -152,13 +152,57 @@ a ? b : c`.split("\n");
     'else 6-8 "elsif d" else after 4',
     'else 8-10 "else" end after 6',
     'if 11-13 "if a" elsif',
-    'else 15-17 "elsif c" end after ?',
+    'else 13-15 "elsif b" elsif after 11',
+    'else 15-17 "elsif c" end after 13',
     'if 18-20 "if a" elsif',
     'else 20-22 "elsif b" else after 18',
     'if 24-26 "if a" else',
     'else 26-28 "else" end after 24',
     'if 29-31 "unless a" else',
     'else 31-33 "else" end after 29',
+  ]);
+});
+
+void test("a branch with nothing in it is still one of those before the next", async () => {
+  const code = `if a
+  go
+elsif b
+  # nothing
+elsif c
+  # nothing
+  # more
+else
+  go
+end
+if a
+  go
+elsif b
+  # nothing
+end
+if a
+  # nothing
+else
+  go
+end
+if a
+  go
+elsif b
+elsif c
+else
+  go
+end`.split("\n");
+  assert.deepEqual(await details(code), [
+    'if 1-3 "if a" elsif',
+    'else 3-5 "elsif b" elsif after 1',
+    'else 5-8 "elsif c" else after 3',
+    'else 8-10 "else" end after 5',
+    'if 11-13 "if a" elsif',
+    'if 16-18 "if a" else',
+    'else 18-20 "else" end after 16',
+    'if 21-23 "if a" elsif',
+    'else 23-24 "elsif b" elsif after 21',
+    'else 24-25 "elsif c" else after 23',
+    'else 25-27 "else" end after 24',
   ]);
 });
 

@@ -72,6 +72,57 @@ if a; then go; else stop; fi`.split("\n");
   ]);
 });
 
+void test("a comment after a condition is no part of it", async () => {
+  const code = `if a; b # why
+# more
+then
+  go
+elif [[ c ]] # why
+then
+  go
+elif (d) # why
+
+# more
+then
+  go
+fi
+while read -r a # why
+do
+  go
+done
+until { a; } # why
+do
+  go
+done
+for a in b c # why
+do
+  go
+done
+for a # why
+do
+  go
+done
+for a in $b "$c" # why
+do
+  go
+done
+for ((;;)) # why
+do
+  go
+done`.split("\n");
+  assert.deepEqual(await details(code), [
+    'if 1-5 "if a; b" elif',
+    'else 5-8 "elif [[ c ]]" elif after 1',
+    'else 8-13 "elif (d)" fi after 5',
+    'loop 14-17 "while read -r a" done',
+    'loop 18-21 "until { a; }" done',
+    'loop 22-25 "for a in b c" done',
+    'loop 26-29 "for a" done',
+    'loop 30-33 "for a in $b "$c"" done',
+    'loop 34-37 "for ((;;))" done',
+  ]);
+});
+
 void test("loops", async () => {
   const code = `for a in b \\
   c; do
@@ -183,7 +234,17 @@ declare -A d=(
 go | {
   stop
 }
-g=$(go)`.split("\n");
+g=$(go)
+{
+  go
+} || {
+  stop
+} && {
+  go
+}
+{
+  go
+} && a`.split("\n");
   assert.deepEqual(await details(code), [
     'scope 1-3 "{" }',
     'scope 4-6 "(" )',
@@ -193,6 +254,10 @@ g=$(go)`.split("\n");
     'array 15-17 "(" )',
     'array 18-20 "(" )',
     'scope 21-23 "{" }',
+    'scope 25-27 "{" }',
+    'block 27-29 "{" }',
+    'block 29-31 "{" }',
+    'scope 32-34 "{" }',
   ]);
 });
 

@@ -77,6 +77,28 @@
 (if alternative: (else "else" @open . (_)) @block.else @body "end" @close) @else.in
 (unless alternative: (else "else" @open . (_)) @block.else @body "end" @close) @else.in
 
+; A branch with nothing in it, or only a comment, is still one of those before the next.
+(if "if" @open condition: (_) @head !consequence alternative: (elsif "elsif" @close)) @block.if @body
+(if "if" @open condition: (_) @head !consequence alternative: (else "else" @close)) @block.if @body
+(unless
+  "unless" @open condition: (_) @head !consequence alternative: (else "else" @close)) @block.if @body
+(if
+  alternative: (elsif
+    "elsif" @open condition: (_) @head !consequence
+    alternative: (elsif "elsif" @close)) @block.else @body) @else.in
+(if
+  alternative: (elsif
+    "elsif" @open condition: (_) @head !consequence
+    alternative: (else "else" @close)) @block.else @body) @else.in
+(elsif
+  alternative: (elsif
+    "elsif" @open condition: (_) @head !consequence
+    alternative: (elsif "elsif" @close)) @block.else @body) @else.in
+(elsif
+  alternative: (elsif
+    "elsif" @open condition: (_) @head !consequence
+    alternative: (else "else" @close)) @block.else @body) @else.in
+
 (while "while" @open body: (do . (_) "end" @close) @body) @block.loop
 (until "until" @open body: (do . (_) "end" @close) @body) @block.loop
 (for "for" @open body: (do . (_) "end" @close) @body) @block.loop
