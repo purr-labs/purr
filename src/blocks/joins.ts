@@ -106,13 +106,17 @@ export const openersOf = (root: BlockSyntaxNode, grammar: BlockGrammar): OpenerA
     if (code.includes("\n")) return false;
     // All that is between them is a comment, which a space is more than.
     if (gap === "") return false;
-    if (!before.isNamed || !after.isNamed) return true;
+    if (!before.isNamed) return true;
+    // One that ends in `;` can also be a word, as in `echo \;`.
+    const isEnded = !a.node.isNamed && a.node.type.endsWith(";");
+    if (!b.node.isNamed && grammar.afterEnd.includes(b.node.type)) return isEnded;
+    if (!after.isNamed) return true;
     // A backslash makes two lines one word.
     if (/^(?:\\\r?\n)+$/.test(gap)) return false;
     // What the opener starts with is no statement before it, but a label of it.
     const isStatement =
       before.startIndex > start && common !== null && grammar.lists.includes(common.node.type);
-    return !isStatement || textOf(a.end - 1, a.end) === ";";
+    return !isStatement || isEnded;
   };
 
   /** The last row that can be joined to those before it, or null when all of them can. */

@@ -2176,6 +2176,127 @@ func f() {
 > one
 `,
   },
+  // What ends a statement is a `;` of its own, and words and brackets that come after one need it.
+  endsBash: {
+    language: "bash",
+    text: `if echo \\;
+  false; then
+  one
+elif { false
+}; then
+  two
+elif { a;
+}; then
+  three
+elif echo ";"
+  b; then
+  four
+elif [ $(for c in d e
+do f
+done) ]; then
+  five
+elif [ $(if g
+then h
+fi) ]; then
+  six
+elif [ $(case i in
+j) k
+esac) ]; then
+  seven
+elif [ $(case i in
+j) k ;;
+esac) ]; then
+  eight
+elif (l
+); then
+  nine
+elif { m &
+}; then
+  ten
+elif test n = \\\\ ||
+  o; then
+  eleven
+else
+  twelve
+fi
+`,
+  },
+  endsGo: {
+    language: "go",
+    text: `package p
+
+func f() {
+\tif a(func() {
+\t\tswitch b {
+\t\tcase 1:
+\t\t\tc()
+\t\tdefault:
+\t\t}
+\t}) {
+\t\td()
+\t}
+}
+`,
+  },
+  endsJavascript: {
+    language: "javascript",
+    text: `if (a(() => {
+  b = ";"
+  c()
+})) {
+  one();
+} else if (d(() => {
+  switch (e) {
+    case 1:
+      f()
+    default:
+  }
+})) {
+  two();
+} else if (g(() => {
+  if (h) i()
+  else j()
+})) {
+  three();
+} else {
+  four();
+}
+`,
+  },
+  endsRuby: {
+    language: "ruby",
+    text: `if a(if b
+  c
+end)
+  one
+elsif d(begin; e
+  rescue
+  f
+end)
+  two
+elsif g(case h when i
+  j
+end)
+  three
+elsif k(while l do
+  m
+end)
+  four
+elsif n rescue o
+  five
+else
+  six
+end
+`,
+  },
+  endsYaml: {
+    language: "yaml",
+    text: `? a: x;
+  b: 2
+: c: 1
+  d: 2
+`,
+  },
   oneLineData: {
     language: "yaml",
     text: `"a # b": # why

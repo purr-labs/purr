@@ -70,6 +70,8 @@ export interface BlockGrammar {
    * `a` and `b` on two.
    */
   readonly lists: readonly string[];
+  /** Words and brackets that only a line break or a `;` can part from a statement before them. */
+  readonly afterEnd: readonly string[];
   /** What has its line to itself wherever it is, such as a directive. */
   readonly ownLines: readonly string[];
   /** Text over several lines in which a line break is the same as a space. */
@@ -139,6 +141,7 @@ const DEFAULT: BlockGrammar = {
   heredocs: [],
   literals: LITERALS,
   lists: [],
+  afterEnd: [],
   ownLines: [],
   flowing: [],
 };
@@ -167,6 +170,8 @@ const DIRECTIVES = [
 ];
 
 const ECMASCRIPT_LISTS = ["statement_block", "class_body", "switch_case", "switch_default"];
+
+const ECMASCRIPT_AFTER_END = ["case", "default", "else", "while"];
 
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
@@ -223,6 +228,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       "command_substitution",
       "process_substitution",
     ],
+    afterEnd: ["then", "do", "elif", "else", "fi", "done", "esac", "}"],
   },
   blood: { annotations: ["attribute", "pin"], lists: ["block"] },
   c: C_FAMILY,
@@ -248,7 +254,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
     isMisread: hasLateEndTag,
   },
-  go: { lists: ["statement_list"] },
+  go: { lists: ["statement_list"], afterEnd: ["case", "default"] },
   graphql: { annotations: ["description"] },
   ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
@@ -257,6 +263,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: JSX_TAGS,
     annotations: ["decorator"],
     lists: ECMASCRIPT_LISTS,
+    afterEnd: ECMASCRIPT_AFTER_END,
     flowing: ["jsx_text"],
   },
   json: { exemptions: [trailingComma] },
@@ -288,7 +295,22 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       "do",
       "ensure",
       "interpolation",
+      // What these start with ends with its line too: `if a`, `def b`.
+      "if",
+      "elsif",
+      "unless",
+      "while",
+      "until",
+      "for",
+      "when",
+      "in_clause",
+      "method",
+      "singleton_method",
+      "class",
+      "module",
     ],
+    // With or without an error's name after it.
+    ownLines: ["rescue"],
     closers: {
       ...BRACKETS,
       "%w(": ")",
@@ -328,12 +350,14 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: JSX_TAGS,
     annotations: ["decorator"],
     lists: ECMASCRIPT_LISTS,
+    afterEnd: ECMASCRIPT_AFTER_END,
     flowing: ["jsx_text"],
   },
   typescript: {
     exemptions: [importType, typeofImportArgument],
     annotations: ["decorator"],
     lists: ECMASCRIPT_LISTS,
+    afterEnd: ECMASCRIPT_AFTER_END,
   },
   xml: { tags: ["STag", "ETag", "EmptyElemTag", "<", "</", "/>"] },
   yaml: { lists: ["block_mapping", "block_sequence"] },

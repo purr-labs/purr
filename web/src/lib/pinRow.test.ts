@@ -290,6 +290,29 @@ describe("an opener's text", () => {
     ["breaksSwift", 1, "if a.contains(where: { b in c(b)…"],
     ["breaksBlood", 2, "if a.any({ c()…"],
     ["breaksYaml", 1, "? a: 1…"],
+    // A `;` that ends nothing.
+    ["endsBash", 1, "if echo \\;…"],
+    ["endsBash", 10, 'elif echo ";"…'],
+    ["endsJavascript", 1, 'if (a(() => { b = ";"…'],
+    ["endsYaml", 1, "? a: x;…"],
+    // Words and brackets that need one before them.
+    ["endsBash", 4, "elif { false…"],
+    ["endsBash", 13, "elif [ $(for c in d e…"],
+    ["endsBash", 17, "elif [ $(if g…"],
+    ["endsBash", 21, "elif [ $(case i in j) k…"],
+    ["endsGo", 4, "if a(func() { switch b { case 1: c()…"],
+    ["endsJavascript", 6, "} else if (d(() => { switch (e) { case 1: f()…"],
+    ["endsJavascript", 14, "} else if (g(() => { if (h) i()…"],
+    ["endsRuby", 1, "if a(if b…"],
+    ["endsRuby", 5, "elsif d(begin; e…"],
+    ["endsRuby", 10, "elsif g(case h when i…"],
+    // And where they have it, or need none.
+    ["endsBash", 7, "elif { a; }; then"],
+    ["endsBash", 25, "elif [ $(case i in j) k ;; esac) ]; then"],
+    ["endsBash", 29, "elif (l); then"],
+    ["endsBash", 32, "elif { m & }; then"],
+    ["endsBash", 35, "elif test n = \\\\ || o; then"],
+    ["endsRuby", 14, "elsif k(while l do m end)"],
     // Those that don't.
     ["breaksKotlin", 2, "val b: Int get() {"],
     ["breaksKotlin", 13, "h@ for (i in j) {"],
@@ -475,7 +498,10 @@ describe("what an else is the alternative to", () => {
     expect(contentAt(name, line).elseOf).toBe(conditions);
   });
 
-  it("has no backslash where a condition is cut", () => {
+  it("doesn't join the commands of a shell's conditions", () => {
+    expect(contentAt("endsBash", 38).elseOf).toMatch(
+      /^if echo \\;…, elif { false…, elif { a; }, elif echo ";"…, elif \[ \$\(for c in d e…, /,
+    );
     expect(contentAt("breaksBash", 14).elseOf).toBe(
       'if echo Hi!…, elif test -f foo…, elif test "$a"…, elif :',
     );

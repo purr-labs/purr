@@ -364,6 +364,9 @@ is read with `php_only`.
        `a b` on one line isn't `a` and `b` on two. Not for a language that
        ends each with a `;`, and not for members (Kotlin's `get()` is beside
        its property in the class).
+     - `afterEnd`: the words and brackets that need a line break or a `;`
+       between them and a statement before them: a shell's `}` and `done`, Go's
+       `case`. Not those that can follow it on its line, such as Ruby's `end`.
      - `ownLines`: what needs its line to itself wherever it is, such as `#if`.
      - `flowing`: text in which a line break is the same as a space.
    - `isMisread`: for code that parses without an error but wrongly, where the
