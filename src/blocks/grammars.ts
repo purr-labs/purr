@@ -2,12 +2,14 @@ import type { BlockKind } from "@purr/api-types";
 import type { GrammarId } from "../highlight/policy.ts";
 import {
   ampersandInText,
+  bareOption,
   cssHead,
   cssStatement,
   dottedLayer,
   emptyTuple,
   importType,
   iniLine,
+  instructionLine,
   trailingComma,
   typeofImportArgument,
   type Exemption,
@@ -68,6 +70,8 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
   css: { exemptions: [cssStatement, cssHead, dottedLayer] },
+  // Brackets are in pairs in one argument only, and end nothing that a line does not.
+  dockerfile: { exemptions: [instructionLine, bareOption], closers: {} },
   html: {
     tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
   },

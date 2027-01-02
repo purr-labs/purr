@@ -39,13 +39,14 @@ ONBUILD RUN a \\
 CMD ["a", \\
   "b"]`.split("\n");
   assert.deepEqual(await details(code), [
-    'entry 2-6 "RUN c "',
-    'entry 8-9 "RUN --mount=type=cache \\ / f"',
-    'entry 11-12 "ENV"',
-    'entry 14-15 "LABEL"',
-    'entry 17-18 "CMD a "',
-    'entry 19-20 "RUN a "',
-    'array 21-22 "[" ]',
+    'entry 1-22 "FROM a AS b"',
+    '  entry 2-6 "RUN c "',
+    '  entry 8-9 "RUN --mount=type=cache \\ / f"',
+    '  entry 11-12 "ENV"',
+    '  entry 14-15 "LABEL"',
+    '  entry 17-18 "CMD a "',
+    '  entry 19-20 "RUN a "',
+    '  array 21-22 "[" ]',
   ]);
 });
 
@@ -79,23 +80,119 @@ A`.split("\n");
 void test("an instruction the grammar ended too early leaves the file without blocks", async () => {
   // It takes no more than one line between two comments.
   const code = "FROM a\nRUN b \\\n  # c\n  && d \\\n  && e\n";
-  assert.equal(await outline("dockerfile", code), "entry 2-5");
+  assert.equal(await outline("dockerfile", code), "entry 1-5\n  entry 2-5");
   assert.equal(await outline("dockerfile", code.replace("d \\", "d \\ \n  # e")), null);
+});
+
+void test("stages, named or not, up to the next one", async () => {
+  const code = `# syntax
+ARG A=1
+FROM a AS b
+RUN c
+
+# about d
+# and more
+FROM --platform=x d
+COPY --from=b e f
+RUN <<EOT
+FROM g
+EOT
+RUN h \\
+  FROM i
+FROM j
+FROM k
+
+WORKDIR /l
+# the end`.split("\n");
+  assert.deepEqual(await details(code), [
+    'entry 3-4 "FROM a AS b"',
+    'entry 8-14 "FROM --platform=x d"',
+    '  entry 10-12 "RUN <<EOT" EOT',
+    '  entry 13-14 "RUN h "',
+    'entry 16-18 "FROM k"',
+  ]);
+});
+
+void test("an instruction that took in the next one leaves the file without blocks", async () => {
+  const around = (lines: string): string => `FROM a\nRUN b \\\n  c\n${lines}\nRUN d\n`;
+  for (const lost of [
+    "RUN --mount=type=cache,target=/x\nCOPY a b \\\n  c",
+    "RUN --mount=type=cache \\\n  --mount=type=bind\nCOPY a b \\\n  c",
+    "RUN --mount=type=cache \\\n  # why\n\n  --mount=type=bind\nCOPY a b",
+    "RUN\nCOPY a b",
+    "ENTRYPOINT\nCOPY a b",
+    "ENV\nENV a=b",
+    "ENV a\n/b",
+    "COPY --from=a\nFROM b",
+    "HEALTHCHECK --interval=5m CMD\nCOPY a b",
+  ])
+    assert.equal(await outline("dockerfile", around(lost)), null, lost);
+  for (const whole of [
+    "RUN --mount=type=cache \\\n  # why \\\n\n  --mount=type=bind \\  \n  a",
+    "RUN --mount=type=cache \\\n  --mount=type=bind <<EOT\na\nEOT",
+    "RUN \\\n  a < b",
+    "COPY <<A <<B /c/\na\nA\nb\nB",
+    'CMD [ \\\n  "a", \\\n  "b" ]',
+  ])
+    assert.notEqual(await outline("dockerfile", around(whole)), null, whole);
+});
+
+void test("a space after the last path takes the next lines in, which is no fault of the code", async () => {
+  const code = (next: string): string =>
+    `FROM a\nRUN b \\\n  c\nCOPY . /d \n${next}\nRUN e \\\n  f\n`;
+  assert.equal(await outline("dockerfile", code("CMD g")), "entry 1-7\n  entry 2-3\n  entry 6-7");
+  assert.equal(await outline("dockerfile", code("FROM g")), null);
+});
+
+void test("errors that are no fault of the code, and can't move the end of anything", async () => {
+  const stage = (line: string): string => `FROM a\nRUN b \\\n  c\n${line}\nRUN d\n`;
+  const end = (line: string): number => stage(line).split("\n").length - 1;
+  for (const line of [
+    'LABEL maintainer "A B <a@b.c>"',
+    "COPY --link a b",
+    "COPY --link --from=a b c",
+    "RUN --mount=type=bind,rw --mount=type=cache e",
+  ])
+    assert.equal(
+      await outline("dockerfile", stage(line)),
+      `entry 1-${end(line)}\n  entry 2-3`,
+      line,
+    );
+  // These could be what is left of something longer.
+  for (const line of [
+    "  && e",
+    "ROM f",
+    "EOT",
+    "LABEL a b \\\n  ! c",
+    "LABEL e COPY f g",
+    "COPY e -- f",
+    "COPY --link\n  e f",
+    "RUN --mount=type=bind,rw\n  --mount=type=cache e",
+    "<<<<<<< HEAD",
+  ])
+    assert.doesNotMatch((await outline("dockerfile", stage(line))) ?? "", /entry 1-/, line);
+  assert.equal(await outline("dockerfile", 'FROM a\nRUN b \\\n  c\n["e", "f"]\n'), "entry 2-3");
+});
+
+void test("an unpaired bracket in an error costs only the blocks around it", async () => {
+  const code = 'FROM a\nRUN b \\\n  c\n\nCMD ["d", "e"\n\nFROM f\nRUN g \\\n  h\n';
+  assert.match((await outline("dockerfile", code)) ?? "null", /entry 2-3/);
 });
 
 testDamagedCode([
   {
     file: "Harbour.Dockerfile",
     language: "dockerfile",
-    depth: 1,
+    depth: 2,
     damages: [
       // Any text is a command, so without one of these an instruction can end elsewhere.
       ...parsesAsOther(PUNCTUATION),
       [CONTINUATION, /\\$|<<-?/gm, cut],
+      ["what an instruction is for", /(?<=^(?:RUN --mount=\S+|RUN|CMD|ENTRYPOINT)) .*$/gm, cut],
       ["quote", /"/g, cut],
       ...misspelt("FROM|RUN|ENV|COPY|LABEL|CMD|ENTRYPOINT|EOT|SCRIPT|ONE|TWO"),
       ...missing("FROM|RUN|ENV|COPY|LABEL|CMD|ENTRYPOINT|EOT|SCRIPT|ONE|TWO"),
-      ["doubled word", /\b(?:RUN|EOT|SCRIPT|ONE|TWO)\b/g, (word) => `${word} ${word}`],
+      ["doubled word", /\b(?:FROM|RUN|EOT|SCRIPT|ONE|TWO)\b/g, (word) => `${word} ${word}`],
     ],
   },
 ]);

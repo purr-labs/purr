@@ -199,3 +199,30 @@ export const iniLine: Exemption = (error, parent, index) => {
     (next?.type !== "section" || next.startPosition.row > error.endPosition.row)
   );
 };
+
+/**
+ * `LABEL maintainer "…"`: an old form of a Dockerfile's instruction, in an error that has all of its
+ * line. Only a backslash or a heredoc takes an instruction past that. Without a word such as `LABEL`
+ * the line could be one of a longer instruction.
+ */
+export const instructionLine: Exemption = (error, parent, index) => {
+  const after = parent.children[index + 1];
+  const { row } = error.endPosition;
+  return (
+    error.isError &&
+    parent.type === "source_file" &&
+    /^[A-Z]+$/.test(error.children[0]?.type ?? "") &&
+    error.startPosition.row === row &&
+    (!after || after.startPosition.row > row)
+  );
+};
+
+/** `COPY --link a b`, `RUN --mount=type=bind,rw --mount=…`: an option without a value, before the rest. */
+export const bareOption: Exemption = (error, parent, index) => {
+  const before = parent.children[index - 1]?.type ?? "";
+  const after = parent.children[index + 1];
+  const isOption =
+    (typesOf(error) === "--" && /^([A-Z]+|param)$/.test(before)) ||
+    (typesOf(error) === "," && before === "mount_param");
+  return error.isError && isOption && after?.startPosition.row === error.endPosition.row;
+};

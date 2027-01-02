@@ -34,6 +34,9 @@ TWO
 
 COPY --chown=ferry . .
 RUN make
+RUN --mount=type=cache,target=/root/.cache ferry --build
+RUN ferry --check \
+  --all
 
 FROM debian:stable
 LABEL org.example.name="ferry" \
