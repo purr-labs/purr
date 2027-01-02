@@ -18,6 +18,8 @@ export interface PinRowContent {
   html: string;
   /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
   fullText: string;
+  /** `fullText` ends in the `:` of a block without a closing token, not one of the code before it. */
+  endsInColon: boolean;
   tint: "add" | "del" | null;
   /**
    * The conditions an `else` is the alternative to; null unless all of them are known. Ends in `…`
@@ -235,6 +237,7 @@ export const pinRowContent = (
     side,
     line,
     ...opener,
+    endsInColon: !block.marks && opener.fullText.endsWith(":"),
     tint,
     elseOf: conditionsBefore(block, blocks, lines),
     omittedBefore,
@@ -366,7 +369,7 @@ export const fillPinRow = (
   if (!shown) part.cells.at(-1)!.append(code.button);
   part.shown = content;
 
-  const { side, line, tint, html, fullText, elseOf, omittedBefore, failed } = content;
+  const { side, line, tint, html, fullText, endsInColon, elseOf, omittedBefore, failed } = content;
   const isMoved = shown?.side !== side || shown.line !== line;
   if (isMoved) {
     for (const cell of part.cells) {
@@ -401,7 +404,8 @@ export const fillPinRow = (
     shown.failed !== failed
   ) {
     // In words: right after the `{`, a condition would seem to be inside the block.
-    const name = elseOf ? `${fullText.replace(/:$/, "")}, after: ${elseOf}` : fullText;
+    const opener = endsInColon ? fullText.slice(0, -1) : fullText;
+    const name = elseOf ? `${opener}, after: ${elseOf}` : fullText;
     code.tooltip.title = name;
     const label = `Go to ${side === "LEFT" ? "old " : ""}line ${line}${name && `: ${name}`}`;
     code.button.setAttribute("aria-label", failed ? `${FAILURE}. ${label}` : label);

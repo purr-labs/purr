@@ -553,6 +553,16 @@ describe("a pinned row", () => {
     expect(textOf(rowOf(contentAt("typescript", 2)), "else")).toBe("");
   });
 
+  it("is named without the colon of its own before the conditions, but with any other", () => {
+    const nameOf = (name: keyof typeof SOURCES, line: number) =>
+      buttonIn(rowOf(contentAt(name, line))).getAttribute("aria-label");
+    expect(nameOf("python", 6)).toBe(
+      "Go to line 6: else, after: if a, elif b == {}, elif c, elif d",
+    );
+    // A shell's `:` is a command.
+    expect(nameOf("breaksBash", 11)).toMatch(/^Go to line 11: elif :, after: if echo Hi!…, /);
+  });
+
   it("says beside its number where levels were left out", () => {
     const guttersOf = (omittedBefore: boolean, columns: PinColumns) =>
       cellsOf(rowOf(contentAt("typescript", 2, { omittedBefore }), columns), "gutter").map(

@@ -84,6 +84,7 @@ const rowFor = (line: number): PinRowContent => ({
   tint: null,
   html: NESTED.RIGHT.lines[line - 1]!,
   fullText: "",
+  endsInColon: false,
   elseOf: null,
   omittedBefore: false,
 });
