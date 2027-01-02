@@ -134,8 +134,7 @@ describe("an opener's text", () => {
     ["literalsTypescript", 1, "if (a === `foo…"],
     ["literalsTypescript", 4, "} else if (b === `…"],
     ["literalsWrapped", 1, "if (a && b === `foo…"],
-    // Whole, but a backtick alone doesn't say so.
-    ["literalsTypescript", 11, "} else if (`${x}` &&…"],
+    ["literalsTypescript", 11, '} else if (`${x}` && c === "y") {'],
     // Its lines have the colours of the other language.
     ["literalsTypescript", 14, "} else if (d === css`color: red;…"],
     ["literalsTypescript", 18, '} else if (e === "one \\…'],
@@ -172,7 +171,6 @@ describe("an opener's text", () => {
     ["literalsKotlin", 20, '} else if (i == $$"""foo $$x…'],
     ["literalsKotlin", 23, '} else if (j == $$"""foo…'],
     ["literalsKotlin", 26, '} else if (k == $$"""$${x}…'],
-    // No literal goes on when only the bracket is left.
     ["literalsKotlin", 29, '} else if (l == "${x}") {'],
     ["literalsCsharp", 1, 'if (a == @"foo…'],
     ["literalsCsharp", 4, '} else if (b == $@"{x}…'],
@@ -180,7 +178,7 @@ describe("an opener's text", () => {
     ["literalsCsharp", 11, '} else if (d == "x" + "y") {'],
     ["literalsCsharp", 14, '} else if (e == $"{x}") {'],
     ["literalsCsharp", 17, '} else if (f == $"{x}") {'],
-    ["literalsCsharp", 21, '} else if (g == $"{x}" &&…'],
+    ["literalsCsharp", 21, '} else if (g == $"{x}" && h) {'],
     ["literalsSwift", 1, 'if a == """…'],
     ["literalsSwift", 6, '} else if b == #"""…'],
     ["literalsSwift", 10, '} else if let c = d["x"], c == "\\(y)" || c == "z" {'],
@@ -277,6 +275,47 @@ describe("an opener's text", () => {
     ["oneLineData", 5, "run: |"],
   ] as const)("reads as its language writes it: %s, line %i", (name, line, plain) => {
     expect(contentAt(name, line).fullText).toBe(plain);
+  });
+
+  it.each([
+    // Commands, statements and keys that only a line break ends.
+    ["breaksBash", 1, "if echo Hi!…"],
+    ["breaksRuby", 1, "if (foo…"],
+    ["breaksRuby", 7, "elsif (foo; bar)"],
+    ["breaksJavascript", 1, "if ((() => { return…"],
+    ["breaksJavascript", 6, "} else if (a(() => { b(); return c; })) {"],
+    ["breaksTypescript", 1, "if (a.some((b) => { c(b)…"],
+    ["breaksGo", 4, "if err := poll(func() error { n++…"],
+    ["breaksKotlin", 7, "if (d.any { e -> f(e)…"],
+    ["breaksSwift", 1, "if a.contains(where: { b in c(b)…"],
+    ["breaksBlood", 2, "if a.any({ c()…"],
+    ["breaksYaml", 1, "? a: 1…"],
+    // Those that don't.
+    ["breaksKotlin", 2, "val b: Int get() {"],
+    ["breaksKotlin", 13, "h@ for (i in j) {"],
+    // Two halves of a word.
+    ["breaksBash", 4, "elif test -f foo\\…"],
+    ["breaksBash", 7, 'elif test "$a"\\…'],
+    ["breaksCss", 6, ".a…"],
+    ["breaksRuby", 4, "elsif a(`b…"],
+    // What has its line to itself.
+    ["breaksC", 2, "if (a…"],
+    ["breaksCsharp", 1, "if (a ||…"],
+    ["breaksMarkdown", 1, "> Two…"],
+    // A comment that was read as code, and two slashes that are none.
+    ["breaksScss", 1, "@if $a// why…"],
+    ["breaksPython", 1, "if (a // b and c // d):"],
+  ] as const)("stops where a space would say something else: %s, line %i", (name, line, plain) => {
+    expect(contentAt(name, line).fullText).toBe(plain);
+  });
+
+  it.each([
+    ["breaksCss", 1, ".parent/**/:hover, .other b {"],
+    ["breaksScss", 6, ".a/**/.b, .c {"],
+  ] as const)("keeps a comment that parts two words: %s, line %i", (name, line, plain) => {
+    const { html, fullText } = contentAt(name, line);
+    expect(fullText).toBe(plain);
+    expect(decodeHtmlText(html)).toBe(plain);
   });
 
   it("has neither the `then` after a shell's conditions nor the backslashes in them", () => {
@@ -444,7 +483,7 @@ describe("what an else is the alternative to", () => {
 
   it("has a condition up to a line break inside a literal", () => {
     const templates =
-      "if (a === `foo…, else if (b === `…, else if (`${x}` &&…, else if (d === css`color: red;…, " +
+      'if (a === `foo…, else if (b === `…, else if (`${x}` && c === "y"), else if (d === css`color: red;…, ' +
       'else if (e === "one \\…';
     for (const name of [
       "literalsTypescript",

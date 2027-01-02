@@ -13,7 +13,7 @@ export interface PinRowContent {
   /**
    * The opener's lines, joined into one, with its own bracket in a `data-pin-bracket` element, whose
    * value is the bracket's `line:column`. Ends in `…` where a very long one is cut, and at a
-   * line break inside a literal.
+   * line break that a space instead would make something else of.
    */
   html: string;
   /** The same as plain text, cut the same way, for the tooltip and the accessible name. */
@@ -36,7 +36,7 @@ export interface PinColumns {
   moveLane: boolean;
 }
 
-type Opener = Pick<CodeBlock, "start" | "openerEnd" | "marks">;
+type Opener = Pick<CodeBlock, "start" | "openerEnd" | "joinTo" | "marks">;
 
 /** `text`, cut to `max` characters and never inside a surrogate pair, with `…` for the rest. */
 const clip = (text: string, max: number): string =>
@@ -59,14 +59,27 @@ const commentsIn = (html: string): Segment[] => {
   return comments;
 };
 
+/** Between two parts, as if they had been written on one line: `if (` and `a` make `if (a`. */
+const spaceBetween = (before: string, after: string): "" | " " =>
+  before === "" || /[([]$/.test(before) || /^[)\],]/.test(after) ? "" : " ";
+
+/** Whether a comment is all there is between two parts, where a space would part them, as in CSS. */
+const isBetween = (text: string, { start, end }: Segment): boolean => {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  return /\S$/.test(before) && /^\S/.test(after) && spaceBetween(before, after) !== "";
+};
+
 /**
  * The parts of `[from, to)` of a line to join with others, without the space around them. Comments
- * are left out: `// why` would seem to have the next line's code in it.
+ * are left out: `// why` would seem to have the next line's code in it. One with no space around it
+ * stays, as its neighbours are neither one word nor two without it.
  */
 const partsToJoin = (html: string, text: string, from: number, to: number): Segment[] => {
   const parts: Segment[] = [];
   let at = from;
-  for (const comment of [...commentsIn(html), { start: to, end: to }]) {
+  const comments = commentsIn(html).filter((comment) => !isBetween(text, comment));
+  for (const comment of [...comments, { start: to, end: to }]) {
     const part = text.slice(at, Math.min(comment.start, to));
     const start = at + part.length - part.trimStart().length;
     const end = at + part.trimEnd().length;
@@ -76,163 +89,34 @@ const partsToJoin = (html: string, text: string, from: number, to: number): Segm
   return parts;
 };
 
-/** The code of a line from a column on, without its comments. */
-const codeOf = (html: string, from = 0): string => {
-  const text = decodeHtmlText(html);
-  return partsToJoin(html, text, from, text.length)
-    .map(({ start, end }) => text.slice(start, end))
-    .join(" ");
-};
-
-/**
- * In a string, or after a name in one: Kotlin's `$a`, whose `$` is a keyword and `a` any colour. Or
- * after the start of a heredoc, whose line goes on in any colours.
- */
-const ENDS_IN_STRING =
-  /<span class="hl-(?:string">[^<]*|keyword">\$+<\/span>(?:<span class="[^"]*">)?[^<\s]+)(?:<\/span>)?$|&lt;&lt;/;
-/** In a string, or at an interpolation in one. */
-const STARTS_IN_STRING =
-  /^(?:<span class="color-swatch"[^>]*><\/span>)*<span class="hl-(?:string">|keyword">[^<]*[{}$])/;
-
-/**
- * The braces in Python's f-strings, in C#'s `$"…"` and after Kotlin's `$` are keywords, which no other
- * brace is, and share an element with one beside them: `{not`. In Python, a line break in them can
- * be part of a format, or of what `=` shows.
- */
-const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
-
-/**
- * Whole literals, whose quotes and `$` open and close nothing: a `'…'`, a plain `"…"`, a `/…/`, whose
- * slashes can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing. An
- * escaped character is taken whole, `&quot;` too: one that could be read in two ways would double the
- * time with each there is.
- */
-const OTHER_LITERAL =
-  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|&quot;(?:(?!&quot;)[^<\\]|\\(?:&[^;<]*;|[^<&]))*&quot;|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
-/** Escaped quotes, and one in the other kind beside a string, whose element it shares. */
-const NO_QUOTE = /\\.|'"'/g;
-/** A shell's `$'…` or `${…` without its end: neither is coloured as a string. */
-const UNCLOSED = /\$(?:'[^']*|\{[^{}]*)$/;
-/** Its heredoc, whose text can start with a variable. */
-const HEREDOC = /&lt;&lt;-?<span class="hl-string">/;
-
-/**
- * Whether a literal can go on after the line without its colours saying so. A template can in any
- * colours, or in none when it is a type, and so can a string that ends or starts a line with a
- * variable. Comments don't count.
- */
-const canGoOn = (html: string): boolean => {
-  const code = codeOf(html.replace(OTHER_LITERAL, ""));
-  const quotes = code.replace(NO_QUOTE, "").split('"').length - 1;
-  return (
-    codeOf(html).includes("`") || quotes % 2 === 1 || UNCLOSED.test(code) || HEREDOC.test(html)
-  );
-};
-
-/** Whether only the opener's bracket is left from line `from` on: no literal can go on to it. */
-const isOnlyBracket = ({ openerEnd }: Opener, lines: readonly string[], from: number): boolean => {
-  let rest = "";
-  for (let number = from; number <= openerEnd.line && rest.length < 2; number++) {
-    const line = lines[number - 1];
-    if (line === undefined) return false;
-    const text = decodeHtmlText(line);
-    const to = number === openerEnd.line ? openerEnd.column : text.length;
-    for (const { start, end } of partsToJoin(line, text, 0, to)) rest += text.slice(start, end);
-  }
-  return rest === "{" || rest === "[";
-};
-
-/** C's `#ifdef` and the like, whose line can't have other code before or after it. */
-const DIRECTIVE = /^\s*<span class="hl-keyword">#/;
-/** In SCSS, the grammar reads a comment inside an `@if`'s condition as code. */
-const UNCOLOURED_COMMENT = /(?:^|\s)\/\//;
-
-/** What a command goes on after, or is seen to end with. */
-const BEFORE_COMMAND = /(?:^|[|;&\\({[!])$/;
-/** What a command goes on with. */
-const AFTER_COMMAND = /^[|&)\]}]/;
-
-/**
- * The last line before a line break that ends a command, which a space instead wouldn't show. Only an
- * opener that ends before the word that opens its block is commands, as a shell's conditions are.
- */
-const lastOfCommand = (opener: Opener, lines: readonly string[]): number => {
-  const { start, openerEnd, marks } = opener;
-  const mark = marks?.[0];
-  const isCommands =
-    mark !== undefined &&
-    (mark.line > openerEnd.line ||
-      (mark.line === openerEnd.line && mark.column >= openerEnd.column));
-  if (!isCommands) return openerEnd.line;
-  let last = start.line;
-  // The `if` itself can be all there is of the first line.
-  let before = codeOf(lines[last - 1] ?? "", start.column).replace(/^\w+$/, "");
-  for (let number = last + 1; number <= openerEnd.line; number++) {
-    const after = codeOf(lines[number - 1] ?? "");
-    if (after === "") continue;
-    if (!BEFORE_COMMAND.test(before) && !AFTER_COMMAND.test(after)) return last;
-    last = number;
-    before = after;
-  }
-  return openerEnd.line;
-};
-
-/**
- * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
- * string or a template, where a space instead would show another value. In doubt it is one: after any
- * backtick, f-string's brace or odd quote. Or up to one that ends a command, a comment without its
- * colour, or the line before a directive.
- */
-const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
-  const { start, openerEnd } = opener;
-  const end = lastOfCommand(opener, lines);
-  let last = start.line;
-  let before = lines[last - 1];
-  for (let number = start.line + 1; number <= end; number++) {
-    const after = lines[number - 1];
-    if (before === undefined || after === undefined) break;
-    // A blank line has no colour, and can be in a literal too.
-    if (after.trim() === "") continue;
-    // Not even a bracket can follow these.
-    const code = codeOf(before.replace(OTHER_LITERAL, ""));
-    if (DIRECTIVE.test(after) || UNCOLOURED_COMMENT.test(code)) return last;
-    const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
-    if (isInside || INTERPOLATION.test(before) || canGoOn(before)) {
-      return isOnlyBracket(opener, lines, number) ? openerEnd.line : last;
-    }
-    last = number;
-    before = after;
-  }
-  return end;
-};
-
 /** Where a line that is joined to the next ends: before the backslash that says it goes on. */
 const joinedEnd = (text: string): number => {
   const code = text.trimEnd();
   return code.endsWith("\\") ? code.length - 1 : code.length;
 };
 
-/** Between two parts, as if they had been written on one line: `if (` and `a` make `if (a`. */
-const spaceBetween = (before: string, after: string): "" | " " =>
-  before === "" || /[([]$/.test(before) || /^[)\],]/.test(after) ? "" : " ";
-
 /** Far more than a row shows; only generated code and data have openers this long. */
 const MAX_OPENER = 1_000;
 
+interface Joined {
+  html: string;
+  fullText: string;
+}
+
 /**
- * The opener's whole lines, joined, with `…` for those after `lastToJoin`. It stops at a line
- * that isn't there: with the rest after it, `if (a && b)` could read `if (b)`.
+ * The opener's lines in one, with `…` for those after the last one that can be joined (`joinTo`). All
+ * of its first and last line, or without what is around it (`isAlone`). It stops at a line that isn't
+ * there: with the rest after it, `if (a && b)` could read `if (b)`.
  */
 const joinLines = (
-  block: CodeBlock,
+  { start, openerEnd, marks, joinTo = openerEnd.line }: Opener,
   lines: readonly string[],
-): Pick<PinRowContent, "html" | "fullText"> => {
-  const { start, openerEnd, marks } = block;
-  const last = lastToJoin(block, lines);
+  isAlone = false,
+): Joined => {
   let html = "";
   let fullText = "";
   const mark = marks?.[0];
-  for (let number = start.line; number <= last; number++) {
+  for (let number = start.line; number <= joinTo; number++) {
     const line = lines[number - 1];
     // Past the limit the rest is cut off anyway.
     if (line === undefined || fullText.length > MAX_OPENER) break;
@@ -246,10 +130,13 @@ const joinLines = (
     };
     const indent = text.length - text.trimStart().length;
     if (number === start.line) html = sliceHtml(line, 0, indent);
+    const from = isAlone && number === start.line ? start.column : 0;
+    const end = number < joinTo ? joinedEnd(text) : text.length;
+    const to = isAlone && number === openerEnd.line ? openerEnd.column : end;
     const parts =
       start.line === openerEnd.line
-        ? [{ start: indent, end: text.trimEnd().length }]
-        : partsToJoin(line, text, 0, number < last ? joinedEnd(text) : text.length);
+        ? [{ start: Math.max(from, indent), end: text.slice(0, to).trimEnd().length }]
+        : partsToJoin(line, text, from, to);
     for (const [at, part] of parts.entries()) {
       const plain = text.slice(part.start, part.end);
       const space = spaceBetween(fullText, plain);
@@ -258,14 +145,28 @@ const joinLines = (
       fullText += space + plain;
     }
   }
-  if (last < openerEnd.line) {
+  if (joinTo < openerEnd.line) {
     html += "…";
     fullText += "…";
   }
+  return { html, fullText };
+};
+
+/** What a pinned row shows of the block's opener. */
+const openerText = (block: CodeBlock, lines: readonly string[]): Joined => {
+  const { html, fullText } = joinLines(block, lines);
   const shown = decodeHtmlText(html);
   const kept = clip(shown, MAX_OPENER);
-  if (kept !== shown) html = `${sliceHtml(html, 0, kept.length - 1)}…`;
-  return { html, fullText: clip(fullText, MAX_OPENER) };
+  return {
+    html: kept === shown ? html : `${sliceHtml(html, 0, kept.length - 1)}…`,
+    fullText: clip(fullText, MAX_OPENER),
+  };
+};
+
+const isWhole = ({ start, openerEnd }: Opener, lines: readonly string[]): boolean => {
+  for (let number = start.line; number <= openerEnd.line; number++)
+    if (lines[number - 1] === undefined) return false;
+  return true;
 };
 
 /** `else if (a) {` as `else if (a)`, or null when one of its lines isn't there. */
@@ -274,26 +175,9 @@ const conditionOf = (
   lines: readonly string[],
   hasBracket: boolean,
 ): string | null => {
-  const { start, openerEnd } = opener;
-  const last = lastToJoin(opener, lines);
-  let condition = "";
-  for (let number = start.line; number <= openerEnd.line; number++) {
-    const line = lines[number - 1];
-    if (line === undefined) return null;
-    if (number > last) continue;
-    const text = decodeHtmlText(line);
-    const from = number === start.line ? start.column : 0;
-    const end = number < last ? joinedEnd(text) : text.length;
-    const to = number === openerEnd.line ? openerEnd.column : end;
-    if (start.line === openerEnd.line) condition = text.slice(from, to);
-    else
-      for (const part of partsToJoin(line, text, from, to)) {
-        const plain = text.slice(part.start, part.end);
-        condition += spaceBetween(condition, plain) + plain;
-      }
-  }
-  if (last < openerEnd.line) return `${condition}…`;
-  return hasBracket ? condition.replace(/[{:]$/, "").trimEnd() : condition;
+  if (!isWhole(opener, lines)) return null;
+  const { fullText } = joinLines(opener, lines, true);
+  return hasBracket ? fullText.replace(/[{:]$/, "").trimEnd() : fullText;
 };
 
 /** About as many characters as a row has room for, and a tooltip or a screen reader is bearable at. */
@@ -310,8 +194,7 @@ const conditionsBefore = (
   blocks: readonly CodeBlock[],
   lines: readonly string[],
 ): string | null => {
-  for (let number = block.start.line; number <= block.openerEnd.line; number++)
-    if (lines[number - 1] === undefined) return null;
+  if (!isWhole(block, lines)) return null;
   const openers: Opener[] = [];
   let at: CodeBlock | undefined = block;
   while (at) {
@@ -346,11 +229,12 @@ export const pinRowContent = (
 ): PinRowContent => {
   const block = blocks[index]!;
   const { line } = block.start;
+  const opener = openerText(block, lines);
   return {
     key: `${side}:${line}`,
     side,
     line,
-    ...joinLines(block, lines),
+    ...opener,
     tint,
     elseOf: conditionsBefore(block, blocks, lines),
     omittedBefore,
