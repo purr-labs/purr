@@ -1,4 +1,5 @@
 import type { CodeBlock } from "@purr/api-types";
+import { firstPast } from "./search.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
@@ -40,16 +41,8 @@ const partsOf = ({ text, startPosition }: BlockSyntaxNode): Part[] => {
  */
 export const conflictsIn = (root: BlockSyntaxNode): ((block: CodeBlock) => boolean) => {
   const parts = partsOf(root);
-  const partAt = (line: number): number => {
-    let low = 0;
-    let high = parts.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (parts[middle]!.from <= line) low = middle + 1;
-      else high = middle;
-    }
-    return parts[low - 1]?.part ?? 0;
-  };
+  const partAt = (line: number): number =>
+    parts[firstPast(parts.length, (index) => parts[index]!.from > line) - 1]?.part ?? 0;
   return ({ start, openerEnd, close }) => {
     const part = partAt(close);
     return partAt(start.line) !== part || partAt(openerEnd.line) !== part;

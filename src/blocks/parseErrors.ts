@@ -1,5 +1,6 @@
 import type { Exemption } from "./exemptions.ts";
 import type { BlockGrammar } from "./grammars.ts";
+import { firstPast } from "./search.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 interface DamageRange {
@@ -125,13 +126,6 @@ export const isDamaged = (
   end: number,
   open: boolean,
 ): boolean => {
-  let low = 0;
-  let high = ranges.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (ranges[middle]!.end < start) low = middle + 1;
-    else high = middle;
-  }
-  const first = ranges[low];
+  const first = ranges[firstPast(ranges.length, (index) => ranges[index]!.end >= start)];
   return first !== undefined && (open ? first.after : first.start) <= end;
 };

@@ -3,14 +3,16 @@ import { conflictsIn } from "./conflicts.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import { openersOf, positionOf, type OpenerAt } from "./joins.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
+import { firstPast } from "./search.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
+import { isCode, lastPart, lastRow, lastToken, type IsPart, type LastTokens } from "./tokens.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
 export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "ed34ac366cb290dab97d8a19c4a3d2aaf4394b8d53af070a34d779cd2285a2ad";
+  "def0847963ea3ed81083e937b91452677378c51ccf2d599404dd54335e5a7cfb";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -102,54 +104,6 @@ const keyOf = (
   if (!body) return `${node.id}`;
   return open && !close && open.endIndex <= body.startIndex ? `${body.id}:` : `${body.id}`;
 };
-
-/** Comments are not part of the code, and neither is a line break or a node with nothing in it. */
-const isCode = (node: BlockSyntaxNode): boolean =>
-  !node.isExtra && node.endIndex > node.startIndex && node.type.trim() !== "";
-
-type IsPart = (node: BlockSyntaxNode) => boolean;
-
-/** The last child that is code: a comment after a `}` can be parsed as part of its block. */
-const lastPart = (node: BlockSyntaxNode, isPart: IsPart = isCode): BlockSyntaxNode | null => {
-  const last = node.lastChild;
-  if (!last || isPart(last)) return last;
-  // The children are read once: `previousSibling` searches them from the start at each step.
-  return node.children.findLast(isPart) ?? null;
-};
-
-/** Whether the node has text of its own after its last child, which some grammars leave there. */
-const endsInText = (node: BlockSyntaxNode): boolean => {
-  const after = node.endIndex - (node.lastChild?.endIndex ?? node.endIndex);
-  return after > 0 && node.text.slice(-after).trim() !== "";
-};
-
-/** The last token by `IsPart` of each node on the way to one, by the node's id. */
-type LastTokens = Map<number, BlockSyntaxNode>;
-
-/**
- * The node's last token: a node can run on over the line break after it. Blocks in one another that
- * have no closers end at the same one: with `known`, the way to it is walked once.
- */
-const lastToken = (node: BlockSyntaxNode, isPart?: IsPart, known?: LastTokens): BlockSyntaxNode => {
-  const passed: number[] = [];
-  let last = node;
-  for (;;) {
-    const token = known?.get(last.id);
-    const next = token ?? lastPart(last, isPart);
-    if (!next || (!token && endsInText(last))) break;
-    passed.push(last.id);
-    last = next;
-    if (token) break;
-  }
-  if (known) for (const id of passed) known.set(id, last);
-  return last;
-};
-
-/** The row the token's text ends on, without the line breaks after it. */
-const lastRow = (token: BlockSyntaxNode): number =>
-  token.endPosition.row === token.startPosition.row
-    ? token.endPosition.row
-    : token.startPosition.row + token.text.trimEnd().split("\n").length - 1;
 
 /** The node, or its first token with text if it starts with a missing one. */
 const pastMissing = (node: BlockSyntaxNode): BlockSyntaxNode => {
@@ -554,16 +508,9 @@ const sectionsOf = (
   for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1))
     lineStarts.push(at + 1);
   /** The line of the last character before `end`. */
-  const lineBefore = (end: number): number => {
-    let low = 0;
-    let high = lineStarts.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (lineStarts[middle]! < end - offset) low = middle + 1;
-      else high = middle;
-    }
-    return root.startPosition.row + low;
-  };
+  const lineBefore = (end: number): number =>
+    root.startPosition.row +
+    firstPast(lineStarts.length, (index) => lineStarts[index]! >= end - offset);
 
   const found: Found[] = [];
   const close = (heading: Heading, limit: number): void => {
