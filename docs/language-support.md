@@ -337,7 +337,9 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   Damage whose blocks are right for the code as broken goes in
   `parsesAsOther`: more indentation, or a missing `else`. An opening or
   closing word rarely belongs there. Bare braces (`scope`) pass if they are
-  a pair in the whole file, whatever they lost before them.
+  a pair in the whole file, whatever they lost before them. For code that
+  is right but in which the grammar reports errors, add a second fixture with
+  `hasErrors`: it puts the exemptions to the same trial.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and
