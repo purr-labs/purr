@@ -64,6 +64,8 @@ void test("a heading further in than the setting above it can be part of its val
     ["c =", "  d = 1", "", "# Why.", "  [e]", "  f"],
   ]) {
     assert.equal(await outline("ini", code(...lines)), null, lines.join("/"));
+    const crlf = code(...lines).replaceAll("\n", "\r\n");
+    assert.equal(await outline("ini", crlf), null, `CRLF ${lines.join("/")}`);
   }
   const whole = code("  c = 1", "  [e]", "  f = 1", "  ; [g]", "  [h]", "  i = 1");
   assert.equal(await outline("ini", whole), "entry 1-2\nentry 3-4\nentry 6-7\nentry 8-9");
