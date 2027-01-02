@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "66096d4dd324be11a5f558df76c256821345f4cf124af1596b7e20c1179cae68";
+  "6545b7aa079eafa5857138cc7b27a816a6f4e74eaeb662b8751fd073da0fe818";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -123,16 +123,25 @@ const endsInText = (node: BlockSyntaxNode): boolean => {
   return after > 0 && node.text.slice(-after).trim() !== "";
 };
 
-/** The node's last token: a node can run on over the line break after it. */
-const lastToken = (node: BlockSyntaxNode, isPart?: IsPart): BlockSyntaxNode => {
+/** The last token by `IsPart` of each node on the way to one, by the node's id. */
+type LastTokens = Map<number, BlockSyntaxNode>;
+
+/**
+ * The node's last token: a node can run on over the line break after it. Blocks in one another that
+ * have no closers end at the same one: with `known`, the way to it is walked once.
+ */
+const lastToken = (node: BlockSyntaxNode, isPart?: IsPart, known?: LastTokens): BlockSyntaxNode => {
+  const passed: number[] = [];
   let last = node;
-  for (
-    let next = lastPart(last, isPart);
-    next && !endsInText(last);
-    next = lastPart(last, isPart)
-  ) {
+  for (;;) {
+    const token = known?.get(last.id);
+    const next = token ?? lastPart(last, isPart);
+    if (!next || (!token && endsInText(last))) break;
+    passed.push(last.id);
     last = next;
+    if (token) break;
   }
+  if (known) for (const id of passed) known.set(id, last);
   return last;
 };
 
@@ -421,6 +430,7 @@ const blockOf = (
   damage: ParseDamage,
   grammar: BlockGrammar,
   lines: DirectiveLines,
+  tokens: LastTokens,
 ): Found | null => {
   const { kind, node, body, named } = candidate;
   const start = startOf(node, grammar.annotations);
@@ -436,7 +446,9 @@ const blockOf = (
     isCode(part) || grammar.heredocs.includes(part.type);
   const last = pair
     ? lastToken(pair.close)
-    : lastToken(extent, lines.size > 0 ? partsFrom(extent.startIndex, lines) : isPart);
+    : lines.size > 0
+      ? lastToken(extent, partsFrom(extent.startIndex, lines))
+      : lastToken(extent, isPart, tokens);
   const close = lastRow(last) + 1;
   if (close <= start.startPosition.row + 1) return null;
   const block: CodeBlock = {
@@ -692,8 +704,9 @@ export const extractBlocks = (
   addDirectives(directives, candidates, before, lines, root);
 
   const all: Found[] = [];
+  const tokens: LastTokens = new Map();
   for (const [key, candidate] of candidates) {
-    const block = blockOf(key, candidate, candidates, damage, grammar, lines);
+    const block = blockOf(key, candidate, candidates, damage, grammar, lines, tokens);
     if (block) all.push(block);
   }
   if (headings.length > 0) {

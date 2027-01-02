@@ -595,3 +595,28 @@ void test("the code before a body is not looked for from the top of the file", a
   }
   assert.equal(reads, 0);
 });
+
+void test("the last token of blocks in one another is looked for once", async () => {
+  const own = Object.getOwnPropertyDescriptor(Node.prototype, "lastChild")!;
+  let reads = 0;
+  Object.defineProperty(Node.prototype, "lastChild", {
+    configurable: true,
+    get(this: Node): unknown {
+      reads++;
+      return own.get!.call(this);
+    },
+  });
+  const readsOf = async (depth: number): Promise<number> => {
+    reads = 0;
+    const code = `${"- ".repeat(depth)}a: 1\n${"  ".repeat(depth)}b: 2\n`;
+    assert.equal((await blocksOf("yaml", code)).length, depth);
+    return reads;
+  };
+  try {
+    const few = await readsOf(50);
+    const many = await readsOf(150);
+    assert.ok(many < 4 * few, `${many} reads, ${few} for a third of the depth`);
+  } finally {
+    Object.defineProperty(Node.prototype, "lastChild", own);
+  }
+});
