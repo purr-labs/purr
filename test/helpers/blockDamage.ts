@@ -135,18 +135,18 @@ const marksOf = ({ marks }: CodeBlock): string[] =>
   (marks ?? []).map(({ line, column }) => `${line}:${column}`);
 
 /**
- * Whether a block shown is one that is there. With the same brackets, it can start later than that
- * one: a label above a loop can be in an error. So can the name of a function that is a lambda, which
- * is then a lambda still.
+ * Whether a block shown is one that is there. With the same brackets, a loop can start later than
+ * that one: a label above it can be in an error. So can the name of a function that is a lambda,
+ * which is then a lambda still.
  */
-const isSame = (shown: CodeBlock, block: CodeBlock): boolean => {
+export const isSame = (shown: CodeBlock, block: CodeBlock): boolean => {
   if (shown.close !== block.close) return false;
   if (nameOf(shown) === nameOf(block)) return true;
   const [opening, closing] = marksOf(shown);
   const isLambda =
     shown.kind === "callback" && opening === `${shown.start.line}:${shown.start.column}`;
   return (
-    (kindOf(shown.kind) === kindOf(block.kind) || (isLambda && block.kind === "function")) &&
+    ((shown.kind === "loop" && block.kind === "loop") || (isLambda && block.kind === "function")) &&
     shown.start.line >= block.start.line &&
     closing !== undefined &&
     opening === marksOf(block)[0]
