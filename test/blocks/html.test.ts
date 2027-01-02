@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cut, misspelt, parsesAsOther, testDamagedCode } from "../helpers/blockDamage.ts";
+import { cut, misspelt, testDamagedCode } from "../helpers/blockDamage.ts";
 import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 
 const details = async (code: string[]): Promise<string[]> =>
@@ -70,39 +70,53 @@ void test("tags over several lines", async () => {
   ]);
 });
 
-void test("end tags that can be left out", async () => {
+void test("an element without its end tag is no block", async () => {
+  // The grammar has the first item, and its paragraph, go on to the end of the list.
   const code = `<ul class="a">
-  <li class="b">c
-  <li class="d">
+  <li class="b"><p class="c">d
     e
-
-    <!-- f -->
-  <li>g
+  <li class="f"><p>g
     h
 </ul>
 <table class="i">
   <tr class="j">
-    <td>k
-    <td>l
-  <tr class="m">
-    <td>n
+    <td class="k"><p>l
+      m
+    <td class="n">o
+      <p>p
+    </td>
+  <tbody class="q">
+    <tr><th>r
+      s
+  </tbody>
 </table>
-<p class="o">
-  p
-<div class="q">
-  <p class="r">
-    s
+<dl class="t">
+  <dt>u
+    v
+  <dd class="w"><p>x
+    y
+  <dt class="z"><p>a
+    b
+  </dt>
+</dl>
+<p class="c">d
+<ul>
+  <li>e
+    f
+</ul>
+<div class="g">
+  <p class="h">
+    i
 </div>`.split("\n");
   assert.deepEqual(await details(code), [
-    'entry 1-9 "<ul class="a">" </ul>',
-    '  entry 3-4 "<li class="d">"',
-    '  scope 7-8 "<li>"',
-    'entry 10-16 "<table class="i">" </table>',
-    '  entry 11-13 "<tr class="j">"',
-    '  entry 14-15 "<tr class="m">"',
-    'entry 17-18 "<p class="o">"',
-    'entry 19-22 "<div class="q">" </div>',
-    '  entry 20-21 "<p class="r">"',
+    'entry 1-6 "<ul class="a">" </ul>',
+    'entry 7-18 "<table class="i">" </table>',
+    '  entry 11-13 "<td class="n">" </td>',
+    '  entry 14-17 "<tbody class="q">" </tbody>',
+    'entry 19-27 "<dl class="t">" </dl>',
+    '  entry 24-26 "<dt class="z">" </dt>',
+    'scope 29-32 "<ul>" </ul>',
+    'entry 33-36 "<div class="g">" </div>',
   ]);
 });
 
@@ -149,7 +163,22 @@ void test("an end tag too few or too many leaves the file without blocks", async
 void test("only elements without attributes say nothing, and the two around them all", async () => {
   const kindOf = async (tag: string, name: string): Promise<string | null> =>
     outline("html", `<${tag}>\na\n</${name}>\n`);
-  for (const tag of ["div", "DIV", "span", "p", "ul", "li", "table", "tr", "td", "html", "body"]) {
+  for (const tag of [
+    "div",
+    "DIV",
+    "span",
+    "p",
+    "ul",
+    "li",
+    "table",
+    "tr",
+    "td",
+    "html",
+    "body",
+    "b",
+    "EM",
+    "code",
+  ]) {
     assert.equal(await kindOf(tag, tag), "scope 1-3", tag);
   }
   assert.equal(await kindOf('body class="b"', "body"), "scope 1-3");
@@ -159,6 +188,8 @@ void test("only elements without attributes say nothing, and the two around them
     ["section", "section"],
     ["dialog", "dialog"],
     ["pre", "pre"],
+    ['code class="b"', "code"],
+    ["button", "button"],
   ] as const) {
     assert.equal(await kindOf(tag, name), "entry 1-3", tag);
   }
@@ -170,11 +201,15 @@ testDamagedCode([
     language: "html",
     damages: [
       ["angle bracket", /[<>]/g, cut],
-      ["slash", /\/(?!li|p|td|tr|body|html)/g, cut],
+      ["slash", /\//g, cut],
       ["quote", /"/g, cut],
       ["start tag", /<\w[^>\n]*>/g, cut],
-      ["end tag", /<\/(?!li|p|td|tr|body|html)\w+>/g, cut],
-      ...parsesAsOther([["end tag that can be left out", /<\/(?:li|p|td|tr|body|html)>/g, cut]]),
+      ["end tag", /<\/\w+>/g, cut],
+      [
+        "end tags that can be left out",
+        /(?:<\/(?:li|p|td|tr)>\s*)*<\/(?:li|p|td|tr)>/g,
+        (tags) => tags.replaceAll(/<[^>]*>/g, ""),
+      ],
       ...misspelt("html|head|body|main|section|ul|li|a|div|p|table|tr|td|footer|pre|style|script"),
     ],
   },
