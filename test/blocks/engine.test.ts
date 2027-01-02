@@ -124,6 +124,19 @@ void test("one branch can end at the word the next one starts with", async () =>
   assert.equal(blocks[1]!.elseCut, undefined);
 });
 
+void test("comments are not what an opener ends with", async () => {
+  const query = `
+    (while_statement (_) @head . (statement_block "{" @open "}" @close)) @block.loop @body`;
+  for (const comments of [[], ["// b"], ["/* b */ // c", "", "// d"]]) {
+    const code = ["while (a)", ...comments, "{", "  go();", "}"];
+    const [block] = (await blocksByQuery("javascript", query, code))!;
+    assert.equal(openerText(block!, code), "while (a)");
+  }
+  // With no code before them there is no head.
+  const bare = `(statement_block (_) @head . (expression_statement) @open "}" @close) @block.scope @body`;
+  assert.deepEqual(await blocksByQuery("javascript", bare, ["{", "// a", "b()", "}"]), []);
+});
+
 const DIRECTIVES = `
   (directive "#if" @directive.if) @head
   (directive "#elseif" @directive.else) @head
