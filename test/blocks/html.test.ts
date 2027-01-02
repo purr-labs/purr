@@ -7,6 +7,22 @@ import { blocksOf, detailsOf, outline } from "../helpers/blocks.ts";
 const details = async (code: string[]): Promise<string[]> =>
   detailsOf(await blocksOf("html", code), code);
 
+void test("what is only text has no elements in it", async () => {
+  const around = (name: string): string =>
+    `<main>\n<${name}>\n<section>\ntext\n</section>\n</${name}>\n<section>\n</section>\n</main>`;
+  for (const name of ["textarea", "TextArea", "title", "iframe", "noembed", "noframes", "xmp"])
+    assert.equal(await outline("html", around(name)), "entry 1-9\n  entry 2-6\n  entry 7-8", name);
+  // Without scripts, a page has what is in this.
+  for (const name of ["noscript", "article"])
+    assert.equal(
+      await outline("html", around(name)),
+      "entry 1-9\n  entry 2-6\n    entry 3-5\n  entry 7-8",
+      name,
+    );
+  // All after this is text, its own end tag too.
+  assert.equal(await outline("html", around("plaintext")), null);
+});
+
 void test("elements, and those that say nothing", async () => {
   const code = `<!DOCTYPE html>
 <html lang="en">

@@ -23,3 +23,10 @@
 ; so its end tag is never another's.
 ((erroneous_end_tag (erroneous_end_tag_name) @misread)
   (#not-match? @misread "^([pP]|[bB][rR])$"))
+
+; A browser reads tags as text in these. In `<noscript>` it does too, but only where scripts run.
+((element . (start_tag (tag_name) @_name)) @text
+  (#match? @_name "^([tT][eE][xX][tT][aA][rR][eE][aA]|[tT][iI][tT][lL][eE]|[iI][fF][rR][aA][mM][eE]|[nN][oO][eE][mM][bB][eE][dD]|[nN][oO][fF][rR][aA][mM][eE][sS]|[xX][mM][pP])$"))
+; And it reads all of the file after this one as text.
+((start_tag (tag_name) @misread)
+  (#match? @misread "^[pP][lL][aA][iI][nN][tT][eE][xX][tT]$"))

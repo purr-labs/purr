@@ -31,7 +31,7 @@ const KINDS: Record<BlockKind, true> = {
 const KIND = `(${Object.keys(KINDS).join("|")})`;
 /** What a capture can be called. One that only a predicate reads starts with `_`. */
 const CAPTURE = new RegExp(
-  `^(_\\w+|body|open|close|name|head|until|else\\.(in|first|end)|misread(\\.(open|close|unclosed))?` +
+  `^(_\\w+|body|open|close|name|head|until|text|else\\.(in|first|end)|misread(\\.(open|close|unclosed))?` +
     `|block\\.${KIND}(\\.silent)?|directive\\.(head|${KIND}(\\.(end|silent))?)` +
     `|section\\.(apart|comment|${KIND}\\.\\d+))$`,
 );

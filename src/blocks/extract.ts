@@ -13,7 +13,7 @@ export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "f0b86e91388d5fe3e3c20b9c071f5f66d53fd44751fee3e6887747e445f7babe";
+  "6a71815887ee2faeae06931ae6c92def2b7ba6338bb62050d51e73ea820221c1";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -671,6 +671,7 @@ export const extractBlocks = (
   const headings: Heading[] = [];
   const apart: BlockSyntaxNode[] = [];
   const comments: BlockSyntaxNode[] = [];
+  const texts: BlockSyntaxNode[] = [];
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
@@ -680,6 +681,7 @@ export const extractBlocks = (
     const captures: Record<string, BlockSyntaxNode> = {};
     for (const { name, node } of match.captures) {
       if (name === "misread") return null;
+      if (name === "text") texts.push(node);
       if (name === "misread.open" || name === "misread.close") misread.push({ name, node });
       if (name.startsWith("block.")) {
         const [, type, role] = name.split(".");
@@ -804,7 +806,13 @@ export const extractBlocks = (
   // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.
   const opened = new Set<number>();
   const isSplit = splitsIn(root, directives);
-  const found = all.filter(({ block, key, opensAt, damaged }) => {
+  texts.sort((a, b) => b.startIndex - a.startIndex);
+  /** Where the last of `texts` that starts before the block ends. */
+  let textEnd = 0;
+  const found = all.filter(({ block, key, from, opensAt, damaged }) => {
+    while (texts.length > 0 && texts.at(-1)!.startIndex < from)
+      textEnd = Math.max(textEnd, texts.pop()!.endIndex);
+    if (from < textEnd) return false;
     const isSecond = opensAt !== undefined && opened.has(opensAt);
     if (opensAt !== undefined) opened.add(opensAt);
     return !isSecond && !damaged && !isSplit(key, block);
