@@ -357,7 +357,10 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   closing word rarely belongs there. Bare braces (`scope`) pass if they are
   a pair in the whole file, whatever they lost before them. For code that
   is right but in which the grammar reports errors, add a second fixture with
-  `hasErrors`: it puts the exemptions to the same trial.
+  `hasErrors`: it puts the exemptions to the same trial. The trial takes
+  places spread evenly over the file, and puts conflicts there as well. Add
+  a line they miss to `lines`, and damage that only makes other code there
+  to `otherCode`, with a test of what comes out.
 
 The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksExtract.test.ts`, `test/blocksParseErrors.test.ts` and

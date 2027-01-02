@@ -276,6 +276,7 @@ testDamagedCode([
   {
     file: "Harbour.blood",
     language: "blood",
+    lines: [92],
     damages: [
       ...PUNCTUATION,
       ["arrow", /=>|->/g, cut],

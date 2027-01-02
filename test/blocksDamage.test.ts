@@ -26,6 +26,8 @@ testDamagedCode([
   {
     file: "service.ts",
     language: "typescript",
+    lines: [67],
+    otherCode: ['67: misspelt keyword "if"'],
     damages: [...PUNCTUATION, ARROW, ...keywords(SCRIPT_KEYWORDS), ...SCRIPT_OTHER],
   },
   {
@@ -45,6 +47,8 @@ testDamagedCode([
   {
     file: "parser.py",
     language: "python",
+    lines: [88],
+    otherCode: ['88: missing keyword "if"'],
     damages: [
       ...PUNCTUATION,
       ...keywords(
@@ -57,6 +61,7 @@ testDamagedCode([
   {
     file: "server.go",
     language: "go",
+    lines: [192, 194, 196],
     damages: [
       ...PUNCTUATION,
       ...keywords(
@@ -68,8 +73,8 @@ testDamagedCode([
   },
 ]);
 
-// Blocks the whole file doesn't have that are right for the code as broken. The places the damage
-// trial picks don't include them.
+// Blocks the whole file doesn't have that are right for the code as broken. The damage trial leaves
+// these places out.
 void test("damage that makes other code, with the blocks of that code", async () => {
   // Without its `if` the body of the closure reads as an object with a method, over the same lines.
   const script = ["a.push((b) => {", "  i (b.c) {", "    go();", "  }", "});"];

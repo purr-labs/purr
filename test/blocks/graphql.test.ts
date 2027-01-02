@@ -142,6 +142,7 @@ testDamagedCode([
   {
     file: "harbour.graphql",
     language: "graphql",
+    lines: [32],
     damages: [
       ...PUNCTUATION,
       ["quote", /"/g, cut],

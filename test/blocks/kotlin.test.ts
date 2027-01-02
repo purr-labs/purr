@@ -530,6 +530,7 @@ testDamagedCode([
   {
     file: "Harbour.kt",
     language: "kotlin",
+    lines: [115, 116],
     damages: [
       ...PUNCTUATION,
       // `a -> {` without its arrow is right too, as a call with a lambda.

@@ -408,6 +408,7 @@ testDamagedCode([
   {
     file: "Harbour.java",
     language: "java",
+    lines: [38, 40],
     damages: [
       ...PUNCTUATION,
       ["arrow", /->/g, cut],

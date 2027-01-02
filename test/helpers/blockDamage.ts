@@ -67,6 +67,10 @@ export interface DamageFixture {
   damages: Damage[];
   /** How deep its blocks are in one another, for a language where that is less than five. */
   depth?: number;
+  /** Lines to break at every place, and to put a conflict at: the places spread evenly miss these. */
+  lines?: number[];
+  /** Damage that makes other code of it, whose blocks are right for that: `67: misspelt keyword "if"`. */
+  otherCode?: string[];
   /** The grammar reports errors in it, though the code is right: what its exemptions are for. */
   hasErrors?: boolean;
 }
@@ -75,11 +79,14 @@ export const fixture = (file: string): string =>
   readFileSync(join(process.cwd(), "test", "fixtures", "blocks", `${file}.txt`), "utf8");
 
 /**
- * Where a block starts, and its kind. A method is a function here: which of the two it is depends
- * on the class around it, and when that is what was damaged, the lines are still the function's.
+ * A method is a function here: which of the two it is depends on the class around it, and when that
+ * is what was damaged, the lines are still the function's.
  */
-const nameOf = ({ kind, start }: CodeBlock, column = start.column): string =>
-  `${kind === "method" ? "function" : kind} ${start.line}:${column}`;
+const kindOf = (kind: CodeBlock["kind"]): string => (kind === "method" ? "function" : kind);
+
+/** Where a block starts, and its kind. */
+const nameOf = ({ kind, start }: CodeBlock): string =>
+  `${kindOf(kind)} ${start.line}:${start.column}`;
 
 /** The marks that are not inside their line, in the text the blocks are of. */
 export const strayMarks = (text: string, blocks: CodeBlock[]): string[] => {
@@ -105,6 +112,54 @@ const bracesIn = (root: Node): Map<string, string> => {
   return pairs;
 };
 
+interface Place {
+  line: number;
+  column: number;
+}
+
+/** The block as in other text, by where that has what is at a place. */
+const movedBy = (block: CodeBlock, placeOf: (place: Place) => Place): CodeBlock => {
+  const { start, close, marks } = block;
+  return {
+    ...block,
+    start: placeOf(start),
+    close: placeOf({ line: close, column: 0 }).line,
+    marks: marks && [
+      { ...marks[0], ...placeOf(marks[0]) },
+      { ...marks[1], ...placeOf(marks[1]) },
+    ],
+  };
+};
+
+const marksOf = ({ marks }: CodeBlock): string[] =>
+  (marks ?? []).map(({ line, column }) => `${line}:${column}`);
+
+/**
+ * Whether a block shown is one that is there. With the same brackets, it can start later than that
+ * one: a label above a loop can be in an error. So can the name of a function that is a lambda, which
+ * is then a lambda still.
+ */
+const isSame = (shown: CodeBlock, block: CodeBlock): boolean => {
+  if (shown.close !== block.close) return false;
+  if (nameOf(shown) === nameOf(block)) return true;
+  const [opening, closing] = marksOf(shown);
+  const isLambda =
+    shown.kind === "callback" && opening === `${shown.start.line}:${shown.start.column}`;
+  return (
+    (kindOf(shown.kind) === kindOf(block.kind) || (isLambda && block.kind === "function")) &&
+    shown.start.line >= block.start.line &&
+    closing !== undefined &&
+    opening === marksOf(block)[0]
+  );
+};
+
+/** At most `PLACES` of the numbers below `count`, spread evenly, and those of `also`. */
+const placesIn = (count: number, also: number[]): Set<number> => {
+  const places = Math.min(PLACES, count);
+  const spread = Array.from({ length: places }, (_, i) => Math.floor((i * count) / places));
+  return new Set([...spread, ...also.filter((place) => place < count)]);
+};
+
 const depthOf = (blocks: CodeBlock[]): number => {
   const depths: number[] = [];
   for (const { parent } of blocks) depths.push(parent === null ? 1 : depths[parent]! + 1);
@@ -116,6 +171,8 @@ const testDamage = ({
   language,
   damages,
   depth = 5,
+  lines = [],
+  otherCode = [],
   hasErrors = false,
 }: DamageFixture): void => {
   void test(`${file}: damage never shows a block that isn't there`, async () => {
@@ -140,9 +197,12 @@ const testDamage = ({
     for (const [name, places, replace, isOther] of damages) {
       const found = [...text.matchAll(places)];
       assert.ok(found.length > 0, `no place for ${name}`);
-      const count = Math.min(PLACES, found.length);
-      for (let i = 0; i < count; i++) {
-        const { 0: token, index: at } = found[Math.floor((i * found.length) / count)]!;
+      const lineOf = (at: number): number => text.slice(0, at).split("\n").length;
+      const also = [...found.keys()].filter((i) => lines.includes(lineOf(found[i]!.index)));
+      for (const index of placesIn(found.length, also)) {
+        const { 0: token, index: at } = found[index]!;
+        const line = lineOf(at);
+        if (otherCode.includes(`${line}: ${name} ${JSON.stringify(token)}`)) continue;
         const put = replace(token);
         const damaged = text.slice(0, at) + put + text.slice(at + token.length);
         const tree = parser.parse(damaged)!;
@@ -150,28 +210,30 @@ const testDamage = ({
         const { rejected, ranges } = parseDamage(tree.rootNode, grammar);
         tree.delete();
         if (!rejected && ranges.length === 0 && isOther) continue;
-        const line = text.slice(0, at).split("\n").length;
         const column = at - (text.lastIndexOf("\n", at - 1) + 1);
         const blocks = await engine.extractBlocks(damaged, language);
         wrong.push(...strayMarks(damaged, blocks ?? []));
         for (const block of blocks ?? []) {
           keptInDamaged++;
           // What follows the damage on its line has moved along it.
-          const columnOf = (place: { line: number; column: number }): number =>
-            place.line === line && place.column >= column
-              ? place.column + token.length - put.length
-              : place.column;
-          const moved = columnOf(block.start);
+          const shown = movedBy(block, (place) => ({
+            line: place.line,
+            column:
+              place.line === line && place.column >= column
+                ? place.column + token.length - put.length
+                : place.column,
+          }));
           // Braces that lost what was before them are still a pair.
-          const [opening, closing] = (block.marks ?? []).map((m) => `${m.line}:${columnOf(m)}`);
+          const [opening, closing] = marksOf(shown);
           const isPair =
             block.kind === "scope" && closing !== undefined && braces.get(opening!) === closing;
-          const close = closes.get(nameOf(block, moved)) ?? closes.get(nameOf(block));
+          const close = closes.get(nameOf(shown)) ?? closes.get(nameOf(block));
           // A line moved out of a block does end it there, whatever error comes later.
           const right =
             block.close === close ||
             isPair ||
             spans.has(linesOf(block)) ||
+            original.some((other) => isSame(shown, other)) ||
             (ENDING.has(name) && close !== undefined && block.close < close);
           if (!right) {
             wrong.push(
@@ -188,66 +250,97 @@ const testDamage = ({
 };
 
 const OURS = "<<<<<<< HEAD";
+const BASE = "||||||| base";
 const BETWEEN = "=======";
 const THEIRS = ">>>>>>> other";
 
+interface Conflict {
+  name: string;
+  /** How many lines are in the conflict. */
+  length: number;
+  /** What they are in the other branch. */
+  theirs: (lines: string[]) => string[];
+  /** What they were before both, where git is asked to show that. */
+  base?: (lines: string[]) => string[];
+}
+
+const CONFLICTS: Conflict[] = [
+  {
+    name: "a line that is there twice in the other branch",
+    length: 1,
+    theirs: (lines) => [...lines, ...lines],
+  },
+  {
+    name: "lines that are not in the other branch",
+    length: 3,
+    theirs: () => [],
+    base: (lines) => lines,
+  },
+  { name: "the same lines in both", length: 5, theirs: (lines) => lines },
+];
+
 /** One side of a conflict: its blocks, and the line each line of the conflicted text has in it. */
 interface Side {
-  closes: Map<string, number>;
+  blocks: CodeBlock[];
   braces: Map<string, string>;
   lineOf: (line: number) => number | null;
 }
 
-/** What `lines` from `at` become in the other branch. */
-const CONFLICTS: [name: string, length: number, theirs: (lines: string[]) => string[]][] = [
-  ["a line that is there twice in the other branch", 1, (lines) => [...lines, ...lines]],
-  ["lines that are not in the other branch", 3, () => []],
-  ["the same lines in both", 5, (lines) => lines],
-];
-
-const testConflicts = ({ file, language, hasErrors }: DamageFixture): void => {
+const testConflicts = ({ file, language, lines: also = [], hasErrors }: DamageFixture): void => {
   void test(`${file}: conflict markers never show a block that isn't there`, async () => {
     const lines = fixture(file).trimEnd().split("\n");
     const parser = await parserFor(language);
 
-    const sideOf = async (text: string[], lineOf: Side["lineOf"]): Promise<Side | null> => {
-      const tree = parser.parse(`${text.join("\n")}\n`)!;
+    const read = async (text: string): Promise<Omit<Side, "lineOf"> | null> => {
+      const tree = parser.parse(text)!;
       const hasError = !hasErrors && tree.rootNode.hasError;
       const braces = hasError ? new Map<string, string>() : bracesIn(tree.rootNode);
       tree.delete();
       if (hasError) return null;
-      const blocks = await engine.extractBlocks(`${text.join("\n")}\n`, language);
-      if (!blocks) return null;
-      const closes = new Map(blocks.map((block) => [nameOf(block), block.close]));
-      return { closes, braces, lineOf };
+      const blocks = await engine.extractBlocks(text, language);
+      return blocks && { blocks, braces };
     };
 
     const wrong: string[] = [];
     let conflicts = 0;
-    for (const [name, length, theirsOf] of CONFLICTS) {
-      for (let i = 0; i < PLACES; i++) {
-        const at = Math.floor((i * (lines.length - length)) / PLACES);
+    for (const { name, length, theirs, base } of CONFLICTS) {
+      for (const at of placesIn(
+        lines.length - length,
+        also.map((line) => line - 1),
+      )) {
         const before = lines.slice(0, at);
         const ours = lines.slice(at, at + length);
-        const theirs = theirsOf(ours);
         const after = lines.slice(at + length);
-        const text = [...before, OURS, ...ours, BETWEEN, ...theirs, THEIRS, ...after];
-        const ourStart = at + 1;
-        const theirStart = ourStart + ours.length + 1;
-        const afterStart = theirStart + theirs.length + 1;
+        const parts = [
+          { marker: OURS, lines: ours },
+          ...(base ? [{ marker: BASE, lines: base(ours) }] : []),
+          { marker: BETWEEN, lines: theirs(ours) },
+        ];
+        const text = [
+          ...before,
+          ...parts.flatMap((part) => [part.marker, ...part.lines]),
+          THEIRS,
+          ...after,
+        ];
+        const afterStart = text.length - after.length;
 
-        const sides = [
-          await sideOf([...before, ...ours, ...after], (line) => {
+        const sides: Side[] = [];
+        // Two of them can be the same text.
+        const byText = new Map<string, Awaited<ReturnType<typeof read>>>();
+        let partStart = at + 1;
+        for (const { lines: part } of parts) {
+          const start = partStart;
+          partStart += part.length + 1;
+          const sideText = `${[...before, ...part, ...after].join("\n")}\n`;
+          if (!byText.has(sideText)) byText.set(sideText, await read(sideText));
+          const side = byText.get(sideText);
+          const lineOf = (line: number): number | null => {
             if (line <= at) return line;
-            if (line > ourStart && line < theirStart) return line - 1;
-            return line > afterStart ? line - 3 - theirs.length : null;
-          }),
-          await sideOf([...before, ...theirs, ...after], (line) => {
-            if (line <= at) return line;
-            if (line > theirStart && line < afterStart) return line - 2 - ours.length;
-            return line > afterStart ? line - 3 - ours.length : null;
-          }),
-        ].filter((side) => side !== null);
+            if (line > start && line <= start + part.length) return line - start + at;
+            return line > afterStart ? line - afterStart + at + part.length : null;
+          };
+          if (side) sides.push({ ...side, lineOf });
+        }
 
         const blocks = await engine.extractBlocks(`${text.join("\n")}\n`, language);
         wrong.push(...strayMarks(text.join("\n"), blocks ?? []));
@@ -257,15 +350,28 @@ const testConflicts = ({ file, language, hasErrors }: DamageFixture): void => {
           const having = sides.filter(
             ({ lineOf }) => lineOf(block.start.line) !== null && lineOf(block.close) !== null,
           );
-          const right = having.every(({ closes, braces, lineOf }) => {
-            const [opening, closing] = (block.marks ?? []).map(
-              (m) => `${lineOf(m.line)}:${m.column}`,
+          const inSides = having.map((side) => {
+            const shown = movedBy(block, ({ line, column }) => ({
+              line: side.lineOf(line) ?? 0,
+              column,
+            }));
+            const [opening, closing] = marksOf(shown);
+            const isPair =
+              block.kind === "scope" &&
+              closing !== undefined &&
+              side.braces.get(opening!) === closing;
+            if (isPair || side.blocks.some((other) => isSame(shown, other))) return "there";
+            const isOther = side.blocks.some(
+              (other) =>
+                other.close !== shown.close &&
+                (nameOf(other) === nameOf(shown) ||
+                  (opening !== undefined && marksOf(other)[0] === opening)),
             );
-            if (block.kind === "scope" && closing && braces.get(opening!) === closing) return true;
-            const start = { ...block.start, line: lineOf(block.start.line)! };
-            return closes.get(nameOf({ ...block, start })) === lineOf(block.close);
+            return isOther ? "ends elsewhere" : "not there";
           });
-          if (having.length === 0 || !right) {
+          // The other side can have something else here, or be broken, but not put the end elsewhere.
+          const right = inSides.includes("there") && !inSides.includes("ends elsewhere");
+          if (!right) {
             wrong.push(`${file}:${at + 1}: ${name}: ${nameOf(block)}-${block.close}`);
           }
         }
