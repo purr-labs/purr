@@ -330,6 +330,11 @@ is read with `php_only`.
    - `heredocs`: the text of a literal that starts on the line before it, where
      the grammar puts it between other nodes as it does a comment. A block
      without a closer can end with it.
+   - `isMisread`: for code that parses without an error but wrongly, where the
+     query can't find it with `@misread` because the nodes that show it can be
+     any number of levels apart. It is given the whole tree, and the file has no
+     blocks if it says so. HTML has one (`src/blocks/htmlTags.ts`), for an end
+     tag after another element has ended its own.
    - `exemptions`: blocks around a parse error are dropped. When the grammar
      reports an error in code that is right, write a rule in
      `src/blocks/exemptions.ts` and list it here. It goes by node types,

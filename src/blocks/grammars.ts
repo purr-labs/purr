@@ -25,6 +25,7 @@ import {
   typeofImportArgument,
   type Exemption,
 } from "./exemptions.ts";
+import { hasLateEndTag } from "./htmlTags.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /** What the block code has to know of a grammar besides its query, all of it by node type. */
@@ -55,6 +56,11 @@ export interface BlockGrammar {
    * it does a comment. A block without a closer can end with it.
    */
   readonly heredocs: readonly string[];
+  /**
+   * Whether the code was read wrongly without an error, where no pattern of the query can tell: the
+   * nodes that show it can be any number of levels apart. The file then has no blocks.
+   */
+  readonly isMisread?: (root: BlockSyntaxNode) => boolean;
 }
 
 /** A grammar that closes blocks with words adds them: `{ ...BRACKETS, do: "done" }`. */
@@ -121,6 +127,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   dockerfile: { exemptions: [instructionLine, bareOption], closers: {} },
   html: {
     tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
+    isMisread: hasLateEndTag,
   },
   graphql: { annotations: ["description"] },
   ini: { exemptions: [iniLine] },

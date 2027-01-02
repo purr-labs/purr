@@ -59,6 +59,37 @@
           </td>
         </tr>
       </table>
+      <table class="crew">
+        <tbody class="early">
+          <tr class="watch">
+            <td class="who">
+              <p>Ada
+            <td>6
+          <tr>
+            <th><p>Bo
+            <td class="hours">
+              7
+            </td>
+        <tbody class="late">
+          <tr>
+            <td>
+              <p>Cy
+          <tr>
+            <td>9
+        </tbody>
+      </table>
+      <ol>
+        <li><p>Moor
+        <li class="last">
+          <p>Eat
+        </li>
+      </ol>
+      <select class="ship">
+        <option>Gull
+        <option class="away">
+          Tern
+        </option>
+      </select>
     </main>
     <footer>
       <pre>

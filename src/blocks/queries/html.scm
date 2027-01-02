@@ -7,7 +7,7 @@
 ; there, where HTML ends it. And it can have taken the end tag of one around it, but not if it is one
 ; of these, which can go without.
 ((element . (start_tag (tag_name) @misread.unclosed) @open) @block.entry @body
-  (#not-match? @misread.unclosed "^([hH][tT][mM][lL]|[bB][oO][dD][yY]|[pP]|[lL][iI]|[dD][tT]|[dD][dD]|[tT][rR]|[tT][dD]|[tT][hH]|[rR][bB]|[rR][pP]|[rR][tT]|[oO][pP][tT][gG][rR][oO][uU][pP]|[cC][oO][lL][gG][rR][oO][uU][pP])$"))
+  (#not-match? @misread.unclosed "^([hH][tT][mM][lL]|[hH][eE][aA][dD]|[bB][oO][dD][yY]|[pP]|[lL][iI]|[dD][tT]|[dD][dD]|[cC][aA][pP][tT][iI][oO][nN]|[cC][oO][lL][gG][rR][oO][uU][pP]|[tT][hH][eE][aA][dD]|[tT][bB][oO][dD][yY]|[tT][fF][oO][oO][tT]|[tT][rR]|[tT][dD]|[tT][hH]|[rR][bB]|[rR][pP]|[rR][tT]|[oO][pP][tT][iI][oO][nN]|[oO][pP][tT][gG][rR][oO][uU][pP])$"))
 ; These never have one.
 ((element . (start_tag (tag_name) @_name ">" @close) @open) @block.entry
   (#match? @_name "^([aA][rR][eE][aA]|[bB][aA][sS][eE]|[bB][aA][sS][eE][fF][oO][nN][tT]|[bB][gG][sS][oO][uU][nN][dD]|[bB][rR]|[cC][oO][lL]|[eE][mM][bB][eE][dD]|[fF][rR][aA][mM][eE]|[hH][rR]|[iI][mM][gG]|[iI][nN][pP][uU][tT]|[lL][iI][nN][kK]|[mM][eE][tT][aA]|[pP][aA][rR][aA][mM]|[sS][oO][uU][rR][cC][eE]|[tT][rR][aA][cC][kK]|[wW][bB][rR])$"))

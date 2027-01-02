@@ -9,7 +9,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "8941f0e1bc31a4e207b141d30e78628bd1bd951f65001c29957c8b556bc0d2a1";
+  "8a86205aa8b4f3b2111e91713ea3c89e8649c637c783e8fb0716ce32fa1394b0";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -640,7 +640,7 @@ export const extractBlocks = (
   grammar: BlockGrammar,
 ): CodeBlock[] | null => {
   const damage = parseDamage(root, grammar);
-  if (damage.rejected) return null;
+  if (damage.rejected || grammar.isMisread?.(root)) return null;
 
   const candidates = new Map<string, Candidate>();
   const statements = new Map<number, BlockSyntaxNode>();

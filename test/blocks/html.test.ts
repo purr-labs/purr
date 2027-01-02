@@ -160,6 +160,102 @@ void test("an end tag too few or too many leaves the file without blocks", async
   }
 });
 
+void test("end tags that can be left out leave the blocks around them", async () => {
+  const code = `<html>
+<head>
+  <title>a</title>
+<body class="b">
+<table class="c">
+  <caption>d
+  <colgroup>
+    <col>
+  <thead class="e">
+    <tr><th>f
+  <tbody class="g">
+    <tr><td><p>h
+    <tr class="i">
+      <td>j
+    </tr>
+  </tbody>
+  <tbody>
+    <tr><td>k
+  <tfoot>
+    <tr><td>l
+</table>
+<select class="m">
+  <optgroup label="n">
+    <option>o
+    <option class="p">
+      q
+    </option>
+  <optgroup label="r">
+    <option>s
+    <option>t
+</select>
+<ruby class="u">
+  v<rp>(<rt>w<rp>)
+</ruby>
+</body>
+</html>`.split("\n");
+  assert.deepEqual(await details(code), [
+    'scope 1-36 "<html>" </html>',
+    '  scope 4-35 "<body class="b">" </body>',
+    '    entry 5-21 "<table class="c">" </table>',
+    '      entry 11-16 "<tbody class="g">" </tbody>',
+    '        entry 13-15 "<tr class="i">" </tr>',
+    '    entry 22-31 "<select class="m">" </select>',
+    '      entry 25-27 "<option class="p">" </option>',
+    '    entry 32-34 "<ruby class="u">" </ruby>',
+  ]);
+});
+
+void test("an end tag for an element that another has ended leaves the file without blocks", async () => {
+  // The grammar has the first of each go on, around the second, and gives it the end tag left over.
+  for (const code of [
+    '<ul>\n<li class="a"><p>b\n<li>c\n</li>\n</li>\n</ul>',
+    '<ul>\n<li><p class="a">b\n<li>c\n</p>\n</ul>',
+    "<dl>\n<dt>a\n<dd><p>b\n<dt>c\n</dt>\n</dd>\n</dl>",
+    "<DL>\n<DD><P>b\n<DT>c\n</DT>\n</P>\n</DL>",
+    "<table>\n<tr><td><p>a\n<td>b\n</td>\n</td>\n</table>",
+    "<table>\n<tr><td><p>a\n<tr><th>b\n</tr>\n</tr>\n</table>",
+    "<table>\n<tr><td>a\n<tbody><tr><td>b\n</tbody>\n</td>\n</table>",
+    "<table>\n<tbody><tr><td>a\n</tr>\n<tbody><tr><td>b\n</tbody>\n</tbody>\n</table>",
+    "<table>\n<thead><tr><td>a\n</td>\n<tbody><tr><td>b\n</tbody>\n</thead>\n</table>",
+    "<table>\n<thead><tr><td>a\n<tbody><tr><td>b\n</tbody>\n</tr>\n</table>",
+    "<table>\n<tbody><tr><td>a\n<tfoot><tr><td>b\n</tfoot>\n</tbody>\n</table>",
+    "<table>\n<tbody><tr><td><p>a\n<tbody><tr><td>b\n</tbody>\n</tbody>\n</table>",
+    // Each paragraph takes the next row into it, for as many rows as there are.
+    "<table>\n<tbody><tr><td><p>a\n<tr><td><p>b\n<tr><td><p>c\n<tbody><tr><td>d\n</tbody>\n</tbody>\n</table>",
+    "<table>\n<caption>a\n<colgroup><col>\n</colgroup>\n</caption>\n</table>",
+    "<table>\n<caption><p>a\n<tbody>\n</tbody>\n</caption>\n</table>",
+    "<table>\n<caption>a\n<th>b\n</th>\n</caption>\n</table>",
+    "<select>\n<option><p>a\n<option>b\n</option>\n</p>\n</select>",
+    "<dl>\n<dt><p>a\n<dd>b\n</dd>\n</dt>\n</dl>",
+    "<table>\n<caption>a\n<tr><td>b\n</tr>\n</caption>\n</table>",
+    "<select>\n<option>a\n<option>b\n</option>\n</option>\n</select>",
+    "<select>\n<optgroup><option>a\n<optgroup>\n</optgroup>\n</optgroup>\n</select>",
+    "<div>\n<p>a\n<table>\n</table>\n</p>\n</div>",
+    "<div>\n<p>a\n<ul>\n</ul>\n</p>\n</div>",
+    "<html>\n<head>\n<body>\n</body>\n</head>\n</html>",
+  ]) {
+    const lines = code.split("\n");
+    assert.equal(await outline("html", code), null, code);
+    // Without that tag, which is the last but one or two, there are blocks.
+    const at = lines.findLastIndex(
+      (line, index) => index < lines.length - 1 && /^<\/\w+>$/.test(line),
+    );
+    assert.notEqual(await outline("html", lines.toSpliced(at, 1).join("\n")), null, code);
+  }
+  // A table that isn't in a cell ends the one around it, whose own end tag always comes too late.
+  const inTable = (tags: string): string => `<table>\n${tags}\n<table>\n</table>\n</table>`;
+  for (const tags of ["", "<tr>", "<tbody>", "<tbody><tr>", "<tr><td><tr>", "<tr><td><p><tr>"]) {
+    assert.equal(await outline("html", inTable(tags)), null, tags);
+  }
+  for (const tags of ["<tr><td>", "<tbody><tr><th><p>", "<caption>"]) {
+    assert.equal(await outline("html", inTable(tags)), "scope 1-5\n  scope 3-4", tags);
+  }
+});
+
 void test("only elements without attributes say nothing, and the two around them all", async () => {
   const kindOf = async (tag: string, name: string): Promise<string | null> =>
     outline("html", `<${tag}>\na\n</${name}>\n`);
@@ -199,18 +295,28 @@ testDamagedCode([
   {
     file: "harbour.html",
     language: "html",
+    lines: Array.from({ length: 31 }, (_, i) => 63 + i),
+    // The element before each has no end tag, so the one left over is for that.
+    otherCode: [
+      '73: start tag "<tbody class=\\"late\\">"',
+      '83: start tag "<li class=\\"last\\">"',
+      '89: start tag "<option class=\\"away\\">"',
+    ],
     damages: [
       ["angle bracket", /[<>]/g, cut],
       ["slash", /\//g, cut],
       ["quote", /"/g, cut],
       ["start tag", /<\w[^>\n]*>/g, cut],
       ["end tag", /<\/\w+>/g, cut],
+      ["end tag twice", /<\/\w+>/g, (tag) => tag + tag],
       [
         "end tags that can be left out",
-        /(?:<\/(?:li|p|td|tr)>\s*)*<\/(?:li|p|td|tr)>/g,
+        /(?:<\/(?:li|p|t[dhr]|tbody|option)>\s*)*<\/(?:li|p|t[dhr]|tbody|option)>/g,
         (tags) => tags.replaceAll(/<[^>]*>/g, ""),
       ],
-      ...misspelt("html|head|body|main|section|ul|li|a|div|p|table|tr|td|footer|pre|style|script"),
+      ...misspelt(
+        "html|head|body|main|section|ul|li|a|div|p|table|tbody|tr|td|select|option|footer|pre|style|script",
+      ),
     ],
   },
 ]);
