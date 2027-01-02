@@ -1755,6 +1755,34 @@ int six;
 #endif
 `,
   },
+  commentsScss: {
+    language: "scss",
+    text: `@if $a == 1 and // why
+  $b == "c" {
+  color: red;
+  top: 0;
+} @else if $c == url(http://d.e/#f) or
+  $g {
+  color: #fff;
+  top: 1;
+} @else if $h // why
+{
+  color: #000;
+  top: 1;
+} @else {
+  color: blue;
+  top: 2;
+}
+.a,
+// why
+.b[href^="http://c"],
+/* too */
+.d > &:hover {
+  color: red;
+  top: 0;
+}
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",

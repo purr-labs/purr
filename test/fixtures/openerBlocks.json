@@ -5406,6 +5406,164 @@
       }
     ]
   },
+  "commentsScss": {
+    "lines": [
+      "@if <span class=\"hl-attr\">$a</span> == <span class=\"hl-attr\">1</span> <span class=\"hl-keyword\">and</span> // why",
+      "  $b == <span class=\"hl-string\">&quot;c&quot;</span> {",
+      "  <span class=\"hl-attr\">color</span>: red;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">0</span>;",
+      "} @else if <span class=\"hl-attr\">$c</span> == <span class=\"hl-fn\">url</span>(http://d.e/#f) <span class=\"hl-keyword\">or</span>",
+      "  $g {",
+      "  <span class=\"hl-attr\">color</span>: <span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span>#<span class=\"hl-string\">fff</span>;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">1</span>;",
+      "} @else if <span class=\"hl-attr\">$h</span> // why",
+      "{",
+      "  <span class=\"hl-attr\">color</span>: <span class=\"color-swatch\" style=\"--swatch-color:#000000\"></span>#<span class=\"hl-string\">000</span>;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">1</span>;",
+      "} @else {",
+      "  <span class=\"hl-attr\">color</span>: blue;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">2</span>;",
+      "}",
+      ".<span class=\"hl-attr\">a</span>,",
+      "<span class=\"hl-comment\">// why</span>",
+      ".<span class=\"hl-attr\">b</span>[<span class=\"hl-attr\">href</span>^=<span class=\"hl-string\">&quot;http://c&quot;</span>],",
+      "<span class=\"hl-comment\">/* too */</span>",
+      ".<span class=\"hl-attr\">d</span> &gt; <span class=\"hl-tag\">&amp;</span>:<span class=\"hl-attr\">hover</span> {",
+      "  <span class=\"hl-attr\">color</span>: red;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">0</span>;",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 13
+        },
+        "close": 5,
+        "parent": null,
+        "marks": [
+          {
+            "line": 2,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 5,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 5,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 6
+        },
+        "close": 9,
+        "parent": null,
+        "marks": [
+          {
+            "line": 6,
+            "column": 5,
+            "length": 1
+          },
+          {
+            "line": 9,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 9,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 10,
+          "column": 1
+        },
+        "close": 13,
+        "parent": null,
+        "marks": [
+          {
+            "line": 10,
+            "column": 0,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 13,
+          "column": 9
+        },
+        "close": 16,
+        "parent": null,
+        "marks": [
+          {
+            "line": 13,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 17,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 21,
+          "column": 14
+        },
+        "close": 24,
+        "parent": null,
+        "marks": [
+          {
+            "line": 21,
+            "column": 13,
+            "length": 1
+          },
+          {
+            "line": 24,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
   "longOpener": {
     "lines": [
       "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",

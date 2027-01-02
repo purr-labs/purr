@@ -242,6 +242,15 @@ describe("an opener's text", () => {
     expect(contentAt("directivesC", line).fullText).toBe(plain);
   });
 
+  it.each([
+    [1, "@if $a == 1 and // why…"],
+    [5, "} @else if $c == url(http://d.e/#f) or $g {"],
+    [9, "} @else if $h // why…"],
+    [17, `.a, .b[href^="http://c"], .d > &:hover {`],
+  ] as const)("stops after a comment without the colour of one: line %i", (line, plain) => {
+    expect(contentAt("commentsScss", line).fullText).toBe(plain);
+  });
+
   it("has neither the `then` after a shell's conditions nor the backslashes in them", () => {
     expect(contentAt("literalsBash", 20).fullText).toBe("elif r");
     expect(contentAt("literalsBash", 23).elseOf).toBe(
@@ -387,6 +396,11 @@ describe("what an else is the alternative to", () => {
   it.each([
     ["directivesC", 16, "if (a > MAX…, else if (a && b)"],
     ["directivesC", 29, "#if defined(ONE) && defined(TWO), #elif defined(THREE) || defined(FOUR)"],
+    [
+      "commentsScss",
+      13,
+      "@if $a == 1 and // why…, @else if $c == url(http://d.e/#f) or $g, @else if $h // why…",
+    ],
   ] as const)("is in its language's own words: %s, line %i", (name, line, conditions) => {
     expect(contentAt(name, line).elseOf).toBe(conditions);
   });
