@@ -142,6 +142,9 @@ const isOnlyBracket = ({ openerEnd }: Opener, lines: readonly string[], from: nu
   return rest === "{" || rest === "[";
 };
 
+/** C's `#ifdef` and the like, whose line can't have other code before or after it. */
+const DIRECTIVE = /^\s*<span class="hl-keyword">#/;
+
 /** What a command goes on after, or is seen to end with. */
 const BEFORE_COMMAND = /(?:^|[|;&\\({[!])$/;
 /** What a command goes on with. */
@@ -175,7 +178,8 @@ const lastOfCommand = (opener: Opener, lines: readonly string[]): number => {
 /**
  * The last of the opener's lines to join: all of them, or those up to a line break that is part of a
  * string or a template, where a space instead would show another value. In doubt it is one: after any
- * backtick, f-string's brace or odd quote. Or up to one that ends a command.
+ * backtick, f-string's brace or odd quote. Or up to one that ends a command, or the line before a
+ * directive.
  */
 const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
   const { start, openerEnd } = opener;
@@ -187,6 +191,8 @@ const lastToJoin = (opener: Opener, lines: readonly string[]): number => {
     if (before === undefined || after === undefined) break;
     // A blank line has no colour, and can be in a literal too.
     if (after.trim() === "") continue;
+    // Not even a bracket can follow it.
+    if (DIRECTIVE.test(after)) return last;
     const isInside = ENDS_IN_STRING.test(before) && STARTS_IN_STRING.test(after);
     if (isInside || INTERPOLATION.test(before) || canGoOn(before)) {
       return isOnlyBracket(opener, lines, number) ? openerEnd.line : last;

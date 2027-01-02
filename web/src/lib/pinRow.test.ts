@@ -231,6 +231,17 @@ describe("an opener's text", () => {
     (name) => expect(contentAt(name, 19).fullText).toBe("function f(a: `one…"),
   );
 
+  it.each([
+    [1, "static int f(int a…"],
+    [7, "if (a > MAX…"],
+    [13, "} else if (a && b) {"],
+    // Its own line goes on after a backslash.
+    [21, "#if defined(ONE) && defined(TWO)"],
+    [25, "#elif defined(THREE) || defined(FOUR)"],
+  ] as const)("stops before a directive, which has its line to itself: line %i", (line, plain) => {
+    expect(contentAt("directivesC", line).fullText).toBe(plain);
+  });
+
   it("has neither the `then` after a shell's conditions nor the backslashes in them", () => {
     expect(contentAt("literalsBash", 20).fullText).toBe("elif r");
     expect(contentAt("literalsBash", 23).elseOf).toBe(
@@ -371,6 +382,13 @@ describe("what an else is the alternative to", () => {
     expect(contentAt("statementsBash", 44).elseOf).toBe(
       `if grep -q o:, elif test "$p" = {, elif q:, elif [ "$r" = 'say "' ] && s`,
     );
+  });
+
+  it.each([
+    ["directivesC", 16, "if (a > MAX…, else if (a && b)"],
+    ["directivesC", 29, "#if defined(ONE) && defined(TWO), #elif defined(THREE) || defined(FOUR)"],
+  ] as const)("is in its language's own words: %s, line %i", (name, line, conditions) => {
+    expect(contentAt(name, line).elseOf).toBe(conditions);
   });
 
   it("has no comments from a condition over several lines", () => {

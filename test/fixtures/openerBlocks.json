@@ -5138,6 +5138,274 @@
       }
     ]
   },
+  "directivesC": {
+    "lines": [
+      "<span class=\"hl-keyword\">static</span> <span class=\"hl-type\">int</span> <span class=\"hl-fn\">f</span>(",
+      "    <span class=\"hl-type\">int</span> a <span class=\"hl-comment\">// why</span>",
+      "<span class=\"hl-keyword\">#ifdef</span> <span class=\"hl-attr\">WIDE</span> <span class=\"hl-comment\">/* too */</span>",
+      "    , <span class=\"hl-type\">int</span> b",
+      "<span class=\"hl-keyword\">#endif</span>",
+      ") {",
+      "  <span class=\"hl-keyword\">if</span> (a &gt; <span class=\"hl-attr\">MAX</span>",
+      "<span class=\"hl-keyword\">#ifdef</span> <span class=\"hl-attr\">WIDE</span>",
+      "      || b &gt; <span class=\"hl-attr\">MAX</span>",
+      "<span class=\"hl-keyword\">#endif</span>",
+      "  ) {",
+      "    <span class=\"hl-fn\">one</span>();",
+      "  } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (a &amp;&amp;",
+      "      b) {",
+      "    <span class=\"hl-fn\">two</span>();",
+      "  } <span class=\"hl-keyword\">else</span> {",
+      "    <span class=\"hl-fn\">three</span>();",
+      "  }",
+      "  <span class=\"hl-fn\">four</span>();",
+      "}",
+      "<span class=\"hl-keyword\">#if</span> defined(<span class=\"hl-attr\">ONE</span>) &amp;&amp; \\",
+      "    defined(<span class=\"hl-attr\">TWO</span>) <span class=\"hl-comment\">// both</span>",
+      "<span class=\"hl-type\">int</span> one;",
+      "<span class=\"hl-type\">int</span> two;",
+      "<span class=\"hl-keyword\">#elif</span> defined(<span class=\"hl-attr\">THREE</span>) || \\",
+      "    defined(<span class=\"hl-attr\">FOUR</span>)",
+      "<span class=\"hl-type\">int</span> three;",
+      "<span class=\"hl-type\">int</span> four;",
+      "<span class=\"hl-keyword\">#else</span>",
+      "<span class=\"hl-type\">int</span> five;",
+      "<span class=\"hl-type\">int</span> six;",
+      "<span class=\"hl-keyword\">#endif</span>"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 3
+        },
+        "close": 20,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 6,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 20,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 3,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 11
+        },
+        "close": 5,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 3,
+            "column": 0,
+            "length": 6
+          },
+          {
+            "line": 5,
+            "column": 0,
+            "length": 6
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 7,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 5
+        },
+        "close": 13,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 11,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 8,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 11
+        },
+        "close": 10,
+        "parent": 2,
+        "marks": [
+          {
+            "line": 8,
+            "column": 0,
+            "length": 6
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 6
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 14,
+          "column": 10
+        },
+        "close": 16,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 14,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 16,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 10
+        },
+        "close": 18,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 16,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 2,
+            "length": 1
+          }
+        ],
+        "elseOf": 4
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 21,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 22,
+          "column": 16
+        },
+        "close": 25,
+        "parent": null,
+        "marks": [
+          {
+            "line": 21,
+            "column": 0,
+            "length": 3
+          },
+          {
+            "line": 25,
+            "column": 0,
+            "length": 5
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 25,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 26,
+          "column": 17
+        },
+        "close": 29,
+        "parent": null,
+        "marks": [
+          {
+            "line": 25,
+            "column": 0,
+            "length": 5
+          },
+          {
+            "line": 29,
+            "column": 0,
+            "length": 5
+          }
+        ],
+        "elseOf": 6
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 29,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 29,
+          "column": 5
+        },
+        "close": 32,
+        "parent": null,
+        "marks": [
+          {
+            "line": 29,
+            "column": 0,
+            "length": 5
+          },
+          {
+            "line": 32,
+            "column": 0,
+            "length": 6
+          }
+        ],
+        "elseOf": 7
+      }
+    ]
+  },
   "longOpener": {
     "lines": [
       "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",

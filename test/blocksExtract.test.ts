@@ -1719,6 +1719,42 @@ else
 fi
 `,
   },
+  directivesC: {
+    language: "c",
+    text: `static int f(
+    int a // why
+#ifdef WIDE /* too */
+    , int b
+#endif
+) {
+  if (a > MAX
+#ifdef WIDE
+      || b > MAX
+#endif
+  ) {
+    one();
+  } else if (a &&
+      b) {
+    two();
+  } else {
+    three();
+  }
+  four();
+}
+#if defined(ONE) && \\
+    defined(TWO) // both
+int one;
+int two;
+#elif defined(THREE) || \\
+    defined(FOUR)
+int three;
+int four;
+#else
+int five;
+int six;
+#endif
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",
