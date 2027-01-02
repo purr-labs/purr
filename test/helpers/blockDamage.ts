@@ -117,12 +117,22 @@ interface Place {
   column: number;
 }
 
+interface Opener {
+  start: Place;
+  openerEnd: Place;
+}
+
 /** The block as in other text, by where that has what is at a place. */
 const movedBy = (block: CodeBlock, placeOf: (place: Place) => Place): CodeBlock => {
-  const { start, close, marks } = block;
+  const { start, openerEnd, close, elsePast, marks } = block;
   return {
     ...block,
     start: placeOf(start),
+    openerEnd: placeOf(openerEnd),
+    elsePast: elsePast?.map((opener) => ({
+      start: placeOf(opener.start),
+      openerEnd: placeOf(opener.openerEnd),
+    })),
     close: placeOf({ line: close, column: 0 }).line,
     marks: marks && [
       { ...marks[0], ...placeOf(marks[0]) },
@@ -151,6 +161,56 @@ export const isSame = (shown: CodeBlock, block: CodeBlock): boolean => {
     closing !== undefined &&
     opening === marksOf(block)[0]
   );
+};
+
+const placeName = ({ line, column }: Place): string => `${line}:${column}`;
+
+const isBefore = (a: Place, b: Place): boolean =>
+  a.line < b.line || (a.line === b.line && a.column < b.column);
+
+/** The openers before an `else`, the nearest first, as far as it says. */
+const followedBy = (block: CodeBlock, blocks: CodeBlock[]): Opener[] => {
+  const openers: Opener[] = [];
+  for (let at: CodeBlock | undefined = block; at;) {
+    openers.push(...(at.elsePast ?? []).toReversed());
+    at = at.elseOf === undefined ? undefined : blocks[at.elseOf]!;
+    if (at) openers.push(at);
+  }
+  return openers;
+};
+
+/** Whether an `else` and all before it say what they follow, back to the `if`. */
+const isCut = (block: CodeBlock, blocks: CodeBlock[]): boolean => {
+  for (let at: CodeBlock | undefined = block; at;) {
+    if (at.elseCut) return true;
+    at = at.elseOf === undefined ? undefined : blocks[at.elseOf]!;
+  }
+  return false;
+};
+
+/**
+ * What is wrong in what a block shown says of its opener and of the branches before it. An opener
+ * that was damaged itself can end elsewhere.
+ */
+const wrongIn = (
+  shown: CodeBlock,
+  allShown: CodeBlock[],
+  block: CodeBlock,
+  original: CodeBlock[],
+  damaged?: Place,
+): string[] => {
+  const wrong: string[] = [];
+  const end = placeName(shown.openerEnd);
+  const isTouched =
+    damaged && !isBefore(damaged, block.start) && !isBefore(block.openerEnd, damaged);
+  if (!isTouched && end !== placeName(block.openerEnd))
+    wrong.push(`opener ends at ${end}, not ${placeName(block.openerEnd)}`);
+  const said = followedBy(shown, allShown).map(({ start }) => placeName(start));
+  const known = followedBy(block, original).map(({ start }) => placeName(start));
+  const isWhole = isCut(shown, allShown) || said.length === known.length;
+  if (!isWhole || said.some((place, i) => place !== known[i]))
+    wrong.push(`follows ${said.join(", ") || "none"}, not ${known.join(", ") || "none"}`);
+  return wrong;
 };
 
 /** At most `PLACES` of the numbers below `count`, spread evenly, and those of `also`. */
@@ -213,16 +273,19 @@ const testDamage = ({
         const column = at - (text.lastIndexOf("\n", at - 1) + 1);
         const blocks = await engine.extractBlocks(damaged, language);
         wrong.push(...strayMarks(damaged, blocks ?? []));
-        for (const block of blocks ?? []) {
-          keptInDamaged++;
-          // What follows the damage on its line has moved along it.
-          const shown = movedBy(block, (place) => ({
+        // What follows the damage on its line has moved along it.
+        const allShown = (blocks ?? []).map((block) =>
+          movedBy(block, (place) => ({
             line: place.line,
             column:
-              place.line === line && place.column >= column
+              place.line === line && place.column >= column + put.length
                 ? place.column + token.length - put.length
                 : place.column,
-          }));
+          })),
+        );
+        for (const [i, block] of (blocks ?? []).entries()) {
+          keptInDamaged++;
+          const shown = allShown[i]!;
           // Braces that lost what was before them are still a pair.
           const [opening, closing] = marksOf(shown);
           const isPair =
@@ -240,6 +303,17 @@ const testDamage = ({
               `${file}:${line}: ${name} ${JSON.stringify(token)}: ${nameOf(block)}-${block.close}, not ${close}`,
             );
           }
+          // And an `else` moved to the left is that of another `if`.
+          const same = ENDING.has(name)
+            ? undefined
+            : original.find((other) => nameOf(other) === nameOf(shown));
+          if (same)
+            wrong.push(
+              ...wrongIn(shown, allShown, same, original, { line, column }).map(
+                (what) =>
+                  `${file}:${line}: ${name} ${JSON.stringify(token)}: ${nameOf(block)}-${block.close} ${what}`,
+              ),
+            );
         }
       }
     }
@@ -351,10 +425,16 @@ const testConflicts = ({ file, language, lines: also = [], hasErrors }: DamageFi
             ({ lineOf }) => lineOf(block.start.line) !== null && lineOf(block.close) !== null,
           );
           const inSides = having.map((side) => {
-            const shown = movedBy(block, ({ line, column }) => ({
-              line: side.lineOf(line) ?? 0,
-              column,
-            }));
+            const inSide = (given: CodeBlock): CodeBlock =>
+              movedBy(given, ({ line, column }) => ({ line: side.lineOf(line) ?? 0, column }));
+            const shown = inSide(block);
+            const same = side.blocks.find((other) => nameOf(other) === nameOf(shown));
+            if (same && blocks)
+              wrong.push(
+                ...wrongIn(shown, blocks.map(inSide), same, side.blocks).map(
+                  (what) => `${file}:${at + 1}: ${name}: ${nameOf(block)}-${block.close} ${what}`,
+                ),
+              );
             const [opening, closing] = marksOf(shown);
             const isPair =
               block.kind === "scope" &&
