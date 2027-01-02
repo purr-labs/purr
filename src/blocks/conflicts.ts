@@ -1,8 +1,11 @@
 import type { CodeBlock } from "@purr/api-types";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
-/** The markers that can come after each, in a file that git left a conflict in. */
-const NEXT: Readonly<Record<string, string>> = { "<": "<|=", "|": "<=", "=": "<>", ">": "<" };
+/**
+ * The markers that can come after each, in a file that git left a conflict in. A side can hold a line
+ * like the `=======` after it, and which of the two is the marker can't be told, so both are.
+ */
+const NEXT: Readonly<Record<string, string>> = { "<": "<|=", "|": "<=", "=": "<|=>", ">": "<" };
 const MARKER = /^(?:<{7} |\|{7}(?: |\r?$)|={7}\r?$|>{7}(?: |\r?$))/;
 
 /** Lines from one on, up to the next of these. Those outside any conflict are all part 0. */
@@ -19,7 +22,7 @@ const partsOf = ({ text, startPosition }: BlockSyntaxNode): Part[] => {
   let last = ">";
   for (const [index, code] of text.split("\n").entries()) {
     const marker = MARKER.exec(code)?.[0][0];
-    // Out of order, a `=======` is a line of something else.
+    // In no conflict, a `=======` is a line of something else.
     if (marker === undefined || !NEXT[last]!.includes(marker)) continue;
     last = marker;
     const line = startPosition.row + index + 1;

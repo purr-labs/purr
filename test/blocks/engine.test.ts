@@ -771,6 +771,22 @@ void test("a block doesn't start in one side of a conflict and end in another", 
   assert.equal(await outlined(CONFLICT.replaceAll("\n", "\r\n")), "block 1-19\n  case 16-18");
   const inside = ["a! {", "<<<<<<< ours", "  {", "    b", "  }", "=======", ">>>>>>> theirs", "}"];
   assert.equal(await outlined(inside.join("\n"), braces), "scope 1-8\n  scope 3-5");
+  // A line like the one between the sides, in one of them, doesn't hide that one.
+  const block = ["  {", "    b"];
+  const own = [
+    "a! {",
+    "<<<<<<< ours",
+    "=======",
+    ...block,
+    "=======",
+    "  }",
+    ">>>>>>> theirs",
+    "}",
+  ];
+  assert.equal(await outlined(own.join("\n"), braces), "scope 1-9");
+  const base = ["a! {", "<<<<<<< ours", "=======", ...block, "||||||| base", "  }"];
+  const withBase = [...base, "=======", ">>>>>>> theirs", "}"];
+  assert.equal(await outlined(withBase.join("\n"), braces), "scope 1-10");
   // One marker on its own is no conflict.
   const lone = ["a! {", "  {", "=======", "    b", "  }", "}"];
   assert.equal(await outlined(lone.join("\n"), braces), "scope 1-6\n  scope 2-5");
