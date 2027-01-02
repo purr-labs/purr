@@ -800,4 +800,19 @@ testDamagedCode([
       ...keywords("if|for|while|switch|enum|struct|union|typedef|static|const|return|goto|int|do"),
     ],
   },
+  {
+    file: "harbour.errors.c",
+    language: "c",
+    depth: 4,
+    hasErrors: true,
+    damages: [
+      ...PUNCTUATION,
+      ["semicolon", /;/g, cut],
+      ["comma", /,/g, cut],
+      ["directive", /^ *#.*$/gm, cut],
+      ...parsesAsOther([...keywords("case"), ...missing("else")]),
+      ...misspelt("else"),
+      ...keywords("if|for|while|switch|static|struct|return|int|break"),
+    ],
+  },
 ]);

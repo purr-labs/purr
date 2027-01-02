@@ -1,0 +1,50 @@
+/* Right code whose macros and directives the grammar reports errors in. */
+#include "harbour.h"
+
+static NORETURN void sink(struct boat *boat UNUSED)
+{
+    for (;;) {
+        ring();
+    }
+}
+
+MODULE_LICENSE("GPL")
+EXPORT struct boat *find_boat(int number)
+{
+    TRACE("find")
+    while (number) {
+        switch (number) {
+        case 1 ... 5:
+            ring();
+            break;
+        case 6:
+            number--;
+            if (number > 3) {
+                ring();
+            } else {
+                stop();
+            }
+            break;
+        }
+    }
+    return 0;
+}
+
+int board(int taken)
+{
+    if (taken > MAX
+#ifdef HAS_WEATHER
+        || is_bad()
+#endif
+    ) {
+        ring();
+        return -1;
+    }
+    at = offsetof(struct boat, seats[taken]);
+    FOR_EACH(boat) {
+        if (boat->free) {
+            go(boat);
+        }
+    }
+    return at;
+}
