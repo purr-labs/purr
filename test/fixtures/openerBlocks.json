@@ -5564,6 +5564,984 @@
       }
     ]
   },
+  "joinedMake": {
+    "lines": [
+      "<span class=\"hl-keyword\">ifeq</span> ($(<span class=\"hl-string\">OS</span>),\\",
+      "  Windows)",
+      "<span class=\"hl-builtin\">A</span> = 1",
+      "<span class=\"hl-builtin\">B</span> = 2",
+      "<span class=\"hl-keyword\">else</span> ifdef MAC",
+      "<span class=\"hl-builtin\">A</span> = 3",
+      "<span class=\"hl-builtin\">B</span> = 4",
+      "<span class=\"hl-keyword\">else</span>",
+      "<span class=\"hl-builtin\">A</span> = 5",
+      "<span class=\"hl-keyword\">endif</span>",
+      "<span class=\"hl-fn\">all</span>: a.o \\",
+      "  b.o <span class=\"hl-comment\"># why</span>",
+      "\t<span class=\"hl-fn\">one</span>",
+      "\t<span class=\"hl-fn\">two</span>"
+    ],
+    "blocks": [
+      {
+        "kind": "if",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 10
+        },
+        "close": 5,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 5,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 5,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 14
+        },
+        "close": 8,
+        "parent": null,
+        "marks": [
+          {
+            "line": 5,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 8,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 0
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 8,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 4
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 0,
+            "length": 4
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 5
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 11,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 12,
+          "column": 5
+        },
+        "close": 14,
+        "parent": null
+      }
+    ]
+  },
+  "joinedPhp": {
+    "lines": [
+      "<span class=\"hl-tag\">&lt;?php</span>",
+      "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",
+      "    <span class=\"hl-builtin\">string</span> $a = <span class=\"hl-string\">&quot;// x&quot;</span>, <span class=\"hl-comment\">// why</span>",
+      "    <span class=\"hl-comment\"># too</span>",
+      "    <span class=\"hl-builtin\">int</span> $b = <span class=\"hl-attr\">1</span>,",
+      "): ?<span class=\"hl-builtin\">int</span> {",
+      "    <span class=\"hl-keyword\">if</span> ($a === <span class=\"hl-string\">&quot;x</span>",
+      "<span class=\"hl-string\"> y&quot;</span>) {",
+      "        <span class=\"hl-fn\">one</span>();",
+      "    } <span class=\"hl-keyword\">elseif</span> ($a === <span class=\"hl-string\">&lt;&lt;&lt;EOT</span>",
+      "<span class=\"hl-string\">  x</span>",
+      "<span class=\"hl-string\">  EOT</span>) {",
+      "        <span class=\"hl-fn\">two</span>();",
+      "    } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> ($a === <span class=\"hl-string\">&quot;# x&quot;</span> &amp;&amp; <span class=\"hl-comment\">// why</span>",
+      "        $b) {",
+      "        <span class=\"hl-fn\">three</span>();",
+      "    } <span class=\"hl-keyword\">else</span> {",
+      "        <span class=\"hl-fn\">four</span>();",
+      "    }",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 2,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 6,
+          "column": 9
+        },
+        "close": 20,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 6,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 20,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 7,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 6
+        },
+        "close": 10,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 8,
+            "column": 5,
+            "length": 1
+          },
+          {
+            "line": 10,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 10,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 12,
+          "column": 8
+        },
+        "close": 14,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 12,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 14,
+            "column": 4,
+            "length": 1
+          }
+        ],
+        "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 14,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 15,
+          "column": 13
+        },
+        "close": 17,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 15,
+            "column": 12,
+            "length": 1
+          },
+          {
+            "line": 17,
+            "column": 4,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 17,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 17,
+          "column": 12
+        },
+        "close": 19,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 17,
+            "column": 11,
+            "length": 1
+          },
+          {
+            "line": 19,
+            "column": 4,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      }
+    ]
+  },
+  "joinedRust": {
+    "lines": [
+      "<span class=\"hl-keyword\">impl</span>&lt;<span class=\"hl-type\">T</span>&gt; <span class=\"hl-type\">A</span>&lt;<span class=\"hl-type\">T</span>&gt; {",
+      "    <span class=\"hl-keyword\">fn</span> <span class=\"hl-fn\">f</span>(",
+      "        &amp;<span class=\"hl-builtin\">self</span>, <span class=\"hl-comment\">// why</span>",
+      "        a: &amp;<span class=\"hl-builtin\">str</span>,",
+      "    ) -&gt; <span class=\"hl-builtin\">bool</span>",
+      "    <span class=\"hl-keyword\">where</span>",
+      "        <span class=\"hl-type\">T</span>: <span class=\"hl-type\">B</span>,",
+      "    {",
+      "        <span class=\"hl-keyword\">if</span> a == <span class=\"hl-string\">&quot;x</span>",
+      "<span class=\"hl-string\"> // y&quot;</span>",
+      "        {",
+      "            <span class=\"hl-fn\">one</span>();",
+      "        } <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> a == <span class=\"hl-string\">&quot;// x&quot;</span>",
+      "            &amp;&amp; b <span class=\"hl-comment\">/* why */</span>",
+      "        {",
+      "            <span class=\"hl-fn\">two</span>();",
+      "        } <span class=\"hl-keyword\">else</span> {",
+      "            <span class=\"hl-fn\">three</span>();",
+      "        }",
+      "    }",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "class",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 14
+        },
+        "close": 21,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 13,
+            "length": 1
+          },
+          {
+            "line": 21,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "method",
+        "start": {
+          "line": 2,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 8,
+          "column": 5
+        },
+        "close": 20,
+        "parent": 0,
+        "named": true,
+        "marks": [
+          {
+            "line": 8,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 20,
+            "column": 4,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 9,
+          "column": 8
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 9
+        },
+        "close": 13,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 11,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 13,
+            "column": 8,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 13,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 15,
+          "column": 9
+        },
+        "close": 17,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 15,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 17,
+            "column": 8,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 17,
+          "column": 10
+        },
+        "openerEnd": {
+          "line": 17,
+          "column": 16
+        },
+        "close": 19,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 17,
+            "column": 15,
+            "length": 1
+          },
+          {
+            "line": 19,
+            "column": 8,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
+      }
+    ]
+  },
+  "joinedSql": {
+    "lines": [
+      "<span class=\"hl-keyword\">INSERT</span> <span class=\"hl-keyword\">INTO</span> <span class=\"hl-type\">a</span> (",
+      "  b, <span class=\"hl-comment\">-- why</span>",
+      "  c",
+      ") <span class=\"hl-keyword\">VALUES</span> (",
+      "  <span class=\"hl-string\">&#39;-- x&#39;</span>,",
+      "  <span class=\"hl-attr\">2</span>",
+      ");"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 8
+        },
+        "close": 7,
+        "parent": null
+      },
+      {
+        "kind": "array",
+        "start": {
+          "line": 1,
+          "column": 14
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 15
+        },
+        "close": 4,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 1,
+            "column": 14,
+            "length": 1
+          },
+          {
+            "line": 4,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "array",
+        "start": {
+          "line": 4,
+          "column": 9
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 10
+        },
+        "close": 7,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 4,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "joinedDockerfile": {
+    "lines": [
+      "<span class=\"hl-keyword\">FROM</span> --platform=linux/amd64 \\",
+      "  <span class=\"hl-comment\"># why</span>",
+      "  node:20 <span class=\"hl-keyword\">AS</span> build",
+      "<span class=\"hl-keyword\">RUN</span> one",
+      "<span class=\"hl-keyword\">RUN</span> two"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 18
+        },
+        "close": 5,
+        "parent": null
+      }
+    ]
+  },
+  "joinedHtml": {
+    "lines": [
+      "&lt;<span class=\"hl-tag\">a</span>",
+      "  <span class=\"hl-attr\">href</span>=&quot;<span class=\"hl-string\">http://x.y/#z</span>&quot;",
+      "  <span class=\"hl-attr\">title</span>=<span class=\"hl-string\">w</span>",
+      "&gt;",
+      "  one",
+      "  two",
+      "&lt;/<span class=\"hl-tag\">a</span>&gt;",
+      "&lt;<span class=\"hl-tag\">p</span>",
+      "  <span class=\"hl-attr\">class</span>=&quot;<span class=\"hl-string\">a</span>",
+      "<span class=\"hl-string\">    b</span>&quot;",
+      "&gt;",
+      "  one",
+      "  two",
+      "&lt;/<span class=\"hl-tag\">p</span>&gt;"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 1
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 0,
+            "length": 2
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 8,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 11,
+          "column": 1
+        },
+        "close": 14,
+        "parent": null,
+        "marks": [
+          {
+            "line": 8,
+            "column": 0,
+            "length": 2
+          },
+          {
+            "line": 14,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      }
+    ]
+  },
+  "joinedXml": {
+    "lines": [
+      "&lt;<span class=\"hl-tag\">a</span>&gt;",
+      "  &lt;<span class=\"hl-tag\">b</span> <span class=\"hl-attr\">xmlns</span>=&quot;<span class=\"hl-string\">http://x</span>&quot;",
+      "     <span class=\"hl-attr\">c</span>=&#39;<span class=\"hl-string\">&quot;</span>&#39;&gt;",
+      "    &lt;<span class=\"hl-tag\">d</span>&gt;1&lt;/<span class=\"hl-tag\">d</span>&gt;",
+      "  &lt;/<span class=\"hl-tag\">b</span>&gt;",
+      "  &lt;<span class=\"hl-tag\">b</span> <span class=\"hl-attr\">c</span>=&quot;<span class=\"hl-string\">x</span>",
+      "<span class=\"hl-string\">    y</span>&quot;&gt;",
+      "    &lt;<span class=\"hl-tag\">d</span>&gt;1&lt;/<span class=\"hl-tag\">d</span>&gt;",
+      "  &lt;/<span class=\"hl-tag\">b</span>&gt;",
+      "&lt;/<span class=\"hl-tag\">a</span>&gt;"
+    ],
+    "blocks": [
+      {
+        "kind": "scope",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 3
+        },
+        "close": 10,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 0,
+            "length": 3
+          },
+          {
+            "line": 10,
+            "column": 0,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 2,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 11
+        },
+        "close": 5,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 2,
+            "column": 2,
+            "length": 2
+          },
+          {
+            "line": 5,
+            "column": 2,
+            "length": 4
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 6,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 7,
+          "column": 7
+        },
+        "close": 9,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 6,
+            "column": 2,
+            "length": 2
+          },
+          {
+            "line": 9,
+            "column": 2,
+            "length": 4
+          }
+        ]
+      }
+    ]
+  },
+  "joinedGraphql": {
+    "lines": [
+      "<span class=\"hl-keyword\">query</span> Q {",
+      "  <span class=\"hl-attr\">a</span>(",
+      "    x: <span class=\"hl-string\">&quot;y # z&quot;</span> <span class=\"hl-comment\"># why</span>",
+      "    z: <span class=\"hl-attr\">1</span>",
+      "  ) {",
+      "    <span class=\"hl-attr\">b</span>",
+      "    <span class=\"hl-attr\">c</span>",
+      "  }",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 9
+        },
+        "close": 9,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 8,
+            "length": 1
+          },
+          {
+            "line": 9,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 2,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 5
+        },
+        "close": 8,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 5,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 2,
+          "column": 3
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 4
+        },
+        "close": 5,
+        "parent": 1,
+        "marks": [
+          {
+            "line": 2,
+            "column": 3,
+            "length": 1
+          },
+          {
+            "line": 5,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "joinedJson": {
+    "lines": [
+      "{",
+      "  <span class=\"hl-string\">&quot;a // b&quot;</span>:",
+      "  {",
+      "    <span class=\"hl-string\">&quot;c&quot;</span>: <span class=\"hl-attr\">1</span>,",
+      "    <span class=\"hl-string\">&quot;d&quot;</span>: <span class=\"hl-attr\">2</span>",
+      "  }",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "object",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 1
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 1,
+            "column": 0,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 2,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 3
+        },
+        "close": 6,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 3,
+            "column": 2,
+            "length": 1
+          },
+          {
+            "line": 6,
+            "column": 2,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "joinedMarkdown": {
+    "lines": [
+      "<span class=\"hl-section\">Two lines</span>",
+      "<span class=\"hl-section\">of </span>`<span class=\"hl-code\">code</span>`",
+      "<span class=\"hl-section\">===</span>",
+      "",
+      "one",
+      "",
+      "<span class=\"hl-section\">###</span> <span class=\"hl-section\">Three ###</span>",
+      "",
+      "two"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 2,
+          "column": 9
+        },
+        "close": 9,
+        "parent": null
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 7,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 7,
+          "column": 13
+        },
+        "close": 9,
+        "parent": 0
+      }
+    ]
+  },
+  "joinedCss": {
+    "lines": [
+      ".<span class=\"hl-attr\">a</span>,",
+      "<span class=\"hl-comment\">/* why */</span>",
+      ".<span class=\"hl-attr\">b</span>[<span class=\"hl-attr\">href</span>=<span class=\"hl-string\">&quot;http://x&quot;</span>],",
+      "#<span class=\"hl-attr\">c</span> {",
+      "  <span class=\"hl-attr\">color</span>: <span class=\"color-swatch\" style=\"--swatch-color:#ffffff\"></span>#<span class=\"hl-string\">fff</span>;",
+      "  <span class=\"hl-attr\">top</span>: <span class=\"hl-attr\">0</span>;",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 4
+        },
+        "close": 7,
+        "parent": null,
+        "marks": [
+          {
+            "line": 4,
+            "column": 3,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      }
+    ]
+  },
+  "oneLineData": {
+    "lines": [
+      "<span class=\"hl-attr\">&quot;a # b&quot;</span>: <span class=\"hl-comment\"># why</span>",
+      "  <span class=\"hl-attr\">url</span>: <span class=\"hl-string\">http://x/#y</span>",
+      "  <span class=\"hl-attr\">list</span>:",
+      "    <span class=\"hl-bullet\">-</span> <span class=\"hl-attr\">name</span>: <span class=\"hl-string\">one</span>",
+      "      <span class=\"hl-attr\">run</span>: |",
+      "<span class=\"hl-string\">        # two</span>",
+      "<span class=\"hl-string\">        three</span>"
+    ],
+    "blocks": [
+      {
+        "kind": "entry",
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 1,
+          "column": 8
+        },
+        "close": 7,
+        "parent": null
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 3,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 7
+        },
+        "close": 7,
+        "parent": 0
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 4,
+          "column": 4
+        },
+        "openerEnd": {
+          "line": 4,
+          "column": 5
+        },
+        "close": 7,
+        "parent": 1
+      },
+      {
+        "kind": "entry",
+        "start": {
+          "line": 5,
+          "column": 6
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 10
+        },
+        "close": 7,
+        "parent": 2
+      }
+    ]
+  },
   "longOpener": {
     "lines": [
       "<span class=\"hl-keyword\">function</span> <span class=\"hl-fn\">f</span>(",

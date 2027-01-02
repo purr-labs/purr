@@ -251,6 +251,34 @@ describe("an opener's text", () => {
     expect(contentAt("commentsScss", line).fullText).toBe(plain);
   });
 
+  it.each([
+    ["joinedMake", 1, "ifeq ($(OS), Windows)"],
+    ["joinedMake", 11, "all: a.o b.o"],
+    ["joinedPhp", 2, 'function f(string $a = "// x", int $b = 1,): ?int {'],
+    ["joinedPhp", 7, 'if ($a === "x…'],
+    ["joinedPhp", 10, "} elseif ($a === <<<EOT…"],
+    ["joinedPhp", 14, '} else if ($a === "# x" && $b) {'],
+    ["joinedRust", 2, "fn f(&self, a: &str,) -> bool where T: B, {"],
+    ["joinedRust", 9, 'if a == "x…'],
+    ["joinedRust", 13, '} else if a == "// x" && b {'],
+    ["joinedSql", 1, "INSERT INTO a (b, c) VALUES ("],
+    ["joinedDockerfile", 1, "FROM --platform=linux/amd64 node:20 AS build"],
+    ["joinedHtml", 1, '<a href="http://x.y/#z" title=w >'],
+    ["joinedHtml", 8, '<p class="a…'],
+    ["joinedXml", 2, `<b xmlns="http://x" c='"'>`],
+    ["joinedXml", 6, '<b c="x…'],
+    ["joinedGraphql", 2, 'a(x: "y # z" z: 1) {'],
+    ["joinedJson", 2, '"a // b": {'],
+    ["joinedMarkdown", 1, "Two lines of `code`"],
+    ["joinedMarkdown", 7, "### Three ###"],
+    ["joinedCss", 1, '.a, .b[href="http://x"], #c {'],
+    ["oneLineData", 1, '"a # b": # why'],
+    ["oneLineData", 4, "- name: one"],
+    ["oneLineData", 5, "run: |"],
+  ] as const)("reads as its language writes it: %s, line %i", (name, line, plain) => {
+    expect(contentAt(name, line).fullText).toBe(plain);
+  });
+
   it("has neither the `then` after a shell's conditions nor the backslashes in them", () => {
     expect(contentAt("literalsBash", 20).fullText).toBe("elif r");
     expect(contentAt("literalsBash", 23).elseOf).toBe(
@@ -394,6 +422,9 @@ describe("what an else is the alternative to", () => {
   });
 
   it.each([
+    ["joinedMake", 8, "ifeq ($(OS), Windows), else ifdef MAC"],
+    ["joinedPhp", 17, 'if ($a === "x…, elseif ($a === <<<EOT…, else if ($a === "# x" && $b)'],
+    ["joinedRust", 17, 'if a == "x…, else if a == "// x" && b'],
     ["directivesC", 16, "if (a > MAX…, else if (a && b)"],
     ["directivesC", 29, "#if defined(ONE) && defined(TWO), #elif defined(THREE) || defined(FOUR)"],
     [

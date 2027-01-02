@@ -1783,6 +1783,184 @@ int six;
 }
 `,
   },
+  joinedMake: {
+    language: "makefile",
+    text: `ifeq ($(OS),\\
+  Windows)
+A = 1
+B = 2
+else ifdef MAC
+A = 3
+B = 4
+else
+A = 5
+endif
+all: a.o \\
+  b.o # why
+	one
+	two
+`,
+  },
+  joinedPhp: {
+    language: "php-template",
+    text: `<?php
+function f(
+    string $a = "// x", // why
+    # too
+    int $b = 1,
+): ?int {
+    if ($a === "x
+ y") {
+        one();
+    } elseif ($a === <<<EOT
+  x
+  EOT) {
+        two();
+    } else if ($a === "# x" && // why
+        $b) {
+        three();
+    } else {
+        four();
+    }
+}
+`,
+  },
+  joinedRust: {
+    language: "rust",
+    text: `impl<T> A<T> {
+    fn f(
+        &self, // why
+        a: &str,
+    ) -> bool
+    where
+        T: B,
+    {
+        if a == "x
+ // y"
+        {
+            one();
+        } else if a == "// x"
+            && b /* why */
+        {
+            two();
+        } else {
+            three();
+        }
+    }
+}
+`,
+  },
+  joinedSql: {
+    language: "sql",
+    text: `INSERT INTO a (
+  b, -- why
+  c
+) VALUES (
+  '-- x',
+  2
+);
+`,
+  },
+  joinedDockerfile: {
+    language: "dockerfile",
+    text: `FROM --platform=linux/amd64 \\
+  # why
+  node:20 AS build
+RUN one
+RUN two
+`,
+  },
+  joinedHtml: {
+    language: "html",
+    text: `<a
+  href="http://x.y/#z"
+  title=w
+>
+  one
+  two
+</a>
+<p
+  class="a
+    b"
+>
+  one
+  two
+</p>
+`,
+  },
+  joinedXml: {
+    language: "xml",
+    text: `<a>
+  <b xmlns="http://x"
+     c='"'>
+    <d>1</d>
+  </b>
+  <b c="x
+    y">
+    <d>1</d>
+  </b>
+</a>
+`,
+  },
+  joinedGraphql: {
+    language: "graphql",
+    text: `query Q {
+  a(
+    x: "y # z" # why
+    z: 1
+  ) {
+    b
+    c
+  }
+}
+`,
+  },
+  joinedJson: {
+    language: "json",
+    text: `{
+  "a // b":
+  {
+    "c": 1,
+    "d": 2
+  }
+}
+`,
+  },
+  joinedMarkdown: {
+    language: "markdown",
+    text: `Two lines
+of \`code\`
+===
+
+one
+
+### Three ###
+
+two
+`,
+  },
+  joinedCss: {
+    language: "css",
+    text: `.a,
+/* why */
+.b[href="http://x"],
+#c {
+  color: #fff;
+  top: 0;
+}
+`,
+  },
+  oneLineData: {
+    language: "yaml",
+    text: `"a # b": # why
+  url: http://x/#y
+  list:
+    - name: one
+      run: |
+        # two
+        three
+`,
+  },
   // Over 1,000 characters, of surrogate pairs, some of them where it is cut.
   longOpener: {
     language: "typescript",
