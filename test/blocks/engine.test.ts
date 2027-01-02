@@ -154,6 +154,15 @@ const DIRECTIVES = `
   (directive "#endif" @directive.if.end)
   (if_statement "{" @open "}" @close) @block.if @body`;
 
+void test("a block across a directive without its pair is not shown", async () => {
+  const code = (...lines: string[]): string[] => ["if a {", "  b()", ...lines, "  c()", "}"];
+  const shown = async (...lines: string[]): Promise<string> =>
+    outlineOf((await blocksByQuery("swift", DIRECTIVES, code(...lines)))!);
+  assert.equal(await shown("#if A", "#endif"), "if 1-6");
+  for (const lines of [["#endif"], ["#else"], ["#if A"], ["#endif", "#endif"]])
+    assert.equal(await shown(...lines), "", lines.join());
+});
+
 void test("directives on lines of their own are paired like brackets", async () => {
   const code = [
     "#if os(iOS)",

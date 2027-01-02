@@ -392,6 +392,108 @@ static inline int f(void)
   ]);
 });
 
+void test("what runs in one branch of a directive is not shown as being in another", async () => {
+  // `b()` runs if `x` is true.
+  const other = `void f(int x)
+{
+	if (x) {
+		a();
+#if 0
+	} else {
+#endif
+		b();
+	}
+}`.split("\n");
+  assert.deepEqual(await details(other), [
+    'function 1-10 "void f(int x) / {" }',
+    '  if 5-7 "#if 0" #endif',
+  ]);
+  // The second branch isn't always there, so what the last one follows isn't known.
+  const chain = `void f(int x)
+{
+	if (x) {
+		a();
+#ifdef B
+	} else if (y) {
+#endif
+		b();
+	} else {
+		c();
+	}
+}`.split("\n");
+  assert.deepEqual(await details(chain), [
+    'function 1-12 "void f(int x) / {" }',
+    '  if 5-7 "#ifdef B" #endif',
+    '  else 9-11 "else {" } after ?',
+  ]);
+  const loops = `void f(int x)
+{
+#ifdef A
+	while (x) {
+#endif
+		a();
+#ifdef A
+	}
+#endif
+	switch (x) {
+#ifdef B
+	case 1:
+		a();
+		break;
+	case 2:
+#endif
+	case 3:
+		a();
+		break;
+	}
+	for (;;) {
+#ifdef B
+		a();
+#else
+		b();
+#endif
+	}
+}`.split("\n");
+  assert.deepEqual(await details(loops), [
+    'function 1-28 "void f(int x) / {" }',
+    '  if 3-5 "#ifdef A" #endif',
+    '  if 7-9 "#ifdef A" #endif',
+    '  switch 10-20 "switch (x) {" }',
+    '    if 11-16 "#ifdef B" #endif',
+    '      case 12-14 "case 1:"',
+    '    case 17-19 "case 3:"',
+    '  loop 21-27 "for (;;) {" }',
+    '    if 22-24 "#ifdef B" #else',
+    '    else 24-26 "#else" #endif after 22',
+  ]);
+});
+
+void test("a function is not shown from a brace in one branch of a directive to one outside it", async () => {
+  const split = `void f(void)
+{
+	a();
+#ifdef A
+}
+void g(void)
+{
+#endif
+	b();
+}`.split("\n");
+  assert.deepEqual(await details(split), ['if 4-8 "#ifdef A" #endif']);
+  // With its braces after the branches, it is one whatever its head is.
+  const head = `#ifdef A
+static T
+#endif
+g(void)
+{
+	b();
+}`.split("\n");
+  assert.deepEqual(await details(head), [
+    'if 1-3 "#ifdef A" #endif',
+    'function 2-7 "static T / #endif / g(void) / {" }',
+  ]);
+});
+
 void test("an else beside a directive does not know all it follows", async () => {
   const code = `void f(void)
 {

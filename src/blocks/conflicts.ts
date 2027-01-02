@@ -1,5 +1,4 @@
-import type { CodeBlock } from "@purr/api-types";
-import { firstPast } from "./search.ts";
+import type { Part } from "./parts.ts";
 import type { BlockSyntaxNode } from "./syntax.ts";
 
 /**
@@ -9,13 +8,11 @@ import type { BlockSyntaxNode } from "./syntax.ts";
 const NEXT: Readonly<Record<string, string>> = { "<": "<|=", "|": "<=", "=": "<|=>", ">": "<" };
 const MARKER = /^(?:<{7} |\|{7}(?: |\r?$)|={7}\r?$|>{7}(?: |\r?$))/;
 
-/** Lines from one on, up to the next of these. Those outside any conflict are all part 0. */
-interface Part {
-  from: number;
-  part: number;
-}
-
-const partsOf = ({ text, startPosition }: BlockSyntaxNode): Part[] => {
+/**
+ * The sides of the merge conflicts in a file. Some grammars read the markers as operators or text,
+ * without an error, so this goes by the lines of the file.
+ */
+export const conflictsIn = ({ text, startPosition }: BlockSyntaxNode): Part[] => {
   const parts: Part[] = [];
   if (!text.includes("<<<<<<< ")) return parts;
   /** The conflict that hasn't ended yet, which may be none. */
@@ -32,19 +29,4 @@ const partsOf = ({ text, startPosition }: BlockSyntaxNode): Part[] => {
     else conflict.push({ from: line, part: line });
   }
   return parts;
-};
-
-/**
- * Tells whether a block starts and ends in different sides of a merge conflict, or has only one end
- * in it: with the other side, it can start or end elsewhere. Some grammars read the markers as
- * operators or text, without an error, so this goes by the lines of the file.
- */
-export const conflictsIn = (root: BlockSyntaxNode): ((block: CodeBlock) => boolean) => {
-  const parts = partsOf(root);
-  const partAt = (line: number): number =>
-    parts[firstPast(parts.length, (index) => parts[index]!.from > line) - 1]?.part ?? 0;
-  return ({ start, openerEnd, close }) => {
-    const part = partAt(close);
-    return partAt(start.line) !== part || partAt(openerEnd.line) !== part;
-  };
 };

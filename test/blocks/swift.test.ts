@@ -483,6 +483,22 @@ let b = 1
   ]);
 });
 
+void test("what runs in one branch of a directive is not shown as being in another", async () => {
+  const code = `func f() {
+  if a {
+    b()
+  #if DEBUG
+  } else {
+  #endif
+    c()
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'function 1-9 "func f() {" }',
+    '  if 4-6 "#if DEBUG" #endif',
+  ]);
+});
+
 void test("braces in strings and comments", async () => {
   const code = `let a = """
   if a {

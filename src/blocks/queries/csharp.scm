@@ -134,10 +134,14 @@
 (anonymous_object_creation_expression "{" @open "}" @close) @block.object @body
 (with_expression "{" @open "}" @close) @block.object @body
 
-(preproc_if "#if" @directive.if condition: (_) @head)
+"#if" @directive.if.silent
+[
+  (preproc_if "#if" @directive.if condition: (_) @head)
+  (preproc_if_in_attribute_list "#if" @directive.if condition: (_) @head)
+]
 (preproc_elif "#elif" @directive.else condition: (_) @head)
 (preproc_else "#else" @directive.else)
-(preproc_if "#endif" @directive.if.end)
+"#endif" @directive.if.end
 (preproc_region "#region" @directive.namespace) @head
 (preproc_endregion "#endregion" @directive.namespace.end)
 

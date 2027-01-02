@@ -264,6 +264,18 @@ is read with `php_only`.
      left over, none of them make blocks. A block without a closer ends
      before the directives after its last code, such as the `#endif` after a
      `case`, unless their `#if` is in it too.
+   - **Code across directives.** What `#if` leaves out isn't there when the
+     code runs, and no condition is evaluated. So an `if`, an `else`, a loop,
+     a `switch`, a `case`, a `try`, a `block` or a `scope` is left out unless
+     its start, the end of its opener and its last line are all in the same
+     branch of the same `#if`, and an `else` that follows one left out says
+     that it doesn't know what is before it. Any other block only needs its
+     opener's end and its last line in one branch, as a function can have a
+     head in each; a `namespace` doesn't need that either, for the
+     `extern "C" {` around a header. A directive without its pair starts a
+     branch of its own. The engine does this for all `@directive.if`, so
+     capture every `#if`, `#else` and `#endif` the grammar has, silent if
+     there is nothing to show.
    - **Of two patterns with the same `@body`**, the one that starts first
      wins, then the one written later. Only the winner's captures count. The
      exception is a body that is a block itself, as in `() => [`: an

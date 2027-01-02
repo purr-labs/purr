@@ -16,15 +16,6 @@
 (if_statement alternative: (else_clause (compound_statement) @body) @block.else) @else.in
 (if_statement
   alternative: (else_clause (if_statement consequence: (_) @body)) @block.else) @else.in
-; With a directive before the braces, as in `#ifdef A if (a) #else if (b) #endif {`, they can be those
-; of another one too.
-(if_statement
-  condition: (_) . (ERROR [(preproc_directive) "#endif" "#else" "#if" "#ifdef" "#ifndef"]) . consequence: (_) @body) @block.if.silent
-(if_statement
-  alternative: (else_clause
-    (if_statement
-      condition: (_) . (ERROR [(preproc_directive) "#endif" "#else" "#if" "#ifdef" "#ifndef"]) . consequence: (_) @body)) @block.else.silent)
-  @else.in
 
 (for_statement body: (compound_statement) @body) @block.loop
 (while_statement body: (compound_statement) @body) @block.loop

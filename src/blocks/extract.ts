@@ -3,6 +3,7 @@ import { conflictsIn } from "./conflicts.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import { openersOf, positionOf, type OpenerAt } from "./joins.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
+import { splitBy, type Part } from "./parts.ts";
 import { firstPast } from "./search.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 import { isCode, lastPart, lastRow, lastToken, type IsPart, type LastTokens } from "./tokens.ts";
@@ -12,7 +13,7 @@ export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "3fd7a0ccb61d06b53c02804c0fea1885fe714577684f5de94de40b0581fd582d";
+  "f0b86e91388d5fe3e3c20b9c071f5f66d53fd44751fee3e6887747e445f7babe";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -31,6 +32,21 @@ export const MAX_SYNTAX_DEPTH = 1_000;
  * DiffPane.tsx, 456 KB, has 1.3 million); this is ten times that.
  */
 export const MAX_SYNTAX_DEPTH_SUM = 25_000_000;
+
+/** What says when or how often the code in it runs, which has to hold whatever `#if` leaves out. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: kinds of blocks
+const CONDITIONAL: ReadonlySet<BlockKind> = new Set<BlockKind>([
+  "if",
+  "else",
+  "loop",
+  "try",
+  "catch",
+  "finally",
+  "switch",
+  "case",
+  "block",
+  "scope",
+]);
 
 interface Candidate {
   kind: BlockKind;
@@ -338,17 +354,59 @@ const addDirectives = (
 };
 
 /**
- * Where a branch that is not a block opens, or null when an error could make that wrong, or a query
- * calls it silent: what it is may not be known.
+ * The branches of `#if`, also where they are not in pairs: after one that ends nothing, what the code
+ * is in is not known, and is a part of its own.
+ */
+const branchesIn = (directives: readonly Directive[]): Part[] => {
+  const parts: Part[] = [];
+  const open: number[] = [];
+  let outside = 0;
+  for (const { kind, isEnd, node } of directives) {
+    if (kind !== "if" && kind !== "else") continue;
+    const from = node.startPosition.row + 1;
+    const ends = isEnd || kind === "else";
+    if (ends && open.pop() === undefined) outside = from;
+    if (!isEnd) open.push(from);
+    parts.push({ from, part: open.at(-1) ?? outside });
+  }
+  return parts;
+};
+
+/** Whether the block with a key is not the same in every text with any of it. */
+type IsSplit = (
+  key: string,
+  block: Pick<CodeBlock, "kind" | "start" | "openerEnd" | "close">,
+) => boolean;
+
+const splitsIn = (root: BlockSyntaxNode, directives: readonly Directive[]): IsSplit => {
+  const isInConflict = splitBy(conflictsIn(root));
+  const isInBranches = splitBy(branchesIn(directives));
+  // Their own blocks are the branches.
+  const own = new Set(directives.map(({ node }) => `${node.id}`));
+  return (key, block) => {
+    if (isInConflict(block)) return true;
+    // `extern "C" {` and its `}` are each in an `#if` of their own, around a whole file.
+    if (own.has(key) || block.kind === "namespace") return false;
+    // A function can have a head in each branch, and then its braces after them.
+    const { openerEnd } = block;
+    return isInBranches(CONDITIONAL.has(block.kind) ? block : { ...block, start: openerEnd });
+  };
+};
+
+/**
+ * Where a branch that is not a block opens, or null when an error or another text of the file could
+ * make that wrong, or a query calls it silent: what it is may not be known.
  */
 const openerOf = (
+  key: string,
   candidate: Candidate,
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
+  isSplit: IsSplit,
   openerAt: OpenerAt,
 ): ReturnType<OpenerAt> | null => {
-  const { node, isSilent } = candidate;
+  const { kind, node, isSilent } = candidate;
   if (isSilent) return null;
   const body = candidate.body ?? (candidate.head && candidate.close);
   if (!body) return null;
@@ -357,9 +415,11 @@ const openerOf = (
   if (!last) return null;
   const start = startOf(node, grammar);
   const from = start.startIndex - start.startPosition.column;
-  const to = Math.max(node.endIndex, lastToken(body).endIndex);
+  const end = lastToken(body);
+  const to = Math.max(node.endIndex, end.endIndex);
   if (isDamaged(damage, from, to, !edges?.pair)) return null;
-  return openerAt(node, start, lastToken(last));
+  const opener = openerAt(node, start, lastToken(last));
+  return isSplit(key, { kind, ...opener, close: lastRow(end) + 1 }) ? null : opener;
 };
 
 /**
@@ -375,6 +435,7 @@ const setFollowed = (
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
+  isSplit: IsSplit,
   openerAt: OpenerAt,
 ): void => {
   const past: NonNullable<CodeBlock["elsePast"]> = [];
@@ -387,7 +448,10 @@ const setFollowed = (
       break;
     }
     const candidate = branch === undefined ? undefined : candidates.get(branch);
-    const opener = candidate && openerOf(candidate, candidates, damage, grammar, openerAt);
+    const opener =
+      branch !== undefined && candidate
+        ? openerOf(branch, candidate, candidates, damage, grammar, isSplit, openerAt)
+        : null;
     if (branch === undefined || !opener) {
       block.elseCut = true;
       break;
@@ -739,11 +803,11 @@ export const extractBlocks = (
   all.sort((a, b) => a.from - b.from || b.to - a.to);
   // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.
   const opened = new Set<number>();
-  const isSplit = conflictsIn(root);
-  const found = all.filter(({ block, opensAt, damaged }) => {
+  const isSplit = splitsIn(root, directives);
+  const found = all.filter(({ block, key, opensAt, damaged }) => {
     const isSecond = opensAt !== undefined && opened.has(opensAt);
     if (opensAt !== undefined) opened.add(opensAt);
-    return !isSecond && !damaged && !isSplit(block);
+    return !isSecond && !damaged && !isSplit(key, block);
   });
   let count = found.length;
   if (count > MAX_BLOCKS) return null;
@@ -758,7 +822,7 @@ export const extractBlocks = (
     block.parent = parent?.index ?? null;
     open.push({ index, to, depth });
 
-    setFollowed(block, key, before, indexByKey, candidates, damage, grammar, openerAt);
+    setFollowed(block, key, before, indexByKey, candidates, damage, grammar, isSplit, openerAt);
     count += block.elsePast?.length ?? 0;
     if (count > MAX_BLOCKS) return null;
   }

@@ -713,6 +713,27 @@ void test("a lambda whose body lost its semicolon is no list", async () => {
   assert.equal(await outline("csharp", code.replace("go();", "go()")), null);
 });
 
+void test("directives among attributes", async () => {
+  const code = `class A
+{
+#if NET
+    [B]
+#else
+    [C]
+#endif
+    int d;
+#if E
+    int f;
+#endif
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'class 1-12 "class A / {" }',
+    '  if 3-5 "#if NET" #else',
+    '  else 5-7 "#else" #endif after 3',
+    '  if 9-11 "#if E" #endif',
+  ]);
+});
+
 void test("directives with nothing between them are no block", async () => {
   const code = ["#region A", "#endregion", "class B {", "#if C", "#endif", "  int d;", "}"];
   assert.deepEqual(await details(code), ['class 3-7 "class B {" }']);

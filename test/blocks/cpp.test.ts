@@ -572,7 +572,6 @@ void test("directives that cross braces", async () => {
   assert.deepEqual(await details(code), [
     'function 1-9 "void f() {" }',
     '  if 2-4 "#ifdef A" #endif',
-    '  if 3-7 "if (a) {" }',
     '  if 6-8 "#ifdef A" #endif',
   ]);
 });
