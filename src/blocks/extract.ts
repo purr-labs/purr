@@ -9,7 +9,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "8a86205aa8b4f3b2111e91713ea3c89e8649c637c783e8fb0716ce32fa1394b0";
+  "12c194a124683dd06b48739b259ec8134d84eb48da7d1bea96611f38839ce255";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -155,9 +155,22 @@ const lastRow = (token: BlockSyntaxNode): number =>
     ? token.endPosition.row
     : token.startPosition.row + token.text.trimEnd().split("\n").length - 1;
 
+/** The node, or its first token with text if it starts with a missing one. */
+const pastMissing = (node: BlockSyntaxNode): BlockSyntaxNode => {
+  let first = node;
+  while (first.firstChild) first = first.firstChild;
+  if (!first.isMissing) return node;
+  let found = node;
+  for (let next: BlockSyntaxNode | undefined = node; next; next = next.children.find(isCode)) {
+    found = next;
+  }
+  return found;
+};
+
 /**
  * Where the node starts after its annotations, which can share a node with words like `public`, and
- * after what the grammar data says is apart from it.
+ * after what the grammar data says is apart from it. Not at a missing token, which the parser puts
+ * at the end of the code before it.
  */
 const startOf = (node: BlockSyntaxNode, grammar: BlockGrammar): BlockSyntaxNode => {
   const { annotations, isApart } = grammar;
@@ -167,7 +180,7 @@ const startOf = (node: BlockSyntaxNode, grammar: BlockGrammar): BlockSyntaxNode 
     if (annotations.includes(part.type)) continue;
     const next = parts[index + 1];
     if (next && isApart?.(part, next)) continue;
-    if (!part.children.some((c) => annotations.includes(c.type))) return part;
+    if (!part.children.some((c) => annotations.includes(c.type))) return pastMissing(part);
     const inner = startOf(part, grammar);
     if (inner.id !== part.id) return inner;
   }

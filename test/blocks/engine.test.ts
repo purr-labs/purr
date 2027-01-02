@@ -423,6 +423,34 @@ void test("what the grammar data says is apart from a block is not its start", a
   assert.equal(await startIn(["A_MACRO", "", "void", "go() {", "  a();", "}"]), 3);
 });
 
+void test("a block doesn't start at a token that is missing", async () => {
+  // The grammar has a `&` before each combinator, missing at the end of the code before it.
+  const code = [
+    ".a {",
+    "  /* b */",
+    "  > i {",
+    "    c: d;",
+    "  }",
+    "",
+    "  ~ ul > li {",
+    "    e: f;",
+    "  }",
+  ];
+  const blocks = await blocksByQuery(
+    "scss",
+    `(rule_set (block) @body) @block.entry`,
+    [...code, "}"],
+    {
+      exemptions: [(error) => error.isMissing],
+    },
+  );
+  assert.deepEqual(
+    blocks!.map(({ start }) => `${start.line}:${start.column}`),
+    ["1:0", "3:2", "7:2"],
+  );
+  assert.equal(openerText(blocks![2]!, code), "~ ul > li {");
+});
+
 // An error far from the first block, with `inside` in it.
 const withError = (inside: string): string[] => ["do {", "  go();", "} while (a);", inside];
 
