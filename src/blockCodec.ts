@@ -38,13 +38,15 @@ const isMark = (value: unknown): boolean => isPosition(value) && isCount(value.l
 const isBefore = (a: CodeBlock["start"], b: CodeBlock["start"]): boolean =>
   a.line < b.line || (a.line === b.line && a.column < b.column);
 
-type Opener = Pick<CodeBlock, "start" | "openerEnd">;
+type Opener = Pick<CodeBlock, "start" | "openerEnd" | "joinTo">;
 
 const isOpener = (value: unknown): value is Record<string, unknown> & Opener =>
   isObject(value) &&
   isPosition(value.start) &&
   isPosition(value.openerEnd) &&
-  !isBefore(value.openerEnd, value.start);
+  !isBefore(value.openerEnd, value.start) &&
+  (value.joinTo === undefined ||
+    (isCount(value.joinTo, value.start.line) && value.joinTo < value.openerEnd.line));
 
 /** Openers in source order, all before `block`. */
 const areOpenersBefore = (value: unknown, block: Opener): boolean =>

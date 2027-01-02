@@ -1,15 +1,16 @@
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
 import { conflictsIn } from "./conflicts.ts";
 import type { BlockGrammar } from "./grammars.ts";
+import { openersOf, positionOf, type OpenerAt } from "./joins.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
-export const BLOCKS_VERSION = "v3";
+export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "9a4b59352b7f8e18993dfe3a2e24577b51267f0f963f528ffeac97b0c8d6bebb";
+  "ae430a5c571bc5c66d97334cd4582d61118f983b05bcfac6b18fe7b6b1e21031";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -101,11 +102,6 @@ const keyOf = (
   if (!body) return `${node.id}`;
   return open && !close && open.endIndex <= body.startIndex ? `${body.id}:` : `${body.id}`;
 };
-
-const positionOf = (point: { row: number; column: number }): { line: number; column: number } => ({
-  line: point.row + 1,
-  column: point.column,
-});
 
 /** Comments are not part of the code, and neither is a line break or a node with nothing in it. */
 const isCode = (node: BlockSyntaxNode): boolean =>
@@ -396,7 +392,8 @@ const openerOf = (
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
-): Pick<CodeBlock, "start" | "openerEnd"> | null => {
+  openerAt: OpenerAt,
+): ReturnType<OpenerAt> | null => {
   const { node, isSilent } = candidate;
   if (isSilent) return null;
   const body = candidate.body ?? (candidate.head && candidate.close);
@@ -408,10 +405,7 @@ const openerOf = (
   const from = start.startIndex - start.startPosition.column;
   const to = Math.max(node.endIndex, lastToken(body).endIndex);
   if (isDamaged(damage, from, to, !edges?.pair)) return null;
-  return {
-    start: positionOf(start.startPosition),
-    openerEnd: positionOf(lastToken(last).endPosition),
-  };
+  return openerAt(node, start, lastToken(last));
 };
 
 /**
@@ -427,6 +421,7 @@ const setFollowed = (
   candidates: ReadonlyMap<string, Candidate>,
   damage: ParseDamage,
   grammar: BlockGrammar,
+  openerAt: OpenerAt,
 ): void => {
   const past: NonNullable<CodeBlock["elsePast"]> = [];
   let at = key;
@@ -438,7 +433,7 @@ const setFollowed = (
       break;
     }
     const candidate = branch === undefined ? undefined : candidates.get(branch);
-    const opener = candidate && openerOf(candidate, candidates, damage, grammar);
+    const opener = candidate && openerOf(candidate, candidates, damage, grammar, openerAt);
     if (branch === undefined || !opener) {
       block.elseCut = true;
       break;
@@ -474,6 +469,7 @@ const blockOf = (
   lines: DirectiveLines,
   tokens: LastTokens,
   isBlank: IsBlank,
+  openerAt: OpenerAt,
 ): Found | null => {
   const { kind, node, body, named, isSilent } = candidate;
   if (isSilent) return null;
@@ -499,8 +495,7 @@ const blockOf = (
   if (close <= start.startPosition.row + 1) return null;
   const block: CodeBlock = {
     kind,
-    start: positionOf(start.startPosition),
-    openerEnd: positionOf(lastToken(openerEnd).endPosition),
+    ...openerAt(node, start, lastToken(openerEnd)),
     close,
     parent: null,
   };
@@ -537,6 +532,7 @@ const sectionsOf = (
   root: BlockSyntaxNode,
   damage: ParseDamage,
   grammar: BlockGrammar,
+  openerAt: OpenerAt,
 ): Found[] => {
   const { text, startIndex: offset } = root;
   const startByEnd = new Map(comments.map((c) => [c.endIndex, c.startIndex]));
@@ -576,8 +572,7 @@ const sectionsOf = (
     const to = codeEndBefore(limit);
     const block: CodeBlock = {
       kind,
-      start: positionOf(start.startPosition),
-      openerEnd: positionOf(lastToken(head ?? node).endPosition),
+      ...openerAt(node, start, lastToken(head ?? node)),
       close: lineBefore(to),
       parent: null,
     };
@@ -780,14 +775,25 @@ export const extractBlocks = (
   addDirectives(directives, candidates, before, lines);
 
   const isBlank = blanksOf(root);
+  const openerAt = openersOf(root, grammar);
   const all: Found[] = [];
   const tokens: LastTokens = new Map();
   for (const [key, candidate] of candidates) {
-    const block = blockOf(key, candidate, candidates, damage, grammar, lines, tokens, isBlank);
+    const block = blockOf(
+      key,
+      candidate,
+      candidates,
+      damage,
+      grammar,
+      lines,
+      tokens,
+      isBlank,
+      openerAt,
+    );
     if (block) all.push(block);
   }
   if (headings.length > 0) {
-    all.push(...sectionsOf(headings, apart, comments, root, damage, grammar));
+    all.push(...sectionsOf(headings, apart, comments, root, damage, grammar, openerAt));
   }
   all.sort((a, b) => a.from - b.from || b.to - a.to);
   // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.
@@ -811,7 +817,7 @@ export const extractBlocks = (
     block.parent = parent?.index ?? null;
     open.push({ index, to, depth });
 
-    setFollowed(block, key, before, indexByKey, candidates, damage, grammar);
+    setFollowed(block, key, before, indexByKey, candidates, damage, grammar, openerAt);
     count += block.elsePast?.length ?? 0;
     if (count > MAX_BLOCKS) return null;
   }

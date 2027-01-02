@@ -23,7 +23,10 @@ export interface BlockSyntaxCursor {
   readonly nodeIsNamed: boolean;
   readonly nodeIsMissing: boolean;
   readonly currentNode: BlockSyntaxNode;
+  readonly startIndex: number;
   gotoFirstChild(): boolean;
+  /** To the first child that ends after the index. */
+  gotoFirstChildForIndex(index: number): boolean;
   gotoNextSibling(): boolean;
   gotoParent(): boolean;
   delete(): void;

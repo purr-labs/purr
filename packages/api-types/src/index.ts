@@ -538,6 +538,11 @@ export interface CodeBlock {
   /** The opener, from its first character to just after its opening bracket, `:`, `=>` or word. */
   start: { line: number; column: number };
   openerEnd: { line: number; column: number };
+  /**
+   * The last line of the opener that can be joined to those before it with a space and still say the
+   * same: the next line break is part of a string, or ends a statement. Absent when they all can.
+   */
+  joinTo?: number;
   /** The closer's line; for a block without one, its last line. */
   close: number;
   /** Index of the enclosing block, or null. Parents come before children. */
@@ -553,6 +558,7 @@ export interface CodeBlock {
   elsePast?: {
     start: { line: number; column: number };
     openerEnd: { line: number; column: number };
+    joinTo?: number;
   }[];
   /** A branch before this can't be trusted, so the conditions from there back are unknown. */
   elseCut?: true;

@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import { Node } from "web-tree-sitter";
 
 import { missingToken } from "../../src/blocks/exemptions.ts";
-import { blocksByQuery, blocksOf, markedText, openerText, outlineOf } from "../helpers/blocks.ts";
+import { blockGrammarFor } from "../../src/blocks/grammars.ts";
+import { blockQueryForGrammar } from "../../src/blocks/queries.ts";
+import { GRAMMAR_IDS, LANGUAGE_GRAMMARS } from "../../src/highlight/policy.ts";
+import {
+  blocksByQuery,
+  blocksOf,
+  markedText,
+  openerText,
+  outlineOf,
+  parserFor,
+} from "../helpers/blocks.ts";
 
 // What a query can ask of the engine, whatever the language. The queries here are made up: they
 // read `do` and `while` as the words another language would open and close its blocks with.
@@ -740,6 +750,49 @@ void test("the code before a body is not looked for from the top of the file", a
     Object.defineProperty(Node.prototype, "parent", own);
   }
   assert.equal(reads, 0);
+});
+
+void test("what the grammar data names for joining lines is in the grammars", async () => {
+  const literals = new Set<string>();
+  const named = new Set<string>();
+  for (const id of GRAMMAR_IDS) {
+    if (!blockQueryForGrammar(id)) continue;
+    const { language } = await parserFor(
+      Object.entries(LANGUAGE_GRAMMARS).find(([, grammar]) => grammar === id)?.[0] ?? id,
+    );
+    const types = new Set(
+      Array.from({ length: language!.nodeTypeCount }, (_, i) => language!.nodeTypeForId(i)),
+    );
+    const grammar = blockGrammarFor(id);
+    for (const type of [...grammar.lists, ...grammar.ownLines, ...grammar.flowing])
+      assert.ok(types.has(type), `${id}: ${type}`);
+    for (const type of grammar.literals) {
+      literals.add(type);
+      if (types.has(type)) named.add(type);
+    }
+  }
+  assert.deepEqual(named, literals);
+});
+
+void test("an opener with more code than a row shows is not read to its end", async () => {
+  const joinTo = async (code: string[]): Promise<number | undefined> => {
+    const [block] = (await blocksByQuery(
+      "javascript",
+      "(if_statement consequence: (_) @body) @block.if",
+      code,
+    ))!;
+    return block!.joinTo;
+  };
+  const listOf = (count: number): string[] => [
+    "if ([",
+    ...Array.from({ length: count }, () => "  abcdefgh,"),
+    "]) {",
+    "  b();",
+    "}",
+  ];
+  assert.equal(await joinTo(listOf(50)), undefined);
+  const cut = await joinTo(listOf(5_000));
+  assert.ok(cut !== undefined && cut > 100 && cut < 130, `${cut}`);
 });
 
 void test("the last token of blocks in one another is looked for once", async () => {

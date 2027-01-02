@@ -330,6 +330,20 @@ is read with `php_only`.
    - `heredocs`: the text of a literal that starts on the line before it, where
      the grammar puts it between other nodes as it does a comment. A block
      without a closer can end with it.
+   - What a pinned opener over several lines needs to be shown as one. A space
+     in place of a line break has to mean the same; the opener is cut with `…`
+     before the first one where it doesn't (`src/blocks/joins.ts`, `joinTo` in
+     the answer). Tokens over several lines, and a backslash or a comment that
+     is all there is between two words, need no data.
+     - `literals`: strings and the like that have other nodes in them. Most
+       names are in the list all grammars share; write it out again only for a
+       name that is something else in another grammar.
+     - `lists`: what holds statements that a line break alone can end, where
+       `a b` on one line isn't `a` and `b` on two. Not for a language that
+       ends each with a `;`, and not for members (Kotlin's `get()` is beside
+       its property in the class).
+     - `ownLines`: what needs its line to itself wherever it is, such as `#if`.
+     - `flowing`: text in which a line break is the same as a space.
    - `isMisread`: for code that parses without an error but wrongly, where the
      query can't find it with `@misread` because the nodes that show it can be
      any number of levels apart. It is given the whole tree, and the file has no
@@ -349,6 +363,14 @@ is read with `php_only`.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
    can differ, so cached ones are not served, and set
    `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.
+
+4. **The pinned line.** The web app joins the opener's lines and knows no
+   language either (`web/src/lib/pinRow.ts`). Add openers over several lines to
+   `OPENERS` in `test/blocksExtract.test.ts`: one that can be joined, with a
+   comment in it, and one for each place where a line break counts, such as in
+   a string and between two statements. Put the answers in
+   `test/fixtures/openerBlocks.json`, and what each has to read in
+   `web/src/lib/pinRow.test.ts`.
 
 Tests go in `test/blocks/<family>.test.ts`, one file for each family of
 languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
@@ -390,5 +412,5 @@ The tests of TypeScript, JavaScript, Python and Go are in
 `test/blocksDamage.test.ts`. What the engine makes of each capture is in
 `test/blocks/engine.test.ts`.
 
-Done when: all three pass, and the line is right on a real diff in the
-language.
+Done when: all three pass, the line is right on a real diff in the
+language, and a pinned opener over several lines reads right.

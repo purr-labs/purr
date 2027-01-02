@@ -57,6 +57,17 @@ export interface BlockGrammar {
    * it does a comment. A block without a closer can end with it.
    */
   readonly heredocs: readonly string[];
+  /** Strings and the like, which can have other nodes in them. What is one token needs no name. */
+  readonly literals: readonly string[];
+  /**
+   * What holds statements that a line break alone can end: `a b` on one line is something else than
+   * `a` and `b` on two.
+   */
+  readonly lists: readonly string[];
+  /** What has its line to itself wherever it is, such as a directive. */
+  readonly ownLines: readonly string[];
+  /** Text over several lines in which a line break is the same as a space. */
+  readonly flowing: readonly string[];
   /**
    * Whether the code was read wrongly without an error, where no pattern of the query can tell: the
    * nodes that show it can be any number of levels apart. The file then has no blocks.
@@ -67,6 +78,51 @@ export interface BlockGrammar {
 /** A grammar that closes blocks with words adds them: `{ ...BRACKETS, do: "done" }`. */
 const BRACKETS = { "(": ")", "[": "]", "{": "}", "${": "}", "{|": "|}" };
 
+/** By what the grammars call them: one that means something else by a name has a list of its own. */
+const LITERALS = [
+  "AttValue",
+  "ansi_c_string",
+  "block_string",
+  "bytes_string",
+  "c_string",
+  "char_literal",
+  "character_literal",
+  // Words written beside one another, such as a shell's `"$a"b`.
+  "concatenation",
+  "delimited_symbol",
+  "double_quote_scalar",
+  "double_quoted_string",
+  "encapsed_string",
+  "expansion",
+  "heredoc",
+  "heredoc_block",
+  "heredoc_body",
+  "heredoc_redirect",
+  "interpolated_string_expression",
+  "interpreted_string_literal",
+  "json_string",
+  "line_string_literal",
+  "multi_line_string_literal",
+  "nowdoc",
+  "quoted_attribute_value",
+  "quoted_key",
+  "raw_string",
+  "raw_string_literal",
+  "regex",
+  "regex_literal",
+  "rune_literal",
+  "shell_command_expression",
+  "single_quote_scalar",
+  "single_quoted_string",
+  "string",
+  "string_literal",
+  "string_value",
+  "template_literal_type",
+  "template_string",
+  "translated_string",
+  "verbatim_string_literal",
+];
+
 const DEFAULT: BlockGrammar = {
   exemptions: [],
   closers: BRACKETS,
@@ -74,7 +130,36 @@ const DEFAULT: BlockGrammar = {
   inDoubtBeforeError: [],
   annotations: [],
   heredocs: [],
+  literals: LITERALS,
+  lists: [],
+  ownLines: [],
+  flowing: [],
 };
+
+const DIRECTIVES = [
+  "#define",
+  "#elif",
+  "#elifdef",
+  "#elifndef",
+  "#else",
+  "#endif",
+  "#if",
+  "#ifdef",
+  "#ifndef",
+  "#include",
+  "preproc_directive",
+  "preproc_if",
+  "preproc_ifdef",
+  "preproc_elif",
+  "preproc_elifdef",
+  "preproc_else",
+  "preproc_def",
+  "preproc_function_def",
+  "preproc_include",
+  "preproc_call",
+];
+
+const ECMASCRIPT_LISTS = ["statement_block", "class_body", "switch_case", "switch_default"];
 
 const JSX_TAGS = ["jsx_opening_element", "jsx_self_closing_element", "</"];
 
@@ -104,6 +189,7 @@ const C_FAMILY: Partial<BlockGrammar> = {
   ],
   isApart: macroOnItsLine,
   annotations: ["attribute_declaration", "attribute_specifier"],
+  ownLines: DIRECTIVES,
 };
 
 const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
@@ -118,11 +204,36 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       do: "done",
       case: "esac",
     },
+    lists: [
+      "if_statement",
+      "elif_clause",
+      "else_clause",
+      "while_statement",
+      "do_group",
+      "case_item",
+      "compound_statement",
+      "subshell",
+      "command_substitution",
+      "process_substitution",
+    ],
   },
-  blood: { annotations: ["attribute", "pin"] },
+  blood: { annotations: ["attribute", "pin"], lists: ["block"] },
   c: C_FAMILY,
   cpp: C_FAMILY,
-  csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
+  csharp: {
+    annotations: ["attribute_list", "preproc_if_in_attribute_list"],
+    ownLines: [
+      "preproc_if_in_attribute_list",
+      "preproc_if",
+      "preproc_elif",
+      "preproc_else",
+      "preproc_region",
+      "preproc_endregion",
+      "preproc_pragma",
+      "preproc_nullable",
+      "preproc_line",
+    ],
+  },
   css: { exemptions: [cssStatement, cssHead, dottedLayer, nestingSelector] },
   // Brackets are in pairs in one argument only, and end nothing that a line does not.
   dockerfile: { exemptions: [instructionLine, bareOption], closers: {} },
@@ -130,6 +241,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     tags: ["start_tag", "end_tag", "self_closing_tag", "erroneous_end_tag", "<", "</", "/>"],
     isMisread: hasLateEndTag,
   },
+  go: { lists: ["statement_list"] },
   graphql: { annotations: ["description"] },
   ini: { exemptions: [iniLine] },
   java: { annotations: ["annotation", "marker_annotation"] },
@@ -137,9 +249,11 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     exemptions: [ampersandInText],
     tags: JSX_TAGS,
     annotations: ["decorator"],
+    lists: ECMASCRIPT_LISTS,
+    flowing: ["jsx_text"],
   },
   json: { exemptions: [trailingComma] },
-  kotlin: { annotations: ["annotation"] },
+  kotlin: { annotations: ["annotation"], lists: ["statements"] },
   // A line ends whatever bracket is open in it, so only words are in pairs over several.
   make: {
     closers: {
@@ -150,10 +264,24 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
       define: "endef",
     },
   },
+  markdown: { flowing: ["inline"], ownLines: ["block_continuation"] },
   php: { annotations: ["attribute_list"] },
   python: { annotations: ["decorator"] },
   ruby: {
     heredocs: ["heredoc_body"],
+    // In backticks.
+    literals: [...LITERALS, "subshell"],
+    lists: [
+      "parenthesized_statements",
+      "block_body",
+      "body_statement",
+      "begin",
+      "then",
+      "else",
+      "do",
+      "ensure",
+      "interpolation",
+    ],
     closers: {
       ...BRACKETS,
       "%w(": ")",
@@ -182,17 +310,26 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
     closers: { "{": "}", "#{": "}" },
   },
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },
-  swift: { exemptions: [emptyTuple], inDoubtBeforeError: ["callback"], annotations: ["attribute"] },
+  swift: {
+    exemptions: [emptyTuple],
+    inDoubtBeforeError: ["callback"],
+    annotations: ["attribute"],
+    lists: ["statements"],
+  },
   tsx: {
     exemptions: [importType, typeofImportArgument, ampersandInText],
     tags: JSX_TAGS,
     annotations: ["decorator"],
+    lists: ECMASCRIPT_LISTS,
+    flowing: ["jsx_text"],
   },
   typescript: {
     exemptions: [importType, typeofImportArgument],
     annotations: ["decorator"],
+    lists: ECMASCRIPT_LISTS,
   },
   xml: { tags: ["STag", "ETag", "EmptyElemTag", "<", "</", "/>"] },
+  yaml: { lists: ["block_mapping", "block_sequence"] },
 };
 
 export const blockGrammarFor = (grammar: GrammarId): BlockGrammar => ({

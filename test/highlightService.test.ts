@@ -1837,6 +1837,18 @@ void test("blocks: what an else follows is read back from disk", async (t) => {
   assert.equal(load.calls, 0);
 });
 
+void test("blocks: how far an opener can be joined is read back from disk", async (t) => {
+  const source = "if (a === `b\n  c`) go();\nelse if (b === `\n` ||\n  c) {\n  go();\n}\n";
+  const first = blockService(t);
+  const blocks = await first.service.blocks("b1", "typescript", loading(source));
+  assert.deepEqual([blocks?.[0]?.joinTo, blocks?.[0]?.elsePast?.[0]?.joinTo], [3, 1]);
+  await first.service.stop();
+  const second = blockService(t, { cacheDir: first.cacheDir });
+  const load = loading("SOMETHING ELSE");
+  assert.deepEqual(await second.service.blocks("b1", "typescript", load), blocks);
+  assert.equal(load.calls, 0);
+});
+
 void test("blocks: that an else is cut is read back from disk", async (t) => {
   const source = "if a: go()\nelif b: go(x y)\nelif c: go()\nelse:\n    stop()\n";
   const first = blockService(t);
@@ -1895,6 +1907,10 @@ void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", asyn
       { ...later, elsePast: [{ start: past.openerEnd, openerEnd: past.start }] },
       { ...later, elsePast: [past, past] },
       { ...later, elsePast: [{ start: later.start, openerEnd: later.openerEnd }] },
+      { ...good, joinTo: 1 },
+      { ...good, openerEnd: { line: 3, column: 0 }, joinTo: 0 },
+      { ...good, openerEnd: { line: 3, column: 0 }, joinTo: 1.5 },
+      { ...later, elsePast: [{ ...past, joinTo: 1 }] },
       { ...good, marks: [mark] },
       { ...good, marks: [mark, { line: 1, column: -1, length: 1 }] },
     ].map((block) => JSON.stringify([block])),

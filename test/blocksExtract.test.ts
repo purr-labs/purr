@@ -1956,6 +1956,205 @@ two
 }
 `,
   },
+  // A line break that a space instead would make something else of.
+  breaksBash: {
+    language: "bash",
+    text: `if echo Hi!
+  false; then
+  one
+elif test -f foo\\
+bar; then
+  two
+elif test "$a"\\
+"$b" &&\\
+c; then
+  three
+elif :
+then
+  four
+else
+  five
+fi
+`,
+  },
+  breaksCss: {
+    language: "css",
+    text: `.parent/**/:hover,
+.other /* why */ b {
+  color: red;
+  top: 0;
+}
+.a/*
+*/.b {
+  color: red;
+  top: 0;
+}
+`,
+  },
+  breaksScss: {
+    language: "scss",
+    text: `@if $a// why
+and $b {
+  color: red;
+  top: 0;
+}
+.a/**/.b,
+.c {
+  color: red;
+  top: 0;
+}
+`,
+  },
+  breaksC: {
+    language: "c",
+    text: `void f() {
+  if (a
+/* here */ #if B
+      && b
+/* end */ #endif
+  ) {
+    one();
+  }
+}
+`,
+  },
+  breaksCsharp: {
+    language: "csharp",
+    text: `if (a ||
+#if B
+    b
+#else
+    c
+#endif
+)
+{
+  One();
+}
+`,
+  },
+  breaksRuby: {
+    language: "ruby",
+    text: `if (foo
+bar)
+  one
+elsif a(\`b
+  c\`)
+  two
+elsif (foo;
+  bar)
+  three
+end
+`,
+  },
+  breaksJavascript: {
+    language: "javascript",
+    text: `if ((() => {
+  return
+  true
+})()) {
+  one();
+} else if (a(() => {
+  b();
+  return c;
+})) {
+  two();
+} else {
+  three();
+}
+`,
+  },
+  breaksTypescript: {
+    language: "typescript",
+    text: `if (a.some((b) => {
+  c(b)
+  return d
+})) {
+  one()
+}
+`,
+  },
+  breaksGo: {
+    language: "go",
+    text: `package p
+
+func f() {
+\tif err := poll(func() error {
+\t\tn++
+\t\treturn g(n)
+\t}); err != nil {
+\t\tone()
+\t}
+}
+`,
+  },
+  breaksKotlin: {
+    language: "kotlin",
+    text: `class A {
+  val b: Int
+    get() {
+      return 1
+    }
+  fun c() {
+    if (d.any { e ->
+      f(e)
+      g(e)
+    }) {
+      one()
+    }
+    h@
+    for (i in j) {
+      two()
+    }
+  }
+}
+`,
+  },
+  breaksSwift: {
+    language: "swift",
+    text: `if a.contains(where: { b in
+  c(b)
+  return d
+}) {
+  one()
+}
+`,
+  },
+  breaksBlood: {
+    language: "blood",
+    text: `fn f() -> () {
+    if a.any({
+        c()
+        d()
+    }) {
+        one()
+    }
+}
+`,
+  },
+  breaksPython: {
+    language: "python",
+    text: `if (a // b and
+    c // d):
+    one()
+`,
+  },
+  breaksYaml: {
+    language: "yaml",
+    text: `? a: 1
+  b: 2
+: c: 1
+  d: 2
+`,
+  },
+  breaksMarkdown: {
+    language: "markdown",
+    text: `> Two
+> lines
+> ===
+>
+> one
+`,
+  },
   oneLineData: {
     language: "yaml",
     text: `"a # b": # why
