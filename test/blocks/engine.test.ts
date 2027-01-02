@@ -652,6 +652,13 @@ void test("a block without a closer can end with the text of a heredoc, not with
   const ends = async (heredocs: string[]): Promise<string> =>
     outlineOf((await blocksByQuery("ruby", query, code, { heredocs }))!);
   assert.equal(await ends(["heredoc_body"]), "case 2-5");
+  // And so it can in a file with directives, which could come after its last code.
+  const directives = `((comment) @directive.if (#eq? @directive.if "#if"))
+    ((comment) @directive.if.end (#eq? @directive.if.end "#endif"))`;
+  const all = (await blocksByQuery("ruby", query + directives, [...code, "#if", "b", "#endif"], {
+    heredocs: ["heredoc_body"],
+  }))!;
+  assert.match(outlineOf(all), /case 2-5/);
   assert.equal(await ends([]), "case 2-3");
 });
 

@@ -41,8 +41,9 @@ export interface BlockGrammar {
   /** Tags, or tokens only they have: an error with one in it does the same. */
   readonly tags: readonly string[];
   /**
-   * Kinds that an error right after a block puts in doubt, as the braces can be those of something
-   * else: in Swift, those of `if a.b { … } els { … }` are read as an argument of `a.b`.
+   * Kinds that an error right after a block puts in doubt though it has a closer. The braces of a
+   * `case` don't end it, as more statements can follow them. Others can be those of something else:
+   * in Swift, those of `if a.b { … } els { … }` are read as an argument of `a.b`.
    */
   readonly inDoubtBeforeError: readonly BlockKind[];
   /** What can be written before a declaration, on lines of its own. A block starts after them. */
@@ -127,7 +128,7 @@ const DEFAULT: BlockGrammar = {
   exemptions: [],
   closers: BRACKETS,
   tags: [],
-  inDoubtBeforeError: [],
+  inDoubtBeforeError: ["case"],
   annotations: [],
   heredocs: [],
   literals: LITERALS,
@@ -312,7 +313,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },
   swift: {
     exemptions: [emptyTuple],
-    inDoubtBeforeError: ["callback"],
+    inDoubtBeforeError: ["case", "callback"],
     annotations: ["attribute"],
     lists: ["statements"],
   },

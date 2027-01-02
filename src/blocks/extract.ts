@@ -12,7 +12,7 @@ export const BLOCKS_VERSION = "v4";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "ee2ddeac2563c1739058e371a6606e2b74acccf756331c5b797ea13df6a290bf";
+  "3fd7a0ccb61d06b53c02804c0fea1885fe714577684f5de94de40b0581fd582d";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -274,10 +274,10 @@ const linesOf = (directives: readonly Directive[]): DirectiveLines =>
   new Map(directives.map((directive) => [directive.node.startIndex, { end: lineEnd(directive) }]));
 
 /**
- * What counts as the code of a body from `start` that has no closer: of the directives at its end,
- * those of a chain that is all in the body. The others are around the body, or what follows it.
+ * What counts as the code of a body from `start` that has no closer, of what `isPart` holds for: of
+ * the directives at its end, those of a chain that is all in the body. The others are around the body, or what follows it.
  */
-const partsFrom = (start: number, lines: DirectiveLines): IsPart => {
+const partsFrom = (start: number, lines: DirectiveLines, isPart: IsPart): IsPart => {
   const isAround = (node: BlockSyntaxNode): boolean => {
     const line = lines.get(node.startIndex);
     if (!line || (line.from !== undefined && line.from >= start)) return false;
@@ -285,7 +285,7 @@ const partsFrom = (start: number, lines: DirectiveLines): IsPart => {
       node.endIndex <= line.end || node.children.every((child) => !isCode(child) || isAround(child))
     );
   };
-  return (node) => isCode(node) && !isAround(node);
+  return (node) => isPart(node) && !isAround(node);
 };
 
 /**
@@ -443,7 +443,7 @@ const blockOf = (
   const last = pair
     ? lastToken(pair.close)
     : lines.size > 0
-      ? lastToken(extent, partsFrom(extent.startIndex, lines))
+      ? lastToken(extent, partsFrom(extent.startIndex, lines, isPart))
       : lastToken(extent, isPart, tokens);
   const close = lastRow(last) + 1;
   if (close <= start.startPosition.row + 1) return null;
@@ -463,13 +463,7 @@ const blockOf = (
     from: start.startIndex,
     to: last.endIndex,
     opensAt: pair?.open.startIndex,
-    // The braces of a `case` don't end it: more statements can follow them.
-    damaged: isDamaged(
-      damage,
-      from,
-      to,
-      !pair || kind === "case" || grammar.inDoubtBeforeError.includes(kind),
-    ),
+    damaged: isDamaged(damage, from, to, !pair || grammar.inDoubtBeforeError.includes(kind)),
     key,
   };
 };

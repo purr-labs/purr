@@ -358,8 +358,11 @@ is read with `php_only`.
      part, like the `;` C's grammar wants after a macro. It is asked
      before brackets and missing tokens are looked at, so a rule that
      doesn't look for those itself can let a wrong block through.
-   - `inDoubtBeforeError`: kinds that the braces of something else can be
-     read as when an error comes right after them. They are then left out.
+   - `inDoubtBeforeError`: kinds that an error right after a block puts in
+     doubt though it has a closer. They are then left out. A `case` always
+     is, as more statements can follow its braces, so name it again in a list
+     of your own. Other kinds are in one where the grammar can take the braces
+     of something else for theirs.
 3. Bump `BLOCKS_VERSION` (`src/blocks/extract.ts`) if the blocks of any file
    can differ, so cached ones are not served, and set
    `BLOCKS_SOURCE_HASH`. `test/blocksVersion.test.ts` prints the new hash.
