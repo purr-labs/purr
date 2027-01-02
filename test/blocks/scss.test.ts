@@ -133,6 +133,40 @@ $l: (
   ]);
 });
 
+void test("a combinator before a tag, where the grammar misses a selector", async () => {
+  const code = `.a {
+  > span {
+    b: c;
+
+    + i {
+      d: e;
+    }
+    ~ ul > li {
+      f: g;
+    }
+  }
+
+  // h
+
+  > j:k {
+    l: m;
+  }
+}
+> q {
+  r: s;
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'entry 1-18 ".a {" }',
+    '  entry 2-11 "> span {" }',
+    '    entry 5-7 "+ i {" }',
+    '    entry 8-10 "~ ul > li {" }',
+    '  entry 15-17 "> j:k {" }',
+    'entry 19-21 "> q {" }',
+  ]);
+  // Without its combinator nothing says what is missing.
+  assert.equal(await outline("scss", ".a {\n  > {\n    b: c;\n  }\n}\n"), null);
+});
+
 void test("parentheses that the grammar loses count of don't cost the file its blocks", async () => {
   const after = ".g {\n  h: i;\n}\n";
   const sum = ".a {\n  b: calc(#{$c} + 1px);\n  + .d {\n    e: f;\n  }\n}\n";

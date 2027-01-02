@@ -40,6 +40,22 @@ $berths: (
       color: navy;
     }
 
+    > span {
+      + i {
+        color: grey;
+      }
+
+      ~ ul > li {
+        > b:hover {
+          color: navy;
+        }
+
+        color: grey;
+      }
+
+      color: navy;
+    }
+
     color: navy;
   }
 

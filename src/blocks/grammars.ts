@@ -17,6 +17,7 @@ import {
   leadingCombinator,
   macroBeforeCall,
   macroInDeclaration,
+  missingAmpersand,
   missingToken,
   nestingSelector,
   offsetofMember,
@@ -177,7 +178,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   rust: { annotations: ["attribute_item"] },
   // Parentheses open and close no block, and the grammar loses count of them in maps.
   scss: {
-    exemptions: [cssStatement, cssHead, leadingCombinator, missingToken(")")],
+    exemptions: [cssStatement, cssHead, leadingCombinator, missingAmpersand, missingToken(")")],
     closers: { "{": "}", "#{": "}" },
   },
   sql: { closers: { ...BRACKETS, keyword_begin: "keyword_end", keyword_case: "keyword_end" } },

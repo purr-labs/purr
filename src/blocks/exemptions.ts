@@ -172,6 +172,14 @@ export const leadingCombinator: Exemption = (error, parent, index) =>
   /^[>+~]$/.test(typesOf(error)) &&
   parent.children[index + 1]?.type === "rule_set";
 
+/** `> span {` in another rule: before a tag, the grammar wants an `&` in front of the combinator. */
+export const missingAmpersand: Exemption = (error, parent, index) =>
+  error.isMissing &&
+  error.type === "nesting_selector" &&
+  index === 0 &&
+  ["child_selector", "sibling_selector", "adjacent_sibling_selector"].includes(parent.type) &&
+  [">", "+", "~"].includes(parent.children[1]?.type ?? "");
+
 /** `.item & {` in another rule: a `&` opens and closes nothing. */
 export const nestingSelector: Exemption = (error, parent) =>
   error.isError &&
