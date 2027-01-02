@@ -518,10 +518,11 @@ export type BlockKind =
   | "namespace"
   | "object"
   | "array"
+  /** In JSX only. One of HTML or XML is an `entry`. */
   | "element"
   /** A labelled block, or a statement with a head and a body that none of the above is: `with`. */
   | "block"
-  /** Brackets alone, as a statement. */
+  /** Anything whose opener says nothing, such as bare braces. It gets the line and no pin. */
   | "scope"
   /** In data and markup: a key or a table with what is under it, a rule, an element, a section. */
   | "entry";

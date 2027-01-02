@@ -258,9 +258,16 @@ is read with `php_only`.
      field is needed.
    - **An element that is one tag** has the tag as `@open` and its `/>` or
      `>` as `@close`.
-   - **Branches without a node of their own** (Bash, C's `#if`) have the
-     whole statement as `@body`, and `@close` is the word the next branch
-     starts with: `elif`, `else` or `fi`.
+   - **Branches without a node of their own**, such as the first one in
+     Bash, have the whole statement as `@body`, and `@close` is the word the
+     next branch starts with: `elif`, `else` or `fi`. C's `#if` is a
+     `@directive.if`.
+   - **Kinds the engine reads.** Most are only passed on. Only an `else` links
+     back to the branches before it, and a `catch` is never one of those. A
+     `case` is in doubt before an error (`inDoubtBeforeError`). Only a
+     `function` and a `method` use `@name`. `@directive.else` closes a
+     `@directive.if` or another `else`, and no other kind. Which kinds `#if`
+     can split is under "Code across directives".
    - **Directives** are paired over the whole file, like brackets. If one is
      left over, none of them make blocks. A block without a closer ends
      before the directives after its last code, such as the `#endif` after a
@@ -278,9 +285,11 @@ is read with `php_only`.
      capture every `#if`, `#else` and `#endif` the grammar has, silent if
      there is nothing to show.
    - **Of two patterns with the same `@body`**, the one that starts first
-     wins, then the one written later. Only the winner's captures count. The
-     exception is a body that is a block itself, as in `() => [`: an
-     `@open` alone before it makes that a second block around it.
+     wins, then the one written later. Of their `@body`, `@open`, `@close`,
+     `@head` and `@name`, only the winner's count. An `@until`, an `@else.in`
+     and a `@misread.unclosed` count in each. Two blocks come of one body only
+     where it is a block itself, as in `() => [`: an `@open` alone before it
+     makes a second one around it.
    - **A silent pattern makes no block.** `@block.<kind>.silent` wins over
      another pattern with the same `@body`, where that one's block would be
      wrong. An `else` after it doesn't say what it follows.
@@ -402,7 +411,9 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   `test/fixtures/blocks/` that parses cleanly and nests at least five deep,
   and the ways to break it, the opening and closing words included. The trial
   breaks one place at a time and fails if any block is shown that the whole
-  file doesn't have, also where the broken code parses without an error.
+  file doesn't have, also where the broken code parses without an error. An
+  opener that wasn't damaged has to end where it did, and an `else` has to
+  follow the same conditions or say that it doesn't know them.
   Damage whose blocks are right for the code as broken goes in
   `parsesAsOther`: more indentation, or a missing `else`. An opening or
   closing word rarely belongs there. Bare braces (`scope`) pass if they are
