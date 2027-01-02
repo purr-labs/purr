@@ -1928,8 +1928,8 @@ void test("blocks: a null answer is remembered", async (t) => {
 
 void test("blocks: an unsupported language never loads the text", async (t) => {
   const { service, jobs } = blockService(t);
-  const load = loading("fn main() {\n}\n");
-  assert.equal(await service.blocks("r", "rust", load), null);
+  const load = loading("a\nb\n");
+  assert.equal(await service.blocks("p", "plaintext", load), null);
   assert.equal(load.calls, 0);
   assert.equal(jobs.length, 0);
 });
