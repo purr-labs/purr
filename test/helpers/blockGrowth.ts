@@ -269,14 +269,16 @@ const PARTS = [
   ";",
 ];
 
-/** Adds the test that no expression in a query backtracks over a long text again and again. */
-export const testExpressions = (grammar: GrammarId): void => {
-  void test(`${grammar}: the query's expressions read a long text in one go`, () => {
-    const source = blockQueryForGrammar(grammar)!;
-    const expressions = [...source.matchAll(/match\? @\S+ ("(?:[^"\\]|\\.)*")/g)].map(([, text]) =>
-      String(JSON.parse(text!)),
-    );
-    assert.equal(expressions.length, source.split(/^[^;\n]*match\?/m).length - 1);
+/** The expressions in a query, each as the text it is compiled from. */
+const expressionsIn = (source: string): string[] => {
+  const found = [...source.matchAll(/match\? @\S+ ("(?:[^"\\]|\\.)*")/g)];
+  assert.equal(found.length, source.split(/^[^;\n]*match\?/m).length - 1);
+  return found.map(([, text]) => String(JSON.parse(text!)));
+};
+
+/** Adds the test that no expression in the queries backtracks over a long text again and again. */
+export const testExpressions = (grammars: readonly GrammarId[]): void => {
+  void test("the queries' expressions read a long text in one go", () => {
     const time = (expression: RegExp, text: string): number => {
       let best = Infinity;
       for (let i = 0; i < 3; i++) {
@@ -287,7 +289,12 @@ export const testExpressions = (grammar: GrammarId): void => {
       }
       return best;
     };
-    for (const expression of new Set(expressions)) {
+    // Grammars share queries, and most of the expressions in them.
+    const expressions = new Set(
+      grammars.flatMap((grammar) => expressionsIn(blockQueryForGrammar(grammar)!)),
+    );
+    assert.ok(expressions.size > 0);
+    for (const expression of expressions) {
       const compiled = new RegExp(expression);
       for (const first of PARTS)
         for (const second of PARTS)

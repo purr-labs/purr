@@ -22,9 +22,9 @@ for (const entry of readdirSync(join(process.cwd(), "test", "fixtures", "blocks"
 }
 
 // A language with a query is in this without being named here, and fails without a file.
-for (const grammar of GRAMMAR_IDS) {
-  if (blockQueryForGrammar(grammar) === null) continue;
-  testExpressions(grammar);
+const grammars = GRAMMAR_IDS.filter((grammar) => blockQueryForGrammar(grammar) !== null);
+testExpressions(grammars);
+for (const grammar of grammars) {
   const file = files.get(grammar);
   if (file) testGrowth(grammar, file, fixture(file));
   else void test(`${grammar}: no file to measure in test/fixtures/blocks/`, () => assert.fail());
