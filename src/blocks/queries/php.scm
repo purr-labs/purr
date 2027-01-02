@@ -79,7 +79,9 @@
   . [(comment) (text_interpolation)]* . "endif" @close) @else.in
 
 (foreach_statement body: (compound_statement) @body) @block.loop
-(for_statement body: (compound_statement) @body) @block.loop
+; With `:`, the statements up to `endfor` or `enddeclare` are in the same node, and can be braces.
+((for_statement body: (compound_statement) @body .) @block.loop
+  (#match? @block.loop "\\}$"))
 (while_statement body: (compound_statement) @body) @block.loop
 (do_statement body: (compound_statement) @body) @block.loop
 (foreach_statement body: (colon_block ":" @open) @body "endforeach" @close) @block.loop
@@ -102,7 +104,8 @@
 (try_statement body: (compound_statement) @body) @block.try
 (catch_clause body: (compound_statement) @body) @block.catch
 (finally_clause body: (compound_statement) @body) @block.finally
-(declare_statement (compound_statement) @body) @block.block
+((declare_statement (compound_statement) @body .) @block.block
+  (#match? @block.block "\\}$"))
 (declare_statement ":" @open "enddeclare" @close) @block.block @body
 
 (class_declaration body: (declaration_list) @body) @block.class

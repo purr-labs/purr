@@ -337,6 +337,47 @@ enddeclare;`.split("\n");
   ]);
 });
 
+void test("braces in a loop or a declare with colons are blocks of their own", async () => {
+  const code = `<?php
+declare(ticks=1):
+  x();
+  {
+    y();
+  }
+  if ($a) {
+    x();
+  }
+  {
+    z();
+  }
+enddeclare;
+for (;;):
+  {
+    y();
+  }
+  {
+    z();
+  }
+endfor;
+for (;;) /* c */ {
+  y();
+}
+declare(ticks=1) /* c */ {
+  y();
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'block 2-13 "declare(ticks=1):" enddeclare',
+    '  scope 4-6 "{" }',
+    '  if 7-9 "if ($a) {" }',
+    '  scope 10-12 "{" }',
+    'loop 14-21 "for (;;):" endfor',
+    '  scope 15-17 "{" }',
+    '  scope 18-20 "{" }',
+    'loop 22-24 "for (;;) /* c */ {" }',
+    'block 25-27 "declare(ticks=1) /* c */ {" }',
+  ]);
+});
+
 void test("words in place of braces, around HTML", async () => {
   const code = `<!doctype html>
 <p>} {</p>

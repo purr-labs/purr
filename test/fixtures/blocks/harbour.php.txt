@@ -129,4 +129,17 @@ function open(array $names = array(
     else:
         print 2;
     endif;
+    for ($i = 0; $i < 3; $i++):
+        print $i;
+        {
+            print 1;
+        }
+    endfor;
 }
+
+declare(ticks=1):
+    print 1;
+    {
+        print 2;
+    }
+enddeclare;
