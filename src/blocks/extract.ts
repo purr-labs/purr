@@ -9,7 +9,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "e578311b6c885fe27464ee6666998a9c81d7fc0b9306ebfe18cca874a6e7ed50";
+  "a1e2c81dc56f7f27ba2c99b50e50d63495806c7cd9176e6fbcadd8f9436deb56";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -288,6 +288,20 @@ const branchesBefore = (
   return before;
 };
 
+/**
+ * Gives each of `heads` to the nearest directive before it, which then is no longer silent. Together
+ * in one pattern, every directive of a long list would wait for the same one.
+ */
+const addHeads = (directives: Directive[], heads: BlockSyntaxNode[]): void => {
+  heads.sort((a, b) => a.startIndex - b.startIndex);
+  let next = 0;
+  for (const head of heads) {
+    while (next < directives.length && directives[next]!.node.startIndex < head.startIndex) next++;
+    const directive = directives[next - 1];
+    if (directive) Object.assign(directive, { head, isSilent: false });
+  }
+};
+
 const lineEnd = ({ node, head }: Directive): number => (head ?? node).endIndex;
 
 /** By where each directive starts. */
@@ -312,9 +326,9 @@ const partsFrom = (start: number, lines: DirectiveLines): IsPart => {
 };
 
 /**
- * Adds a block for each pair of directives, and the branch before each `else` among them to `before`.
- * They nest like brackets in code that is right. With one left over, any of the others could be
- * paired wrongly, so then there are none.
+ * Adds a block for each pair of directives, which are in their order, and the branch before each
+ * `else` among them to `before`. They nest like brackets in code that is right. With one left over,
+ * any of the others could be paired wrongly, so then there are none.
  */
 const addDirectives = (
   directives: readonly Directive[],
@@ -324,7 +338,7 @@ const addDirectives = (
 ): void => {
   const pairs: [opening: Directive, closing: Directive][] = [];
   const open: Directive[] = [];
-  for (const directive of directives.toSorted((a, b) => a.node.startIndex - b.node.startIndex)) {
+  for (const directive of directives) {
     const isElse = directive.kind === "else";
     if (isElse || directive.isEnd) {
       const opening = open.pop();
@@ -637,6 +651,7 @@ export const extractBlocks = (
   const chains: [first: BlockSyntaxNode, end: BlockSyntaxNode][] = [];
   /** By the directive's node: several patterns can find one. */
   const directivesById = new Map<number, Directive>();
+  const directiveHeads: BlockSyntaxNode[] = [];
   const misread: Misread[] = [];
   /** The keys of the blocks that are misread unless a pattern finds what closes them. */
   const toClose = new Set<string>();
@@ -667,6 +682,8 @@ export const extractBlocks = (
         const [, type, rank] = name.split(".");
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
         heading = { kind: type as BlockKind, node, head: undefined, rank: Number(rank) };
+      } else if (name === "directive.head") {
+        directiveHeads.push(node);
       } else if (name.startsWith("directive.")) {
         const [, type, role] = name.split(".");
         directive = {
@@ -739,7 +756,10 @@ export const extractBlocks = (
     if (candidate) candidate.close ??= end;
   }
   const before = branchesBefore(statements.values(), elses, catches, candidates);
-  const directives = [...directivesById.values()];
+  const directives = [...directivesById.values()].toSorted(
+    (a, b) => a.node.startIndex - b.node.startIndex,
+  );
+  addHeads(directives, directiveHeads);
   const lines = linesOf(directives);
   addDirectives(directives, candidates, before, lines);
 

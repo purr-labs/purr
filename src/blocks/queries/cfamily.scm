@@ -83,7 +83,7 @@
 ; The same with their conditions, without which an opener would say nothing.
 (preproc_if "#if" @directive.if condition: (_) @head)
 (preproc_ifdef ["#ifdef" "#ifndef"] @directive.if name: (_) @head)
-(ERROR ["#if" "#ifdef" "#ifndef"] @directive.if . (identifier) @head)
+(ERROR ["#if" "#ifdef" "#ifndef"] . (identifier) @directive.head)
 (preproc_elif "#elif" @directive.else condition: (_) @head)
 (preproc_elifdef ["#elifdef" "#elifndef"] @directive.else name: (_) @head)
 ; An include guard says nothing about the code in it.

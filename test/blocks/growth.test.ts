@@ -41,3 +41,8 @@ testRepeated(
   (count) =>
     `class A {\n  template <typename T>\n  T ${"Last(T a), ".repeat(count)}First(T a);\n};\n`,
 );
+testRepeated(
+  "c",
+  "directives in an error",
+  (count) => `void f(void) {\n  if (a\n${"#ifdef ".repeat(count * 4)}b) {\n  }\n}\n`,
+);
