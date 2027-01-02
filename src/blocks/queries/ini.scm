@@ -7,3 +7,6 @@
 ((setting_name) @misread (#match? @misread "^[^[]*\\]$"))
 ; A section can be on one side of a conflict only.
 ((setting_name) @misread (#match? @misread "^(<<<<<<<|>>>>>>>)( |$)"))
+; `[e]` can be one more line of the value of `c` in `c =`, and then starts nothing.
+((document) @misread
+  (#match? @misread "(^|\n)[^\\s;#\\[][^\n]*\n([ \t;#][^\n]*\n|\n)*[ \t]+\\["))

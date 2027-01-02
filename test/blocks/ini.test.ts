@@ -56,6 +56,21 @@ void test("brackets in a value are no heading", async () => {
   assert.equal(await outline("ini", "[a]\nb = 1\n  c [d]\ne = 1\n[f]\ng = 1\n"), "entry 5-6");
 });
 
+void test("a heading further in than the setting above it can be part of its value", async () => {
+  const code = (...lines: string[]): string => ["[a]", ...lines, "[z]", "b = 1", ""].join("\n");
+  for (const lines of [
+    ["c =", "  d", "  [e]", "  f", "g = 1"],
+    ["c = 1", "  [e]", "  f = 1"],
+    ["c =", "  d = 1", "", "# Why.", "  [e]", "  f"],
+  ]) {
+    assert.equal(await outline("ini", code(...lines)), null, lines.join("/"));
+  }
+  const whole = code("  c = 1", "  [e]", "  f = 1", "  ; [g]", "  [h]", "  i = 1");
+  assert.equal(await outline("ini", whole), "entry 1-2\nentry 3-4\nentry 6-7\nentry 8-9");
+  const comment = code("c =", "  d", "  ; [e]", "f = 1");
+  assert.equal(await outline("ini", comment), "entry 1-5\nentry 6-7");
+});
+
 void test("the sides of a conflict", async () => {
   const code = "[a]\n<<<<<<< ours\nb = 1\n=======\n[c]\n>>>>>>> theirs\nd = 1\n";
   assert.equal(await outline("ini", code), null);
