@@ -97,6 +97,25 @@ void test("values that the grammar can't read", async () => {
   assert.deepEqual(await details(code), ['entry 1-6 ".a {" }']);
 });
 
+void test("a rule inside another that has the outer one last", async () => {
+  const code = `.a {
+  .b & {
+    c: d;
+  }
+  .e & .f,
+  & > g {
+    h: i;
+  }
+}`.split("\n");
+  assert.deepEqual(await details(code), [
+    'entry 1-9 ".a {" }',
+    '  entry 2-4 ".b & {" }',
+    '  entry 5-8 ".e & .f, / & > g {" }',
+  ]);
+  // With more in the error, a `;` or a brace can have been lost.
+  assert.equal(await outline("css", ".a {\n  .b & c: d {\n    e: f;\n  }\n}\n"), "");
+});
+
 void test("what the grammar can't read has braces or a statement in it", async () => {
   const after = (text: string): string => `${text}\n.z {\n  a: b;\n}\n`;
   // The layer and the class are two things to the grammar. The line is the same.
@@ -131,6 +150,20 @@ testDamagedCode([
       ["at sign", /@/g, cut],
       ["comment", /\/\*|\*\//g, cut],
       ...keywords("media|supports|keyframes|layer|from"),
+    ],
+  },
+  {
+    file: "harbour.errors.css",
+    language: "css",
+    hasErrors: true,
+    damages: [
+      ["brace", /[{}]/g, cut],
+      ["parenthesis", /[()]/g, cut],
+      ["colon", /:/g, cut],
+      ["nesting selector", /&/g, cut],
+      ["comma", /,/g, cut],
+      ["dot", /\./g, cut],
+      ["at sign", /@/g, cut],
     ],
   },
 ]);

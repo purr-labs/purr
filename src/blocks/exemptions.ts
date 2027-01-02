@@ -172,6 +172,12 @@ export const leadingCombinator: Exemption = (error, parent, index) =>
   /^[>+~]$/.test(typesOf(error)) &&
   parent.children[index + 1]?.type === "rule_set";
 
+/** `.item & {` in another rule: a `&` opens and closes nothing. */
+export const nestingSelector: Exemption = (error, parent) =>
+  error.isError &&
+  (parent.type === "rule_set" || parent.type.endsWith("_selector")) &&
+  typesOf(error) === "nesting_selector";
+
 /** A `)` that is missing ends no block, as in a map over several lines: only braces do. */
 export const missingParenthesis: Exemption = (error) => error.isMissing && error.type === ")";
 

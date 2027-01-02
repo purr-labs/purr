@@ -12,6 +12,7 @@ import {
   instructionLine,
   leadingCombinator,
   missingParenthesis,
+  nestingSelector,
   trailingComma,
   typeofImportArgument,
   type Exemption,
@@ -71,7 +72,7 @@ const GRAMMARS: Partial<Record<GrammarId, Partial<BlockGrammar>>> = {
   },
   blood: { annotations: ["attribute", "pin"] },
   csharp: { annotations: ["attribute_list", "preproc_if_in_attribute_list"] },
-  css: { exemptions: [cssStatement, cssHead, dottedLayer] },
+  css: { exemptions: [cssStatement, cssHead, dottedLayer, nestingSelector] },
   // Brackets are in pairs in one argument only, and end nothing that a line does not.
   dockerfile: { exemptions: [instructionLine, bareOption], closers: {} },
   html: {

@@ -1,0 +1,36 @@
+@layer boats.small {
+  @container dock (width > 40rem) {
+    .berth {
+      color: navy;
+
+      .night & {
+        color: white;
+
+        .storm & .flag,
+        .calm & {
+          aspect-ratio: 1 / 1.5;
+        }
+      }
+
+      &:hover {
+        background: url(../gull.png);
+      }
+
+      .day & {
+        color: grey;
+      }
+    }
+  }
+}
+
+@media (width >= 40rem) {
+  .quay {
+    .low & {
+      top: 0;
+    }
+  }
+}
+
+.boat {
+  color: grey;
+}
