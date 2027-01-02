@@ -4405,8 +4405,11 @@
       "  j === <span class=\"hl-string\">&#39;${&#39;</span> &amp;&amp; k === <span class=\"hl-string\">&quot;${&quot;</span> &amp;&amp;",
       "  l) {",
       "  <span class=\"hl-fn\">three</span>();",
-      "} <span class=\"hl-keyword\">else</span> {",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (m === <span class=\"hl-string\">&quot;\\&quot;${&quot;</span> &amp;&amp;",
+      "  n) {",
       "  <span class=\"hl-fn\">four</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">five</span>();",
       "}"
     ],
     "blocks": [
@@ -4494,24 +4497,50 @@
           "column": 2
         },
         "openerEnd": {
-          "line": 16,
-          "column": 8
+          "line": 17,
+          "column": 6
         },
-        "close": 18,
+        "close": 19,
         "parent": null,
         "marks": [
           {
-            "line": 16,
-            "column": 7,
+            "line": 17,
+            "column": 5,
             "length": 1
           },
           {
-            "line": 18,
+            "line": 19,
             "column": 0,
             "length": 1
           }
         ],
         "elseOf": 2
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 19,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 19,
+          "column": 8
+        },
+        "close": 21,
+        "parent": null,
+        "marks": [
+          {
+            "line": 19,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 21,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 3
       }
     ]
   },
@@ -4688,8 +4717,11 @@
       "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;</span>$<span class=\"hl-attr\">r</span><span class=\"hl-string\">&quot;</span> = <span class=\"hl-string\">&#39;say &quot;&#39;</span> ] &amp;&amp;",
       "  <span class=\"hl-fn\">s</span>; <span class=\"hl-keyword\">then</span>",
       "  <span class=\"hl-fn\">four</span>",
-      "<span class=\"hl-keyword\">else</span>",
+      "<span class=\"hl-keyword\">elif</span> [ <span class=\"hl-string\">&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;\\&quot;</span>$<span class=\"hl-attr\">t</span><span class=\"hl-string\">&quot;</span> = u ] &amp;&amp;",
+      "  <span class=\"hl-fn\">v</span>; <span class=\"hl-keyword\">then</span>",
       "  <span class=\"hl-fn\">five</span>",
+      "<span class=\"hl-keyword\">else</span>",
+      "  <span class=\"hl-fn\">six</span>",
       "<span class=\"hl-keyword\">fi</span>"
     ],
     "blocks": [
@@ -5059,24 +5091,50 @@
           "column": 0
         },
         "openerEnd": {
-          "line": 44,
-          "column": 4
+          "line": 45,
+          "column": 3
         },
-        "close": 46,
+        "close": 47,
         "parent": null,
         "marks": [
           {
-            "line": 44,
+            "line": 45,
+            "column": 5,
+            "length": 4
+          },
+          {
+            "line": 47,
+            "column": 0,
+            "length": 4
+          }
+        ],
+        "elseOf": 13
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 47,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 47,
+          "column": 4
+        },
+        "close": 49,
+        "parent": null,
+        "marks": [
+          {
+            "line": 47,
             "column": 0,
             "length": 4
           },
           {
-            "line": 46,
+            "line": 49,
             "column": 0,
             "length": 2
           }
         ],
-        "elseOf": 13
+        "elseOf": 14
       }
     ]
   },

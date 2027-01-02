@@ -103,10 +103,12 @@ const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
 /**
  * Whole literals, whose quotes and `$` open and close nothing: a `'…'`, a plain `"…"`, a `/…/`, whose
- * slashes can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing.
+ * slashes can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing. An
+ * escaped character is taken whole, `&quot;` too: one that could be read in two ways would double the
+ * time with each there is.
  */
 const OTHER_LITERAL =
-  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|&quot;(?:(?!&quot;)[^<\\])*&quot;|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
+  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|&quot;(?:(?!&quot;)[^<\\]|\\(?:&[^;<]*;|[^<&]))*&quot;|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
 /** Escaped quotes, and one in the other kind beside a string, whose element it shares. */
 const NO_QUOTE = /\\.|'"'/g;
 /** A shell's `$'…` or `${…` without its end: neither is coloured as a string. */

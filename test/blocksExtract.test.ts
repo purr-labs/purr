@@ -1618,8 +1618,11 @@ fi
   j === '\${' && k === "\${" &&
   l) {
   three();
-} else {
+} else if (m === "\\"\${" &&
+  n) {
   four();
+} else {
+  five();
 }
 `,
   },
@@ -1690,8 +1693,11 @@ elif q:; then three
 elif [ "$r" = 'say "' ] &&
   s; then
   four
-else
+elif [ "${'\\"'.repeat(40)}$t" = u ] &&
+  v; then
   five
+else
+  six
 fi
 `,
   },
