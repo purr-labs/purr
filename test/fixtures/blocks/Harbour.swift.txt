@@ -171,3 +171,29 @@ func signal(flag: Int) {
     push()
   }
 }
+
+class Quay: Pier {
+  func tie() {
+    wait()
+  }
+}
+
+func moor() {
+  for boat in boats {
+    tie()
+  }
+  while open {
+    tie()
+  }
+  guard open else {
+    return
+  }
+  switch open {
+  case 1:
+    tie()
+  }
+}
+
+func tie() {
+  wait()
+}

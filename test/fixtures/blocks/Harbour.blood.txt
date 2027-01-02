@@ -124,3 +124,15 @@ fn signal(flag: Int) {
         wave()
     }
 }
+
+fn moor() {
+    while open() {
+        wait()
+    }
+    for b in boats {
+        tie(b)
+    }
+    if calm {
+        rest()
+    }
+}

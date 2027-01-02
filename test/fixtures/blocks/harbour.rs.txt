@@ -136,3 +136,30 @@ fn signal(flag: i32) {
         wave();
     }
 }
+
+impl Quay {
+    fn tie() {
+        wait();
+    }
+}
+
+fn moor() {
+    for boat in boats {
+        tie();
+    }
+    while open {
+        tie();
+    }
+    loop {
+        tie();
+    }
+    match open {
+        1 => {
+            tie();
+        }
+    }
+}
+
+fn tie() {
+    wait();
+}

@@ -156,3 +156,27 @@ fun signal(flag: Int): Int {
   }
   return flag
 }
+
+class Quay : Pier {
+  fun tie() {
+    wait()
+  }
+}
+
+fun moor() {
+  for (boat in boats) {
+    tie()
+  }
+  while (open) {
+    tie()
+  }
+  when (open) {
+    1 -> {
+      tie()
+    }
+  }
+}
+
+fun tie() {
+  wait()
+}

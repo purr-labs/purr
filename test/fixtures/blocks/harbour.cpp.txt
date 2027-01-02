@@ -148,3 +148,33 @@ int few;
 #else
 int none;
 #endif
+
+struct Quay {
+  int Tie() {
+    return 1;
+  }
+};
+
+void Moor() {
+  if (open) {
+    Tie();
+  }
+  for (auto& boat : boats) {
+    Tie();
+  }
+  for (;;) {
+    Tie();
+  }
+  while (open) {
+    Tie();
+  }
+  switch (open) {
+    case 1:
+      Tie();
+  }
+  try {
+    Tie();
+  } catch (...) {
+    Wait();
+  }
+}

@@ -108,6 +108,25 @@ module Ferry
   end
 end
 
+class Quay
+  def tie
+    wait
+  end
+end
+
+def moor
+  if late?
+    tie
+  end
+  while late?
+    tie
+  end
+  case boat
+  when 1
+    tie
+  end
+end
+
 if late?
   hurry
 elsif early?

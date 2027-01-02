@@ -87,3 +87,30 @@ function signal(flag) {
       return 4;
   }
 }
+
+class Quay {
+  tie() {
+    wait();
+  }
+}
+
+function moor() {
+  if (open) {
+    tie();
+  }
+  for (const boat of boats) {
+    tie();
+  }
+  while (open) {
+    tie();
+  }
+  try {
+    tie();
+  } catch {
+    wait();
+  }
+}
+
+function tie() {
+  wait();
+}

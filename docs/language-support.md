@@ -378,7 +378,8 @@ languages, with `test/helpers/blocks.ts` and `test/helpers/blockDamage.ts`:
   when matching and extraction take longer than the larger file accounts for.
   It only knows the syntax that is in the fixture, and repeats nothing longer
   than 80 characters. So give the fixture a short form of everything that can
-  come many times in a row: a branch of a chain (`elif`), a `case`, a `catch`.
+  come many times in a row: a branch of a chain (`elif`), a `case`, a `catch`,
+  a method in a class, and each statement, such as an `if`, in a function.
   Where indentation counts, put it at the start of a line. A branch that is
   nested in the one before it, or has no node, goes in the list of chains in
   that test. If it asks for a comment, add one to `COMMENTS` in

@@ -95,3 +95,24 @@ elif rainy; then
 else
   sail
 fi
+
+function moor {
+  if windy; then
+    hold
+  fi
+  for boat in $boats; do
+    tie
+  done
+  while windy; do
+    hold
+  done
+  case $1 in
+    a)
+      tie
+      ;;
+  esac
+}
+
+tie() {
+  hold
+}

@@ -155,3 +155,23 @@ class Signal {
     return flag;
   }
 }
+
+class Quay {
+  int tie() {
+    return 1;
+  }
+}
+
+class Pier {
+  void moor() {
+    for (Boat boat : boats) {
+      tie();
+    }
+    for (;;) {
+      tie();
+    }
+    while (open) {
+      tie();
+    }
+  }
+}

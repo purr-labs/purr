@@ -207,3 +207,35 @@ class Signal
     int none;
 #endif
 }
+
+class Quay
+{
+    int Tie()
+    {
+        return 1;
+    }
+}
+
+class Pier
+{
+    void Moor()
+    {
+        if (open)
+        {
+            Tie();
+        }
+        foreach (var boat in boats)
+        {
+            Tie();
+        }
+        while (open)
+        {
+            Tie();
+        }
+        switch (open)
+        {
+            case 1:
+                return;
+        }
+    }
+}

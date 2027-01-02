@@ -239,3 +239,25 @@ func signal(flag int) int {
 	}
 	return flag
 }
+
+func moor() {
+	for open {
+		tie()
+	}
+	switch {
+	case open:
+		tie()
+	}
+	select {
+	case <-tide:
+		tie()
+	}
+}
+
+func tie() {
+	wait()
+}
+
+func (q quay) tie() {
+	wait()
+}

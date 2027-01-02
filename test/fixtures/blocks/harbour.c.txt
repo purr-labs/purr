@@ -152,3 +152,25 @@ int few;
 #else
 int none;
 #endif
+
+void moor(void)
+{
+    if (open) {
+        tie();
+    }
+    for (;;) {
+        tie();
+    }
+    while (open) {
+        tie();
+    }
+    switch (open) {
+    case 1:
+        tie();
+    }
+}
+
+int tie(void)
+{
+    return 1;
+}

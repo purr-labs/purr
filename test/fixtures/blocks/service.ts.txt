@@ -242,3 +242,29 @@ export const signal = (flag: number): number => {
   }
   return flag;
 };
+
+class Quay {
+  tie() {
+    wait();
+  }
+}
+
+function moor() {
+  for (const boat of boats) {
+    tie();
+  }
+  for (;;) {
+    tie();
+  }
+  while (open) {
+    tie();
+  }
+  switch (open) {
+    case 1:
+      tie();
+  }
+}
+
+function tie() {
+  wait();
+}

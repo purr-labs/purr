@@ -195,3 +195,22 @@ finally:
 match flag:
     case 1:
         hoist()
+
+class Quay:
+    def tie(self):
+        wait()
+
+def moor():
+    for boat in boats:
+        tie()
+    while late:
+        tie()
+    with quay:
+        tie()
+    try:
+        tie()
+    except Storm:
+        wait()
+
+def tie():
+    wait()

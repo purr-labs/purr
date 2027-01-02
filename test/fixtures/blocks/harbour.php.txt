@@ -169,3 +169,32 @@ function open_all(): void
         push();
     }
 }
+
+class Quay
+{
+    function tie()
+    {
+        wait();
+    }
+}
+
+function moor()
+{
+    if ($open) {
+        tie();
+    }
+    foreach ($boats as $boat) {
+        tie();
+    }
+    for (;;) {
+        tie();
+    }
+    while ($open) {
+        tie();
+    }
+}
+
+function tie()
+{
+    wait();
+}
