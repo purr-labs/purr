@@ -194,6 +194,27 @@ RUN g \\
   assert.doesNotMatch((await outline("dockerfile", code)) ?? "", /entry 6-/);
 });
 
+void test("a stage doesn't go on over a FROM the grammar can't read", async () => {
+  for (const broken of ["FROM", "FROM --platform=x", "FROM d AS", "FROM d e", "FROM d AS e f"])
+    for (const rest of ["", "\n", "\nRUN g\n"]) {
+      const found = (await outline("dockerfile", `FROM a\nCOPY b c\n\n${broken}${rest}`)) ?? "";
+      assert.match(found, /^(entry 1-2)?$/, `${broken}${rest}`);
+    }
+  // These are right, whatever the grammar makes of them.
+  for (const unusual of [
+    "FROM --platform=$BUILDPLATFORM d AS e",
+    "FROM ${IMG:-d}",
+    "FROM ${IMG:-d}:${TAG:-1} AS e",
+    "FROM d@sha256:0f1e",
+    "FROM d:1@sha256:0f1e AS e",
+    "from d as e",
+    "FROM d AS e-1.2",
+  ]) {
+    const found = (await outline("dockerfile", `FROM a\nCOPY b c\n\n${unusual}\nRUN g\n`)) ?? "";
+    assert.match(found, /^(entry 1-2(\nentry 4-5)?)?$/, unusual);
+  }
+});
+
 void test("an unpaired bracket in an error costs only the blocks around it", async () => {
   const code = 'FROM a\nRUN b \\\n  c\n\nCMD ["d", "e"\n\nFROM f\nRUN g \\\n  h\n';
   assert.match((await outline("dockerfile", code)) ?? "null", /entry 2-3/);

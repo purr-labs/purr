@@ -220,7 +220,8 @@ export const iniLine: Exemption = (error, parent, index) => {
 /**
  * `LABEL maintainer "…"`: an old form of a Dockerfile's instruction, in an error that has all of its
  * line. Only a backslash or a heredoc takes an instruction past that. Without a word such as `LABEL`
- * the line could be one of a longer instruction.
+ * the line could be one of a longer instruction. A `FROM` ends the stage before it, which must not go
+ * on past one that can't be read.
  */
 export const instructionLine: Exemption = (error, parent, index) => {
   const after = parent.children[index + 1];
@@ -228,7 +229,7 @@ export const instructionLine: Exemption = (error, parent, index) => {
   return (
     error.isError &&
     parent.type === "source_file" &&
-    /^[A-Z]+$/.test(error.children[0]?.type ?? "") &&
+    /^(?!FROM$)[A-Z]+$/.test(error.children[0]?.type ?? "") &&
     error.startPosition.row === row &&
     (!after || after.startPosition.row > row)
   );
