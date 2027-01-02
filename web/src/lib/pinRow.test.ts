@@ -242,6 +242,8 @@ describe("an opener's text", () => {
   it.each([
     ["quotesTypescript", 1, `if (a === 'say "' && /["]/.test(b) && c === "d") {`],
     ["quotesTypescript", 7, `} else if ("e" === f && '"' + 'it"s' === g) {`],
+    ["quotesTypescript", 12, `} else if (h === '$' && i && j === '\${' && k === "\${" && l) {`],
+    ["quotesGo", 4, "if a == '$' && b {"],
     ["quotesCsharp", 1, `if (a == @"b:\\" && c == '"') {`],
     ["statementsBash", 41, `elif [ "$r" = 'say "' ] && s; then`],
   ] as const)("goes on after a quote that is text: %s, line %i", (name, line, plain) =>

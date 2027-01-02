@@ -102,11 +102,11 @@ const STARTS_IN_STRING =
 const INTERPOLATION = /<span class="hl-keyword">[^<]*[{}]/;
 
 /**
- * What can have a `"` that doesn't open or close a string: a whole `'…'` or `/…/`, whose slashes
- * can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing.
+ * Whole literals, whose quotes and `$` open and close nothing: a `'…'`, a plain `"…"`, a `/…/`, whose
+ * slashes can have no colour, and a string like `@"C:\"`, where a backslash escapes nothing.
  */
 const OTHER_LITERAL =
-  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
+  /\/<span class="hl-string">[^<]*<\/span>\/|<span class="hl-string">(?:\w*(\/|&#39;)[^<]*\1\w*|&quot;(?:(?!&quot;)[^<\\])*&quot;|[@#$]+&quot;[^<]*&quot;#*)<\/span>/g;
 /** Escaped quotes, and one in the other kind beside a string, whose element it shares. */
 const NO_QUOTE = /\\.|'"'/g;
 /** A shell's `$'…` or `${…` without its end: neither is coloured as a string. */
@@ -120,10 +120,11 @@ const HEREDOC = /&lt;&lt;-?<span class="hl-string">/;
  * variable. Comments don't count.
  */
 const canGoOn = (html: string): boolean => {
-  const code = codeOf(html);
-  const quotes =
-    codeOf(html.replace(OTHER_LITERAL, "")).replace(NO_QUOTE, "").split('"').length - 1;
-  return code.includes("`") || quotes % 2 === 1 || UNCLOSED.test(code) || HEREDOC.test(html);
+  const code = codeOf(html.replace(OTHER_LITERAL, ""));
+  const quotes = code.replace(NO_QUOTE, "").split('"').length - 1;
+  return (
+    codeOf(html).includes("`") || quotes % 2 === 1 || UNCLOSED.test(code) || HEREDOC.test(html)
+  );
 };
 
 /** Whether only the opener's bracket is left from line `from` on: no literal can go on to it. */

@@ -1614,8 +1614,24 @@ fi
 '"' + 'it"s' === g
 ) {
   two();
-} else {
+} else if (h === '$' && i &&
+  j === '\${' && k === "\${" &&
+  l) {
   three();
+} else {
+  four();
+}
+`,
+  },
+  quotesGo: {
+    language: "go",
+    text: `package p
+
+func f() {
+\tif a == '$' &&
+\t\tb {
+\t\tone()
+\t}
 }
 `,
   },

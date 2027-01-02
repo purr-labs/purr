@@ -4401,8 +4401,12 @@
       "<span class=\"hl-string\">&#39;&quot;&#39;</span> + <span class=\"hl-string\">&#39;it&quot;s&#39;</span> === g",
       ") {",
       "  <span class=\"hl-fn\">two</span>();",
-      "} <span class=\"hl-keyword\">else</span> {",
+      "} <span class=\"hl-keyword\">else</span> <span class=\"hl-keyword\">if</span> (h === <span class=\"hl-string\">&#39;$&#39;</span> &amp;&amp; i &amp;&amp;",
+      "  j === <span class=\"hl-string\">&#39;${&#39;</span> &amp;&amp; k === <span class=\"hl-string\">&quot;${&quot;</span> &amp;&amp;",
+      "  l) {",
       "  <span class=\"hl-fn\">three</span>();",
+      "} <span class=\"hl-keyword\">else</span> {",
+      "  <span class=\"hl-fn\">four</span>();",
       "}"
     ],
     "blocks": [
@@ -4464,24 +4468,115 @@
           "column": 2
         },
         "openerEnd": {
-          "line": 12,
-          "column": 8
+          "line": 14,
+          "column": 6
         },
-        "close": 14,
+        "close": 16,
         "parent": null,
         "marks": [
           {
-            "line": 12,
-            "column": 7,
+            "line": 14,
+            "column": 5,
             "length": 1
           },
           {
-            "line": 14,
+            "line": 16,
             "column": 0,
             "length": 1
           }
         ],
         "elseOf": 1
+      },
+      {
+        "kind": "else",
+        "start": {
+          "line": 16,
+          "column": 2
+        },
+        "openerEnd": {
+          "line": 16,
+          "column": 8
+        },
+        "close": 18,
+        "parent": null,
+        "marks": [
+          {
+            "line": 16,
+            "column": 7,
+            "length": 1
+          },
+          {
+            "line": 18,
+            "column": 0,
+            "length": 1
+          }
+        ],
+        "elseOf": 2
+      }
+    ]
+  },
+  "quotesGo": {
+    "lines": [
+      "<span class=\"hl-keyword\">package</span> p",
+      "",
+      "<span class=\"hl-keyword\">func</span> <span class=\"hl-fn\">f</span>() {",
+      "\t<span class=\"hl-keyword\">if</span> a == <span class=\"hl-string\">&#39;$&#39;</span> &amp;&amp;",
+      "\t\tb {",
+      "\t\t<span class=\"hl-fn\">one</span>()",
+      "\t}",
+      "}"
+    ],
+    "blocks": [
+      {
+        "kind": "function",
+        "start": {
+          "line": 3,
+          "column": 0
+        },
+        "openerEnd": {
+          "line": 3,
+          "column": 10
+        },
+        "close": 8,
+        "parent": null,
+        "named": true,
+        "marks": [
+          {
+            "line": 3,
+            "column": 9,
+            "length": 1
+          },
+          {
+            "line": 8,
+            "column": 0,
+            "length": 1
+          }
+        ]
+      },
+      {
+        "kind": "if",
+        "start": {
+          "line": 4,
+          "column": 1
+        },
+        "openerEnd": {
+          "line": 5,
+          "column": 5
+        },
+        "close": 7,
+        "parent": 0,
+        "marks": [
+          {
+            "line": 5,
+            "column": 4,
+            "length": 1
+          },
+          {
+            "line": 7,
+            "column": 1,
+            "length": 1
+          }
+        ]
       }
     ]
   },
