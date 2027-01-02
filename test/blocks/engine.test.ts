@@ -725,3 +725,40 @@ void test("the last token of blocks in one another is looked for once", async ()
     Object.defineProperty(Node.prototype, "lastChild", own);
   }
 });
+
+// Two sides of a conflict that each have an end and a start, in code where a marker is no error.
+const CONFLICT = `macro_rules! a {
+    (b) => {
+        c
+<<<<<<< ours
+    };
+    (d) => {
+||||||| base
+    };
+    (e) => {
+=======
+    };
+    (f) => {
+>>>>>>> theirs
+        g
+    };
+    (h) => {
+        i
+    };
+}`;
+
+void test("a block doesn't start in one side of a conflict and end in another", async () => {
+  const rules = `(macro_definition "{" @open "}" @close) @block.block @body
+    (macro_rule "=>" @open right: (_) @body) @block.case`;
+  const braces = `(token_tree "{" @open "}" @close) @block.scope @body`;
+  const outlined = async (text: string, query = rules): Promise<string> =>
+    outlineOf((await blocksByQuery("rust", query, text.split("\n")))!);
+  // What is around the conflict, and what is beside it, is the same in both.
+  assert.equal(await outlined(CONFLICT), "block 1-19\n  case 16-18");
+  assert.equal(await outlined(CONFLICT.replaceAll("\n", "\r\n")), "block 1-19\n  case 16-18");
+  const inside = ["a! {", "<<<<<<< ours", "  {", "    b", "  }", "=======", ">>>>>>> theirs", "}"];
+  assert.equal(await outlined(inside.join("\n"), braces), "scope 1-8\n  scope 3-5");
+  // One marker on its own is no conflict.
+  const lone = ["a! {", "  {", "=======", "    b", "  }", "}"];
+  assert.equal(await outlined(lone.join("\n"), braces), "scope 1-6\n  scope 2-5");
+});

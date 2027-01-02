@@ -280,6 +280,10 @@ is read with `php_only`.
    - A block on one line is left out, and one with a `@body` and nothing
      between its two tokens, and two directives with nothing between them.
      An empty element, whose tags have no `@body`, is kept.
+   - **Merge conflicts.** A block with its two ends in different sides of a
+     conflict, or only one in it, is left out whatever the query says. That
+     doesn't cover what a grammar makes of the code after a marker it reads
+     as an operator or text: the query has to find those with `@misread`.
    - **Misread words.** Where a grammar reads any word as a command or a
      name, code without its `if` can parse without an error, and every block
      around it then ends at the wrong `fi` or `end`. No error means that

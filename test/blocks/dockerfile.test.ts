@@ -174,6 +174,26 @@ void test("errors that are no fault of the code, and can't move the end of anyth
   assert.equal(await outline("dockerfile", 'FROM a\nRUN b \\\n  c\n["e", "f"]\n'), "entry 2-3");
 });
 
+void test("an instruction doesn't end with the line between two sides of a conflict", async () => {
+  const code = `FROM a
+ENV b=1 \\
+<<<<<<< ours
+  c=2
+
+RUN d \\
+||||||| base
+=======
+
+RUN e \\
+>>>>>>> theirs
+  f
+
+RUN g \\
+  h
+`;
+  assert.doesNotMatch((await outline("dockerfile", code)) ?? "", /entry 6-/);
+});
+
 void test("an unpaired bracket in an error costs only the blocks around it", async () => {
   const code = 'FROM a\nRUN b \\\n  c\n\nCMD ["d", "e"\n\nFROM f\nRUN g \\\n  h\n';
   assert.match((await outline("dockerfile", code)) ?? "null", /entry 2-3/);

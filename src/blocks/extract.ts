@@ -1,4 +1,5 @@
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
+import { conflictsIn } from "./conflicts.ts";
 import type { BlockGrammar } from "./grammars.ts";
 import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
@@ -8,7 +9,7 @@ export const BLOCKS_VERSION = "v3";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "2acbac107033fd069a72c80fec7043e9edfe7789665357608a6488e0573d1681";
+  "88278a557bf823fea1fe112d3e3578030ff112ff0d94220803c5e33153a107a7";
 
 /**
  * A file past either limit has no blocks at all, rather than some of them. Each opener in an
@@ -753,11 +754,11 @@ export const extractBlocks = (
   all.sort((a, b) => a.from - b.from || b.to - a.to);
   // Two blocks can't open at one bracket: of a `case` and the braces that are all of it, the first.
   const opened = new Set<number>();
-  const found = all.filter(({ opensAt, damaged }) => {
-    if (opensAt === undefined) return !damaged;
-    const isSecond = opened.has(opensAt);
-    opened.add(opensAt);
-    return !isSecond && !damaged;
+  const isSplit = conflictsIn(root);
+  const found = all.filter(({ block, opensAt, damaged }) => {
+    const isSecond = opensAt !== undefined && opened.has(opensAt);
+    if (opensAt !== undefined) opened.add(opensAt);
+    return !isSecond && !damaged && !isSplit(block);
   });
   let count = found.length;
   if (count > MAX_BLOCKS) return null;
