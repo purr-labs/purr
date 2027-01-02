@@ -108,7 +108,7 @@ std::string* Load(const char* path) {
     Log(error);
   } catch (...) {
     {
-      Lock lock(mutex);
+      Lock lock(mutex), other(doors);
       Count();
     }
     throw;
@@ -124,3 +124,7 @@ int ferry_open(void);
 }
 
 }  // namespace ferry
+
+struct Pier {
+  int Length() const, Width() const;
+};

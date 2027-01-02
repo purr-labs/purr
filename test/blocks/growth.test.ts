@@ -8,7 +8,7 @@ import { languageFor } from "@purr/highlight";
 import { blockQueryForGrammar } from "../../src/blocks/queries.ts";
 import { GRAMMAR_IDS, grammarForLanguage } from "../../src/highlight/policy.ts";
 import { fixture } from "../helpers/blockDamage.ts";
-import { testExpressions, testGrowth } from "../helpers/blockGrowth.ts";
+import { testExpressions, testGrowth, testRepeated } from "../helpers/blockGrowth.ts";
 
 /** The longest file of each grammar. Those about parse errors have that in their name. */
 const files = new Map<string | null, string>();
@@ -29,3 +29,15 @@ for (const grammar of GRAMMAR_IDS) {
   if (file) testGrowth(grammar, file, fixture(file));
   else void test(`${grammar}: no file to measure in test/fixtures/blocks/`, () => assert.fail());
 }
+
+testRepeated(
+  "cpp",
+  "functions of one template",
+  (count) => `template <typename T>\nT ${"Last(T a), ".repeat(count)}First(T a);\n`,
+);
+testRepeated(
+  "cpp",
+  "methods of one template",
+  (count) =>
+    `class A {\n  template <typename T>\n  T ${"Last(T a), ".repeat(count)}First(T a);\n};\n`,
+);

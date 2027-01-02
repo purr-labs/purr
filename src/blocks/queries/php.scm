@@ -6,8 +6,10 @@
 
 (function_definition name: (_) @name body: (compound_statement) @body) @block.function
 (method_declaration name: (_) @name body: (compound_statement) @body) @block.method
-; `public string $a { get { … } }`
-(property_declaration (property_element name: (_) @name) (property_hook_list) @body) @block.method
+; `public string $a { get { … } }`. With the anchors, a long list is not looked through once for each
+; of its names.
+(property_declaration
+  (property_element name: (_) @name) . (comment)* . (property_hook_list) @body) @block.method
 (property_hook body: (compound_statement) @body) @block.method
 (property_hook "=>" @open body: (_) @body) @block.method
 (anonymous_function body: (compound_statement) @body) @block.callback

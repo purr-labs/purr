@@ -123,3 +123,12 @@ int load(const char *path, void (*done)(int), int flags)
     }));
     return fclose(file);
 }
+
+int next_number(void)
+{
+    boat_t first, last;
+    while (read_boat(&first)) {
+        last = first;
+    }
+    return last.id.number + 1;
+}

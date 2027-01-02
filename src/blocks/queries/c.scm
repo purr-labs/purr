@@ -16,9 +16,10 @@
     declarator: (parenthesized_declarator)
     body: (compound_statement) @body) @block.function)
 
-; `EXPORT struct a *f() {`: the macro is read as the type of something called `struct`.
+; `EXPORT struct a *f() {`: the macro is read as the type of something called `struct`. With an anchor
+; after the name, a long list of them is not looked through once for each.
 ((declaration
-  type: (type_identifier) declarator: (identifier) @_struct (MISSING ";")) @block.function
+  type: (type_identifier) declarator: (identifier) @_struct . (MISSING ";")) @block.function
   . (function_definition
     declarator: [
       (function_declarator declarator: (_) @name)

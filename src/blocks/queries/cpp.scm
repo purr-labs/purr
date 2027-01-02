@@ -139,26 +139,27 @@
   body: (compound_statement) @body) @block.function.silent
   (#any-of? @_name "if" "for" "while" "switch"))
 ; `void f() LOCKS(a) {`: the macro is read as a statement after the function, or as another one.
+; With an anchor after it, a long list of declarations is not looked through once for each.
 ([
   (declaration
     declarator: [
       (function_declarator declarator: (_) @name)
       (pointer_declarator declarator: (function_declarator declarator: (_) @name))
       (reference_declarator (function_declarator declarator: (_) @name))
-    ] (MISSING ";")) @block.function
+    ] . (MISSING ";")) @block.function
   (field_declaration
     declarator: [
       (function_declarator declarator: (_) @name)
       (pointer_declarator declarator: (function_declarator declarator: (_) @name))
       (reference_declarator (function_declarator declarator: (_) @name))
-    ] (MISSING ";")) @block.method
+    ] . (MISSING ";")) @block.method
   (template_declaration
     (declaration
       declarator: [
         (function_declarator declarator: (_) @name)
         (pointer_declarator declarator: (function_declarator declarator: (_) @name))
         (reference_declarator (function_declarator declarator: (_) @name))
-      ] (MISSING ";")) @block.function)
+      ] . (MISSING ";")) @block.function)
   (expression_statement
     (call_expression function: (qualified_identifier) @name) (MISSING ";")) @block.function
 ]
@@ -204,7 +205,7 @@
 ; `void f(char *restrict_ a, int b) {`: with a macro among them, the parameters are arguments.
 ((declaration
   declarator: (init_declarator
-    declarator: (_) @name value: (argument_list)) (MISSING ";")) @block.function
+    declarator: (_) @name value: (argument_list)) . (MISSING ";")) @block.function
   . (compound_statement) @body)
 ; In a class they are methods.
 (field_declaration_list
@@ -217,7 +218,7 @@
           (function_declarator declarator: (_) @name)
           (pointer_declarator declarator: (function_declarator declarator: (_) @name))
           (reference_declarator (function_declarator declarator: (_) @name))
-        ] (MISSING ";")) @block.method)
+        ] . (MISSING ";")) @block.method)
   ]
   . (function_definition
     !type
